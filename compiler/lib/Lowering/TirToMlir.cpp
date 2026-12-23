@@ -4049,10 +4049,14 @@ class FunctionTranslator {
   // order. The recursion carries a path of aggregate indices, so one extract per
   // leaf is enough; no per-traversal callable is built, which keeps destruction
   // allocation-free even for deeply nested aggregates.
-  void drop_aggregate_fields(const Type& type, mlir::Value aggregate,
-                             llvm::SmallVectorImpl<int64_t>& path,
-                             mlir::Location loc, bool is_root = true,
-                             bool parent_has_user_drop = false) {
+  void drop_aggregate_fields(
+      const Type& type, mlir::Value aggregate,
+      llvm::SmallVectorImpl<int64_t>& path, mlir::Location loc,
+      bool is_root = true, bool parent_has_user_drop = false,
+      llvm::SmallVectorImpl<int64_t>* decl_path = nullptr,
+      llvm::ArrayRef<std::pair<std::vector<int64_t>, mlir::Value>> guards = {}) {
+    llvm::SmallVector<int64_t, 8> local_decl_path;
+    if (decl_path == nullptr) decl_path = &local_decl_path;
     auto extract = [&](mlir::Value value, llvm::ArrayRef<int64_t> indices) {
       return builder_
           .create<mlir::LLVM::ExtractValueOp>(
@@ -4187,22 +4191,67 @@ class FunctionTranslator {
     }
 
     auto visit = [&](const Type& field_type, int64_t index,
-                     bool owner_has_drop) {
+                     int64_t logical_index, bool owner_has_drop) {
       path.push_back(index);
-      if (field_type.is_soa() || field_type.is_owned_array() ||
-          field_type.is_owned_pointer() || field_type.is_shared_pointer() ||
-          field_type.is_owned_string() || field_type.is_dynamic_array() ||
-          field_type.is_array() || field_type.is_struct() ||
-          field_type.is_tuple() || field_type.is_adt())
-        drop_aggregate_fields(field_type, aggregate, path, loc,
-                              /*is_root=*/false, owner_has_drop);
+      decl_path->push_back(logical_index);
+      mlir::Value condition;
+      for (const auto& guard : guards) {
+        const std::vector<int64_t>& guard_path = guard.first;
+        if (guard_path.size() > decl_path->size()) continue;
+        bool prefix = true;
+        for (std::size_t k = 0; k < guard_path.size(); ++k) {
+          if (guard_path[k] != (*decl_path)[k]) {
+            prefix = false;
+            break;
+          }
+        }
+        if (!prefix) continue;
+        if (!condition) {
+          condition = guard.second;
+        } else {
+          condition = builder_
+                          .create<mlir::LLVM::AndOp>(loc, condition, guard.second)
+                          .getResult();
+        }
+      }
+      auto emit_field = [&]() {
+        if (field_type.is_soa() || field_type.is_owned_array() ||
+            field_type.is_owned_pointer() || field_type.is_shared_pointer() ||
+            field_type.is_owned_string() || field_type.is_dynamic_array() ||
+            field_type.is_array() || field_type.is_struct() ||
+            field_type.is_tuple() || field_type.is_adt())
+          drop_aggregate_fields(field_type, aggregate, path, loc,
+                                /*is_root=*/false, owner_has_drop, decl_path,
+                                guards);
+      };
+      if (condition) {
+        mlir::Block* current = builder_.getInsertionBlock();
+        mlir::Region* region = current->getParent();
+        mlir::Block* run_block = new mlir::Block();
+        mlir::Block* skip_block = new mlir::Block();
+        auto position = current->getIterator();
+        ++position;
+        region->getBlocks().insert(position, run_block);
+        region->getBlocks().insert(std::next(run_block->getIterator()),
+                                   skip_block);
+        builder_.create<mlir::LLVM::CondBrOp>(loc, condition, run_block,
+                                              skip_block);
+        builder_.setInsertionPointToStart(run_block);
+        emit_field();
+        builder_.create<mlir::LLVM::BrOp>(loc, skip_block);
+        builder_.setInsertionPointToStart(skip_block);
+      } else {
+        emit_field();
+      }
+      decl_path->pop_back();
       path.pop_back();
     };
     // Fields are destroyed in reverse declaration order, matching the LIFO
     // discipline used for scopes and parameters.
     if (type.is_array()) {
       for (std::size_t index = type.array_length(); index-- > 0;)
-        visit(type.element_type(), static_cast<int64_t>(index), false);
+        visit(type.element_type(), static_cast<int64_t>(index),
+              static_cast<int64_t>(index), false);
     } else if (type.is_struct()) {
       const Type full_st =
           type.struct_fields().empty() ? declared_payload(type) : type;
@@ -4225,13 +4274,15 @@ class FunctionTranslator {
       for (std::size_t index = full_st.struct_fields().size(); index-- > 0;) {
         const int64_t phys =
             aggregate_physical_index(full_st, static_cast<int>(index));
-        visit(full_st.struct_fields()[index].second, phys, has_user_drop);
+        visit(full_st.struct_fields()[index].second, phys,
+              static_cast<int64_t>(index), has_user_drop);
       }
     } else if (type.is_tuple()) {
       for (std::size_t index = type.tuple_elements().size(); index-- > 0;) {
         const int64_t phys =
             aggregate_physical_index(type, static_cast<int>(index));
-        visit(type.tuple_elements()[index], phys, false);
+        visit(type.tuple_elements()[index], phys,
+              static_cast<int64_t>(index), false);
       }
     }
   }
@@ -7713,7 +7764,21 @@ class FunctionTranslator {
 
         if (op.callee == "aggregate.owned_drop" && args.size() == 1) {
           llvm::SmallVector<int64_t, 8> path;
-          drop_aggregate_fields(op.arguments[0].type, args[0], path, loc);
+          llvm::SmallVector<int64_t, 8> decl_path;
+          std::vector<std::pair<std::vector<int64_t>, mlir::Value>> guards;
+          for (std::size_t i = 0;
+               i < op.drop_guard_paths.size() &&
+               i < op.drop_guard_values.size(); ++i) {
+            mlir::Value guard = get(op.drop_guard_values[i]);
+            if (!guard) continue;
+            std::vector<int64_t> guard_path(op.drop_guard_paths[i].begin(),
+                                             op.drop_guard_paths[i].end());
+            guards.emplace_back(std::move(guard_path), guard);
+          }
+          drop_aggregate_fields(op.arguments[0].type, args[0], path, loc,
+                                /*is_root=*/true,
+                                /*parent_has_user_drop=*/false, &decl_path,
+                                guards);
           return true;
         }
 
@@ -12365,12 +12430,56 @@ void expand_aggregate_field_teardowns(
       for (std::size_t i = 0; i < elements.size(); ++i)
         declared.emplace_back("_" + std::to_string(i), elements[i]);
     }
+    auto exact_guard = [&](int field) {
+      for (std::size_t guard = 0;
+           guard < op.drop_guard_paths.size() &&
+           guard < op.drop_guard_values.size();
+           ++guard) {
+        const std::vector<int>& path = op.drop_guard_paths[guard];
+        if (path.size() == 1 && path.front() == field &&
+            op.drop_guard_values[guard].is_valid())
+          return op.drop_guard_values[guard];
+      }
+      return tir::Value{};
+    };
+    auto attach_descendant_guards = [&](int field, tir::Op& release) {
+      for (std::size_t guard = 0;
+           guard < op.drop_guard_paths.size() &&
+           guard < op.drop_guard_values.size();
+           ++guard) {
+        const std::vector<int>& path = op.drop_guard_paths[guard];
+        if (path.size() <= 1 || path.front() != field ||
+            !op.drop_guard_values[guard].is_valid())
+          continue;
+        std::vector<int> stripped(path.begin() + 1, path.end());
+        release.drop_guard_paths.push_back(std::move(stripped));
+        release.drop_guard_values.push_back(op.drop_guard_values[guard]);
+      }
+    };
     for (std::size_t index = 0;
          index < op.release_fields.size() && index < op.release_callees.size();
          ++index) {
       const int field = op.release_fields[index];
       if (field < 0 || static_cast<std::size_t>(field) >= declared.size()) continue;
       const Type& field_type = declared[static_cast<std::size_t>(field)].second;
+      const tir::Value field_guard = exact_guard(field);
+      int skip_label = -1;
+      if (field_guard.is_valid()) {
+        const int run_label = function.allocate_label();
+        skip_label = function.allocate_label();
+        tir::Op br;
+        br.kind = tir::OpKind::BranchCond;
+        br.location = op.location;
+        br.operand = field_guard;
+        br.true_label = run_label;
+        br.false_label = skip_label;
+        expanded.push_back(std::move(br));
+        tir::Op run_label_op;
+        run_label_op.kind = tir::OpKind::Label;
+        run_label_op.location = op.location;
+        run_label_op.label_id = run_label;
+        expanded.push_back(std::move(run_label_op));
+      }
       tir::Op address;
       address.kind = tir::OpKind::GetElementPtr;
       address.location = op.location;
@@ -12398,7 +12507,20 @@ void expand_aggregate_field_teardowns(
                            ? std::string("memory.deallocate_block")
                            : op.release_callees[index];
       release.arguments.push_back(stored);
+      attach_descendant_guards(field, release);
       expanded.push_back(std::move(release));
+      if (skip_label >= 0) {
+        tir::Op jmp;
+        jmp.kind = tir::OpKind::Branch;
+        jmp.location = op.location;
+        jmp.label_id = skip_label;
+        expanded.push_back(std::move(jmp));
+        tir::Op skip_label_op;
+        skip_label_op.kind = tir::OpKind::Label;
+        skip_label_op.location = op.location;
+        skip_label_op.label_id = skip_label;
+        expanded.push_back(std::move(skip_label_op));
+      }
     }
   }
   function.operations() = std::move(expanded);

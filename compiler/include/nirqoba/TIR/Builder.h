@@ -72,6 +72,10 @@ class TirBuilder {
     // `Drop` destructor. Cleared when the value is conditionally moved so an
     // early return or scope exit never invokes `Drop::drop` on moved storage.
     tir::Value drop_live_slot;
+    // Per-field runtime liveness flags for nested user-`Drop` struct fields,
+    // keyed by the declaration-index path from the owner root. A moved-out
+    // field clears its flag so the owner's teardown skips it.
+    std::vector<std::pair<std::vector<int>, tir::Value>> drop_guards;
   };
 
   void lower_function(const FunctionDecl& function, const std::string& symbol,
@@ -129,6 +133,17 @@ class TirBuilder {
                                      const std::string& name);
   void set_drop_live_flag(const tir::Value& owner_slot, bool live,
                           tir::Function& function, SourceLocation location);
+  // Fills `cleanup.drop_guards` with one initialized-true flag per nested
+  // user-`Drop` struct field reachable from the owner's type.
+  void populate_drop_guards(DeferredCall& cleanup, tir::Function& function);
+  void collect_drop_guard_paths(const Type& type, std::vector<int>& prefix,
+                                std::vector<std::vector<int>>& out,
+                                std::unordered_set<std::string>& active) const;
+  bool resolve_guard_path(const Expr& expression, tir::Value& root_slot,
+                          std::vector<int>& path);
+  // Clears (or restores) every field liveness flag under an lvalue path.
+  void apply_drop_guards(const Expr& lvalue, bool live, tir::Function& function,
+                         const SourceLocation& location);
   tir::Value lower_expression(const Expr& expr, tir::Function& function);
   // Materializes a Sema-folded constant (scalar or aggregate) as TIR values.
   tir::Value lower_folded_constant(const FoldedConstant& constant,
@@ -182,9 +197,12 @@ class TirBuilder {
       const Type& subject_type, tir::Function& function);
   // Releases one owned value with the same teardown a binding or discarded
   // temporary runs (user `Drop`, then resource release or managed-field walk).
-  void release_owned_value(const Type& type, const tir::Value& value,
-                           const SourceLocation& location,
-                           tir::Function& function);
+  void release_owned_value(
+      const Type& type, const tir::Value& value,
+      const SourceLocation& location, tir::Function& function,
+      const std::vector<int>* suppressed_path = nullptr,
+      const std::vector<std::pair<std::vector<int>, tir::Value>>* guards =
+          nullptr);
   // `attempt <expr> fetch_error { ... }`, `attempt { ... } fetch_error { ... }`,
   // and the bare `attempt <expr>` that bubbles. Routes the error through the
   // matching arm and merges every `resolve`/`fallback` into one value.
@@ -302,7 +320,8 @@ class TirBuilder {
   // Restores or adds the automatic cleanup for a slot that receives a new owner
   // after a move, explicit release, or an uninitialized declaration.
   void track_assignment_cleanup(const tir::Value& slot, const std::string& callee,
-                                const SourceLocation& location);
+                                const SourceLocation& location,
+                                tir::Function& function);
   // Reinstalls the cleanup of a binding that was turned into a stored-element
   // view and is now receiving an owned value again. Reactivates the original
   // pending cleanup when one exists, otherwise derives the cleanup from the

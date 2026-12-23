@@ -706,6 +706,7 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
           cleanup.drop_live_slot = allocate_drop_live_flag(
               *function_ir, parameter.location, parameter.name);
         }
+        populate_drop_guards(cleanup, *function_ir);
         if (needs_resource_release) {
           register_obligation(slot, cleanup.callee, parameter.location,
                               *function_ir);
@@ -1903,15 +1904,17 @@ void TirBuilder::register_pattern_binding_cleanups(
     if (!drop_callee.empty() || nested_drop)
       cleanup.drop_live_slot =
           allocate_drop_live_flag(function, cleanup.location, binding->name);
+    populate_drop_guards(cleanup, function);
     if (owns_resources)
       register_obligation(slot, cleanup.callee, cleanup.location, function);
     deferred_expressions_.back().push_back(std::move(cleanup));
   }
 }
 
-void TirBuilder::release_owned_value(const Type& type, const tir::Value& value,
-                                     const SourceLocation& location,
-                                     tir::Function& function) {
+void TirBuilder::release_owned_value(
+    const Type& type, const tir::Value& value, const SourceLocation& location,
+    tir::Function& function, const std::vector<int>* suppressed_path,
+    const std::vector<std::pair<std::vector<int>, tir::Value>>* guards) {
   if (!value.is_valid() || value.type.is_void() || !type.is_valid()) return;
   // Non-owning categories keep their source alive; releasing one would end a
   // lifetime the value never had.
@@ -1990,6 +1993,25 @@ void TirBuilder::release_owned_value(const Type& type, const tir::Value& value,
     call.location = location;
     call.callee = release;
     call.arguments = {target};
+    if (release == "aggregate.owned_drop" && suppressed_path != nullptr &&
+        !suppressed_path->empty()) {
+      tir::Value falsity = function.allocate_value(Type::bool_type());
+      tir::Op c;
+      c.kind = tir::OpKind::ConstantInt;
+      c.location = location;
+      c.result = falsity;
+      c.integer_value = 0;
+      function.add_operation(std::move(c));
+      call.drop_guard_paths.push_back(*suppressed_path);
+      call.drop_guard_values.push_back(falsity);
+    }
+    if (release == "aggregate.owned_drop" && guards != nullptr) {
+      for (const auto& guard : *guards) {
+        if (!guard.second.is_valid()) continue;
+        call.drop_guard_paths.push_back(guard.first);
+        call.drop_guard_values.push_back(guard.second);
+      }
+    }
     function.add_operation(std::move(call));
   }
 }
@@ -2124,6 +2146,178 @@ tir::Value TirBuilder::allocate_drop_live_flag(tir::Function& function,
   return flag_slot;
 }
 
+void TirBuilder::collect_drop_guard_paths(
+    const Type& type, std::vector<int>& prefix,
+    std::vector<std::vector<int>>& out,
+    std::unordered_set<std::string>& active) const {
+  if (!type.is_valid() || out.size() >= 1024) return;
+  auto descend = [&](const Type& field_type, int index) {
+    if (out.size() >= 1024) return;
+    prefix.push_back(index);
+    if (!destructor_symbol_for(field_type).empty()) out.push_back(prefix);
+    collect_drop_guard_paths(field_type, prefix, out, active);
+    prefix.pop_back();
+  };
+  if (type.is_struct()) {
+    if (type.struct_fields().empty()) return;
+    if (!active.insert(type.struct_name()).second) return;
+    for (std::size_t index = 0; index < type.struct_fields().size(); ++index)
+      descend(type.struct_fields()[index].second, static_cast<int>(index));
+    active.erase(type.struct_name());
+  } else if (type.is_tuple()) {
+    const std::vector<Type>& elements = type.tuple_elements();
+    for (std::size_t index = 0; index < elements.size(); ++index)
+      descend(elements[index], static_cast<int>(index));
+  } else if (type.is_array()) {
+    const std::size_t length = type.array_length();
+    if (length > 4096) return;
+    for (std::size_t index = 0; index < length; ++index)
+      descend(type.element_type(), static_cast<int>(index));
+  }
+}
+
+void TirBuilder::populate_drop_guards(DeferredCall& cleanup,
+                                      tir::Function& function) {
+  if (!cleanup.owner_slot.is_valid() || !cleanup.drop_guards.empty()) return;
+  const Type& type = cleanup.owner_slot.type;
+  if (!type.is_valid() ||
+      !(type.is_struct() || type.is_tuple() || type.is_array()))
+    return;
+  std::vector<std::vector<int>> paths;
+  std::vector<int> prefix;
+  std::unordered_set<std::string> active;
+  collect_drop_guard_paths(type, prefix, paths, active);
+  for (std::size_t index = 0; index < paths.size(); ++index) {
+    tir::Value flag = allocate_drop_live_flag(
+        function, cleanup.location,
+        "guard_" + std::to_string(index));
+    cleanup.drop_guards.emplace_back(std::move(paths[index]), flag);
+  }
+}
+
+bool TirBuilder::resolve_guard_path(const Expr& expression,
+                                    tir::Value& root_slot,
+                                    std::vector<int>& path) {
+  switch (expression.kind()) {
+    case Expr::Kind::Name: {
+      tir::Value slot =
+          lookup_slot(static_cast<const NameExpr&>(expression).name());
+      if (!slot.is_valid()) return false;
+      root_slot = slot;
+      return true;
+    }
+    case Expr::Kind::MemberAccess: {
+      const auto& member = static_cast<const MemberAccessExpr&>(expression);
+      const Type& base_type = member.base().type();
+      if (!base_type.is_valid() || base_type.is_pointer() ||
+          base_type.is_dynamic_array() || base_type.is_owned_array() ||
+          base_type.is_array_view())
+        return false;
+      tir::Value base_slot;
+      std::vector<int> base_path;
+      if (!resolve_guard_path(member.base(), base_slot, base_path))
+        return false;
+      int index = -1;
+      if (member.is_tuple_access()) {
+        if (!base_type.is_tuple()) return false;
+        index = member.tuple_index();
+        if (index < 0 ||
+            static_cast<std::size_t>(index) >=
+                base_type.tuple_elements().size())
+          return false;
+      } else {
+        if (!base_type.is_struct()) return false;
+        const auto& fields = base_type.struct_fields();
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+          if (fields[i].first == member.member()) {
+            index = static_cast<int>(i);
+            break;
+          }
+        }
+        if (index < 0) return false;
+      }
+      root_slot = base_slot;
+      path = std::move(base_path);
+      path.push_back(index);
+      return true;
+    }
+    case Expr::Kind::Index: {
+      const auto& index_expr = static_cast<const IndexExpr&>(expression);
+      const Type& base_type = index_expr.base().type();
+      if (!base_type.is_valid() || !base_type.is_array()) return false;
+      if (index_expr.index().kind() != Expr::Kind::IntegerLiteral)
+        return false;
+      const auto& literal =
+          static_cast<const IntegerLiteralExpr&>(index_expr.index());
+      const long long value = literal.value();
+      if (literal.is_null_pointer() || value < 0 ||
+          static_cast<std::size_t>(value) >= base_type.array_length())
+        return false;
+      tir::Value base_slot;
+      std::vector<int> base_path;
+      if (!resolve_guard_path(index_expr.base(), base_slot, base_path))
+        return false;
+      root_slot = base_slot;
+      path = std::move(base_path);
+      path.push_back(static_cast<int>(value));
+      return true;
+    }
+    default:
+      return false;
+  }
+}
+
+void TirBuilder::apply_drop_guards(const Expr& lvalue, bool live,
+                                   tir::Function& function,
+                                   const SourceLocation& location) {
+  tir::Value root_slot;
+  std::vector<int> path;
+  if (!resolve_guard_path(lvalue, root_slot, path)) return;
+  if (path.empty()) {
+    set_drop_live_flag(root_slot, live, function, location);
+    return;
+  }
+  for (auto& scope : deferred_expressions_) {
+    for (auto& deferred : scope) {
+      if (!deferred.active || !deferred.owner_slot.is_valid() ||
+          deferred.owner_slot.id != root_slot.id || deferred.drop_guards.empty())
+        continue;
+      tir::Value constant;
+      bool have_constant = false;
+      for (auto& entry : deferred.drop_guards) {
+        const std::vector<int>& guard_path = entry.first;
+        if (!entry.second.is_valid() || guard_path.size() < path.size())
+          continue;
+        bool prefix = true;
+        for (std::size_t k = 0; k < path.size(); ++k) {
+          if (guard_path[k] != path[k]) {
+            prefix = false;
+            break;
+          }
+        }
+        if (!prefix) continue;
+        if (!have_constant) {
+          constant = function.allocate_value(Type::bool_type());
+          tir::Op c;
+          c.kind = tir::OpKind::ConstantInt;
+          c.location = location;
+          c.result = constant;
+          c.integer_value = live ? 1 : 0;
+          function.add_operation(std::move(c));
+          have_constant = true;
+        }
+        tir::Op st;
+        st.kind = tir::OpKind::Store;
+        st.location = location;
+        st.lhs = entry.second;
+        st.operand = constant;
+        st.result = entry.second;
+        function.add_operation(std::move(st));
+      }
+    }
+  }
+}
+
 void TirBuilder::set_drop_live_flag(const tir::Value& owner_slot, bool live,
                                     tir::Function& function,
                                     SourceLocation location) {
@@ -2131,28 +2325,38 @@ void TirBuilder::set_drop_live_flag(const tir::Value& owner_slot, bool live,
   for (auto& scope : deferred_expressions_) {
     for (auto& deferred : scope) {
       if (!deferred.active || !deferred.owner_slot.is_valid() ||
-          deferred.owner_slot.id != owner_slot.id ||
-          !deferred.drop_live_slot.is_valid())
+          deferred.owner_slot.id != owner_slot.id)
         continue;
-      tir::Value val = function.allocate_value(Type::bool_type());
-      {
-        tir::Op c;
-        c.kind = tir::OpKind::ConstantInt;
-        c.location = location;
-        c.result = val;
-        c.integer_value = live ? 1 : 0;
-        function.add_operation(std::move(c));
-      }
-      {
+      tir::Value val;
+      bool have_val = false;
+      auto flag_value = [&]() -> tir::Value {
+        if (!have_val) {
+          val = function.allocate_value(Type::bool_type());
+          tir::Op c;
+          c.kind = tir::OpKind::ConstantInt;
+          c.location = location;
+          c.result = val;
+          c.integer_value = live ? 1 : 0;
+          function.add_operation(std::move(c));
+          have_val = true;
+        }
+        return val;
+      };
+      auto store_flag = [&](const tir::Value& flag) {
         tir::Op st;
         st.kind = tir::OpKind::Store;
         st.location = location;
-        st.lhs = deferred.drop_live_slot;
-        st.operand = val;
-        st.result = deferred.drop_live_slot;
+        st.lhs = flag;
+        st.operand = flag_value();
+        st.result = flag;
         function.add_operation(std::move(st));
+      };
+      if (deferred.drop_live_slot.is_valid())
+        store_flag(deferred.drop_live_slot);
+      if (live) {
+        for (const auto& entry : deferred.drop_guards)
+          if (entry.second.is_valid()) store_flag(entry.second);
       }
-      return;
     }
   }
 }
@@ -2162,7 +2366,7 @@ void TirBuilder::emit_destruction(const DeferredCall& deferred,
   if (!deferred.owner_slot.is_valid()) return;
   tir::Function::LocationScope cleanup_loc(function, deferred.location,
                                            /*generated=*/true);
-  if (!deferred.drop_callee.empty() && deferred.drop_live_slot.is_valid()) {
+  if (deferred.drop_live_slot.is_valid()) {
     tir::Value is_live = function.allocate_value(Type::bool_type());
     {
       tir::Op ld;
@@ -2229,6 +2433,40 @@ void TirBuilder::emit_destruction(const DeferredCall& deferred,
 void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
                                        tir::Function& function) {
   if (!deferred.owner_slot.is_valid()) return;
+  // Load every field liveness flag once at the destruction point so branches
+  // and release operations in this body read the same runtime state.
+  std::vector<std::pair<std::vector<int>, tir::Value>> guard_values;
+  for (const auto& entry : deferred.drop_guards) {
+    if (!entry.second.is_valid()) continue;
+    tir::Value loaded = function.allocate_value(Type::bool_type());
+    tir::Op ld;
+    ld.kind = tir::OpKind::Load;
+    ld.location = deferred.location;
+    ld.lhs = entry.second;
+    ld.result = loaded;
+    function.add_operation(std::move(ld));
+    guard_values.emplace_back(entry.first, loaded);
+  }
+  auto attach_guards = [&](tir::Op& target, int strip_field) {
+    for (const auto& guard : guard_values) {
+      std::vector<int> path;
+      if (strip_field >= 0) {
+        if (guard.first.size() <= 1 || guard.first.front() != strip_field)
+          continue;
+        path.assign(guard.first.begin() + 1, guard.first.end());
+      } else {
+        path = guard.first;
+      }
+      target.drop_guard_paths.push_back(std::move(path));
+      target.drop_guard_values.push_back(guard.second);
+    }
+  };
+  auto exact_guard = [&](int field) {
+    for (const auto& guard : guard_values)
+      if (guard.first.size() == 1 && guard.first.front() == field)
+        return guard.second;
+    return tir::Value{};
+  };
   // The program's own destructor runs before the compiler's teardown: it is the
   // last code that sees the value whole, so the fields it reads are still there.
   // The call receives the address of the slot, which is the receiver every impl
@@ -2291,6 +2529,7 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
       teardown.release_fields.push_back(field.first);
       teardown.release_callees.push_back(field.second);
     }
+    attach_guards(teardown, -1);
     function.add_operation(std::move(teardown));
     // An aggregate the code still holds is emptied like any other owner. A
     // pointer already names storage that some other owner releases, so clearing it
@@ -2314,6 +2553,24 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
           const bool fowned = contains_owned_resource_tir(field_type) ||
                               has_nested_destructor(field_type);
           if (fdrop.empty() && !fowned) continue;
+          const tir::Value field_guard = exact_guard(static_cast<int>(idx));
+          int guarded_skip_label = -1;
+          if (field_guard.is_valid()) {
+            const int run_label = function.allocate_label();
+            guarded_skip_label = function.allocate_label();
+            tir::Op br;
+            br.kind = tir::OpKind::BranchCond;
+            br.location = deferred.location;
+            br.operand = field_guard;
+            br.true_label = run_label;
+            br.false_label = guarded_skip_label;
+            function.add_operation(std::move(br));
+            tir::Op run_lbl;
+            run_lbl.kind = tir::OpKind::Label;
+            run_lbl.location = deferred.location;
+            run_lbl.label_id = run_label;
+            function.add_operation(std::move(run_lbl));
+          }
           tir::Value fptr = function.allocate_value(field_type);
           {
             tir::Op gep;
@@ -2386,6 +2643,7 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
               drop_sub.location = deferred.location;
               drop_sub.callee = "aggregate.owned_drop";
               drop_sub.arguments.push_back(after);
+              attach_guards(drop_sub, static_cast<int>(idx));
               function.add_operation(std::move(drop_sub));
             }
           } else {
@@ -2394,7 +2652,20 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
             drop_sub.location = deferred.location;
             drop_sub.callee = "aggregate.owned_drop";
             drop_sub.arguments.push_back(fval);
+            attach_guards(drop_sub, static_cast<int>(idx));
             function.add_operation(std::move(drop_sub));
+          }
+          if (guarded_skip_label >= 0) {
+            tir::Op jmp;
+            jmp.kind = tir::OpKind::Branch;
+            jmp.location = deferred.location;
+            jmp.label_id = guarded_skip_label;
+            function.add_operation(std::move(jmp));
+            tir::Op skip_lbl;
+            skip_lbl.kind = tir::OpKind::Label;
+            skip_lbl.location = deferred.location;
+            skip_lbl.label_id = guarded_skip_label;
+            function.add_operation(std::move(skip_lbl));
           }
         }
       }
@@ -2438,6 +2709,7 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
       call.location = deferred.location;
       call.callee = deferred.callee;
       call.arguments = {owner};
+      attach_guards(call, -1);
       function.add_operation(std::move(call));
       obligation->discharged = true;
     } else {
@@ -2447,6 +2719,7 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
     drop.operand = owner;
     drop.obligation_id = obligation->id;
     drop.string_value = deferred.callee;
+    attach_guards(drop, -1);
     function.add_operation(std::move(drop));
     obligation->discharged = true;
     }
@@ -2456,6 +2729,7 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
     call.location = deferred.location;
     call.callee = deferred.callee;
     call.arguments = {owner};
+    attach_guards(call, -1);
     function.add_operation(std::move(call));
   }
 
@@ -2607,8 +2881,19 @@ void TirBuilder::consume_adt_slot(const Expr& subject_expr,
 
 void TirBuilder::track_assignment_cleanup(const tir::Value& slot,
                                           const std::string& callee,
-                                          const SourceLocation& location) {
-  if (!slot.is_valid() || callee.empty()) return;
+                                          const SourceLocation& location,
+                                          tir::Function& function) {
+  if (!slot.is_valid()) return;
+  const std::string drop_callee = destructor_symbol_for(slot.type);
+  const bool nested_drop = has_nested_destructor(slot.type);
+  std::string effective = callee;
+  if (effective.empty() && (!drop_callee.empty() || nested_drop)) {
+    effective = (slot.type.is_struct() || slot.type.is_tuple() ||
+                 slot.type.is_array())
+                    ? "aggregate.owned_drop"
+                    : "aggregate.user_drop";
+  }
+  if (effective.empty() && drop_callee.empty() && !nested_drop) return;
   std::size_t owner_scope = scopes_.empty() ? 0 : scopes_.size() - 1;
   for (std::size_t depth = scopes_.size(); depth > 0; --depth) {
     bool found_slot = false;
@@ -2624,26 +2909,50 @@ void TirBuilder::track_assignment_cleanup(const tir::Value& slot,
   DeferredCall* inactive = nullptr;
   for (auto& pending : deferred_expressions_[owner_scope]) {
     if (!pending.automatic || !pending.owner_slot.is_valid() ||
-        pending.owner_slot.id != slot.id || pending.callee != callee)
+        pending.owner_slot.id != slot.id || pending.release_slot_on_exit)
       continue;
-    if (pending.active) return;
+    if (pending.active) {
+      if (pending.callee.empty()) pending.callee = effective;
+      if (pending.drop_callee.empty()) pending.drop_callee = drop_callee;
+      if ((!drop_callee.empty() || nested_drop) &&
+          !pending.drop_live_slot.is_valid())
+        pending.drop_live_slot = allocate_drop_live_flag(
+            function, location, "assign_drop");
+      populate_drop_guards(pending, function);
+      return;
+    }
     if (!inactive) inactive = &pending;
   }
   if (inactive) {
     inactive->active = true;
     inactive->location = location;
-    if (current_function_ != nullptr)
-      register_obligation(slot, callee, location, *current_function_);
+    if (inactive->callee.empty()) inactive->callee = effective;
+    if (inactive->drop_callee.empty()) inactive->drop_callee = drop_callee;
+    if ((!drop_callee.empty() || nested_drop) &&
+        !inactive->drop_live_slot.is_valid())
+      inactive->drop_live_slot = allocate_drop_live_flag(
+          function, location, "assign_drop");
+    populate_drop_guards(*inactive, function);
+    if (!inactive->callee.empty() &&
+        inactive->callee != "aggregate.user_drop" &&
+        inactive->callee != "aggregate.field_destroy")
+      register_obligation(slot, inactive->callee, location, function);
     return;
   }
 
   DeferredCall cleanup;
-  cleanup.callee = callee;
+  cleanup.callee = effective;
   cleanup.location = location;
   cleanup.automatic = true;
   cleanup.owner_slot = slot;
-  if (current_function_ != nullptr)
-    register_obligation(slot, callee, location, *current_function_);
+  cleanup.drop_callee = drop_callee;
+  if (!drop_callee.empty() || nested_drop)
+    cleanup.drop_live_slot =
+        allocate_drop_live_flag(function, location, "assign_drop");
+  populate_drop_guards(cleanup, function);
+  if (!effective.empty() && effective != "aggregate.user_drop" &&
+      effective != "aggregate.field_destroy")
+    register_obligation(slot, effective, location, function);
   deferred_expressions_[owner_scope].push_back(std::move(cleanup));
 }
 
@@ -2721,6 +3030,7 @@ void TirBuilder::restore_owned_cleanup(const tir::Value& slot,
       existing->drop_live_slot = allocate_drop_live_flag(
           function, location, "restore_drop");
     }
+    populate_drop_guards(*existing, function);
     if (needs_obligation && existing->field_releases.empty())
       register_obligation(slot, existing->callee, location, function);
     return;
@@ -2735,6 +3045,7 @@ void TirBuilder::restore_owned_cleanup(const tir::Value& slot,
   if (!drop_callee.empty() || nested_drop)
     cleanup.drop_live_slot =
         allocate_drop_live_flag(function, location, "restore_drop");
+  populate_drop_guards(cleanup, function);
   if (needs_obligation)
     register_obligation(slot, cleanup.callee, location, function);
   deferred_expressions_[owner_scope].push_back(std::move(cleanup));
@@ -3127,6 +3438,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           cleanup.drop_live_slot = allocate_drop_live_flag(
               function, declaration.location(), declaration.name());
         }
+        populate_drop_guards(cleanup, function);
         deferred_expressions_.back().push_back(std::move(cleanup));
         return;
       }
@@ -3156,6 +3468,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           register_obligation(slot, cleanup.callee, declaration.location(),
                               function);
         }
+        populate_drop_guards(cleanup, function);
         deferred_expressions_.back().push_back(std::move(cleanup));
         return;
       }
@@ -3174,6 +3487,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           cleanup.drop_live_slot = allocate_drop_live_flag(
               function, declaration.location(), declaration.name());
         }
+        populate_drop_guards(cleanup, function);
         register_obligation(slot, cleanup.callee, declaration.location(),
                             function);
         deferred_expressions_.back().push_back(std::move(cleanup));
@@ -3186,6 +3500,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         cleanup.owner_slot = slot;
         cleanup.drop_live_slot = allocate_drop_live_flag(
             function, declaration.location(), declaration.name());
+        populate_drop_guards(cleanup, function);
         deferred_expressions_.back().push_back(std::move(cleanup));
       } else if (slot.type.is_task() &&
                  (declaration.initializer().kind() == Expr::Kind::Launch ||
@@ -3308,9 +3623,12 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       } else if (assignment.target().kind() == Expr::Kind::Index) {
         const Type& base_type =
             static_cast<const IndexExpr&>(assignment.target()).base().type();
+        // An `owned_array<T>` is raw fixed capacity whose valid prefix is
+        // tracked by its enclosing container, so an indexed store initializes
+        // an element rather than overwriting a proven-live value.
         destination_is_live =
             base_type.is_array() || base_type.is_dynamic_array() ||
-            base_type.is_owned_array() || base_type.is_array_view();
+            base_type.is_array_view();
       }
       if (destination_is_live && needs_overwrite_release(slot.type)) {
         const bool same_member_path =
@@ -3322,8 +3640,86 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         if (!same_member_path) {
           tir::Value previous =
               load_value(function, assignment.location(), slot);
-          release_owned_value(slot.type, previous, assignment.location(),
-                              function);
+          std::vector<std::pair<std::vector<int>, tir::Value>> overwrite_guards;
+          tir::Value exact_guard;
+          if (assignment.target().kind() == Expr::Kind::MemberAccess ||
+              assignment.target().kind() == Expr::Kind::Index) {
+            tir::Value guard_root;
+            std::vector<int> guard_path;
+            if (resolve_guard_path(assignment.target(), guard_root,
+                                   guard_path) &&
+                !guard_path.empty()) {
+              for (auto& scope : deferred_expressions_) {
+                for (auto& pending : scope) {
+                  if (!pending.active || !pending.owner_slot.is_valid() ||
+                      pending.owner_slot.id != guard_root.id ||
+                      pending.drop_guards.empty())
+                    continue;
+                  for (const auto& entry : pending.drop_guards) {
+                    if (!entry.second.is_valid()) continue;
+                    const std::vector<int>& guard_entry = entry.first;
+                    if (guard_entry.size() < guard_path.size()) continue;
+                    bool prefix = true;
+                    for (std::size_t k = 0; k < guard_path.size(); ++k) {
+                      if (guard_entry[k] != guard_path[k]) {
+                        prefix = false;
+                        break;
+                      }
+                    }
+                    if (!prefix) continue;
+                    tir::Value loaded_guard =
+                        function.allocate_value(Type::bool_type());
+                    tir::Op load_guard;
+                    load_guard.kind = tir::OpKind::Load;
+                    load_guard.location = assignment.location();
+                    load_guard.lhs = entry.second;
+                    load_guard.result = loaded_guard;
+                    function.add_operation(std::move(load_guard));
+                    if (guard_entry.size() == guard_path.size()) {
+                      exact_guard = loaded_guard;
+                    } else {
+                      std::vector<int> relative(
+                          guard_entry.begin() + guard_path.size(),
+                          guard_entry.end());
+                      overwrite_guards.emplace_back(std::move(relative),
+                                                    loaded_guard);
+                    }
+                  }
+                }
+              }
+            }
+          }
+          auto emit_release = [&]() {
+            release_owned_value(slot.type, previous, assignment.location(),
+                                function, nullptr, &overwrite_guards);
+          };
+          if (exact_guard.is_valid()) {
+            const int run_label = function.allocate_label();
+            const int skip_label = function.allocate_label();
+            tir::Op br;
+            br.kind = tir::OpKind::BranchCond;
+            br.location = assignment.location();
+            br.operand = exact_guard;
+            br.true_label = run_label;
+            br.false_label = skip_label;
+            function.add_operation(std::move(br));
+            tir::Op run;
+            run.kind = tir::OpKind::Label;
+            run.label_id = run_label;
+            function.add_operation(std::move(run));
+            emit_release();
+            tir::Op skip_jump;
+            skip_jump.kind = tir::OpKind::Branch;
+            skip_jump.location = assignment.location();
+            skip_jump.label_id = skip_label;
+            function.add_operation(std::move(skip_jump));
+            tir::Op skip;
+            skip.kind = tir::OpKind::Label;
+            skip.label_id = skip_label;
+            function.add_operation(std::move(skip));
+          } else {
+            emit_release();
+          }
         }
       }
       tir::Op store;
@@ -3354,6 +3750,11 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
            stored.ownership() == ValueOwnership::Shared);
       function.add_operation(std::move(store));
       bump_readonly_source_version(assignment.target(), function);
+      if (assignment.target().kind() == Expr::Kind::MemberAccess ||
+          assignment.target().kind() == Expr::Kind::Index) {
+        apply_drop_guards(assignment.target(), true, function,
+                          assignment.location());
+      }
       if (assignment.target().kind() == Expr::Kind::Name &&
           assignment.stored_element_view()) {
         set_drop_live_flag(slot, false, function, assignment.location());
@@ -3467,6 +3868,15 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
                  pending.callee == "aggregate.field_destroy")) {
               pending.field_releases = std::move(releases);
               pending.active = true;
+              if (pending.drop_callee.empty())
+                pending.drop_callee = destructor_symbol_for(slot.type);
+              if (!pending.drop_callee.empty() ||
+                  has_nested_destructor(slot.type)) {
+                if (!pending.drop_live_slot.is_valid())
+                  pending.drop_live_slot = allocate_drop_live_flag(
+                      function, assignment.location(), "field_destroy");
+              }
+              populate_drop_guards(pending, function);
               set_drop_live_flag(tracked_owner, true, function,
                                  assignment.location());
               return;
@@ -3485,6 +3895,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           teardown.drop_live_slot = allocate_drop_live_flag(
               function, assignment.location(), "field_destroy");
         }
+        populate_drop_guards(teardown, function);
         if (owner_scope < deferred_expressions_.size())
           deferred_expressions_[owner_scope].push_back(std::move(teardown));
         else
@@ -3501,9 +3912,10 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       if (assignment.target().kind() == Expr::Kind::Name) {
         set_drop_live_flag(slot, true, function, assignment.location());
       }
-      if (!restored_cleanup) {
+      if (!restored_cleanup &&
+          assignment.target().kind() == Expr::Kind::Name) {
         track_assignment_cleanup(slot, assignment.cleanup_callee(),
-                                 assignment.location());
+                                 assignment.location(), function);
       }
       return;
     }
@@ -8208,7 +8620,9 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       }
 
       // Load value from pointer.
-      tir::Value loaded = function.allocate_value(result_type);
+      tir::Value loaded = function.allocate_value(
+          result_type, expr.transfers_ownership() ? expr.ownership()
+                                                  : ValueOwnership::Trivial);
       {
         tir::Op load;
         load.kind = tir::OpKind::Load;
@@ -8216,6 +8630,32 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         load.lhs = elem_ptr;
         load.result = loaded;
         function.add_operation(std::move(load));
+      }
+      if (expr.transfers_ownership() && !lowering_deferred_argument_) {
+        if (base_type.is_array()) {
+          tir::Value empty = function.allocate_value(result_type);
+          tir::Op clear_value;
+          clear_value.kind = tir::OpKind::ConstantNull;
+          clear_value.location = idx_expr.location();
+          clear_value.result = empty;
+          function.add_operation(std::move(clear_value));
+          tir::Op clear_slot;
+          clear_slot.kind = tir::OpKind::Store;
+          clear_slot.location = idx_expr.location();
+          clear_slot.lhs = elem_ptr;
+          clear_slot.operand = empty;
+          clear_slot.result = elem_ptr;
+          function.add_operation(std::move(clear_slot));
+          apply_drop_guards(idx_expr, false, function, idx_expr.location());
+        }
+        if (loaded.ownership == ValueOwnership::Owned ||
+            loaded.ownership == ValueOwnership::Shared) {
+          tir::Value moved;
+          TransferContextGuard guard(transfer_context_,
+                                     tir::TransferKind::Field);
+          emit_move(loaded, function, idx_expr.location(), moved);
+          loaded = moved;
+        }
       }
       return loaded;
     }
@@ -8322,6 +8762,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
             clear_field.result = field_ptr;
             function.add_operation(std::move(clear_field));
           }
+          apply_drop_guards(mem, false, function, mem.location());
           if (result.ownership == ValueOwnership::Owned ||
               result.ownership == ValueOwnership::Shared) {
             tir::Value moved;
@@ -8379,6 +8820,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
           clear_field.operand = empty;
           clear_field.result = field_ptr;
           function.add_operation(std::move(clear_field));
+          apply_drop_guards(mem, false, function, mem.location());
           // Moving a capture out of a closure environment makes that field
           // dead for the environment's own destructor. The field's liveness
           // word lives beside the captures in the synthesized env struct.
@@ -8498,7 +8940,11 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
             load.result = result;
             function.add_operation(std::move(load));
           }
-          if (contains_owned_resource_tir(result_type)) {
+          const bool field_has_destructor =
+              contains_owned_resource_tir(result_type) ||
+              !destructor_symbol_for(result_type).empty() ||
+              has_nested_destructor(result_type);
+          if (field_has_destructor) {
             tir::Value empty = function.allocate_value(result_type);
             tir::Op clear_value;
             clear_value.kind = tir::OpKind::ConstantNull;
@@ -8514,7 +8960,9 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
             function.add_operation(std::move(clear_field));
           }
           tir::Value remainder = load_value(function, mem.location(), slot);
-          release_owned_value(base_val.type, remainder, mem.location(), function);
+          const std::vector<int> suppressed_path{field_index};
+          release_owned_value(base_val.type, remainder, mem.location(), function,
+                               &suppressed_path);
           if (expr.transfers_ownership() &&
               (result.ownership == ValueOwnership::Owned ||
                result.ownership == ValueOwnership::Shared)) {

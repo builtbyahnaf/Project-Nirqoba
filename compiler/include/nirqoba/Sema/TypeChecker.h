@@ -1139,6 +1139,14 @@ class TypeChecker {
   // older source) declared by hand.
   bool is_drop_interface(const std::string& name) const;
   const FunctionDecl* find_destructor(const std::string& type_name) const;
+  // Ownership predicates are members because a `Drop` implementation on a
+  // struct makes that struct an owned element even when its fields hold no
+  // resource directly.
+  std::string cleanup_for_type(const Type& type) const;
+  bool contains_owned_resource(const Type& type) const;
+  bool is_owned_element_type(const Type& type) const;
+  bool is_owned_element_type(const Type& type,
+                             std::unordered_set<std::string>& active) const;
   // Compile-time evaluation and static assertions (implemented in Comptime.cpp).
   // The evaluator is a nested class so it can read the checker's catalogs while
   // keeping its budgets and call stack local to one evaluation.

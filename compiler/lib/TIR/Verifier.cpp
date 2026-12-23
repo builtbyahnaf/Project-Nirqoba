@@ -436,6 +436,8 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
         if (argument.is_valid()) inputs.push_back(argument.id);
       for (const tir::Value element : op.aggregate_elements)
         if (element.is_valid()) inputs.push_back(element.id);
+      for (const tir::Value guard : op.drop_guard_values)
+        if (guard.is_valid()) inputs.push_back(guard.id);
     }
     // A value contributes to a return or call through dataflow, not only through
     // direct use: a field moved into a returned aggregate is still an argument
@@ -523,6 +525,15 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
           diagnostics.error(kStructure, op.location,
                             "internal: aggregate operation references undefined element value %" +
                                 to_string(element.id));
+          ok = false;
+          references_undefined = true;
+        }
+      }
+      for (const tir::Value guard : op.drop_guard_values) {
+        if (guard.is_valid() && !value_in_range(*function, guard)) {
+          diagnostics.error(kStructure, op.location,
+                            "internal: operation references undefined guard value %" +
+                                to_string(guard.id));
           ok = false;
           references_undefined = true;
         }

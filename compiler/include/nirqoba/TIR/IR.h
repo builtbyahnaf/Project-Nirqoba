@@ -248,6 +248,11 @@ struct Op {
   // field a destructor has to visit.
   std::vector<int> release_fields;
   std::vector<std::string> release_callees;
+  // Runtime liveness flags for nested destructible fields, keyed by the
+  // declaration-index path from the owner root. A false flag suppresses that
+  // field's destructor because the field was moved out beforehand.
+  std::vector<std::vector<int>> drop_guard_paths;
+  std::vector<Value> drop_guard_values;
   // Call to `task.__spawn`: the generated function that releases the frame's
   // hoisted owning bindings when the task is destroyed. Empty when the machine
   // owns nothing.
@@ -436,6 +441,8 @@ class Function {
       release.location = op.location;
       release.compiler_generated = op.compiler_generated;
       release.callee = op.string_value;
+      release.drop_guard_paths = op.drop_guard_paths;
+      release.drop_guard_values = op.drop_guard_values;
       if (op.operand.is_valid()) release.arguments.push_back(op.operand);
       expanded.push_back(std::move(release));
     }

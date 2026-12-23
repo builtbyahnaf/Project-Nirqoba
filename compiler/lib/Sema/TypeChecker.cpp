@@ -505,10 +505,11 @@ static bool contains_array_view(const Type& type) {
   return contains_array_view(type, active_structs);
 }
 
-static bool is_owned_element_type(const Type& type);
-static bool contains_owned_resource(const Type& type);
+static bool statement_can_fall_through(const Stmt& stmt);
 
-static string cleanup_for_type(const Type& type) {
+}  // namespace
+
+string TypeChecker::cleanup_for_type(const Type& type) const {
   if (type.is_owned_string()) return "file.free_text";
   if (type.is_soa()) return "soa.owned_release";
   if (type.is_owned_array()) return "array.owned_release";
@@ -562,8 +563,6 @@ static bool is_owning_aggregate_type(const Type& type) {
          type.is_soa() || type.is_adt() ||
          (type.is_struct() && type.has_type_arguments());
 }
-
-static bool statement_can_fall_through(const Stmt& stmt);
 
 // 17.1/17.5: validate each field against its declared ownership contract. Owned and
 // shared pointer fields still lack generated field destruction, so they are rejected
@@ -713,8 +712,8 @@ static std::string cleanup_for_owned_expression(const Expr& expression,
 // because the pointer rule below never sees them. This is the set that can also
 // be a container element, so a container of any of these kinds transfers the same
 // way text does today.
-static bool is_owned_element_type(const Type& type,
-                                  unordered_set<string>& active) {
+bool TypeChecker::is_owned_element_type(const Type& type,
+                                        unordered_set<string>& active) const {
   if (type.is_owned_string()) return true;
   if (type.is_soa()) return true;
   if (type.is_dynamic_array()) return true;
@@ -724,20 +723,49 @@ static bool is_owned_element_type(const Type& type,
     for (const Type& element : type.tuple_elements())
       if (is_owned_element_type(element, active)) return true;
   }
-  if (type.is_struct() && !type.struct_fields().empty() &&
-      active.insert(type.struct_name()).second) {
-    for (const auto& field : type.struct_fields()) {
-      if (is_owned_element_type(field.second, active)) {
-        active.erase(type.struct_name());
-        return true;
+  if (type.is_struct()) {
+    const std::string& name = type.struct_name();
+    if (find_destructor(name) != nullptr) return true;
+    if (!active.insert(name).second) return false;
+    bool found = false;
+    if (const StructInfo* info = find_struct(name)) {
+      for (const Parameter& field : info->fields) {
+        if (is_owned_element_type(field.type, active)) {
+          found = true;
+          break;
+        }
+      }
+    } else {
+      for (const auto& field : type.struct_fields()) {
+        if (is_owned_element_type(field.second, active)) {
+          found = true;
+          break;
+        }
       }
     }
-    active.erase(type.struct_name());
+    active.erase(name);
+    return found;
+  }
+  if (type.is_adt()) {
+    const std::string& name = type.adt_name();
+    if (!active.insert(name).second) return false;
+    bool found = false;
+    for (const AdtVariant& variant : type.adt_variants()) {
+      for (const Type& payload : variant.payload_types) {
+        if (is_owned_element_type(payload, active)) {
+          found = true;
+          break;
+        }
+      }
+      if (found) break;
+    }
+    active.erase(name);
+    return found;
   }
   return false;
 }
 
-static bool is_owned_element_type(const Type& type) {
+bool TypeChecker::is_owned_element_type(const Type& type) const {
   unordered_set<string> active;
   return is_owned_element_type(type, active);
 }
@@ -745,9 +773,11 @@ static bool is_owned_element_type(const Type& type) {
 // True when a value carries storage that some scope has to release: the owned
 // container family as well as owned text, dynamic arrays, and aggregates that
 // own either directly or through fields.
-static bool contains_owned_resource(const Type& type) {
+bool TypeChecker::contains_owned_resource(const Type& type) const {
   return contains_owned_array(type) || is_owned_element_type(type);
 }
+
+namespace {
 
 // TIR records a non-owning view on pointer-like and aggregate values; a scalar
 // has no ownership category, so a scalar read from a list stays trivial.
@@ -4742,6 +4772,21 @@ bool TypeChecker::field_path(const Expr& expression, string& root,
     root = static_cast<const NameExpr&>(expression).name();
     return true;
   }
+  if (expression.kind() == Expr::Kind::Index) {
+    const auto& index = static_cast<const IndexExpr&>(expression);
+    if (!index.base().type().is_valid() || !index.base().type().is_array() ||
+        index.index().kind() != Expr::Kind::IntegerLiteral)
+      return false;
+    const auto& literal =
+        static_cast<const IntegerLiteralExpr&>(index.index());
+    if (literal.is_null_pointer() || literal.value() < 0 ||
+        static_cast<size_t>(literal.value()) >=
+            index.base().type().array_length())
+      return false;
+    if (!field_path(index.base(), root, path)) return false;
+    path += ".[" + to_string(literal.value()) + "]";
+    return true;
+  }
   if (expression.kind() != Expr::Kind::MemberAccess) return false;
   const auto& member = static_cast<const MemberAccessExpr&>(expression);
   // `(*a).next` names a field of the object `a` points at, so the dereference is
@@ -4889,6 +4934,12 @@ Type TypeChecker::type_at_field_path(const Type& type, const string& path) {
     const string segment =
         path.substr(pos, dot == string::npos ? string::npos : dot - pos);
     pos = dot == string::npos ? path.size() : dot;
+    if (segment.size() >= 3 && segment.front() == '[' &&
+        segment.back() == ']') {
+      if (!current.is_array()) return Type::error();
+      current = resolve_aggregate_type(current.element_type());
+      continue;
+    }
     if (!current.is_struct()) return Type::error();
     const Type* field_type = nullptr;
     if (const StructInfo* info = find_struct(current.struct_name())) {
@@ -5459,8 +5510,61 @@ void TypeChecker::consume_field_move(Expr& expression, const Type& value_type) {
   // A stored-element view is storage the container still owns: reading a field
   // through it never moves that field out of the aggregate.
   if (is_stored_element_view(expression)) return;
-  if (!contains_owned_resource(value_type) ||
-      expression.kind() != Expr::Kind::MemberAccess) return;
+  if (!contains_owned_resource(value_type)) return;
+  if (expression.kind() == Expr::Kind::Index) {
+    const auto& index = static_cast<const IndexExpr&>(expression);
+    const Type base_type = index.base().type();
+    if (!base_type.is_valid() || !base_type.is_array()) return;
+    if (index.index().kind() != Expr::Kind::IntegerLiteral) {
+      diagnostics_.error(
+          diag::kTypeMismatch, expression.location(),
+          "owned array element moves require a constant index");
+      return;
+    }
+    const auto& literal =
+        static_cast<const IntegerLiteralExpr&>(index.index());
+    const long long value = literal.value();
+    if (literal.is_null_pointer() || value < 0 ||
+        static_cast<size_t>(value) >= base_type.array_length())
+      return;
+    string root;
+    string path;
+    if (!field_path(expression, root, path)) {
+      diagnostics_.error(
+          diag::kTypeMismatch, expression.location(),
+          "owned array element moves require a live aggregate owner");
+      return;
+    }
+    const Symbol* owner = symbols_.lookup(root);
+    if (!owner || !owner->owns_allocation || owner->moved) {
+      diagnostics_.error(
+          diag::kTypeMismatch, expression.location(),
+          "owned array element moves require a live aggregate owner");
+      return;
+    }
+    if (symbols_.field_is_moved(root, path)) {
+      diagnostics_.error(diag::kUseAfterFree, expression.location(),
+                         "use of an array element after it was moved");
+      return;
+    }
+    if (symbols_.field_has_moved_descendant(root, path)) {
+      diagnostics_.error(
+          diag::kTypeMismatch, expression.location(),
+          "cannot move an array element containing a moved field");
+      return;
+    }
+    if (symbols_.has_live_borrow(owner->allocation_id)) {
+      diagnostics_.error(
+          diag::kTypeMismatch, expression.location(),
+          "cannot move an array element while an array view is live");
+      return;
+    }
+    expression.set_ownership(ValueOwnership::Owned);
+    expression.set_transfers_ownership();
+    symbols_.mark_field_moved(root, path);
+    return;
+  }
+  if (expression.kind() != Expr::Kind::MemberAccess) return;
   const auto& member = static_cast<const MemberAccessExpr&>(expression);
   if (member.is_adt_unit_variant()) return;
   string root;
@@ -5541,6 +5645,7 @@ void TypeChecker::transfer_method_arguments(
       continue;
     }
     if (is_owned_element_type(parameter_type)) {
+      consume_field_move(argument, parameter_type);
       const Symbol* source = argument.kind() == Expr::Kind::Name
                                  ? find_root_symbol(argument, symbols_)
                                  : nullptr;
@@ -5923,8 +6028,16 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
       !contains_owned_array(target_type)) {
     string field_root;
     string field_target;
-    if (field_path(assignment.target(), field_root, field_target))
+    if (field_path(assignment.target(), field_root, field_target)) {
       mark_field_initialized(field_root, field_target);
+      symbols_.clear_field_moved(field_root, field_target);
+    }
+  }
+  if (assignment.target().kind() == Expr::Kind::Index) {
+    string index_root;
+    string index_path;
+    if (field_path(assignment.target(), index_root, index_path))
+      symbols_.clear_field_moved(index_root, index_path);
   }
   // A whole-aggregate store - `h = Holder { ... }` or `*h = Holder { ... }` -
   // writes every field at once, so nothing in the destination is uninitialized
@@ -15320,7 +15433,7 @@ Type TypeChecker::check_tuple_literal(TupleLiteralExpr& expr) {
                          "a dynamic_array cannot be embedded in a tuple: element "
                          "destruction is not implemented yet");
     }
-    if (contains_owned_array(t)) {
+    if (contains_owned_array(t) || is_owned_element_type(t)) {
       Expr& value = const_cast<Expr&>(*elem);
       consume_field_move(value, t);
       const Symbol* source = value.kind() == Expr::Kind::Name
@@ -15435,6 +15548,17 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
         return Type::error();
       }
     }
+    if (base_type.is_array() && !checking_lvalue_ &&
+        !checking_aggregate_base_ &&
+        expr.index().kind() == Expr::Kind::IntegerLiteral) {
+      string root;
+      string path;
+      if (field_path(expr, root, path) &&
+          symbols_.field_is_moved(root, path)) {
+        diagnostics_.error(diag::kUseAfterFree, expr.location(),
+                           "use of an array element after it was moved");
+      }
+    }
     Type element_type = base_type.element_type();
     if (element_type.is_struct() && element_type.struct_fields().empty()) {
       if (const StructInfo* info = find_struct(element_type.struct_name())) {
@@ -15446,6 +15570,8 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
                                          {}, {}, info->repr_c);
       }
     }
+    if (base_type.is_array() && contains_owned_resource(element_type))
+      expr.set_ownership(ValueOwnership::Owned);
     return element_type;
   }
 
@@ -21209,6 +21335,7 @@ Type TypeChecker::check_call(CallExpr& call) {
     // lowering.
     if (is_owned_element_type(sig.parameter_types[i])) {
       const Expr& argument = *call.arguments()[i];
+      consume_field_move(const_cast<Expr&>(argument), sig.parameter_types[i]);
       const Symbol* source = argument.kind() == Expr::Kind::Name
                                  ? find_root_symbol(argument, symbols_)
                                  : nullptr;
