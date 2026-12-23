@@ -9880,8 +9880,11 @@ tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& fun
     const auto& idx_expr = static_cast<const IndexExpr&>(target);
     tir::Value base_ptr;
     tir::Value owned_array_value;
-    if (idx_expr.base().type().is_owned_array() ||
-        idx_expr.base().type().is_array_view()) {
+    const bool descriptor_backed =
+        idx_expr.base().type().is_owned_array() ||
+        idx_expr.base().type().is_array_view() ||
+        idx_expr.base().type().is_dynamic_array();
+    if (descriptor_backed) {
       owned_array_value = lower_expression(idx_expr.base(), function);
       base_ptr = function.allocate_value(
           Type::pointer_type(idx_expr.base().type().element_type()));
