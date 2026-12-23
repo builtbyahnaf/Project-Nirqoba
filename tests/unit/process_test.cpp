@@ -1312,22 +1312,25 @@ TEST(ProcessRuntimeTest, LinuxExplicitPathsReportAccurateErrors) {
   }
 }
 
-TEST(ProcessRuntimeTest, LinuxCommandInWorkingDirectoryIsFoundBeforePath) {
+TEST(ProcessRuntimeTest, LinuxBareNameDoesNotSearchParentCwdImplicitly) {
   namespace fs = std::filesystem;
-  TempDir root("cwd-lookup");
+  TempDir root("cwd-not-searched");
   const fs::path work = root.path / "work dir";
+  const fs::path bin = root.path / "path bin";
   ASSERT_TRUE(fs::create_directories(work));
-  const fs::path cwd_tool = work / "nrq_cwd_first";
-  const fs::path path_tool = root.path / "nrq_cwd_first";
-  write_executable_script(cwd_tool, "#!/bin/sh\nexit 11\n");
-  write_executable_script(path_tool, "#!/bin/sh\nexit 22\n");
+  ASSERT_TRUE(fs::create_directories(bin));
+  const fs::path planted = work / "nrq_path_only_tool";
+  const fs::path intended = bin / "nrq_path_only_tool";
+  write_executable_script(planted, "#!/bin/sh\nexit 11\n");
+  write_executable_script(intended, "#!/bin/sh\nexit 22\n");
 
   ScopedCwd cwd;
   std::error_code ec;
   fs::current_path(work, ec);
   ASSERT_FALSE(ec);
-  void* command = create_command("nrq_cwd_first");
-  ASSERT_EQ(nrq_process_command_set_env(command, "PATH", path_to_utf8(root.path).c_str()),
+  void* command = create_command("nrq_path_only_tool");
+  ASSERT_EQ(nrq_process_command_set_env(command, "PATH",
+                                        path_to_utf8(bin).c_str()),
             int32_t{0});
   set_stdio(command, 0, 2);
   set_stdio(command, 1, 2);
@@ -1335,7 +1338,105 @@ TEST(ProcessRuntimeTest, LinuxCommandInWorkingDirectoryIsFoundBeforePath) {
   void* process = spawn_or_fail(command);
   nrq_process_command_free(command);
   ASSERT_EQ(nrq_process_wait(process), int32_t{0});
-  ASSERT_EQ(query_status(process).code, int64_t{11});
+  // Only PATH entries are searched; a file in the parent CWD is ignored.
+  ASSERT_EQ(query_status(process).code, int64_t{22});
   nrq_process_free(process);
+}
+
+TEST(ProcessRuntimeTest, LinuxChildEnvironmentIsolationDoesNotLeakParentPath) {
+  namespace fs = std::filesystem;
+  TempDir root("env-isolation");
+  const fs::path hostile = root.path / "parent-only";
+  ASSERT_TRUE(fs::create_directories(hostile));
+  const fs::path tool = hostile / "nrq_parent_only_tool";
+  write_executable_script(tool, "#!/bin/sh\nexit 0\n");
+
+  const char* prior = ::getenv("PATH");
+  const string saved = prior != nullptr ? prior : "";
+  const bool had_path = prior != nullptr;
+  ASSERT_EQ(::setenv("PATH", path_to_utf8(hostile).c_str(), 1), 0);
+
+  void* command = create_command("nrq_parent_only_tool");
+  nrq_process_command_set_inherit_environment(command, 0);
+  set_stdio(command, 0, 2);
+  set_stdio(command, 1, 2);
+  set_stdio(command, 2, 2);
+  void* process = nullptr;
+  const int32_t status = nrq_process_spawn(command, &process);
+  nrq_process_command_free(command);
+
+  if (had_path) {
+    ASSERT_EQ(::setenv("PATH", saved.c_str(), 1), 0);
+  } else {
+    ASSERT_EQ(::unsetenv("PATH"), 0);
+  }
+
+  // With inheritance disabled and no child PATH, lookup uses the default
+  // search path and must not consult the parent's PATH.
+  ASSERT_EQ(status, static_cast<int32_t>(ERROR_FILE_NOT_FOUND));
+  ASSERT_EQ(process, nullptr);
+}
+
+TEST(ProcessRuntimeTest, LinuxRelativePathEntriesUseChildWorkingDirectory) {
+  namespace fs = std::filesystem;
+  TempDir root("relative-path");
+  const fs::path work = root.path / "work dir";
+  const fs::path work_bin = work / "bin";
+  const fs::path parent_bin = root.path / "bin";
+  ASSERT_TRUE(fs::create_directories(work_bin));
+  ASSERT_TRUE(fs::create_directories(parent_bin));
+  const fs::path work_root_tool = work / "nrq_rel_root_tool";
+  const fs::path parent_root_tool = root.path / "nrq_rel_root_tool";
+  const fs::path work_tool = work_bin / "nrq_rel_tool";
+  const fs::path parent_tool = parent_bin / "nrq_rel_tool";
+  write_executable_script(work_root_tool, "#!/bin/sh\nexit 31\n");
+  write_executable_script(parent_root_tool, "#!/bin/sh\nexit 32\n");
+  write_executable_script(work_tool, "#!/bin/sh\nexit 33\n");
+  write_executable_script(parent_tool, "#!/bin/sh\nexit 44\n");
+
+  ScopedCwd cwd;
+  std::error_code ec;
+  fs::current_path(root.path, ec);
+  ASSERT_FALSE(ec);
+
+  auto run_expecting = [&](const char* program, const char* path_value,
+                           const fs::path& child_dir, int64_t expected) {
+    void* command = create_command(program);
+    ASSERT_EQ(nrq_process_command_set_working_directory(
+                  command, path_to_utf8(child_dir).c_str()),
+              int32_t{0});
+    ASSERT_EQ(nrq_process_command_set_env(command, "PATH", path_value),
+              int32_t{0});
+    set_stdio(command, 0, 2);
+    set_stdio(command, 1, 2);
+    set_stdio(command, 2, 2);
+    void* process = spawn_or_fail(command);
+    nrq_process_command_free(command);
+    ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+    ASSERT_EQ(query_status(process).code, expected);
+    nrq_process_free(process);
+  };
+
+  // Relative PATH entry "bin" resolves under the child's working directory,
+  // not the parent's identical "bin" directory.
+  run_expecting("nrq_rel_tool", "bin", work, 33);
+  // "." and an empty PATH entry also resolve against the child working dir.
+  run_expecting("nrq_rel_root_tool", ".", work, 31);
+  run_expecting("nrq_rel_root_tool", ":", work, 31);
+
+  // Explicit relative program paths keep their existing parent-CWD meaning
+  // and execute the same opened object after the child chdir.
+  void* explicit_cmd = create_command("./nrq_rel_root_tool");
+  ASSERT_EQ(nrq_process_command_set_working_directory(
+                explicit_cmd, path_to_utf8(work).c_str()),
+            int32_t{0});
+  set_stdio(explicit_cmd, 0, 2);
+  set_stdio(explicit_cmd, 1, 2);
+  set_stdio(explicit_cmd, 2, 2);
+  void* explicit_process = spawn_or_fail(explicit_cmd);
+  nrq_process_command_free(explicit_cmd);
+  ASSERT_EQ(nrq_process_wait(explicit_process), int32_t{0});
+  ASSERT_EQ(query_status(explicit_process).code, int64_t{32});
+  nrq_process_free(explicit_process);
 }
 #endif
