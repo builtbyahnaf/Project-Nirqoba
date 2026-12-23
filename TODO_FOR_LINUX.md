@@ -2,41 +2,61 @@
 
 ## Status
 
-Linux x86_64 validation was performed natively for `1.095-psi` (not just
-inspected or emulated). Host/toolchain recorded for the run:
+Linux x86_64 validation was performed natively for `1.098-psi` (including the
+post-1.098 follow-up commits) on the current tree; it was not just inspected or
+emulated. Host/toolchain recorded for the run:
 
 - **Distro/kernel:** Zorin OS 18.2, Linux 7.0.0-44-generic x86_64
 - **CPU:** 12th Gen Intel(R) Core(TM) i5-1235U, 4 logical CPUs online
 - **Compiler/linker toolchain:** GCC/G++ 13.3.0, CMake 3.31.6, Ninja 1.12.1,
-  Python 3.12.3, OpenSSL 3.0.13, LLVM/MLIR 23.1.4
-- **Build:** Ninja `RelWithDebInfo`, assertions ON, WERROR OFF, serial `-j1`
-  (`cmake --build build/linux-1095 --parallel 1`)
+  Python 3.12.3, OpenSSL 3.0.13, LLVM/MLIR 23.1.4 (in-repo
+  `toolchain/llvm-23.1.4-linux`), dev/runtime libraries from
+  `/tmp/opencode/sysroot`
+- **Build:** fresh `build/linux-1098`, Ninja `RelWithDebInfo`, assertions ON,
+  WERROR OFF, serial `-j1` (`cmake --build build/linux-1098 --parallel 1`),
+  non-blocking `nirqoba_pgo_profile_runtime` built as
+  `build/linux-1098/lib/libclang_rt.profile-x86_64.a`
 
-Recorded native results (all serial, no parallel build/test/benchmark):
+Recorded native Linux results (all serial, no parallel build/test/benchmark):
 
-- **Build:** succeeded serially (`/tmp/opencode/build-f11.log` for the final
-  runtime/compiler/test rebuild; final check `/tmp/opencode/build-final-1095.log`
-  reported no work, exit 0).
-- **Unit tests:** `1008/1008` passed (`/tmp/opencode/final-unit-f09.log`, exit
-  0), including the new deadline-DNS, eager-pruning and sync-token regressions.
-- **Integration and memory-model tests:** `1492` total, `1481` passed, `0`
-  failed, `11` skipped (`/tmp/opencode/final-integration-f09.log`, exit 0). The
-  skips were 10 `win32`-target fixtures and 1 Vulkan ICD fixture; skips were
-  not counted as passes. The new
-  `async_sync_cancel_rollback_complex_resource` fixture passed.
-- **Repeated stress:** `3/3` runs passed, `3024` test passes, `0` failures,
-  `0` timeouts (`/tmp/opencode/final-stress-f09.log`, exit 0).
+- **Build:** succeeded serially (`/tmp/opencode/build-1098.log`,
+  `BUILD_EXIT=0`; configure log `/tmp/opencode/configure-1098.log`).
+- **Unit tests:** `1010/1010` passed (`/tmp/opencode/final-unit-1098.log`, exit
+  0), including the new owned-text OOM sentinel and physical same-file tests
+  (`tests/unit/file_owned_text_test.cpp`, `tests/unit/fs_stream_test.cpp`).
+- **Integration and memory-model tests:** `1520` total, `1504` passed, `0`
+  failed, `16` skipped (`/tmp/opencode/final-integration-1098.log`, exit 0).
+  The skips were `15` `win32`-target fixtures and `1` Vulkan ICD fixture;
+  skips were not counted as passes. The new platform-neutral
+  `std_archive_preflight` and `std_compression_gzip_file` fixtures passed, as
+  did the parser, ownership, comptime, JSON/TOML and SHA fixtures in the
+  current tree. The Windows-only secure-open, archive rollback/adversarial,
+  same-path GZIP alias and >4 GiB sparse-probe fixtures were among the `win32`
+  skips.
+- **Repeated stress:** `3/3` runs passed, `3030` test passes, `0` failures,
+  `0` timeouts (`/tmp/opencode/final-stress-1098.log`, exit 0).
 - **PGO fixtures:** `pgo/profile_consumption_branch` and
-  `pgo/profile_consumption_loop` passed on Linux with the vendored
-  `compiler-rt` profile runtime and `bin/llvm-profdata`
-  (`/tmp/opencode/pgo-final-f09.log`); the profile runtime is built by
-  `nirqoba_pgo_profile_runtime` and `LIBRARY_PATH` must include the local
-  sysroot/OpenSSL dev libraries for linking.
-- **Runtime-concurrency benchmark:** paired Linux runs of the 21-metric C ABI
-  harness against the `1.091-psi` and `1.093-psi` baseline libraries, with
-  CPU pinning, warmup, raw sessions, dispersion and library SHA-256 digests;
-  see `benchmarks/runtime_concurrency/README.md` and the raw JSON paths
-  recorded in `docs/VERSION_LOG_v2.md`.
+  `pgo/profile_consumption_loop` passed (`2/2`, `0` skipped;
+  `/tmp/opencode/pgo-final-1098.log`, exit 0) using the vendored
+  compiler-rt profile runtime built at
+  `build/linux-1098/lib/libclang_rt.profile-x86_64.a` and
+  `bin/llvm-profdata`.
+- **Runtime-concurrency benchmark:** paired Linux run (`6` timed sessions plus
+  `1` warmup, pinned to cores `[0, 1]`, matching work checksum
+  `8304861834426496932`) against the `1.095-psi` baseline runtime library;
+  raw samples, dispersion, digests and caveats are in
+  `benchmarks/runtime_concurrency/results-1.098-linux-vs-1.095.json` and its
+  README. The host was not idle (start load average `1.13`); most metrics were
+  near parity with mixed win counts, while the two future create/complete
+  metrics showed higher candidate medians (`0/6` and `1/5` session wins) and
+  are recorded as observed deltas to recheck on an idle host, not a confirmed
+  regression.
+- **Archive/compression benchmark:** single native Linux run with the
+  `1.098-psi` compiler, raw metrics/checksums in
+  `benchmarks/archive_compression/results-1.098-linux.json` and documented in
+  its README; compressed/archive sizes matched the historical Windows
+  baseline. Single-run timings on a shared host are not used as performance
+  claims.
 
 The exact commands used:
 
@@ -44,21 +64,39 @@ The exact commands used:
 export PATH=/tmp/opencode/tools:$PATH
 export LIBRARY_PATH=/tmp/opencode/sysroot/usr/lib/x86_64-linux-gnu:/tmp/opencode/sysroot/usr/lib
 export LD_LIBRARY_PATH=/tmp/opencode/sysroot/usr/lib/x86_64-linux-gnu:/tmp/opencode/sysroot/usr/lib
-cmake --build build/linux-1095 --parallel 1
-./build/linux-1095/tests/nirqoba_unit_tests
-python3 tests/run_tests.py --compiler build/linux-1095/bin/nirqoba \
+cmake -S . -B build/linux-1098 -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_PREFIX_PATH=/tmp/opencode/sysroot/usr \
+  -DLLVM_DIR="$PWD/toolchain/llvm-23.1.4-linux/lib/cmake/llvm" \
+  -DMLIR_DIR="$PWD/toolchain/llvm-23.1.4-linux/lib/cmake/mlir" \
+  -DNIRQOBA_WERROR=OFF -DNIRQOBA_ENABLE_ASSERTS=ON
+cmake --build build/linux-1098 --parallel 1
+./build/linux-1098/tests/nirqoba_unit_tests
+python3 tests/run_tests.py --compiler build/linux-1098/bin/nirqoba \
   --configuration RelWithDebInfo --timeout 180
-python3 tests/run_tests.py --compiler build/linux-1095/bin/nirqoba \
+python3 tests/run_tests.py --compiler build/linux-1098/bin/nirqoba \
   --configuration RelWithDebInfo --timeout 180 \
   --filter 'pgo/profile_consumption'
 python3 tests/stress/run_linux_stress.py \
-  --binary build/linux-1095/tests/nirqoba_unit_tests --repeat 3 --timeout 300
+  --binary build/linux-1098/tests/nirqoba_unit_tests --repeat 3 --timeout 300
+python3 benchmarks/archive_compression/run_benchmark.py \
+  --compiler "$PWD/build/linux-1098/bin/nirqoba" \
+  --configuration RelWithDebInfo \
+  --out benchmarks/archive_compression/results-1.098-linux.json
+python3 benchmarks/runtime_concurrency/run_benchmark.py \
+  --baseline-lib build/linux-1095/lib/libnirqoba_runtime.a \
+  --candidate-lib build/linux-1098/lib/libnirqoba_runtime.a \
+  --baseline-rev 0aab1cd5 --candidate-rev ae6867bd \
+  --baseline-config RelWithDebInfo --candidate-config RelWithDebInfo \
+  --sessions 6 --warmup 1 \
+  --out benchmarks/runtime_concurrency/results-1.098-linux-vs-1.095.json
 ```
 
-`1.093-psi` and earlier had no Linux configure/build/test/run recorded; that
-inspection-only history is superseded for the paths exercised above. Linux
-validation is not a substitute for Windows x64 validation of the Windows-only
-source changed in `1.095-psi` (see `TODO.md`).
+The prior native Linux validation for `1.095-psi` (unit `1008/1008`,
+integration/memory-model `1481/1492` with `11` platform/Vulkan skips, stress
+`3/3`, PGO `2/2`) remains in git history; the run above supersedes it for the
+current tree. Linux validation is not a substitute for Windows x64 validation
+of the Windows-only source changed in `1.098-psi` (see `TODO.md`).
 
 ## Resolved defect: LNX-01
 
@@ -102,21 +140,29 @@ source changed in `1.095-psi` (see `TODO.md`).
 
 ## Remaining platform gaps
 
-- **Windows x64:** not built, tested or benchmarked for `1.095-psi` on this
-  Linux host. Windows source changes (F-02 stream caps in
-  `process_windows.cpp`, F-04 env already used Win32 APIs, F-05/F-10
-  `file_windows.cpp`/`io_windows.cpp` read/append/error changes, F-08 print
-  validation mirroring, F-09 deadline DNS worker pool, plus the portable
-  async-sync/sync-token changes) are uncompiled and untested here. Last
-  recorded Windows baseline `1.093-psi`: parity `452`, unit `971/971`,
-  integration/memory-model `1,488/1,490` (2 PGO skips); that is not a
-  `1.095-psi` result.
+- **Windows x64:** not built, tested or benchmarked on this Linux host for
+  `1.098-psi` or its post-1.098 follow-ups. The snapshot release notes record
+  author-side Windows x64 results (build parity `452`, post-follow-up unit
+  `992/992`, integration/memory-model `1520/1520` with `0` skips, stress `3/3`
+  on the `1.098-psi` tree not rerun for the follow-ups); those are historical
+  Windows results, not reproduced by this Linux validation. Windows-only
+  secure-open, archive rollback/adversarial, same-path GZIP alias and >4 GiB
+  sparse-probe fixtures were skipped on Linux and are not counted as passes.
 - **macOS:** unsupported and unvalidated.
 - **Vulkan:** no Vulkan ICD was installed on the Linux host; the Vulkan fixture
   was skipped, not passed.
-- **Sync token scope:** F-11 fixed the sync primitive registry; cancel, future
-  and thread registries retain their own generation handling and were not part
-  of that change.
+- **Secure-open semantics:** `fs.open_secure()` is a Windows handle-anchored
+  traversal guarantee; on POSIX it is accepted as a hint, so the Windows
+  reparse-point/TOCTOU adversarial fixtures remain Windows-only. The POSIX
+  physical-identity same-file check (`st_dev`/`st_ino`) and owned-text OOM
+  sentinel are compiled and unit-tested on Linux (`1010/1010` unit pass).
+- **Full >4 GiB text destination allocation:** still unexecuted; the Windows
+  sparse probe streams the file through the shared read loop but the actual
+  `read_text`/`read_owned_text` 4 GiB destination allocation was not run on
+  this host.
+- **Benchmarks:** the runtime-concurrency and archive/compression results were
+  taken on a shared non-idle host; treat deltas as paired observations, not
+  universal performance claims.
 - **sysroot note:** linking the PGO fixtures/benchmark required the local
   OpenSSL/sysroot library paths above; a missing dev symlink is a setup issue,
   not a skipped fixture.
