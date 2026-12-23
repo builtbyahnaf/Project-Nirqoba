@@ -11,6 +11,7 @@
 
 #if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
 extern "C" int64_t nrq_debug_scheduler_timer_count(void);
+extern "C" int32_t nrq_debug_scheduler_cancelling_pending_tokens(void);
 #endif
 
 namespace {
@@ -1278,6 +1279,154 @@ TEST(SchedulerTest, ShutdownCancelsTimerArmedDuringWorkerDrain) {
   ASSERT_EQ(nrq_task_await_sync(check), int64_t{42});
   nrq_task_release(check);
   nrq_scheduler_shutdown();
+}
+
+namespace {
+
+struct AwaitPendingTokenFrame {
+  void* token;
+  std::atomic<bool>* entered;
+  std::atomic<int64_t>* result;
+};
+
+int64_t await_pending_token_step(void* raw) {
+  auto* frame = static_cast<AwaitPendingTokenFrame*>(raw);
+  frame->entered->store(true, std::memory_order_release);
+  const int64_t value = nrq_task_await_sync(frame->token);
+  frame->result->store(value, std::memory_order_release);
+  nrq_task_set_current_result(value);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+struct GroupWaitPendingFrame {
+  void* group;
+  std::atomic<bool>* entered;
+};
+
+int64_t group_wait_pending_step(void* raw) {
+  auto* frame = static_cast<GroupWaitPendingFrame*>(raw);
+  frame->entered->store(true, std::memory_order_release);
+  nrq_task_group_wait(frame->group);
+  nrq_task_set_current_result(7);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+struct DrainPendingTokenFrame {
+  std::atomic<bool>* started;
+  std::atomic<bool>* go;
+  std::atomic<int64_t>* observed_status;
+  std::atomic<int64_t>* awaited;
+};
+
+int64_t drain_pending_token_step(void* raw) {
+  auto* frame = static_cast<DrainPendingTokenFrame*>(raw);
+  frame->started->store(true, std::memory_order_release);
+  while (!frame->go->load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  void* token = nrq_task_pending();
+  frame->observed_status->store(nrq_task_status(token),
+                                std::memory_order_release);
+  const int64_t value = nrq_task_await_sync(token);
+  frame->awaited->store(value, std::memory_order_release);
+  nrq_task_resolve_cancelled(token);
+  nrq_task_release(token);
+  nrq_task_set_current_result(value);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+}  // namespace
+
+TEST(SchedulerTest, ShutdownCancelsPendingTokenAwaitedByWorker) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+
+  void* token = nrq_task_pending();
+  ASSERT_NE(token, nullptr);
+  std::atomic<bool> entered{false};
+  std::atomic<int64_t> result{-1};
+  AwaitPendingTokenFrame frame{token, &entered, &result};
+  void* worker = nrq_task_spawn(&frame, sizeof(frame), &await_pending_token_step,
+                                NRQ_TASK_POOL_CPU);
+  ASSERT_NE(worker, nullptr);
+  while (!entered.load(std::memory_order_acquire)) std::this_thread::yield();
+
+  std::thread shutdown_thread([] { nrq_scheduler_shutdown(); });
+  shutdown_thread.join();
+
+  ASSERT_EQ(nrq_task_status(token), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(nrq_task_status(worker), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(result.load(std::memory_order_acquire), int64_t{0});
+  nrq_task_resolve_cancelled(token);
+  nrq_task_release(token);
+  nrq_task_release(worker);
+}
+
+TEST(SchedulerTest, ShutdownCancelsPendingGroupMemberAwaitedByWorker) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+
+  void* group = nrq_task_group_create();
+  void* token = nrq_task_pending();
+  ASSERT_NE(group, nullptr);
+  ASSERT_NE(token, nullptr);
+  ASSERT_EQ(nrq_task_group_add(group, token), int32_t{1});
+  std::atomic<bool> entered{false};
+  GroupWaitPendingFrame frame{group, &entered};
+  void* worker = nrq_task_spawn(&frame, sizeof(frame), &group_wait_pending_step,
+                                NRQ_TASK_POOL_CPU);
+  ASSERT_NE(worker, nullptr);
+  while (!entered.load(std::memory_order_acquire)) std::this_thread::yield();
+
+  std::thread shutdown_thread([] { nrq_scheduler_shutdown(); });
+  shutdown_thread.join();
+
+  ASSERT_EQ(nrq_task_status(token), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(nrq_task_status(worker), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(nrq_task_group_count(group), int64_t{0});
+  nrq_task_resolve_cancelled(token);
+  nrq_task_release(token);
+  nrq_task_release(worker);
+  nrq_task_group_destroy(group);
+}
+
+TEST(SchedulerTest, PendingTokenCreatedDuringShutdownDrainIsCancelled) {
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+
+  std::atomic<bool> started{false};
+  std::atomic<bool> go{false};
+  std::atomic<int64_t> observed_status{-1};
+  std::atomic<int64_t> awaited{-1};
+  DrainPendingTokenFrame frame{&started, &go, &observed_status, &awaited};
+  void* worker = nrq_task_spawn(&frame, sizeof(frame), &drain_pending_token_step,
+                                NRQ_TASK_POOL_CPU);
+  ASSERT_NE(worker, nullptr);
+  while (!started.load(std::memory_order_acquire)) std::this_thread::yield();
+
+  std::thread shutdown_thread([] { nrq_scheduler_shutdown(); });
+  while (nrq_debug_scheduler_cancelling_pending_tokens() == 0) {
+    std::this_thread::yield();
+  }
+  // The worker is past the first cancellation snapshot; its fresh token has to
+  // be cancelled on creation for the drain to finish.
+  go.store(true, std::memory_order_release);
+  shutdown_thread.join();
+
+  ASSERT_EQ(observed_status.load(std::memory_order_acquire),
+            int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(awaited.load(std::memory_order_acquire), int64_t{0});
+  ASSERT_EQ(nrq_task_status(worker), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  nrq_task_release(worker);
+
+  nrq_scheduler_configure(1, 0);
+  AddFrame add{20, 22};
+  void* check = nrq_task_spawn(&add, sizeof(add), &add_step, NRQ_TASK_POOL_CPU);
+  ASSERT_EQ(nrq_task_await_sync(check), int64_t{42});
+  nrq_task_release(check);
+  nrq_scheduler_shutdown();
+#endif
 }
 
 TEST(SchedulerTest, CancelledFarFutureTimersLeaveTimerWheel) {

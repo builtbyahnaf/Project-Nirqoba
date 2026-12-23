@@ -271,6 +271,13 @@ struct Scheduler {
   std::thread timer_thread;
   bool timer_stopping = false;
 
+  // Pending completion tokens currently waiting for a resolver. Shutdown
+  // cancels them so a worker blocked awaiting one can finish during the drain,
+  // and newly created tokens during the drain are cancelled on creation.
+  std::mutex token_mutex;
+  std::set<Task*> pending_tokens;
+  bool cancelling_pending_tokens = false;
+
   std::atomic<int64_t> completed_tasks{0};
   std::atomic<int64_t> active_tasks{0};
 };
@@ -662,6 +669,33 @@ void notify_task_group(TaskGroup* group, Task* source, bool release_task_ref) {
   release_task_group_ref(group);
 }
 
+void unregister_pending_token(Task* task) {
+  Scheduler& sched = scheduler();
+  std::lock_guard<std::mutex> lock(sched.token_mutex);
+  sched.pending_tokens.erase(task);
+}
+
+// Cancels every pending token that has not reached a terminal state, and marks
+// the registry so a token created by a draining worker is cancelled on
+// creation instead of leaving a synchronous waiter parked past shutdown.
+void cancel_pending_tokens_for_shutdown() {
+  Scheduler& sched = scheduler();
+  std::vector<Task*> tokens;
+  {
+    std::lock_guard<std::mutex> lock(sched.token_mutex);
+    sched.cancelling_pending_tokens = true;
+    tokens.reserve(sched.pending_tokens.size());
+    for (Task* token : sched.pending_tokens) {
+      retain_task(token);
+      tokens.push_back(token);
+    }
+  }
+  for (Task* token : tokens) {
+    nrq_task_cancel(static_cast<void*>(token));
+    release_task(token);
+  }
+}
+
 // Publishes a terminal state. Answers false when another thread already did, so
 // a resolver racing a cancellation can tell whether it is the one that won.
 bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
@@ -709,6 +743,7 @@ bool finish_task(Task* task, TaskState terminal_state, int64_t result_bits,
     task->frame = nullptr;
     task->frame_drop = nullptr;
   }
+  unregister_pending_token(task);
   if (frame != nullptr) {
     if (frame_drop) frame_drop(frame);
     std::free(frame);
@@ -1056,6 +1091,10 @@ void ensure_scheduler_initialized() {
     std::lock_guard<std::mutex> l(sched.timer_mutex);
     sched.timer_stopping = false;
   }
+  {
+    std::lock_guard<std::mutex> l(sched.token_mutex);
+    sched.cancelling_pending_tokens = false;
+  }
 
   auto start_pool = [](WorkerPool& pool, int64_t count) {
     {
@@ -1208,6 +1247,18 @@ void* spawn_pending_task() {
   // its handle long before the operation is resolved, and the token still has
   // to be completable by the subsystem that queued it.
   retain_task(task);
+  bool cancel_now = false;
+  {
+    std::lock_guard<std::mutex> lock(sched.token_mutex);
+    sched.pending_tokens.insert(task);
+    cancel_now = sched.cancelling_pending_tokens;
+  }
+  if (cancel_now) {
+    // Shutdown is draining: a waiter that synchronously awaits this token must
+    // not park past shutdown. The resolver reference stays with the subsystem,
+    // which consumes it later through try_resolve/resolve_cancelled.
+    nrq_task_cancel(static_cast<void*>(task));
+  }
   return static_cast<void*>(task);
 }
 
@@ -1247,6 +1298,10 @@ void shutdown_scheduler(bool wait) noexcept {
   };
 
   if (wait) {
+    // Wake workers blocked on unresolved pending tokens (and prevent a draining
+    // step from parking on a fresh one) before joining any worker.
+    cancel_pending_tokens_for_shutdown();
+
     // Join the worker pools first while the timer reactor still runs, so a
     // step finishing during the drain can arm and await a timer. The timer
     // reactor is stopped only once no worker can create a new timer entry.
@@ -1370,6 +1425,12 @@ int64_t nrq_debug_scheduler_timer_count(void) {
   Scheduler& sched = scheduler();
   std::lock_guard<std::mutex> lock(sched.timer_mutex);
   return static_cast<int64_t>(sched.timers.size());
+}
+
+int32_t nrq_debug_scheduler_cancelling_pending_tokens(void) {
+  Scheduler& sched = scheduler();
+  std::lock_guard<std::mutex> lock(sched.token_mutex);
+  return sched.cancelling_pending_tokens ? 1 : 0;
 }
 #endif
 

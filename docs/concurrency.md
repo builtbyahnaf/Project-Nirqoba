@@ -215,6 +215,12 @@ both.
   `task.wait_index()` `-1` instead of parking forever. A destroyed unresolved
   task also wakes any single-handle waiters as cancelled before dropping their
   registration references.
+- **Pending tokens during shutdown.** `shutdown_scheduler(true)` cancels every
+  unresolved pending completion token before joining workers, waking a worker
+  blocked in `nrq_task_await_sync`/`nrq_task_group_wait` instead of hanging the
+  join. A token created by a step while shutdown is draining is cancelled on
+  creation; its resolver reference stays with the subsystem that queued it so
+  the later resolve/abort consumes it safely.
 - **Task groups (`group.*`).** `group.create`, `group.add(group, task)`,
   `group.wait`, `group.cancel`, `group.count`, `group.destroy`. A group is a
   join point over a dynamic set of tasks: it keeps each added active task
@@ -258,11 +264,11 @@ At normal program return, `nrq_runtime_shutdown` runs these steps in order:
    `future.wait`/`future.get`; a woken waiter on a destroyed future is fatal.
 3. `release_mutex_resources(true)` - retires sync handles and wakes threads
    parked in sync waits.
-4. `shutdown_scheduler(true)` - stops and joins both worker pools while the
-   timer reactor is still running (so a draining step can arm and await a
-   timer), then cancels the remaining timers and joins the timer reactor,
-   cancels/drains any unexecuted queued tasks so frames leak nothing, and resets
-   scheduler state.
+4. `shutdown_scheduler(true)` - cancels unresolved pending tokens first, stops
+   and joins both worker pools while the timer reactor is still running (so a
+   draining step can arm and await a timer), then cancels the remaining timers
+   and joins the timer reactor, cancels/drains any unexecuted queued tasks so
+   frames leak nothing, and resets scheduler state.
 5. `release_thread_resources(true)` - retires remaining thread handles and
    joins still-joinable threads so no user thread outlives the runtime it may
    allocate from. A thread that is itself shutting the runtime down is detached
