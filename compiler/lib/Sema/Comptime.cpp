@@ -520,15 +520,28 @@ class TypeChecker::ComptimeEvaluator {
         case BinaryOp::BitwiseOr: result_bits = ul | ur; break;
         case BinaryOp::BitwiseXor: result_bits = ul ^ ur; break;
         case BinaryOp::ShiftLeft:
-          if (rhs < 0 || rhs >= 63)
+        case BinaryOp::ShiftRight: {
+          const Type shift_type =
+              left.type.is_integer() && !left.type.is_enum() ? left.type
+                                                             : result_type;
+          const int shift_width = shift_type.bit_width();
+          if (rhs < 0 ||
+              static_cast<uint64_t>(rhs) >=
+                  static_cast<uint64_t>(shift_width))
             return fail("shift amount is out of range at compile time");
-          result_bits = ul << static_cast<unsigned>(rhs);
+          const unsigned count = static_cast<unsigned>(rhs);
+          if (op == BinaryOp::ShiftLeft) {
+            result_bits = ul << count;
+          } else if (shift_type.is_signed_integer()) {
+            uint64_t shifted = ul >> count;
+            if (shift_width >= 64 && count > 0 && ((ul >> 63) & 1) != 0)
+              shifted |= ~uint64_t{0} << (64 - count);
+            result_bits = shifted;
+          } else {
+            result_bits = ul >> count;
+          }
           break;
-        case BinaryOp::ShiftRight:
-          if (rhs < 0 || rhs >= 63)
-            return fail("shift amount is out of range at compile time");
-          result_bits = lhs >> static_cast<unsigned>(rhs);
-          break;
+        }
         case BinaryOp::Exponentiate: {
           if (!right.type.is_unsigned_integer() && rhs < 0)
             return fail("negative exponent is not an integer compile-time result");
