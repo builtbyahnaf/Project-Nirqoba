@@ -50,6 +50,23 @@ bool threads_closing = false;
 
 thread_local uint64_t tls_thread_id = 0;
 
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+// Test seam: runs with the registry lock held after the slot is registered and
+// before the OS thread is constructed, so a test can prove shutdown waits for
+// construction instead of draining a slot whose std::thread is still empty.
+void (*debug_thread_construction_hook)() = nullptr;
+
+void run_thread_construction_hook() {
+  if (debug_thread_construction_hook != nullptr) {
+    auto hook = debug_thread_construction_hook;
+    debug_thread_construction_hook = nullptr;
+    hook();
+  }
+}
+#else
+void run_thread_construction_hook() {}
+#endif
+
 bool decode_token(void* handle, uint32_t& index, uint32_t& generation) {
   const uintptr_t raw = reinterpret_cast<uintptr_t>(handle);
   const uint32_t encoded_index = static_cast<uint32_t>(raw & 0xffffffffu);
@@ -111,9 +128,11 @@ void run_thread_body(std::shared_ptr<ThreadResource> resource,
 
 // Registers the handle and a live-count entry before the OS thread is started,
 // so the entry body can observe itself in the live count from its first
-// instruction. Returns null while a shutdown drain is in progress.
-void* register_thread(const std::shared_ptr<ThreadResource>& resource) {
-  std::lock_guard<std::mutex> lock(registry_mutex);
+// instruction. Returns null while a shutdown drain is in progress. Caller
+// holds `registry_mutex`, which also stays held across std::thread construction
+// so a shutdown drain cannot observe a registered slot whose thread object is
+// still empty and return before the OS thread exists.
+void* register_thread_locked(const std::shared_ptr<ThreadResource>& resource) {
   if (threads_closing) return nullptr;
   size_t index = 0;
   while (index < thread_slots.size() && thread_slots[index].resource) ++index;
@@ -128,12 +147,12 @@ void* register_thread(const std::shared_ptr<ThreadResource>& resource) {
   return reinterpret_cast<void*>(static_cast<uintptr_t>(raw));
 }
 
-// Undoes register_thread when the OS thread could not be started.
-void unregister_thread(void* handle) {
+// Undoes register_thread_locked when the OS thread could not be started.
+// Caller holds `registry_mutex`.
+void unregister_thread_locked(void* handle) {
   uint32_t index = 0;
   uint32_t generation = 0;
   if (!decode_token(handle, index, generation)) return;
-  std::lock_guard<std::mutex> lock(registry_mutex);
   if (index >= thread_slots.size()) return;
   ThreadSlot& slot = thread_slots[index];
   if (slot.generation != generation || !slot.resource) return;
@@ -147,20 +166,27 @@ void* spawn_impl(nrq_thread_entry_fn entry, void* arg, const char* bad_entry,
   if (started) *started = false;
   if (entry == nullptr) nrq_runtime_fatal(bad_entry);
   std::shared_ptr<ThreadResource> resource;
-  void* handle = nullptr;
   try {
     resource = std::make_shared<ThreadResource>();
-    resource->id = next_thread_id.fetch_add(1, std::memory_order_relaxed);
-    handle = register_thread(resource);
-    if (handle == nullptr) return nullptr;
   } catch (...) {
-    if (resource) resource.reset();
     return nullptr;
   }
+  resource->id = next_thread_id.fetch_add(1, std::memory_order_relaxed);
+
+  std::lock_guard<std::mutex> lock(registry_mutex);
+  void* handle = nullptr;
   try {
-    // The handle and live-count entry exist before the OS thread runs, so the
-    // entry observes a consistent live count and shutdown cannot retire the
-    // handle before it is counted.
+    handle = register_thread_locked(resource);
+  } catch (...) {
+    return nullptr;
+  }
+  if (handle == nullptr) return nullptr;
+  run_thread_construction_hook();
+  try {
+    // Construct the thread while the registry lock is held: a shutdown drain
+    // acquires the same lock, so it either rejects this spawn (threads_closing)
+    // or sees a joinable thread it can join before returning. It can never
+    // take the slot while `resource->thread` has no OS thread yet.
     resource->thread = std::thread([resource, entry, arg] {
       run_thread_body(resource, entry, arg);
     });
@@ -168,7 +194,7 @@ void* spawn_impl(nrq_thread_entry_fn entry, void* arg, const char* bad_entry,
   } catch (...) {
     // The OS thread never started, so the entry does not own its argument and
     // the registration must be rolled back before reporting failure.
-    unregister_thread(handle);
+    unregister_thread_locked(handle);
     return nullptr;
   }
   return handle;
@@ -229,6 +255,12 @@ void release_thread_resources(bool wait) noexcept {
 }
 
 }  // namespace nirq::runtime
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+extern "C" void nrq_debug_set_thread_construction_hook(void (*hook)(void)) {
+  debug_thread_construction_hook = hook;
+}
+#endif
 
 extern "C" {
 

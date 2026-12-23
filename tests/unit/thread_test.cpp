@@ -10,6 +10,10 @@
 #include "nirqoba/runtime/io.h"
 #include "nirqoba/runtime/thread.h"
 
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+extern "C" void nrq_debug_set_thread_construction_hook(void (*hook)(void));
+#endif
+
 namespace {
 
 struct ThreadJob {
@@ -229,6 +233,66 @@ TEST(ThreadTest, ConcurrentSpawnAndShutdownKeepLiveCountBalanced) {
   nrq_runtime_shutdown();
   ASSERT_TRUE(g_race_runs.load(std::memory_order_relaxed) > 0);
   ASSERT_EQ(nrq_thread_live_count(), baseline);
+}
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+namespace {
+std::atomic<bool> g_construction_entered{false};
+std::atomic<bool> g_construction_release{false};
+std::atomic<int64_t> g_construction_runs{0};
+
+void hold_thread_construction() {
+  g_construction_entered.store(true, std::memory_order_release);
+  while (!g_construction_release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+
+void count_construction_entry(void*) {
+  g_construction_runs.fetch_add(1, std::memory_order_relaxed);
+}
+}  // namespace
+#endif
+
+TEST(ThreadTest, ShutdownWaitsForThreadConstructionInSpawnWindow) {
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  nrq_runtime_shutdown();
+  const int64_t baseline = nrq_thread_live_count();
+  g_construction_entered.store(false, std::memory_order_relaxed);
+  g_construction_release.store(false, std::memory_order_relaxed);
+  g_construction_runs.store(0, std::memory_order_relaxed);
+
+  nrq_debug_set_thread_construction_hook(&hold_thread_construction);
+  void* handle = nullptr;
+  std::thread spawner([&] {
+    handle = nrq_thread_spawn(&count_construction_entry, nullptr);
+  });
+  while (!g_construction_entered.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+
+  std::atomic<bool> shutdown_done{false};
+  std::thread shutdown_thread([&] {
+    nrq_runtime_shutdown();
+    shutdown_done.store(true, std::memory_order_release);
+  });
+  // Shutdown must wait for the registered slot to finish constructing its OS
+  // thread, then join that thread, rather than draining an empty thread object
+  // and letting the OS thread start after shutdown has returned.
+  for (int i = 0; i < 200 && !shutdown_done.load(std::memory_order_acquire);
+       ++i) {
+    nrq_thread_sleep_ms(1);
+  }
+  ASSERT_TRUE(!shutdown_done.load(std::memory_order_acquire));
+
+  g_construction_release.store(true, std::memory_order_release);
+  spawner.join();
+  shutdown_thread.join();
+  ASSERT_TRUE(shutdown_done.load(std::memory_order_acquire));
+  ASSERT_NE(handle, nullptr);
+  ASSERT_EQ(g_construction_runs.load(std::memory_order_relaxed), int64_t{1});
+  ASSERT_EQ(nrq_thread_live_count(), baseline);
+#endif
 }
 
 TEST(ThreadTest, SleepYieldAndHardwareConcurrencyAreUsable) {

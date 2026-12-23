@@ -282,9 +282,12 @@ bytes are freed, including tasks cancelled before their body runs.
 Thread spawn publishes the handle and live count before the OS thread starts,
 so an entry body observes itself in `nrq_thread_live_count()` while its handle
 is still live (join or detach retires the handle and drops the count, and
-detached threads keep running unregistered). Spawns that race a shutdown drain
-fail with a null handle instead of registering a thread the drain already
-passed.
+detached threads keep running unregistered). Registration and OS thread
+construction happen under the same registry lock the shutdown drain takes, so a
+drain either rejects the spawn or joins the constructed thread; it cannot collect
+a slot whose `std::thread` object is still empty and let the OS thread start
+after shutdown returned. Spawns that race a shutdown drain fail with a null
+handle instead of registering a thread the drain already passed.
 
 At normal program return, `nrq_runtime_shutdown` runs these steps in order:
 
