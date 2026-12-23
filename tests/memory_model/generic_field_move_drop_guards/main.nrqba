@@ -1,0 +1,41 @@
+// Moving an owning `Drop` field out of a generic aggregate must suppress its
+// parent cleanup for every instantiation. Reinitializing the field must restore
+// cleanup for the replacement without destroying the moved original.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+struct PairBox<T> {
+    public T first;
+    public T second;
+}
+
+struct Nested<T> {
+    public T inner;
+    public int tag;
+}
+
+int function main() {
+    var PairBox<Guard> b = PairBox<Guard> {
+        first: Guard { id: 1 },
+        second: Guard { id: 2 }
+    };
+    let Guard m = b.first;
+    print(m.id);
+    b.first = Guard { id: 3 };
+
+    var Nested<Guard> n = Nested<Guard> {
+        inner: Guard { id: 4 },
+        tag: 9
+    };
+    let Guard k = n.inner;
+    print(k.id);
+    n.inner = Guard { id: 5 };
+    return 0;
+}

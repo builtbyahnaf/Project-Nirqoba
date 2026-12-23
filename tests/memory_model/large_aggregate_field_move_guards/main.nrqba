@@ -1,0 +1,54 @@
+// A wide aggregate gets one cleanup guard per owning field. Moving the first,
+// middle and last fields, then reinitializing some of them, must drop each
+// replacement exactly once and leave moved slots untouched.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+struct Big {
+    Guard f0;
+    Guard f1;
+    Guard f2;
+    Guard f3;
+    Guard f4;
+    Guard f5;
+    Guard f6;
+    Guard f7;
+    Guard f8;
+    Guard f9;
+    Guard f10;
+    Guard f11;
+}
+
+int function main() {
+    var Big big = Big {
+        f0: Guard { id: 0 },
+        f1: Guard { id: 1 },
+        f2: Guard { id: 2 },
+        f3: Guard { id: 3 },
+        f4: Guard { id: 4 },
+        f5: Guard { id: 5 },
+        f6: Guard { id: 6 },
+        f7: Guard { id: 7 },
+        f8: Guard { id: 8 },
+        f9: Guard { id: 9 },
+        f10: Guard { id: 10 },
+        f11: Guard { id: 11 }
+    };
+    let Guard first = big.f0;
+    let Guard last = big.f11;
+    print(first.id);
+    print(last.id);
+    big.f5 = Guard { id: 55 };
+    big.f11 = Guard { id: 111 };
+    let Guard middle = big.f6;
+    print(middle.id);
+    big.f6 = Guard { id: 66 };
+    return 0;
+}
