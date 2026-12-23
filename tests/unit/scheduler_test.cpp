@@ -1206,6 +1206,76 @@ TEST(SchedulerTest, ScopeTreeCancellationRacesNestedScopeExits) {
   nrq_scheduler_shutdown();
 }
 
+namespace {
+
+struct DrainArmedTimerFrame {
+  std::atomic<bool>* started;
+  std::atomic<bool>* go;
+  std::atomic<bool>* dropped;
+  void* timer;
+};
+
+int64_t drain_armed_timer_step(void* raw) {
+  auto* frame = static_cast<DrainArmedTimerFrame*>(raw);
+  frame->started->store(true, std::memory_order_release);
+  while (!frame->go->load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  frame->timer = nrq_task_sleep(60000);
+  if (nrq_task_suspend_on(frame->timer) != 0) {
+    return NRQ_TASK_STEP_SUSPENDED;
+  }
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+void drain_armed_timer_drop(void* raw) {
+  auto* frame = static_cast<DrainArmedTimerFrame*>(raw);
+  if (frame->timer != nullptr) {
+    nrq_task_cancel(frame->timer);
+    nrq_task_release(frame->timer);
+    frame->timer = nullptr;
+  }
+  frame->dropped->store(true, std::memory_order_release);
+}
+
+}  // namespace
+
+TEST(SchedulerTest, ShutdownCancelsTimerArmedDuringWorkerDrain) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 1);
+
+  std::atomic<bool> started{false};
+  std::atomic<bool> go{false};
+  std::atomic<bool> dropped{false};
+  DrainArmedTimerFrame frame{&started, &go, &dropped, nullptr};
+  void* handle = nrq_task_spawn_owning(&frame, sizeof(frame),
+                                       &drain_armed_timer_step,
+                                       &drain_armed_timer_drop,
+                                       NRQ_TASK_POOL_CPU);
+  ASSERT_NE(handle, nullptr);
+  while (!started.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  // The shutdown thread blocks joining the busy worker, which keeps the timer
+  // reactor alive until the worker's step has armed its timer and suspended.
+  std::thread shutdown_thread([] { nrq_scheduler_shutdown(); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  go.store(true, std::memory_order_release);
+  shutdown_thread.join();
+
+  ASSERT_EQ(nrq_task_status(handle), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_TRUE(dropped.load(std::memory_order_acquire));
+  nrq_task_release(handle);
+
+  // Restart after the drained timer was cancelled and retired.
+  nrq_scheduler_configure(1, 0);
+  AddFrame add{20, 22};
+  void* check = nrq_task_spawn(&add, sizeof(add), &add_step, NRQ_TASK_POOL_CPU);
+  ASSERT_EQ(nrq_task_await_sync(check), int64_t{42});
+  nrq_task_release(check);
+  nrq_scheduler_shutdown();
+}
+
 TEST(SchedulerTest, ExtremeTimeoutValuesDoNotOverflowTheDeadline) {
   nrq_scheduler_shutdown();
   nrq_scheduler_configure(1, 1);

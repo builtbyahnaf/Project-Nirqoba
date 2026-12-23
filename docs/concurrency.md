@@ -255,9 +255,11 @@ At normal program return, `nrq_runtime_shutdown` runs these steps in order:
    `future.wait`/`future.get`; a woken waiter on a destroyed future is fatal.
 3. `release_mutex_resources(true)` - retires sync handles and wakes threads
    parked in sync waits.
-4. `shutdown_scheduler(true)` - stops and joins the timer reactor and both
-   worker pools, cancels/drains any unexecuted queued tasks so frames leak
-   nothing, and resets scheduler state.
+4. `shutdown_scheduler(true)` - stops and joins both worker pools while the
+   timer reactor is still running (so a draining step can arm and await a
+   timer), then cancels the remaining timers and joins the timer reactor,
+   cancels/drains any unexecuted queued tasks so frames leak nothing, and resets
+   scheduler state.
 5. `release_thread_resources(true)` - retires remaining thread handles and
    joins still-joinable threads so no user thread outlives the runtime it may
    allocate from. A thread that is itself shutting the runtime down is detached

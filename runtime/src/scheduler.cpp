@@ -948,6 +948,7 @@ void timer_reactor_loop() {
   Scheduler& sched = scheduler();
   for (;;) {
     std::vector<Task*> ready;
+    bool shutting_down = false;
     {
       std::unique_lock<std::mutex> lock(sched.timer_mutex);
       if (sched.timer_stopping && sched.timers.empty()) break;
@@ -974,8 +975,10 @@ void timer_reactor_loop() {
           sched.timer_cv.wait_until(lock, next);
         }
       }
+      // Snapshot the shutdown decision under the lock: another thread may
+      // toggle timer_stopping while the reactor processes this batch.
+      shutting_down = sched.timer_stopping;
     }
-    const bool shutting_down = sched.timer_stopping;
     for (Task* task : ready) {
       TimeoutState* timeout = nullptr;
       {
@@ -1198,19 +1201,6 @@ void shutdown_scheduler(bool wait) noexcept {
   }
   if (!sched.initialized.load(std::memory_order_relaxed)) return;
 
-  // Signal timer reactor first so sleeping tasks wake/cancel cleanly.
-  {
-    std::lock_guard<std::mutex> lock(sched.timer_mutex);
-    sched.timer_stopping = true;
-  }
-  sched.timer_cv.notify_all();
-
-  if (wait && sched.timer_thread.joinable()) {
-    sched.timer_thread.join();
-  } else if (sched.timer_thread.joinable()) {
-    sched.timer_thread.detach();
-  }
-
   auto stop_pool = [](WorkerPool& pool, bool wait) {
     {
       std::lock_guard<std::mutex> lock(pool.wait_mutex);
@@ -1228,17 +1218,25 @@ void shutdown_scheduler(bool wait) noexcept {
       pool.draining = false;
     }
   };
-  stop_pool(sched.cpu_pool, wait);
-  stop_pool(sched.io_pool, wait);
 
-  // Drain any unexecuted queued tasks so no frames leak. On the terminating
-  // path detached workers may still hold references into the deques, so the
-  // process exit leaves them to the OS instead of tearing memory down under a
-  // running thread.
   if (wait) {
+    // Join the worker pools first while the timer reactor still runs, so a
+    // step finishing during the drain can arm and await a timer. The timer
+    // reactor is stopped only once no worker can create a new timer entry.
+    stop_pool(sched.cpu_pool, true);
+    stop_pool(sched.io_pool, true);
+
+    {
+      std::lock_guard<std::mutex> lock(sched.timer_mutex);
+      sched.timer_stopping = true;
+    }
+    sched.timer_cv.notify_all();
+    if (sched.timer_thread.joinable()) sched.timer_thread.join();
+
     // Keep `draining` set until the cleanup loop is done: cancelling a leftover
-    // can resume a waiter, and a wake enqueued after the workers exited has to
-    // land in a queue that this loop will cancel rather than be dropped.
+    // or a timer can resume a waiter, and a wake enqueued after the workers
+    // exited has to land in a queue that this loop will cancel rather than be
+    // dropped.
     auto cancel_leftovers = [](WorkerPool& pool) {
       std::vector<Task*> leftovers;
       {
@@ -1278,6 +1276,18 @@ void shutdown_scheduler(bool wait) noexcept {
     };
     finish_pool(sched.cpu_pool);
     finish_pool(sched.io_pool);
+  } else {
+    // The terminating path cannot join: detach everything and let process exit
+    // reclaim the threads. Signal the timer reactor first so sleeping tasks can
+    // be cancelled before detached workers are torn down.
+    {
+      std::lock_guard<std::mutex> lock(sched.timer_mutex);
+      sched.timer_stopping = true;
+    }
+    sched.timer_cv.notify_all();
+    if (sched.timer_thread.joinable()) sched.timer_thread.detach();
+    stop_pool(sched.cpu_pool, false);
+    stop_pool(sched.io_pool, false);
   }
 
   sched.active_cpu_workers = 0;
