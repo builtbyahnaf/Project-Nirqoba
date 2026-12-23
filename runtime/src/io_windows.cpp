@@ -189,6 +189,11 @@ int32_t nrq_print_f64(double val) {
     char buf[64];
     int n = snprintf(buf, sizeof(buf) - 2, "%.15g", val);
     if (n < 0) n = 0;
+    // snprintf(buf, sizeof(buf) - 2, ...) can store at most sizeof(buf) - 3
+    // characters plus its terminator; clamp any non-conforming/truncated
+    // return before appending the newline.
+    const int max_body = static_cast<int>(sizeof(buf)) - 3;
+    if (n > max_body) n = max_body;
     buf[n++] = '\n';
     return write_stdout_bytes(buf, static_cast<size_t>(n));
 }
@@ -206,6 +211,9 @@ int32_t nrq_print_bool(int32_t val) {
 }
 
 int32_t nrq_print_char(uint32_t cp) {
+    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
+        return ERROR_INVALID_PARAMETER;
+    }
     char buf[8];
     int len = 0;
     if (cp <= 0x7F) {
