@@ -17,6 +17,7 @@ extern "C" int64_t nrq_debug_rwlock_waiter_count(void* handle);
 extern "C" int64_t nrq_debug_condvar_waiter_count(void* handle);
 extern "C" void nrq_debug_set_sync_lookup_hook(void (*hook)(void));
 extern "C" void nrq_debug_set_sync_after_unlock_hook(void (*hook)(void));
+extern "C" void nrq_debug_set_sync_notify_hook(void (*hook)(void));
 #endif
 
 namespace {
@@ -46,6 +47,22 @@ std::atomic<SyncUnlockHookState*> g_sync_unlock_hook_state{nullptr};
 
 void blocking_sync_unlock_hook() {
   auto* state = g_sync_unlock_hook_state.load(std::memory_order_acquire);
+  if (state == nullptr) return;
+  state->entered.store(true, std::memory_order_release);
+  while (!state->release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+
+struct SyncNotifyHookState {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+};
+
+std::atomic<SyncNotifyHookState*> g_sync_notify_hook_state{nullptr};
+
+void blocking_sync_notify_hook() {
+  auto* state = g_sync_notify_hook_state.load(std::memory_order_acquire);
   if (state == nullptr) return;
   state->entered.store(true, std::memory_order_release);
   while (!state->release.load(std::memory_order_acquire)) {
@@ -296,6 +313,46 @@ TEST(SyncTest, CondvarTimedWaitDeadlineWinsOverLateNotify) {
 
   nrq_condvar_destroy(condvar);
   nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, CondvarTimedWaitClassifiesByNotificationPublicationTime) {
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  ASSERT_NE(mutex, nullptr);
+  ASSERT_NE(condvar, nullptr);
+
+  std::atomic<int32_t> result{-1};
+  std::thread waiter([&] {
+    nrq_mutex_lock(mutex);
+    result.store(nrq_condvar_wait_for(condvar, mutex, 25),
+                 std::memory_order_release);
+    nrq_mutex_unlock(mutex);
+  });
+  while (nrq_debug_condvar_waiter_count(condvar) < 1) {
+    std::this_thread::yield();
+  }
+
+  // Publish the notification before the deadline, then delay the waiter's
+  // resumption past the deadline while the notifier still holds the condvar
+  // state lock. The wait must report success based on publication time.
+  SyncNotifyHookState state;
+  g_sync_notify_hook_state.store(&state, std::memory_order_release);
+  nrq_debug_set_sync_notify_hook(&blocking_sync_notify_hook);
+  std::thread notifier([&] { nrq_condvar_notify_one(condvar); });
+  while (!state.entered.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
+  state.release.store(true, std::memory_order_release);
+  notifier.join();
+  waiter.join();
+  g_sync_notify_hook_state.store(nullptr, std::memory_order_release);
+  ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{1});
+
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+#endif
 }
 
 TEST(SyncTest, CondvarNotifyOneWakesSingleWaiter) {
