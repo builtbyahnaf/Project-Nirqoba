@@ -464,3 +464,50 @@ TEST(SyncTest, RwLockWriteLockForNegativeWaitsWithoutDeadline) {
   ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{1});
   nrq_rwlock_destroy(lock);
 }
+
+TEST(SyncTest, BarrierTracksReleasedWaitersAcrossGenerations) {
+  constexpr int kParties = 3;
+  void* barrier = nrq_barrier_create(kParties);
+  ASSERT_NE(barrier, nullptr);
+  for (int round = 0; round < 8; ++round) {
+    std::atomic<int> tripped{0};
+    std::vector<std::thread> parties;
+    for (int i = 0; i < kParties; ++i) {
+      parties.emplace_back([&] {
+        if (nrq_barrier_wait(barrier) == 1) {
+          tripped.fetch_add(1, std::memory_order_release);
+        }
+      });
+    }
+    for (std::thread& party : parties) party.join();
+    ASSERT_EQ(tripped.load(std::memory_order_acquire), 1);
+  }
+  // Destroy succeeds only after every released waiter has returned.
+  nrq_barrier_destroy(barrier);
+}
+
+TEST(SyncTest, OnceDestroySucceedsAfterWaitersReturn) {
+  void* once = nrq_once_create();
+  ASSERT_NE(once, nullptr);
+  ASSERT_EQ(nrq_once_enter(once), int32_t{1});
+  std::atomic<int> waiters_started{0};
+  std::atomic<int> waiters_returned{0};
+  std::vector<std::thread> waiters;
+  for (int i = 0; i < 4; ++i) {
+    waiters.emplace_back([&] {
+      waiters_started.fetch_add(1, std::memory_order_release);
+      EXPECT_EQ(nrq_once_enter(once), int32_t{0});
+      waiters_returned.fetch_add(1, std::memory_order_release);
+    });
+  }
+  while (waiters_started.load(std::memory_order_acquire) < 4) {
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_EQ(waiters_returned.load(std::memory_order_acquire), 0);
+  ASSERT_EQ(nrq_once_is_done(once), int32_t{0});
+  nrq_once_finish(once);
+  for (std::thread& waiter : waiters) waiter.join();
+  ASSERT_EQ(waiters_returned.load(std::memory_order_acquire), 4);
+  ASSERT_EQ(nrq_once_is_done(once), int32_t{1});
+  nrq_once_destroy(once);
+}

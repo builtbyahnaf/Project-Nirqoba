@@ -90,6 +90,7 @@ struct Registry {
       if (slot) out.push_back(std::move(slot));
     }
     slots.clear();
+    generations.clear();
   }
 
   bool try_drain(std::vector<std::shared_ptr<Resource>>& out) {
@@ -101,6 +102,7 @@ struct Registry {
       if (slot) out.push_back(std::move(slot));
     }
     slots.clear();
+    generations.clear();
     return true;
   }
 };
@@ -499,6 +501,9 @@ struct BarrierResource {
   std::condition_variable changed;
   int64_t parties = 0;
   int64_t arrived = 0;
+  // Parties still inside `wait`: includes released waiters until they resume
+  // and return, so destroy cannot remove the token while they are waking.
+  int64_t waiters = 0;
   uint64_t generation = 0;
   bool closing = false;
 };
@@ -518,6 +523,9 @@ struct OnceResource {
   std::condition_variable changed;
   bool initializing = false;
   bool done = false;
+  // Blocked callers still inside `enter`, including released waiters that have
+  // not yet resumed and returned.
+  int64_t waiters = 0;
   bool closing = false;
 };
 
@@ -852,15 +860,18 @@ int32_t nrq_barrier_wait(void* handle) {
   if (resource->closing) nrq_runtime_fatal("barrier.wait received a destroyed barrier");
   const uint64_t generation = resource->generation;
   ++resource->arrived;
+  ++resource->waiters;
   if (resource->arrived == resource->parties) {
     resource->arrived = 0;
     ++resource->generation;
+    --resource->waiters;
     resource->changed.notify_all();
     return 1;
   }
   resource->changed.wait(lock, [&] {
     return resource->closing || resource->generation != generation;
   });
+  --resource->waiters;
   if (resource->closing) nrq_runtime_fatal("barrier.wait received a destroyed barrier");
   return 0;
 }
@@ -877,7 +888,7 @@ void nrq_barrier_destroy(void* handle) {
   if (!resource) nrq_runtime_fatal("barrier.destroy received an invalid or destroyed barrier");
   {
     std::lock_guard<std::mutex> lock(resource->state);
-    if (resource->arrived != 0)
+    if (resource->arrived != 0 || resource->waiters != 0)
       nrq_runtime_fatal("barrier.destroy cannot destroy a barrier with waiting parties");
     resource->closing = true;
   }
@@ -898,13 +909,18 @@ int32_t nrq_once_enter(void* handle) {
   auto resource = find_once(handle);
   std::unique_lock<std::mutex> lock(resource->state);
   if (resource->closing) nrq_runtime_fatal("once.enter received a destroyed once");
+  if (resource->done) return 0;
+  if (!resource->initializing) {
+    resource->initializing = true;
+    return 1;
+  }
+  ++resource->waiters;
   resource->changed.wait(lock, [&] {
     return resource->closing || resource->done || !resource->initializing;
   });
+  --resource->waiters;
   if (resource->closing) nrq_runtime_fatal("once.enter received a destroyed once");
-  if (resource->done) return 0;
-  resource->initializing = true;
-  return 1;
+  return 0;
 }
 
 void nrq_once_finish(void* handle) {
@@ -932,8 +948,8 @@ void nrq_once_destroy(void* handle) {
   if (!resource) nrq_runtime_fatal("once.destroy received an invalid or destroyed once");
   {
     std::lock_guard<std::mutex> lock(resource->state);
-    if (resource->initializing)
-      nrq_runtime_fatal("once.destroy cannot destroy a once while it is initializing");
+    if (resource->initializing || resource->waiters != 0)
+      nrq_runtime_fatal("once.destroy cannot destroy a once while it is initializing or has waiters");
     resource->closing = true;
   }
   resource->changed.notify_all();

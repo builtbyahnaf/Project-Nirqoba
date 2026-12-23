@@ -97,6 +97,39 @@ TEST(RuntimeShutdownTest, MutexRegistryIsUsableAfterShutdown) {
   nrq_mutex_destroy(second);
 }
 
+TEST(RuntimeShutdownTest, SyncRegistriesReusableAcrossRepeatedShutdowns) {
+  for (int cycle = 0; cycle < 24; ++cycle) {
+    void* mutex = nrq_mutex_create();
+    void* rwlock = nrq_rwlock_create();
+    void* condvar = nrq_condvar_create();
+    void* sem = nrq_sem_create(1);
+    void* barrier = nrq_barrier_create(1);
+    void* once = nrq_once_create();
+    ASSERT_NE(mutex, nullptr);
+    ASSERT_NE(rwlock, nullptr);
+    ASSERT_NE(condvar, nullptr);
+    ASSERT_NE(sem, nullptr);
+    ASSERT_NE(barrier, nullptr);
+    ASSERT_NE(once, nullptr);
+
+    nrq_runtime_shutdown();
+
+    // Fresh resources after each shutdown must allocate clean slots and fresh
+    // generations rather than growing stale registry bookkeeping.
+    void* fresh_mutex = nrq_mutex_create();
+    void* fresh_condvar = nrq_condvar_create();
+    ASSERT_NE(fresh_mutex, nullptr);
+    ASSERT_NE(fresh_condvar, nullptr);
+    ASSERT_NE(fresh_mutex, mutex);
+    ASSERT_NE(fresh_condvar, condvar);
+    nrq_mutex_lock(fresh_mutex);
+    nrq_mutex_unlock(fresh_mutex);
+    nrq_mutex_destroy(fresh_mutex);
+    nrq_condvar_destroy(fresh_condvar);
+  }
+  nrq_runtime_shutdown();
+}
+
 TEST(RuntimeShutdownTest, FileReadStringSurvivesEntryShutdown) {
   TemporaryFile file("phase7 string");
   const char* text = nrq_file_read_text(file.path().string().c_str());
