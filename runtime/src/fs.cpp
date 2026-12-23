@@ -31,6 +31,10 @@
 
 #include "win32_utf.h"
 
+#ifndef ERROR_CANT_RESOLVE_FILENAME
+#  define ERROR_CANT_RESOLVE_FILENAME 1921L
+#endif
+
 namespace {
 
 using nirq::win32::duplicate_utf8;
@@ -81,72 +85,479 @@ std::wstring join_child_path(const std::wstring& directory,
     return out;
 }
 
-// Creates `path` and every missing parent component. Existing directories are
-// accepted; an existing file in the path is reported as ERROR_ALREADY_EXISTS.
-int32_t create_directory_tree(const std::wstring& raw_path) {
-    if (raw_path.empty()) return ERROR_INVALID_PARAMETER;
-    std::wstring path = raw_path;
-    for (wchar_t& ch : path) {
+constexpr int32_t kReparseRejected =
+    static_cast<int32_t>(ERROR_CANT_RESOLVE_FILENAME);
+
+struct ScopedHandle {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+
+    ScopedHandle() = default;
+    explicit ScopedHandle(HANDLE value) : handle(value) {}
+    ScopedHandle(const ScopedHandle&) = delete;
+    ScopedHandle& operator=(const ScopedHandle&) = delete;
+
+    ScopedHandle(ScopedHandle&& other) noexcept : handle(other.handle) {
+        other.handle = INVALID_HANDLE_VALUE;
+    }
+    ScopedHandle& operator=(ScopedHandle&& other) noexcept {
+        if (this != &other) {
+            reset();
+            handle = other.handle;
+            other.handle = INVALID_HANDLE_VALUE;
+        }
+        return *this;
+    }
+    ~ScopedHandle() { reset(); }
+
+    void reset(HANDLE value = INVALID_HANDLE_VALUE) {
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+        handle = value;
+    }
+    HANDLE get() const { return handle; }
+    bool valid() const { return handle != INVALID_HANDLE_VALUE; }
+};
+
+struct ParsedPath {
+    std::wstring root;
+    std::vector<std::wstring> components;
+};
+
+struct PinnedDirectories {
+    std::vector<ScopedHandle> handles;
+};
+
+bool has_device_path_prefix(const std::wstring& path) {
+    return path.size() >= 4 && path[0] == L'\\' && path[1] == L'\\' &&
+           (path[2] == L'?' || path[2] == L'.') && path[3] == L'\\';
+}
+
+int32_t full_path_wide(const std::wstring& raw, std::wstring* out) {
+    if (raw.empty() || out == nullptr) return ERROR_INVALID_PARAMETER;
+    std::wstring input = raw;
+    for (wchar_t& ch : input) {
         if (ch == L'/') ch = L'\\';
     }
-    // Drop trailing separators, keeping drive roots like `C:\` intact.
-    while (path.size() > 1 && path.back() == L'\\') {
-        if (path.size() == 3 && path[1] == L':') break;
-        path.pop_back();
+    if (has_device_path_prefix(input)) return ERROR_INVALID_NAME;
+
+    DWORD capacity = GetFullPathNameW(input.c_str(), 0, nullptr, nullptr);
+    if (capacity == 0) return status_from(GetLastError());
+    std::wstring buffer;
+    for (;;) {
+        if (capacity > 32768) return ERROR_FILENAME_EXCED_RANGE;
+        buffer.resize(static_cast<size_t>(capacity) + 1);
+        const DWORD written = GetFullPathNameW(
+            input.c_str(), static_cast<DWORD>(buffer.size()), buffer.data(),
+            nullptr);
+        if (written == 0) return status_from(GetLastError());
+        if (written < static_cast<DWORD>(buffer.size())) {
+            buffer.resize(written);
+            break;
+        }
+        capacity = written;
     }
-    if (path.empty()) return ERROR_INVALID_PARAMETER;
+    if (buffer.empty()) return ERROR_INVALID_PARAMETER;
+    if (has_device_path_prefix(buffer)) return ERROR_INVALID_NAME;
+    *out = std::move(buffer);
+    return 0;
+}
+
+int32_t parse_absolute_path(const std::wstring& raw, ParsedPath* out) {
+    if (out == nullptr) return ERROR_INVALID_PARAMETER;
+    std::wstring full;
+    const int32_t status = full_path_wide(raw, &full);
+    if (status != 0) return status;
+
+    ParsedPath parsed;
+    std::wstring rest;
+    if (full.size() >= 3 && full[1] == L':' && full[2] == L'\\') {
+        parsed.root = full.substr(0, 3);
+        rest = full.substr(3);
+    } else if (full.size() >= 2 && full[0] == L'\\' && full[1] == L'\\') {
+        const size_t server_end = full.find(L'\\', 2);
+        if (server_end == std::wstring::npos) return ERROR_INVALID_NAME;
+        const size_t share_end = full.find(L'\\', server_end + 1);
+        if (share_end == std::wstring::npos) {
+            parsed.root = full;
+        } else {
+            parsed.root = full.substr(0, share_end);
+            rest = full.substr(share_end + 1);
+        }
+    } else {
+        return ERROR_INVALID_NAME;
+    }
 
     size_t start = 0;
-    if (path.rfind(L"\\\\", 0) == 0) {
-        // UNC path: `\\server\share` is the root and cannot be created here.
-        const size_t server_end = path.find(L'\\', 2);
-        if (server_end == std::wstring::npos) {
-            return ERROR_INVALID_NAME;
-        }
-        const size_t share_end = path.find(L'\\', server_end + 1);
-        if (share_end == std::wstring::npos) {
-            const DWORD attrs = GetFileAttributesW(path.c_str());
-            if (attrs != INVALID_FILE_ATTRIBUTES &&
-                (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-                return 0;
+    while (start <= rest.size()) {
+        size_t end = rest.find(L'\\', start);
+        if (end == std::wstring::npos) end = rest.size();
+        if (end > start) {
+            const std::wstring component = rest.substr(start, end - start);
+            if (component == L".") {
+                // Already resolved by GetFullPathNameW; keep skipping defensively.
+            } else if (component == L"..") {
+                if (parsed.components.empty()) return ERROR_INVALID_NAME;
+                parsed.components.pop_back();
+            } else {
+                parsed.components.push_back(component);
             }
-            return ERROR_PATH_NOT_FOUND;
         }
-        start = share_end + 1;
-    } else if (path.size() >= 3 && path[1] == L':' && path[2] == L'\\') {
-        start = 3;
-    } else if (path[0] == L'\\') {
-        start = 1;
+        if (end == rest.size()) break;
+        start = end + 1;
+    }
+    *out = std::move(parsed);
+    return 0;
+}
+
+int32_t open_inspect_handle(const std::wstring& path, HANDLE* out_handle,
+                            BY_HANDLE_FILE_INFORMATION* out_info) {
+    if (out_handle == nullptr) return ERROR_INVALID_PARAMETER;
+    *out_handle = INVALID_HANDLE_VALUE;
+    HANDLE handle = CreateFileW(
+        path.c_str(), FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr, OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return status_from(GetLastError());
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(handle, &info)) {
+        const DWORD error = nonzero_error(GetLastError());
+        CloseHandle(handle);
+        return status_from(error);
+    }
+    if (out_info != nullptr) *out_info = info;
+    *out_handle = handle;
+    return 0;
+}
+
+int32_t open_directory_handle_verified(const std::wstring& path,
+                                       HANDLE* out_handle,
+                                       BY_HANDLE_FILE_INFORMATION* out_info) {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    BY_HANDLE_FILE_INFORMATION info{};
+    const int32_t status = open_inspect_handle(path, &handle, &info);
+    if (status != 0) return status;
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        CloseHandle(handle);
+        return kReparseRejected;
+    }
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        CloseHandle(handle);
+        return ERROR_DIRECTORY;
+    }
+    if (out_info != nullptr) *out_info = info;
+    *out_handle = handle;
+    return 0;
+}
+
+// Pins the root and every strict ancestor directory of `path` with handles
+// that deny delete sharing, so no validated component can be renamed, removed
+// or replaced by a reparse point while a child operation is in progress.
+int32_t pin_path_ancestors(const ParsedPath& path, std::wstring* out_final,
+                           PinnedDirectories* pinned) {
+    if (out_final == nullptr || pinned == nullptr) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    std::wstring current = path.root;
+    HANDLE root_handle = INVALID_HANDLE_VALUE;
+    int32_t status =
+        open_directory_handle_verified(current, &root_handle, nullptr);
+    if (status == ERROR_DIRECTORY) status = ERROR_PATH_NOT_FOUND;
+    if (status != 0) return status;
+    pinned->handles.emplace_back(root_handle);
+
+    const size_t component_count = path.components.size();
+    const size_t strict_count = component_count > 0 ? component_count - 1 : 0;
+    for (size_t i = 0; i < strict_count; ++i) {
+        current = join_child_path(current, path.components[i].c_str());
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        status = open_directory_handle_verified(current, &handle, nullptr);
+        if (status == ERROR_DIRECTORY) status = ERROR_PATH_NOT_FOUND;
+        if (status != 0) return status;
+        pinned->handles.emplace_back(handle);
     }
 
-    size_t index = start;
-    while (index <= path.size()) {
-        if (index == path.size() || path[index] == L'\\') {
-            if (index > 0 && index >= start) {
-                const std::wstring prefix = path.substr(0, index);
-                if (!prefix.empty()) {
-                    DWORD attrs = GetFileAttributesW(prefix.c_str());
-                    if (attrs != INVALID_FILE_ATTRIBUTES) {
-                        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-                            return ERROR_ALREADY_EXISTS;
-                        }
-                    } else {
-                        if (!CreateDirectoryW(prefix.c_str(), nullptr)) {
-                            const DWORD error =
-                                nonzero_error(GetLastError());
-                            if (error != ERROR_ALREADY_EXISTS) return error;
-                            attrs = GetFileAttributesW(prefix.c_str());
-                            if (attrs == INVALID_FILE_ATTRIBUTES ||
-                                (attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-                                return error;
-                            }
-                        }
-                    }
+    if (component_count == 0) {
+        *out_final = std::move(current);
+    } else {
+        *out_final = join_child_path(
+            current, path.components[component_count - 1].c_str());
+    }
+    return 0;
+}
+
+// Creates every missing component while pinning each validated directory in
+// turn. An existing reparse point or non-directory component fails closed.
+int32_t create_directory_tree_secure(const ParsedPath& path) {
+    std::wstring current = path.root;
+    PinnedDirectories pinned;
+    HANDLE root_handle = INVALID_HANDLE_VALUE;
+    int32_t status =
+        open_directory_handle_verified(current, &root_handle, nullptr);
+    if (status == ERROR_DIRECTORY) return ERROR_ALREADY_EXISTS;
+    if (status != 0) return status;
+    pinned.handles.emplace_back(root_handle);
+
+    for (const std::wstring& component : path.components) {
+        current = join_child_path(current, component.c_str());
+        HANDLE handle = INVALID_HANDLE_VALUE;
+        status = open_directory_handle_verified(current, &handle, nullptr);
+        if (status == 0) {
+            pinned.handles.emplace_back(handle);
+            continue;
+        }
+        if (status == ERROR_DIRECTORY) return ERROR_ALREADY_EXISTS;
+        if (status != ERROR_FILE_NOT_FOUND &&
+            status != ERROR_PATH_NOT_FOUND) {
+            return status;
+        }
+        if (!CreateDirectoryW(current.c_str(), nullptr)) {
+            const DWORD create_error = nonzero_error(GetLastError());
+            if (create_error != ERROR_ALREADY_EXISTS) {
+                return status_from(create_error);
+            }
+        }
+        handle = INVALID_HANDLE_VALUE;
+        status = open_directory_handle_verified(current, &handle, nullptr);
+        if (status == ERROR_DIRECTORY) return ERROR_ALREADY_EXISTS;
+        if (status != 0) return status;
+        pinned.handles.emplace_back(handle);
+    }
+    return 0;
+}
+
+int32_t create_directory_single_secure(const ParsedPath& path) {
+    PinnedDirectories pinned;
+    std::wstring final_path;
+    int32_t status = pin_path_ancestors(path, &final_path, &pinned);
+    if (status != 0) return status;
+    if (!CreateDirectoryW(final_path.c_str(), nullptr)) {
+        return status_from(GetLastError());
+    }
+    HANDLE created_handle = INVALID_HANDLE_VALUE;
+    status =
+        open_directory_handle_verified(final_path, &created_handle, nullptr);
+    if (status != 0) return status;
+    ScopedHandle created(created_handle);
+    return 0;
+}
+
+int32_t remove_leaf_pinned(const std::wstring& path, DWORD attrs,
+                           ScopedHandle* pinned) {
+    const bool is_directory = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    if ((attrs & FILE_ATTRIBUTE_READONLY) != 0) {
+        SetFileAttributesW(path.c_str(), attrs & ~FILE_ATTRIBUTE_READONLY);
+    }
+    if (pinned != nullptr) pinned->reset();
+    BOOL removed = is_directory ? RemoveDirectoryW(path.c_str())
+                                : DeleteFileW(path.c_str());
+    if (removed) return 0;
+    DWORD error = nonzero_error(GetLastError());
+    if (error != ERROR_ACCESS_DENIED) return status_from(error);
+
+    HANDLE retry_raw = INVALID_HANDLE_VALUE;
+    BY_HANDLE_FILE_INFORMATION retry_info{};
+    const int32_t reopen_status =
+        open_inspect_handle(path, &retry_raw, &retry_info);
+    if (reopen_status == ERROR_FILE_NOT_FOUND ||
+        reopen_status == ERROR_PATH_NOT_FOUND) {
+        return 0;
+    }
+    if (reopen_status != 0) return status_from(error);
+    ScopedHandle retry(retry_raw);
+    const DWORD cleared =
+        retry_info.dwFileAttributes &
+        ~(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN |
+          FILE_ATTRIBUTE_SYSTEM);
+    SetFileAttributesW(path.c_str(), cleared);
+    retry.reset();
+    const bool retry_is_directory =
+        (retry_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    removed = retry_is_directory ? RemoveDirectoryW(path.c_str())
+                                 : DeleteFileW(path.c_str());
+    if (removed) return 0;
+    error = nonzero_error(GetLastError());
+    return status_from(error);
+}
+
+int32_t remove_tree_anchored(const std::wstring& directory_path,
+                             ScopedHandle* pinned_root,
+                             const BY_HANDLE_FILE_INFORMATION& root_info) {
+    std::vector<std::wstring> children;
+    const std::wstring pattern = join_child_path(directory_path, L"*");
+    WIN32_FIND_DATAW data{};
+    HANDLE search = FindFirstFileW(pattern.c_str(), &data);
+    if (search != INVALID_HANDLE_VALUE) {
+        do {
+            if (std::wcscmp(data.cFileName, L".") == 0 ||
+                std::wcscmp(data.cFileName, L"..") == 0) {
+                continue;
+            }
+            children.emplace_back(data.cFileName);
+        } while (FindNextFileW(search, &data));
+        const DWORD enum_error = GetLastError();
+        FindClose(search);
+        if (enum_error != ERROR_NO_MORE_FILES) {
+            return status_from(enum_error);
+        }
+    } else {
+        const DWORD error = nonzero_error(GetLastError());
+        if (error != ERROR_FILE_NOT_FOUND) return status_from(error);
+    }
+
+    for (const std::wstring& child_name : children) {
+        const std::wstring child_path =
+            join_child_path(directory_path, child_name.c_str());
+        HANDLE child_raw = INVALID_HANDLE_VALUE;
+        BY_HANDLE_FILE_INFORMATION child_info{};
+        const int32_t open_status =
+            open_inspect_handle(child_path, &child_raw, &child_info);
+        if (open_status != 0) {
+            if (open_status == ERROR_FILE_NOT_FOUND ||
+                open_status == ERROR_PATH_NOT_FOUND) {
+                continue;
+            }
+            return open_status;
+        }
+        ScopedHandle child(child_raw);
+        const DWORD attrs = child_info.dwFileAttributes;
+        const bool is_directory = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+        const bool is_link = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+        if (is_directory && !is_link) {
+            const int32_t nested =
+                remove_tree_anchored(child_path, &child, child_info);
+            if (nested != 0) return nested;
+            continue;
+        }
+        const int32_t removed = remove_leaf_pinned(child_path, attrs, &child);
+        if (removed != 0) return removed;
+    }
+
+    if ((root_info.dwFileAttributes & FILE_ATTRIBUTE_READONLY) != 0) {
+        SetFileAttributesW(
+            directory_path.c_str(),
+            root_info.dwFileAttributes & ~FILE_ATTRIBUTE_READONLY);
+    }
+    if (pinned_root != nullptr) pinned_root->reset();
+    if (RemoveDirectoryW(directory_path.c_str())) return 0;
+    DWORD error = nonzero_error(GetLastError());
+    if (error == ERROR_ACCESS_DENIED) {
+        HANDLE retry_raw = INVALID_HANDLE_VALUE;
+        BY_HANDLE_FILE_INFORMATION retry_info{};
+        const int32_t reopen_status = open_inspect_handle(
+            directory_path, &retry_raw, &retry_info);
+        if (reopen_status == 0) {
+            ScopedHandle retry(retry_raw);
+            SetFileAttributesW(
+                directory_path.c_str(),
+                retry_info.dwFileAttributes &
+                    ~(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN |
+                      FILE_ATTRIBUTE_SYSTEM));
+            retry.reset();
+            if (RemoveDirectoryW(directory_path.c_str())) return 0;
+            error = nonzero_error(GetLastError());
+        }
+    }
+    return status_from(error);
+}
+
+int32_t remove_tree_secure(const ParsedPath& path) {
+    PinnedDirectories pinned;
+    std::wstring final_path;
+    int32_t status = pin_path_ancestors(path, &final_path, &pinned);
+    if (status != 0) return status;
+
+    HANDLE final_raw = INVALID_HANDLE_VALUE;
+    BY_HANDLE_FILE_INFORMATION info{};
+    status = open_inspect_handle(final_path, &final_raw, &info);
+    if (status != 0) return status;
+    ScopedHandle final_handle(final_raw);
+
+    const DWORD attrs = info.dwFileAttributes;
+    const bool is_directory = (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    const bool is_link = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+    if (is_link) {
+        return remove_leaf_pinned(final_path, attrs, &final_handle);
+    }
+    if (!is_directory) return ERROR_DIRECTORY;
+    return remove_tree_anchored(final_path, &final_handle, info);
+}
+
+int32_t open_secure_file_handle(const std::wstring& raw_path, DWORD access,
+                                DWORD disposition, bool truncate, bool append,
+                                HANDLE* out_handle) {
+    if (out_handle == nullptr) return ERROR_INVALID_PARAMETER;
+    *out_handle = INVALID_HANDLE_VALUE;
+
+    ParsedPath parsed;
+    int32_t status = parse_absolute_path(raw_path, &parsed);
+    if (status != 0) return status;
+    PinnedDirectories pinned;
+    std::wstring final_path;
+    status = pin_path_ancestors(parsed, &final_path, &pinned);
+    if (status != 0) return status;
+
+    HANDLE handle = CreateFileW(
+        final_path.c_str(), access, FILE_SHARE_READ, nullptr, disposition,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS |
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD error = nonzero_error(GetLastError());
+        if (error == ERROR_ACCESS_DENIED) {
+            // Opening a directory junction with file write access can fail
+            // before the post-open attribute check. Inspect the final path
+            // without following it so reparse points keep their dedicated
+            // fail-closed code.
+            HANDLE inspect_raw = INVALID_HANDLE_VALUE;
+            BY_HANDLE_FILE_INFORMATION inspect_info{};
+            if (open_inspect_handle(final_path, &inspect_raw, &inspect_info) ==
+                0) {
+                ScopedHandle inspect(inspect_raw);
+                if ((inspect_info.dwFileAttributes &
+                     FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                    return kReparseRejected;
                 }
             }
         }
-        ++index;
+        return status_from(error);
     }
+
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(handle, &info)) {
+        const DWORD error = nonzero_error(GetLastError());
+        CloseHandle(handle);
+        return status_from(error);
+    }
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        CloseHandle(handle);
+        return kReparseRejected;
+    }
+    if ((info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+        CloseHandle(handle);
+        return ERROR_ACCESS_DENIED;
+    }
+
+    if (truncate) {
+        LARGE_INTEGER zero{};
+        if (!SetFilePointerEx(handle, zero, nullptr, FILE_BEGIN)) {
+            const DWORD error = nonzero_error(GetLastError());
+            CloseHandle(handle);
+            return status_from(error);
+        }
+        if (!SetEndOfFile(handle)) {
+            const DWORD error = nonzero_error(GetLastError());
+            CloseHandle(handle);
+            return status_from(error);
+        }
+    }
+    if (append) {
+        LARGE_INTEGER zero{};
+        if (!SetFilePointerEx(handle, zero, nullptr, FILE_END)) {
+            const DWORD error = nonzero_error(GetLastError());
+            CloseHandle(handle);
+            return status_from(error);
+        }
+    }
+    *out_handle = handle;
     return 0;
 }
 
@@ -160,6 +571,7 @@ constexpr int32_t kOpenAppend = 4;
 constexpr int32_t kOpenCreate = 8;
 constexpr int32_t kOpenTruncate = 16;
 constexpr int32_t kOpenExclusive = 32;
+constexpr int32_t kOpenSecure = 64;
 
 struct NrqFile {
     HANDLE handle;
@@ -292,90 +704,6 @@ int32_t write_all_bytes(HANDLE handle, const void* data, int64_t len) {
         total += static_cast<int64_t>(written);
     }
     return 0;
-}
-
-int32_t remove_tree_wide(const std::wstring& directory) {
-    const DWORD root_attrs = GetFileAttributesW(directory.c_str());
-    if (root_attrs == INVALID_FILE_ATTRIBUTES) {
-        return status_from(GetLastError());
-    }
-    if ((root_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
-        return ERROR_DIRECTORY;
-    }
-
-    struct Child {
-        std::wstring path;
-        DWORD attrs;
-    };
-    std::vector<Child> children;
-    const std::wstring pattern = join_child_path(directory, L"*");
-    WIN32_FIND_DATAW data{};
-    HANDLE search = FindFirstFileW(pattern.c_str(), &data);
-    if (search != INVALID_HANDLE_VALUE) {
-        do {
-            if (std::wcscmp(data.cFileName, L".") == 0 ||
-                std::wcscmp(data.cFileName, L"..") == 0) {
-                continue;
-            }
-            children.push_back(Child{
-                join_child_path(directory, data.cFileName),
-                data.dwFileAttributes});
-        } while (FindNextFileW(search, &data));
-        const DWORD enum_error = GetLastError();
-        FindClose(search);
-        if (enum_error != ERROR_NO_MORE_FILES) {
-            return status_from(enum_error);
-        }
-    } else {
-        const DWORD error = GetLastError();
-        if (error != ERROR_FILE_NOT_FOUND) return status_from(error);
-    }
-
-    for (const Child& child : children) {
-        const bool is_directory =
-            (child.attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
-        const bool is_link =
-            (child.attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
-        if (is_directory && !is_link) {
-            const int32_t nested = remove_tree_wide(child.path);
-            if (nested != 0) return nested;
-            continue;
-        }
-        if (is_directory) {
-            if (RemoveDirectoryW(child.path.c_str())) continue;
-            DWORD error = nonzero_error(GetLastError());
-            if (error == ERROR_ACCESS_DENIED) {
-                SetFileAttributesW(
-                    child.path.c_str(),
-                    child.attrs & ~FILE_ATTRIBUTE_READONLY);
-                if (RemoveDirectoryW(child.path.c_str())) continue;
-                error = nonzero_error(GetLastError());
-            }
-            return status_from(error);
-        }
-        if (DeleteFileW(child.path.c_str())) continue;
-        DWORD error = nonzero_error(GetLastError());
-        if (error == ERROR_ACCESS_DENIED) {
-            SetFileAttributesW(
-                child.path.c_str(),
-                child.attrs & ~(FILE_ATTRIBUTE_READONLY |
-                                FILE_ATTRIBUTE_HIDDEN |
-                                FILE_ATTRIBUTE_SYSTEM));
-            if (DeleteFileW(child.path.c_str())) continue;
-            error = nonzero_error(GetLastError());
-        }
-        return status_from(error);
-    }
-
-    if (RemoveDirectoryW(directory.c_str())) return 0;
-    DWORD error = nonzero_error(GetLastError());
-    if (error == ERROR_ACCESS_DENIED) {
-        SetFileAttributesW(directory.c_str(),
-                           root_attrs & ~FILE_ATTRIBUTE_READONLY);
-        if (RemoveDirectoryW(directory.c_str())) return 0;
-        error = nonzero_error(GetLastError());
-    }
-    return status_from(error);
 }
 
 }  // namespace
@@ -553,22 +881,34 @@ int32_t nrq_fs_create_dir(const char* path) {
     if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
     const std::wstring wide = utf8_path_to_wide(path);
     if (wide.empty()) return ERROR_INVALID_PARAMETER;
-    if (CreateDirectoryW(wide.c_str(), nullptr)) return 0;
-    return status_from(GetLastError());
+    ParsedPath parsed;
+    int32_t status = parse_absolute_path(wide, &parsed);
+    if (status != 0) return status;
+    return create_directory_single_secure(parsed);
 }
 
 int32_t nrq_fs_create_dir_all(const char* path) {
     if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
     const std::wstring wide = utf8_path_to_wide(path);
     if (wide.empty()) return ERROR_INVALID_PARAMETER;
-    return create_directory_tree(wide);
+    ParsedPath parsed;
+    int32_t status = parse_absolute_path(wide, &parsed);
+    if (status != 0) return status;
+    return create_directory_tree_secure(parsed);
 }
 
 int32_t nrq_fs_remove_file(const char* path) {
     if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
     const std::wstring wide = utf8_path_to_wide(path);
     if (wide.empty()) return ERROR_INVALID_PARAMETER;
-    if (DeleteFileW(wide.c_str())) return 0;
+    ParsedPath parsed;
+    int32_t status = parse_absolute_path(wide, &parsed);
+    if (status != 0) return status;
+    PinnedDirectories pinned;
+    std::wstring final_path;
+    status = pin_path_ancestors(parsed, &final_path, &pinned);
+    if (status != 0) return status;
+    if (DeleteFileW(final_path.c_str())) return 0;
     return status_from(GetLastError());
 }
 
@@ -576,7 +916,14 @@ int32_t nrq_fs_remove_dir(const char* path) {
     if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
     const std::wstring wide = utf8_path_to_wide(path);
     if (wide.empty()) return ERROR_INVALID_PARAMETER;
-    if (RemoveDirectoryW(wide.c_str())) return 0;
+    ParsedPath parsed;
+    int32_t status = parse_absolute_path(wide, &parsed);
+    if (status != 0) return status;
+    PinnedDirectories pinned;
+    std::wstring final_path;
+    status = pin_path_ancestors(parsed, &final_path, &pinned);
+    if (status != 0) return status;
+    if (RemoveDirectoryW(final_path.c_str())) return 0;
     return status_from(GetLastError());
 }
 
@@ -755,7 +1102,10 @@ int32_t nrq_fs_remove_dir_all(const char* path) {
     if (path == nullptr || path[0] == '\0') return ERROR_INVALID_PARAMETER;
     const std::wstring wide = utf8_path_to_wide(path);
     if (wide.empty()) return ERROR_INVALID_PARAMETER;
-    return remove_tree_wide(wide);
+    ParsedPath parsed;
+    int32_t status = parse_absolute_path(wide, &parsed);
+    if (status != 0) return status;
+    return remove_tree_secure(parsed);
 }
 
 int32_t nrq_fs_stats(const char* path, int64_t* out_size,
@@ -860,6 +1210,7 @@ int32_t nrq_fs_open(const char* path, int32_t mode, void** out_file) {
     const bool create = (mode & kOpenCreate) != 0;
     const bool truncate = (mode & kOpenTruncate) != 0;
     const bool exclusive = (mode & kOpenExclusive) != 0;
+    const bool secure = (mode & kOpenSecure) != 0;
     const bool write_intent = write || append;
     if (!read && !write_intent) return ERROR_INVALID_PARAMETER;
     if (exclusive && !create) return ERROR_INVALID_PARAMETER;
@@ -871,28 +1222,41 @@ int32_t nrq_fs_open(const char* path, int32_t mode, void** out_file) {
     if (read) access |= GENERIC_READ;
     if (write_intent) access |= GENERIC_WRITE;
 
-    DWORD disposition = OPEN_EXISTING;
-    if (exclusive) {
-        disposition = CREATE_NEW;
-    } else if (create) {
-        disposition = truncate ? CREATE_ALWAYS : OPEN_ALWAYS;
-    } else if (truncate) {
-        disposition = TRUNCATE_EXISTING;
-    }
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    if (secure) {
+        DWORD secure_disposition = OPEN_EXISTING;
+        if (exclusive) {
+            secure_disposition = CREATE_NEW;
+        } else if (create) {
+            secure_disposition = OPEN_ALWAYS;
+        }
+        const int32_t secure_status = open_secure_file_handle(
+            wide, access, secure_disposition, truncate, append, &handle);
+        if (secure_status != 0) return secure_status;
+    } else {
+        DWORD disposition = OPEN_EXISTING;
+        if (exclusive) {
+            disposition = CREATE_NEW;
+        } else if (create) {
+            disposition = truncate ? CREATE_ALWAYS : OPEN_ALWAYS;
+        } else if (truncate) {
+            disposition = TRUNCATE_EXISTING;
+        }
 
-    HANDLE handle = CreateFileW(
-        wide.c_str(), access,
-        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-        disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) {
-        return status_from(GetLastError());
-    }
-    if (append) {
-        LARGE_INTEGER zero{};
-        if (!SetFilePointerEx(handle, zero, nullptr, FILE_END)) {
-            const DWORD error = nonzero_error(GetLastError());
-            CloseHandle(handle);
-            return status_from(error);
+        handle = CreateFileW(
+            wide.c_str(), access,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            disposition, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (handle == INVALID_HANDLE_VALUE) {
+            return status_from(GetLastError());
+        }
+        if (append) {
+            LARGE_INTEGER zero{};
+            if (!SetFilePointerEx(handle, zero, nullptr, FILE_END)) {
+                const DWORD error = nonzero_error(GetLastError());
+                CloseHandle(handle);
+                return status_from(error);
+            }
         }
     }
     auto* file = new (std::nothrow) NrqFile{handle, read, write_intent, append};
