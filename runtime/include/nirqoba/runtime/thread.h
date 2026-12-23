@@ -52,8 +52,9 @@ void nrq_thread_sleep_ms(int64_t milliseconds);
 void nrq_thread_yield(void);
 int64_t nrq_thread_hardware_concurrency(void);
 
-// Number of threads currently registered (running or finished-but-unjoined).
-// Intended for diagnostics and leak checks.
+// Number of thread handles currently registered. Spawn counts the handle
+// before the entry starts; join or detach retires it (a detached thread keeps
+// running without being counted). Intended for diagnostics and leak checks.
 int64_t nrq_thread_live_count(void);
 
 #ifdef __cplusplus

@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "nirqoba/runtime/gc.h"
+#include "nirqoba/runtime/io.h"
 #include "nirqoba/runtime/thread.h"
 
 namespace {
@@ -145,6 +146,88 @@ TEST(ThreadTest, StressManyThreadsIncrementSharedCounter) {
   for (CountJob& job : jobs) {
     ASSERT_EQ(job.runs.load(std::memory_order_relaxed), int64_t{1});
   }
+  ASSERT_EQ(nrq_thread_live_count(), baseline);
+}
+
+namespace {
+struct LiveObservation {
+  std::atomic<int64_t> observed{-1};
+  std::atomic<bool> done{false};
+};
+
+void observe_live_count(void* raw) {
+  auto* observation = static_cast<LiveObservation*>(raw);
+  // The entry must be counted while its handle is live, before join retires
+  // it; the test waits for `done` before calling join.
+  observation->observed.store(nrq_thread_live_count(), std::memory_order_release);
+  observation->done.store(true, std::memory_order_release);
+}
+
+void wait_for_observation(const LiveObservation& observation) {
+  while (!observation.done.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+
+std::atomic<int64_t> g_race_runs{0};
+
+void short_entry(void*) {
+  g_race_runs.fetch_add(1, std::memory_order_relaxed);
+  nrq_thread_yield();
+}
+}  // namespace
+
+TEST(ThreadTest, EntryObservesItselfInLiveCount) {
+  const int64_t baseline = nrq_thread_live_count();
+  for (int round = 0; round < 32; ++round) {
+    LiveObservation observation;
+    void* handle = nrq_thread_spawn(&observe_live_count, &observation);
+    ASSERT_NE(handle, nullptr);
+    ASSERT_EQ(nrq_thread_live_count(), baseline + 1);
+    wait_for_observation(observation);
+    ASSERT_EQ(observation.observed.load(std::memory_order_acquire),
+              baseline + 1);
+    ASSERT_EQ(nrq_thread_join(handle), int32_t{0});
+  }
+  ASSERT_EQ(nrq_thread_live_count(), baseline);
+}
+
+TEST(ThreadTest, SpawnWorksAfterRuntimeShutdown) {
+  const int64_t baseline = nrq_thread_live_count();
+  nrq_runtime_shutdown();
+  LiveObservation observation;
+  void* handle = nrq_thread_spawn(&observe_live_count, &observation);
+  ASSERT_NE(handle, nullptr);
+  ASSERT_EQ(nrq_thread_live_count(), baseline + 1);
+  wait_for_observation(observation);
+  ASSERT_EQ(observation.observed.load(std::memory_order_acquire),
+            baseline + 1);
+  ASSERT_EQ(nrq_thread_join(handle), int32_t{0});
+  ASSERT_EQ(nrq_thread_live_count(), baseline);
+}
+
+TEST(ThreadTest, ConcurrentSpawnAndShutdownKeepLiveCountBalanced) {
+  const int64_t baseline = nrq_thread_live_count();
+  g_race_runs.store(0, std::memory_order_relaxed);
+  void* warm = nrq_thread_spawn(&short_entry, nullptr);
+  ASSERT_NE(warm, nullptr);
+  ASSERT_EQ(nrq_thread_join(warm), int32_t{0});
+  std::atomic<bool> stop{false};
+  std::thread spawner([&] {
+    while (!stop.load(std::memory_order_acquire)) {
+      // Handles are deliberately not joined: a shutdown may retire a live
+      // handle first, and calling join on it afterwards would be fatal.
+      (void)nrq_thread_spawn(&short_entry, nullptr);
+    }
+  });
+  for (int cycle = 0; cycle < 40; ++cycle) {
+    nrq_runtime_shutdown();
+  }
+  stop.store(true, std::memory_order_release);
+  spawner.join();
+  // Retire anything registered after the last in-loop shutdown.
+  nrq_runtime_shutdown();
+  ASSERT_TRUE(g_race_runs.load(std::memory_order_relaxed) > 0);
   ASSERT_EQ(nrq_thread_live_count(), baseline);
 }
 

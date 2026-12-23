@@ -43,6 +43,10 @@ std::vector<ThreadSlot> thread_slots;
 uint32_t next_generation = 1;
 std::atomic<uint64_t> next_thread_id{1};
 std::atomic<int64_t> live_threads{0};
+// Set while release_thread_resources drains the registry. Spawns that acquire
+// the registry lock after the latch is set are rejected instead of being
+// registered (and counted) after the shutdown drain has already passed them.
+bool threads_closing = false;
 
 thread_local uint64_t tls_thread_id = 0;
 
@@ -105,8 +109,12 @@ void run_thread_body(std::shared_ptr<ThreadResource> resource,
   resource->done_cv.notify_all();
 }
 
+// Registers the handle and a live-count entry before the OS thread is started,
+// so the entry body can observe itself in the live count from its first
+// instruction. Returns null while a shutdown drain is in progress.
 void* register_thread(const std::shared_ptr<ThreadResource>& resource) {
   std::lock_guard<std::mutex> lock(registry_mutex);
+  if (threads_closing) return nullptr;
   size_t index = 0;
   while (index < thread_slots.size() && thread_slots[index].resource) ++index;
   if (index == thread_slots.size()) thread_slots.emplace_back();
@@ -114,9 +122,24 @@ void* register_thread(const std::shared_ptr<ThreadResource>& resource) {
   ThreadSlot& slot = thread_slots[index];
   slot.generation = next_generation++;
   slot.resource = resource;
+  live_threads.fetch_add(1, std::memory_order_relaxed);
   const uint64_t raw = (static_cast<uint64_t>(slot.generation) << 32) |
                        (static_cast<uint64_t>(index) + 1);
   return reinterpret_cast<void*>(static_cast<uintptr_t>(raw));
+}
+
+// Undoes register_thread when the OS thread could not be started.
+void unregister_thread(void* handle) {
+  uint32_t index = 0;
+  uint32_t generation = 0;
+  if (!decode_token(handle, index, generation)) return;
+  std::lock_guard<std::mutex> lock(registry_mutex);
+  if (index >= thread_slots.size()) return;
+  ThreadSlot& slot = thread_slots[index];
+  if (slot.generation != generation || !slot.resource) return;
+  slot.resource.reset();
+  slot.generation = 0;
+  live_threads.fetch_sub(1, std::memory_order_relaxed);
 }
 
 void* spawn_impl(nrq_thread_entry_fn entry, void* arg, const char* bad_entry,
@@ -124,29 +147,30 @@ void* spawn_impl(nrq_thread_entry_fn entry, void* arg, const char* bad_entry,
   if (started) *started = false;
   if (entry == nullptr) nrq_runtime_fatal(bad_entry);
   std::shared_ptr<ThreadResource> resource;
+  void* handle = nullptr;
   try {
     resource = std::make_shared<ThreadResource>();
     resource->id = next_thread_id.fetch_add(1, std::memory_order_relaxed);
+    handle = register_thread(resource);
+    if (handle == nullptr) return nullptr;
+  } catch (...) {
+    if (resource) resource.reset();
+    return nullptr;
+  }
+  try {
+    // The handle and live-count entry exist before the OS thread runs, so the
+    // entry observes a consistent live count and shutdown cannot retire the
+    // handle before it is counted.
     resource->thread = std::thread([resource, entry, arg] {
       run_thread_body(resource, entry, arg);
     });
     if (started) *started = true;
   } catch (...) {
+    // The OS thread never started, so the entry does not own its argument and
+    // the registration must be rolled back before reporting failure.
+    unregister_thread(handle);
     return nullptr;
   }
-  void* handle = nullptr;
-  try {
-    handle = register_thread(resource);
-  } catch (...) {
-    // Registration failed after the OS thread started. Join it before returning
-    // failure: the entry owns its argument (and, for the no-argument form, the
-    // launch record), so returning while it still runs would let the caller
-    // free memory the thread is about to use. Joining also makes the failure
-    // path deterministic for the launch record cleanup in spawn_noarg.
-    if (resource->thread.joinable()) resource->thread.join();
-    return nullptr;
-  }
-  live_threads.fetch_add(1, std::memory_order_relaxed);
   return handle;
 }
 
@@ -173,6 +197,9 @@ void release_thread_resources(bool wait) noexcept {
     std::unique_lock<std::mutex> lock(registry_mutex, std::defer_lock);
     if (wait) lock.lock();
     else if (!lock.try_lock()) return;
+    // Close the spawn gate while the drain runs so a concurrent spawn cannot
+    // register a handle that this drain has already passed.
+    threads_closing = true;
     doomed.reserve(thread_slots.size());
     for (ThreadSlot& slot : thread_slots)
       if (slot.resource) doomed.push_back(std::move(slot.resource));
@@ -194,6 +221,10 @@ void release_thread_resources(bool wait) noexcept {
     // detached instead: joining itself could never make progress.
     if (wait && !self) resource->thread.join();
     else resource->thread.detach();
+  }
+  {
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    threads_closing = false;
   }
 }
 
