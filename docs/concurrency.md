@@ -196,7 +196,10 @@ both.
   work-sequence counter; a pusher enqueues, bumps the sequence and signals under
   the wait mutex, and a worker re-checks the queues before sleeping so a push
   racing the sleep cannot be lost. The timer reactor uses the same condition
-  variable pattern with a priority queue of deadlines.
+  variable pattern with an ordered set of deadlines. Cancelling a timer removes
+  its entry immediately and releases the wheel's task (and timed-region state)
+  reference, so far-future cancelled timers do not accumulate until their
+  deadline; if the reactor already popped the entry it owns that cleanup.
 - **Priorities.** Spawning uses normal priority by default; setting priority on
   a queued task moves it between lanes under the deque lock, while on a running
   or suspended task it takes effect on the next enqueue. An out-of-range value

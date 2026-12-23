@@ -22,7 +22,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
-#include <queue>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -107,6 +107,12 @@ struct Task {
   // Set only on a timer armed by `nrq_timeout_enter`: the region the entry
   // cancels when the deadline passes.
   TimeoutState* timeout_state = nullptr;
+  // Wheel bookkeeping for a timer task, guarded by Scheduler::timer_mutex.
+  // Cancellation uses it to remove the entry before its deadline; `timer_armed`
+  // tells the canceller whether it owns the wheel reference and the optional
+  // TimeoutState reference, or the reactor already popped the entry.
+  Clock::time_point timer_deadline{};
+  bool timer_armed = false;
 
   bool is_terminal() const {
     return state == TaskState::Completed ||
@@ -195,15 +201,6 @@ void release_scope(TaskScope* scope) {
   }
 }
 
-struct TimerEntry {
-  Clock::time_point deadline;
-  Task* task = nullptr;
-
-  bool operator>(const TimerEntry& other) const {
-    return deadline > other.deadline;
-  }
-};
-
 // A timed region. The timer task and the entering caller each hold a reference,
 // and the scope is detached under the mutex before it is closed, so the reactor
 // never touches a scope that the region already exited.
@@ -268,7 +265,9 @@ struct Scheduler {
 
   std::mutex timer_mutex;
   std::condition_variable timer_cv;
-  std::priority_queue<TimerEntry, std::vector<TimerEntry>, std::greater<TimerEntry>> timers;
+  // Ordered by (deadline, task) so a cancelled timer can be erased by key
+  // instead of lingering until its deadline.
+  std::set<std::pair<Clock::time_point, Task*>> timers;
   std::thread timer_thread;
   bool timer_stopping = false;
 
@@ -959,19 +958,22 @@ void timer_reactor_loop() {
         if (sched.timer_stopping && sched.timers.empty()) break;
       }
       const Clock::time_point now = Clock::now();
-      while (!sched.timers.empty() && sched.timers.top().deadline <= now) {
-        ready.push_back(sched.timers.top().task);
-        sched.timers.pop();
+      auto take_front = [&]() {
+        auto it = sched.timers.begin();
+        Task* timer_task = it->second;
+        timer_task->timer_armed = false;
+        ready.push_back(timer_task);
+        sched.timers.erase(it);
+      };
+      while (!sched.timers.empty() && sched.timers.begin()->first <= now) {
+        take_front();
       }
       if (ready.empty() && !sched.timers.empty()) {
         if (sched.timer_stopping) {
           // On shutdown, cancel remaining pending timers promptly.
-          while (!sched.timers.empty()) {
-            ready.push_back(sched.timers.top().task);
-            sched.timers.pop();
-          }
+          while (!sched.timers.empty()) take_front();
         } else {
-          const Clock::time_point next = sched.timers.top().deadline;
+          const Clock::time_point next = sched.timers.begin()->first;
           sched.timer_cv.wait_until(lock, next);
         }
       }
@@ -1110,6 +1112,27 @@ Clock::time_point deadline_after(int64_t milliseconds) {
   return now + std::chrono::milliseconds(milliseconds);
 }
 
+// Removes a timer that is still waiting in the wheel and transfers ownership of
+// the wheel's task reference and its optional TimeoutState reference to the
+// caller. Returns false when the reactor already popped the entry, in which case
+// the reactor remains responsible for both references.
+bool detach_armed_timer(Task* task, TimeoutState*& timeout_out) {
+  timeout_out = nullptr;
+  {
+    Scheduler& sched = scheduler();
+    std::lock_guard<std::mutex> lock(sched.timer_mutex);
+    if (!task->timer_armed) return false;
+    sched.timers.erase(std::make_pair(task->timer_deadline, task));
+    task->timer_armed = false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    timeout_out = task->timeout_state;
+    task->timeout_state = nullptr;
+  }
+  return true;
+}
+
 void* spawn_timer_task(int64_t milliseconds, int64_t payload) {
   ensure_scheduler_initialized();
   if (milliseconds < 0) milliseconds = 0;
@@ -1129,7 +1152,9 @@ void* spawn_timer_task(int64_t milliseconds, int64_t payload) {
   const Clock::time_point deadline = deadline_after(milliseconds);
   {
     std::lock_guard<std::mutex> lock(sched.timer_mutex);
-    sched.timers.push(TimerEntry{deadline, task});
+    task->timer_deadline = deadline;
+    task->timer_armed = true;
+    sched.timers.emplace(deadline, task);
   }
   sched.timer_cv.notify_one();
   return static_cast<void*>(task);
@@ -1158,7 +1183,9 @@ void* spawn_timeout_timer(int64_t milliseconds, TimeoutState* state) {
   const Clock::time_point deadline = deadline_after(milliseconds);
   {
     std::lock_guard<std::mutex> lock(sched.timer_mutex);
-    sched.timers.push(TimerEntry{deadline, task});
+    task->timer_deadline = deadline;
+    task->timer_armed = true;
+    sched.timers.emplace(deadline, task);
   }
   sched.timer_cv.notify_one();
   return static_cast<void*>(task);
@@ -1335,6 +1362,16 @@ int64_t nrq_scheduler_completed_count(void) {
 int64_t nrq_scheduler_active_task_count(void) {
   return scheduler().active_tasks.load(std::memory_order_acquire);
 }
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+// Development-only observation used by the unit tests to assert that cancelled
+// timers leave the wheel promptly. Not part of the runtime's public contract.
+int64_t nrq_debug_scheduler_timer_count(void) {
+  Scheduler& sched = scheduler();
+  std::lock_guard<std::mutex> lock(sched.timer_mutex);
+  return static_cast<int64_t>(sched.timers.size());
+}
+#endif
 
 void nrq_scheduler_shutdown(void) {
   nirq::runtime::shutdown_scheduler(true);
@@ -2120,9 +2157,18 @@ void nrq_task_cancel(void* handle) {
   task->cancel_requested.store(true, std::memory_order_release);
 
   // If this is a timer/IO task (no step_fn), cancel it immediately so waiting
-  // coroutines wake up without waiting for the deadline.
+  // coroutines wake up without waiting for the deadline. An entry still in the
+  // timer wheel is removed at the same time: the canceller takes over the
+  // wheel's references instead of retaining the task and any TimeoutState until
+  // a far-future deadline.
   if (!task->step_fn) {
+    TimeoutState* timeout = nullptr;
+    const bool removed_from_wheel = detach_armed_timer(task, timeout);
     finish_task(task, TaskState::Cancelled, 0, 0);
+    if (removed_from_wheel) {
+      if (timeout != nullptr) release_timeout_state(timeout);
+      release_task(task);
+    }
     return;
   }
   schedule_resume(task);

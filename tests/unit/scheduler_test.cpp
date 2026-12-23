@@ -9,6 +9,10 @@
 
 #include "nirqoba/runtime/scheduler.h"
 
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+extern "C" int64_t nrq_debug_scheduler_timer_count(void);
+#endif
+
 namespace {
 
 bool wait_for_active_at_most(int64_t baseline);
@@ -1274,6 +1278,56 @@ TEST(SchedulerTest, ShutdownCancelsTimerArmedDuringWorkerDrain) {
   ASSERT_EQ(nrq_task_await_sync(check), int64_t{42});
   nrq_task_release(check);
   nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, CancelledFarFutureTimersLeaveTimerWheel) {
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(2, 1);
+  const int64_t baseline = nrq_debug_scheduler_timer_count();
+
+  // Cancelling a sleep timer far before its deadline must release the wheel's
+  // entry immediately instead of retaining the Task for an hour.
+  constexpr int kTimers = 512;
+  for (int i = 0; i < kTimers; ++i) {
+    void* timer = nrq_task_sleep(3600000);
+    ASSERT_NE(timer, nullptr);
+    nrq_task_cancel(timer);
+    nrq_task_release(timer);
+  }
+  ASSERT_EQ(nrq_debug_scheduler_timer_count(), baseline);
+
+  // Disarming a timed region cancels its internal timer through the same path,
+  // releasing both the wheel entry and the wheel's TimeoutState reference.
+  for (int i = 0; i < kTimers; ++i) {
+    void* state = nrq_timeout_enter(3600000);
+    ASSERT_NE(state, nullptr);
+    ASSERT_EQ(nrq_timeout_exit(state), int32_t{0});
+  }
+  ASSERT_EQ(nrq_debug_scheduler_timer_count(), baseline);
+
+  // The wheel still delivers a live timer normally and retires its entry.
+  void* live = nrq_task_io_work(5, 77);
+  ASSERT_NE(live, nullptr);
+  ASSERT_EQ(nrq_task_await_sync(live), int64_t{77});
+  ASSERT_EQ(nrq_task_status(live), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(nrq_debug_scheduler_timer_count(), baseline);
+  nrq_task_release(live);
+
+  // A cancelled far-future timer from a live scope is dropped from that scope
+  // without waiting for the deadline either.
+  void* scope = nrq_scope_enter();
+  for (int i = 0; i < 64; ++i) {
+    void* timer = nrq_task_sleep(3600000);
+    nrq_task_cancel(timer);
+    nrq_task_release(timer);
+  }
+  ASSERT_EQ(nrq_scope_child_count(), int64_t{0});
+  nrq_scope_exit(scope);
+  ASSERT_EQ(nrq_debug_scheduler_timer_count(), baseline);
+
+  nrq_scheduler_shutdown();
+#endif
 }
 
 TEST(SchedulerTest, ExtremeTimeoutValuesDoNotOverflowTheDeadline) {
