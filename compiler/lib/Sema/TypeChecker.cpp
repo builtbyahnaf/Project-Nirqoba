@@ -10951,8 +10951,12 @@ Type TypeChecker::check_expression(Expr& expr) {
       const Type target = resolve_aggregate_type(cast.target_type());
       cast.set_target_type(target);
       const bool previous_uint64_cast = casting_to_uint64_;
+      // The literal-range exemption applies only to an integer literal that is
+      // the direct cast operand. An expression such as `(BIG + 1) as uint64`
+      // must still reject the out-of-range literal inside the operand.
       casting_to_uint64_ =
-          target.is_unsigned_integer() && target.bit_width() == 64;
+          target.is_unsigned_integer() && target.bit_width() == 64 &&
+          cast.operand().kind() == Expr::Kind::IntegerLiteral;
       const Type op_type = check_expression(const_cast<Expr&>(cast.operand()));
       casting_to_uint64_ = previous_uint64_cast;
       if (op_type.is_valid() && target.is_valid()) {
