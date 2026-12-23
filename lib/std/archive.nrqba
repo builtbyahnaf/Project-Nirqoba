@@ -1328,7 +1328,10 @@ int function preflight_extraction(
             if (item.compressed_size <= 0) {
                 return ERR_LIMIT;
             }
-            if (item.size / item.compressed_size > options.max_compression_ratio) {
+            let int64 ratio_floor = item.size / item.compressed_size;
+            if (ratio_floor > options.max_compression_ratio ||
+                (ratio_floor == options.max_compression_ratio &&
+                 item.size % item.compressed_size != 0)) {
                 return ERR_LIMIT;
             }
         }
@@ -1496,16 +1499,25 @@ result.Result<bool, int> function extract_parsed_entries(
             }
             let int64 offset = get_i64(offsets, i);
             let int method = get_i64(methods, i) as int;
+            let int64 existed = get_i64(&existed_flags, i);
+            if (existed == 0) {
+                // Record the target before writing so a failed create or
+                // partial write is removed by rollback. Also recheck the
+                // target so an in-archive case collision that preflight did
+                // not fold (non-ASCII names on Windows) cannot silently
+                // overwrite an earlier entry.
+                if (exists(target)) {
+                    rollback_extraction(&created_files, &created_dirs, root_created, destination);
+                    return result.err(ERR_EXISTS);
+                }
+                push_string(&created_files, "" + target);
+            }
             let int write_status = write_decoded_entry(target, raw, offset, method,
                                                       item.compressed_size, item.size,
                                                       item.crc32, options.max_entry_size);
             if (write_status != 0) {
                 rollback_extraction(&created_files, &created_dirs, root_created, destination);
                 return result.err(write_status);
-            }
-            let int64 existed = get_i64(&existed_flags, i);
-            if (existed == 0) {
-                push_string(&created_files, "" + target);
             }
         }
         i = i + 1;

@@ -1,0 +1,81 @@
+import json;
+import result;
+import tomlsupport;
+
+bool function toml_fails_at_depth(string src, int32 depth) {
+    switch (tomlsupport.parse_with_depth(src, depth)) {
+        case Result.Ok(tomlsupport.TomlDocument doc): { return false; }
+        case Result.Err(tomlsupport.TomlError err): { return true; }
+    }
+    return false;
+}
+
+bool function toml_parses_at_depth(string src, int32 depth) {
+    switch (tomlsupport.parse_with_depth(src, depth)) {
+        case Result.Ok(tomlsupport.TomlDocument doc): { return true; }
+        case Result.Err(tomlsupport.TomlError err): { return false; }
+    }
+    return false;
+}
+
+int function main() {
+    // JSON builders reject self-attachment, duplicate attachment and cycles.
+    var json.JsonDocument jdoc = json.JsonDocument.create();
+    let int32 jroot = jdoc.make_object();
+    let int32 jchild = jdoc.make_object();
+    let int32 jarr = jdoc.make_array();
+    let int32 jitem = jdoc.make_string("x");
+    print(jdoc.object_set(jroot, "child", jchild));
+    print(jdoc.object_set(jroot, "items", jarr));
+    print(jdoc.array_push(jarr, jitem));
+    print(jdoc.array_push(jarr, jitem) == false);
+    print(jdoc.array_push(jarr, jarr) == false);
+    print(jdoc.object_set(jroot, "self", jroot) == false);
+    print(jdoc.object_set(jchild, "back", jroot) == false);
+    print(jdoc.object_set(jchild, "parent", jarr) == false);
+    let int32 jold = jdoc.make_string("old");
+    let int32 jnew = jdoc.make_string("new");
+    let int32 jother = jdoc.make_object();
+    print(jdoc.object_set(jchild, "value", jold));
+    print(jdoc.object_set(jchild, "value", jnew));
+    print(jdoc.object_set(jother, "reused", jold));
+    print(jdoc.array_push(jarr, jold) == false);
+    jdoc.set_root(jroot);
+    print(json.stringify(&jdoc));
+
+    // TOML builders enforce the same tree invariant.
+    var tomlsupport.TomlDocument tdoc = tomlsupport.TomlDocument.create();
+    let int32 troot = tdoc.root();
+    let int32 tchild = tdoc.make_table();
+    let int32 tarr = tdoc.make_array();
+    let int32 titem = tdoc.make_string("x");
+    print(tdoc.insert_key(troot, "child", tchild));
+    print(tdoc.insert_key(troot, "items", tarr));
+    print(tdoc.array_push(tarr, titem));
+    print(tdoc.array_push(tarr, titem) == false);
+    print(tdoc.array_push(tarr, tarr) == false);
+    print(tdoc.insert_key(troot, "self", troot) == false);
+    print(tdoc.table_set(tchild, "back", troot) == false);
+    print(tdoc.insert_key(tchild, "parent", tarr) == false);
+    let int32 told = tdoc.make_string("old");
+    let int32 tnew = tdoc.make_string("new");
+    let int32 tother = tdoc.make_table();
+    print(tdoc.table_set(tchild, "value", told));
+    print(tdoc.table_set(tchild, "value", tnew));
+    print(tdoc.table_set(tother, "reused", told));
+    print(tdoc.array_push(tarr, told) == false);
+    print(tdoc.insert_key(tother, "self", tother) == false);
+
+    // Dotted keys and table headers count toward the configured depth limit.
+    print(toml_parses_at_depth("a.b = 1\n", 1 as int32));
+    print(toml_fails_at_depth("a.b.c = 1\n", 1 as int32));
+    print(toml_parses_at_depth("a.b.c = 1\n", 2 as int32));
+    print(toml_parses_at_depth("[a]\nb = 1\n", 1 as int32));
+    print(toml_fails_at_depth("[a.b]\nc = 1\n", 1 as int32));
+    print(toml_parses_at_depth("[[a]]\nb = 1\n", 2 as int32));
+    print(toml_fails_at_depth("[[a]]\nb = 1\n", 1 as int32));
+    print(toml_fails_at_depth("a.b = [[[1]]]\n", 3 as int32));
+    print(toml_parses_at_depth("a.b = [[1]]\n", 3 as int32));
+    print("serialization_safety_ok");
+    return 0;
+}

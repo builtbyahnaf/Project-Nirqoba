@@ -1,0 +1,36 @@
+const uint64 SHIFTED = 1u64 << 63u64;
+const int8 WRAP = (100 as int8) + (100 as int8);
+const uint8 USUB = (1 as uint8) - (2 as uint8);
+const int8 UMUL = (100 as int8) * (100 as int8);
+const uint64 MAXU = 18446744073709551615u64;
+const uint64 ZERO = 0u64;
+const int64 NEG = (-8) as int64;
+const int64 NEGSHIFT = NEG >> 1;
+const uint64 USHIFT = (18446744073709551608u64) >> 1;
+const int8 NOTN = ~(0 as int8);
+const uint8 POW = (2 as uint8) ** (8 as uint8);
+const int FLOATCAST = (255.9 as f64) as int;
+const uint64 UCAST = (18446744073709551615) as uint64;
+const uint8 SUFFIX_ADD = 255u8 + 1u8;
+const int UDIV = ((200 as uint8) / (3 as uint8)) as int;
+const int SREM = (-7) / 3;
+
+static_assert(SHIFTED == 9223372036854775808u64);
+static_assert(WRAP == (-56 as int8));
+static_assert(USUB == 255 as uint8);
+static_assert(UMUL == 16 as int8);
+static_assert(MAXU > ZERO);
+static_assert(NEGSHIFT == (-4 as int64));
+static_assert(USHIFT == 9223372036854775804u64);
+static_assert(NOTN == (-1 as int8));
+static_assert(POW == 0 as uint8);
+static_assert(FLOATCAST == 255);
+static_assert(UCAST == 18446744073709551615u64);
+static_assert(SUFFIX_ADD == 0 as uint8);
+static_assert(UDIV == 66);
+static_assert(SREM == -2);
+
+int function main() {
+    print("comptime_integer_ok");
+    return 0;
+}

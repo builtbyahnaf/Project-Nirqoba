@@ -234,10 +234,32 @@ class TypeChecker::ComptimeEvaluator {
            type.is_char() || type.is_string();
   }
 
+  static uint64_t int_width_mask(int width) {
+    return width >= 64 ? ~uint64_t{0} : ((uint64_t{1} << width) - 1);
+  }
+
+  // Wraps an integer result to the declared type's width and signedness. This
+  // matches the runtime's LLVM wrapping arithmetic so compile-time folding and
+  // runtime execution produce the same value for every integer type.
+  static long long normalize_int_value(long long value, const Type& type) {
+    if (!type.is_integer() || type.is_enum()) return value;
+    const int width = type.bit_width();
+    if (width <= 0 || width >= 64) return value;
+    const uint64_t mask = int_width_mask(width);
+    uint64_t bits = static_cast<uint64_t>(value) & mask;
+    if (type.is_signed_integer()) {
+      const uint64_t sign = uint64_t{1} << (width - 1);
+      if ((bits & sign) != 0) bits |= ~mask;
+    }
+    return static_cast<long long>(bits);
+  }
+
   Value make_int(long long value, const Type& type,
                  FoldedConstant::Kind kind = FoldedConstant::Kind::Int) {
     Value out;
     out.type = type.is_valid() ? type : Type::int_type();
+    if (out.type.is_integer() && !out.type.is_enum())
+      value = normalize_int_value(value, out.type);
     out.constant.kind = kind;
     out.constant.int_value = value;
     return out;
@@ -411,14 +433,29 @@ class TypeChecker::ComptimeEvaluator {
                                       right.constant.char_value)
                                 : right.constant.int_value;
       if (ordering) {
+        const bool use_unsigned =
+            left.type.is_unsigned_integer() ||
+            right.type.is_unsigned_integer() ||
+            (left.type.is_integer() && left.type.is_unsigned_integer());
+        const uint64_t ul = static_cast<uint64_t>(lhs);
+        const uint64_t ur = static_cast<uint64_t>(rhs);
+        auto less = [&]() {
+          return use_unsigned ? ul < ur : lhs < rhs;
+        };
+        auto equal = [&]() {
+          return use_unsigned ? ul == ur : lhs == rhs;
+        };
         out = Value{};
         out.type = Type::bool_type();
         out.constant.kind = FoldedConstant::Kind::Bool;
         switch (op) {
-          case BinaryOp::Less: out.constant.bool_value = lhs < rhs; break;
-          case BinaryOp::LessEqual: out.constant.bool_value = lhs <= rhs; break;
-          case BinaryOp::Greater: out.constant.bool_value = lhs > rhs; break;
-          default: out.constant.bool_value = lhs >= rhs; break;
+          case BinaryOp::Less: out.constant.bool_value = less(); break;
+          case BinaryOp::LessEqual:
+            out.constant.bool_value = less() || equal();
+            break;
+          case BinaryOp::Greater: out.constant.bool_value = !less() && !equal();
+            break;
+          default: out.constant.bool_value = !less(); break;
         }
         return true;
       }
@@ -429,55 +466,6 @@ class TypeChecker::ComptimeEvaluator {
         // surprising numeric meaning.
         return fail("arithmetic on 'char' is not supported at compile time");
       }
-      long long result = 0;
-      switch (op) {
-        case BinaryOp::Add: result = lhs + rhs; break;
-        case BinaryOp::Subtract: result = lhs - rhs; break;
-        case BinaryOp::Multiply: result = lhs * rhs; break;
-        case BinaryOp::Divide:
-          if (rhs == 0) return fail("division by zero in compile-time expression");
-          if (lhs == std::numeric_limits<long long>::min() && rhs == -1)
-            return fail("overflow in compile-time division");
-          result = lhs / rhs;
-          break;
-        case BinaryOp::Remainder:
-          if (rhs == 0)
-            return fail("remainder by zero in compile-time expression");
-          if (lhs == std::numeric_limits<long long>::min() && rhs == -1)
-            result = 0;
-          else
-            result = lhs % rhs;
-          break;
-        case BinaryOp::BitwiseAnd: result = lhs & rhs; break;
-        case BinaryOp::BitwiseOr: result = lhs | rhs; break;
-        case BinaryOp::BitwiseXor: result = lhs ^ rhs; break;
-        case BinaryOp::ShiftLeft:
-          if (rhs < 0 || rhs >= 63)
-            return fail("shift amount is out of range at compile time");
-          result = lhs << rhs;
-          break;
-        case BinaryOp::ShiftRight:
-          if (rhs < 0 || rhs >= 63)
-            return fail("shift amount is out of range at compile time");
-          result = lhs >> rhs;
-          break;
-        case BinaryOp::Exponentiate: {
-          if (rhs < 0)
-            return fail("negative exponent is not an integer compile-time result");
-          result = 1;
-          long long base = lhs;
-          long long exp = rhs;
-          while (exp > 0) {
-            if (!charge_step()) return false;
-            if (exp & 1) result *= base;
-            exp >>= 1;
-            if (exp > 0) base *= base;
-          }
-          break;
-        }
-        default:
-          return fail("operator is not supported on integers at compile time");
-      }
       const Type result_type =
           left.constant.kind == FoldedConstant::Kind::Char &&
                   right.constant.kind == FoldedConstant::Kind::Char
@@ -486,7 +474,93 @@ class TypeChecker::ComptimeEvaluator {
                                         : (expected.is_integer()
                                                ? expected
                                                : Type::int_type()));
-      out = make_int(result, result_type);
+      const int width =
+          result_type.is_integer() && !result_type.is_enum()
+              ? result_type.bit_width()
+              : 64;
+      const bool unsigned_result = result_type.is_unsigned_integer();
+      const uint64_t mask = int_width_mask(width);
+      const uint64_t ul = static_cast<uint64_t>(lhs);
+      const uint64_t ur = static_cast<uint64_t>(rhs);
+      uint64_t result_bits = 0;
+      switch (op) {
+        case BinaryOp::Add: result_bits = ul + ur; break;
+        case BinaryOp::Subtract: result_bits = ul - ur; break;
+        case BinaryOp::Multiply: result_bits = ul * ur; break;
+        case BinaryOp::Divide:
+        case BinaryOp::Remainder: {
+          if (unsigned_result) {
+            const uint64_t dl = ul & mask;
+            const uint64_t dr = ur & mask;
+            if (dr == 0)
+              return fail(op == BinaryOp::Divide
+                              ? "division by zero in compile-time expression"
+                              : "remainder by zero in compile-time expression");
+            result_bits = op == BinaryOp::Divide ? dl / dr : dl % dr;
+          } else {
+            if (rhs == 0)
+              return fail(op == BinaryOp::Divide
+                              ? "division by zero in compile-time expression"
+                              : "remainder by zero in compile-time expression");
+            const long long min_value =
+                width >= 64 ? std::numeric_limits<long long>::min()
+                            : -(1LL << (width - 1));
+            if (lhs == min_value && rhs == -1) {
+              if (op == BinaryOp::Divide)
+                return fail("overflow in compile-time division");
+              result_bits = 0;
+            } else {
+              result_bits = static_cast<uint64_t>(
+                  op == BinaryOp::Divide ? lhs / rhs : lhs % rhs);
+            }
+          }
+          break;
+        }
+        case BinaryOp::BitwiseAnd: result_bits = ul & ur; break;
+        case BinaryOp::BitwiseOr: result_bits = ul | ur; break;
+        case BinaryOp::BitwiseXor: result_bits = ul ^ ur; break;
+        case BinaryOp::ShiftLeft:
+        case BinaryOp::ShiftRight: {
+          const Type shift_type =
+              left.type.is_integer() && !left.type.is_enum() ? left.type
+                                                             : result_type;
+          const int shift_width = shift_type.bit_width();
+          if (rhs < 0 ||
+              static_cast<uint64_t>(rhs) >=
+                  static_cast<uint64_t>(shift_width))
+            return fail("shift amount is out of range at compile time");
+          const unsigned count = static_cast<unsigned>(rhs);
+          if (op == BinaryOp::ShiftLeft) {
+            result_bits = ul << count;
+          } else if (shift_type.is_signed_integer()) {
+            uint64_t shifted = ul >> count;
+            if (shift_width >= 64 && count > 0 && ((ul >> 63) & 1) != 0)
+              shifted |= ~uint64_t{0} << (64 - count);
+            result_bits = shifted;
+          } else {
+            result_bits = ul >> count;
+          }
+          break;
+        }
+        case BinaryOp::Exponentiate: {
+          if (!right.type.is_unsigned_integer() && rhs < 0)
+            return fail("negative exponent is not an integer compile-time result");
+          uint64_t base = ul;
+          uint64_t exp = ur;
+          uint64_t acc = 1;
+          while (exp > 0) {
+            if (!charge_step()) return false;
+            if ((exp & 1) != 0) acc *= base;
+            exp >>= 1;
+            if (exp > 0) base *= base;
+          }
+          result_bits = acc;
+          break;
+        }
+        default:
+          return fail("operator is not supported on integers at compile time");
+      }
+      out = make_int(static_cast<long long>(result_bits), result_type);
       return true;
     }
 
@@ -930,7 +1004,19 @@ class TypeChecker::ComptimeEvaluator {
         const auto& lit = static_cast<const IntegerLiteralExpr&>(expr);
         if (lit.is_null_pointer())
           return fail("'nullptr' is not a compile-time constant value");
-        Type type = expected.is_integer() ? expected : Type::int_type();
+        Type type = Type::int_type();
+        const std::string& suffix = lit.suffix();
+        if (suffix == "i8" || suffix == "int8") type = Type::i8_type();
+        else if (suffix == "i16" || suffix == "int16") type = Type::i16_type();
+        else if (suffix == "i32" || suffix == "int32") type = Type::i32_type();
+        else if (suffix == "i64" || suffix == "int64") type = Type::i64_type();
+        else if (suffix == "u8" || suffix == "uint8") type = Type::u8_type();
+        else if (suffix == "u16" || suffix == "uint16") type = Type::u16_type();
+        else if (suffix == "u32" || suffix == "uint32") type = Type::u32_type();
+        else if (suffix == "u64" || suffix == "uint64" || suffix == "uint")
+          type = Type::u64_type();
+        else if (expected.is_integer())
+          type = expected;
         out = make_int(lit.value(), type);
         return true;
       }
@@ -1187,11 +1273,11 @@ class TypeChecker::ComptimeEvaluator {
             return true;
           case UnaryOp::Negate:
             if (operand.constant.kind == FoldedConstant::Kind::Int) {
-              if (operand.constant.int_value ==
-                  std::numeric_limits<long long>::min())
-                return fail("overflow in compile-time negation");
               out = operand;
-              out.constant.int_value = -operand.constant.int_value;
+              const uint64_t bits = static_cast<uint64_t>(
+                  operand.constant.int_value);
+              out.constant.int_value = normalize_int_value(
+                  static_cast<long long>(uint64_t{0} - bits), operand.type);
               return true;
             }
             if (operand.constant.kind == FoldedConstant::Kind::Float) {
@@ -1210,7 +1296,8 @@ class TypeChecker::ComptimeEvaluator {
             if (operand.constant.kind != FoldedConstant::Kind::Int)
               return fail("'~' requires an integer compile-time operand");
             out = operand;
-            out.constant.int_value = ~operand.constant.int_value;
+            out.constant.int_value = normalize_int_value(
+                ~operand.constant.int_value, operand.type);
             return true;
           default:
             return fail("this unary operator is not supported at compile time");
@@ -1409,19 +1496,31 @@ class TypeChecker::ComptimeEvaluator {
       } else if (operand.constant.kind == FoldedConstant::Kind::Bool) {
         value = operand.constant.bool_value ? 1 : 0;
       } else if (operand.constant.kind == FoldedConstant::Kind::Float) {
-        value = static_cast<long long>(operand.constant.float_value);
+        const double raw = operand.constant.float_value;
+        if (!std::isfinite(raw))
+          return fail("cannot convert a non-finite float to an integer at "
+                      "compile time");
+        const double truncated = std::trunc(raw);
+        const int width = target.bit_width();
+        if (target.is_unsigned_integer()) {
+          const double limit = std::ldexp(1.0, width >= 64 ? 64 : width);
+          if (truncated < 0.0 || truncated >= limit)
+            return fail("float value is out of range for compile-time cast to '" +
+                        target.to_string() + "'");
+          value = static_cast<long long>(
+              static_cast<uint64_t>(truncated) & int_width_mask(width));
+        } else {
+          const double limit =
+              std::ldexp(1.0, width >= 64 ? 63 : width - 1);
+          if (truncated < -limit || truncated >= limit)
+            return fail("float value is out of range for compile-time cast to '" +
+                        target.to_string() + "'");
+          value = static_cast<long long>(truncated);
+        }
       } else {
         return fail("cannot cast this compile-time value to an integer");
       }
-      if (target.is_unsigned_integer() && target.bit_width() < 64) {
-        const long long mask = (1LL << target.bit_width()) - 1;
-        value &= mask;
-      } else if (target.is_signed_integer() && target.bit_width() < 64) {
-        const long long mask = (1LL << target.bit_width()) - 1;
-        value &= mask;
-        const long long sign = 1LL << (target.bit_width() - 1);
-        if (value & sign) value -= (1LL << target.bit_width());
-      }
+      value = normalize_int_value(value, target);
       out = Value{};
       out.type = target;
       out.constant.kind = FoldedConstant::Kind::Int;

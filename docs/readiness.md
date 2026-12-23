@@ -1,41 +1,47 @@
 # Language Readiness Audit and Benchmark
 
-> **Release Status (`1.095-psi`, 2026-12-23):** Nirqoba is in the fourth
+> **Release Status (`1.097-psi`, 2026-12-23):** Nirqoba is in the fourth
 > stabilization milestone toward `1.1-stable`, following the audited
 > `1.0-stable` release cut on 2026-12-12, `1.089-psi`, `1.091-psi` and
 > `1.093-psi`.
 >
-> - **Verification Gates (Linux x86_64, native):** **1008 / 1008** C++ unit
->   tests passing; **1,481 / 1,492** integration and memory-model tests passing
->   (0 failed, 11 platform/Vulkan skips: 10 `win32` fixtures and 1 Vulkan ICD
->   fixture); repeated stress **3/3** runs (`3,024` test passes, 0 failures,
->   0 timeouts); both PGO fixtures pass with the vendored `compiler-rt` profile
->   runtime and `bin/llvm-profdata`. Host/toolchain: Zorin OS 18.2, Linux
->   7.0.0-44-generic, GCC 13.3.0, LLVM/MLIR 23.1.4, 4 logical CPUs, Ninja
->   RelWithDebInfo, serial `-j1` build.
-> - **Verification Gates (Windows x64, historical `1.093-psi` baseline):**
->   **971 / 971** unit tests; **1,488 / 1,490** integration/memory-model
->   (0 failed, 2 PGO skips); parity **452**. Windows x64 was **not** built,
->   tested or benchmarked for `1.095-psi`; the Windows-only source changes in
->   `1.095-psi` are uncompiled/untested on this Linux host.
-> - **Current Release (`1.095-psi`):** Linux validation and process hardening
->   plus confirmed security-audit fixes: `LNX-01` opened-file `execveat`
->   launch, bounded process capture/spool with truncation query, SIGPIPE-safe
->   file writes, serialized environment access, EOF/error file reads,
->   pending-SIGPIPE preservation, condvar publication-time timeout
->   classification, print validation and Windows source parity updates.
->   `KD-003`/F-09 deadline-aware DNS resolution (`bd6b8420`), eager async-sync
->   waiter pruning (`64d4f1b2`), complex-resource rollback capture (`cb9fe5c1`)
->   and generation-safe tagged sync tokens (`6d4de954`) are included. The
->   `1.095-psi` runtime-concurrency benchmark compares Linux `RelWithDebInfo`
->   libraries against `1.091-psi` and `1.093-psi` with pinned CPUs, warmup,
->   alternating sessions, checksum equality, dispersion and library digests;
->   those recorded medians predate the final F-09/async/F-11 commits. Remaining
->   work is Windows x64 validation (including untested Windows source mirrors),
->   the uninterruptible-platform-resolver worker limit, direct-awaited-call
->   rollback scope, and idle-host benchmark recheck. See
->   [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md), `TODO.md`, `TODO_FOR_LINUX.md`
->   and `docs/audits/1.095-psi-security-audit.md`.
+> - **Verification Gates (Windows x64):** **965 / 965** C++ unit tests passing;
+>   **1,497 / 1,499** end-to-end integration and
+>   memory-model tests passing (0 failed, 2 PGO skips); runtime parity
+>   **452** checks present in both build configurations. The PGO skips are
+>   `pgo/profile_consumption_branch` and
+>   `pgo/profile_consumption_loop` because the pinned LLVM toolchain has no
+>   `clang_rt.profile-x86_64.lib`.
+> - **Current Release (`1.097-psi`):** Compiler and platform-neutral stdlib
+>   hardening only, with no new language features or public API expansion:
+>   comptime integer width/signedness normalization, wrapping arithmetic,
+>   unsigned comparisons, width-aware shifts and literal suffixes; float-to-int
+>   cast range checks; pattern literal and range representability; scoped
+>   `uint64` cast literal exemption; JSON/TOML builder cycle and duplicate
+>   attachment rejection; TOML dotted-key/table-header depth limits and table
+>   key index; strict DEFLATE trailing-data rejection; exact archive
+>   compression-ratio preflight and extraction collision/rollback recording;
+>   and Windows text reads above 4 GiB. Linux and macOS were not built, tested
+>   or benchmarked for this release; LNX-01 remains deferred. See
+>   [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md), `TODO.md` and
+>   [`KNOWN_DEFECTS.md`](KNOWN_DEFECTS.md).
+> - **Parallel Release (`1.095-psi`, Linux x86_64 native):** **1008 / 1008**
+>   C++ unit tests passing; **1,481 / 1,492** integration and memory-model
+>   tests passing (0 failed, 11 platform/Vulkan skips); stress **3/3** runs
+>   (`3,024` test passes, 0 failures, 0 timeouts); both PGO fixtures pass with
+>   the vendored `compiler-rt` profile runtime; `LNX-01` fixed via opened-file
+>   `execveat` launch. Windows x64 was not validated for that milestone. See
+>   `docs/audits/1.095-psi-security-audit.md`, `TODO_FOR_LINUX.md` and
+>   [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md).
+> - **Previous Release (`1.093-psi`):** Runtime/concurrency hardening for
+>   synchronization destroy races and lost wakeups, in-flight future
+>   continuation and cancellation callback waits, scheduler timer/shutdown/
+>   priority/group races, channel rendezvous and async-sync cancellation
+>   rollback, thread registration and construction windows, I/O stream
+>   serialization and `nrq_read_line` error reporting, subprocess fatal test
+>   harness, repeated stress tests and a paired C ABI runtime benchmark
+>   (Windows x64 build parity `452`, unit `971/971`, integration and
+>   memory-model `1,488/1,490` with `2` PGO skips).
 > - **Historical `1.0-stable` Gates (2026-12-12):** **704 / 704** C++ unit
 >   tests passing; **1,102 / 1,102** end-to-end integration and memory-model
 >   tests passing (0 failed, 0 skipped).
@@ -53,7 +59,7 @@
 > historical record of early bring-up.
 
 **Release date:** 2026-12-23
-**Current Compiler:** Nirqoba `1.095-psi` (Linux validation and security/concurrency fixes), LLVM/MLIR 23.1.4, `x86_64-unknown-linux-gnu` (validated on Zorin OS 18.2 / GCC 13.3.0)
+**Current Compiler:** Nirqoba `1.097-psi` (compiler/stdlib stabilization milestone), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
 **Historical Audit Compiler:** Nirqoba `0.266-beta` -> `0.571-beta` (MMM Phase 5)
 **Build:** RelWithDebInfo (`build/linux-1095`, Ninja, `-j1`)
 **Host:** Linux x86_64, 12th Gen Intel Core i5-1235U, 4 logical CPUs (Windows x64 historical baseline from `1.093-psi`)

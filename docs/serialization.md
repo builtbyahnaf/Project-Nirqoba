@@ -77,7 +77,12 @@ The message is an owned string released with the error value.
 - `parse_with_depth(input, max_depth)` changes the limit per call; a limit below
   `1` is raised to `1`.
 - The depth count applies to nested arrays and inline tables in TOML, and to
-  arrays and objects in JSON.
+  arrays and objects in JSON. Since `1.097-psi`, TOML dotted keys and table
+  headers are also checked against the limit: `insert_dotted_key` accounts for
+  the tables it creates plus the value's container depth, and
+  `open_table_header` checks the header path length (plus one for arrays of
+  tables). Exceeding the limit fails parsing with the maximum-depth diagnostic
+  instead of building a document that could overflow the serializer stack.
 - Input is loaded into memory as one string. Neither module is a streaming
   parser.
 - TOML integers are signed 64-bit (`int64`). Out-of-range integer tokens are
@@ -96,8 +101,14 @@ The message is an owned string released with the error value.
   `json.stringify_node` and `tomlsupport.try_stringify` return a newly owned
   `string_owned` (or a `Result` containing one). Release it with normal scope
   rules.
-- Builder functions copy a string value into the pool. Reusing or copying a
-  node handle inside the same document does not copy the node.
+- Builder functions copy a string value into the pool. A node handle can be
+  attached to at most one parent. Since `1.097-psi`, JSON `array_push` /
+  `object_set` and TOML `array_push` / `insert_key` / `table_set` reject
+  attaching a child to itself, to an ancestor (which would form a cycle), or
+  to a second parent while it is still attached; the operation returns `false`
+  and preserves the document's sibling and key invariants. Removing an entry
+  or replacing it through `object_set`/`table_set` detaches the old node so it
+  can be reused later.
 - Errors own their message string; dropping the error releases it.
 
 ---
@@ -343,8 +354,16 @@ Parameter and return notes:
 - `table_set` inserts or replaces a key. Replacement keeps the key's position
   and detaches the previous node. `insert_key` adds only a new key and returns
   `false` for duplicates. `table_remove` detaches a key and returns whether it
-  existed.
+  existed. All three reject invalid handles, cycles (self or ancestor
+  attachment) and children that are already attached elsewhere.
 - `array_push` appends a child node to an array (ordinary or array of tables).
+  It rejects cycles and already-attached children in the same way.
+- Since `1.097-psi`, tables keep an internal open-addressing key index in
+  addition to the sibling list, so `find_key`/`get`/`has_key` do not scan every
+  sibling of a wide table. Stale slots are validated against the live parent
+  link and entry key before a match is returned, and the index is rebuilt when
+  it grows; removal and replacement remain correct without eagerly erasing
+  slots. `find_key` still returns `TOML_NONE` for non-tables and missing keys.
 - `kind` returns a `TOML_*` constant or `TOML_NONE` for an invalid handle.
 - Type inspectors return `false` for an invalid or mismatched handle.
 - `as_string` returns `""` unless the node is a string. `text_of` returns raw
@@ -704,6 +723,11 @@ Notes:
   serialize without double rounding.
 - `object_set` inserts a new key or replaces an existing key in place (same
   position). `object_remove` detaches a key and returns whether it existed.
+- Since `1.097-psi`, `array_push` and `object_set` maintain parent links and
+  reject attaching the parent to itself, attaching an ancestor (a cycle), or
+  attaching a child that is already attached to another parent; they return
+  `false` without modifying the document. Replacement and removal detach the
+  old node before attaching or returning.
 - `get`/`has_key` look up object properties. `at` indexes array elements or
   object entries by insertion order; `key_at` returns an entry key and
   `value_at` is an alias of `at`. `first_child_of`/`next_sibling_of` iterate
@@ -997,6 +1021,14 @@ Integration fixtures:
   dependencies, lexical manifest-relative path resolution, value-validation
   diagnostics for malformed manifests and missing-file I/O classification, with
   no warnings or errors.
+- `tests/integration/positive/std_serialization_safety/` (`1.097-psi`) -
+  JSON/TOML builder rejection of self-attachment, duplicate attachment and
+  cycles; TOML dotted-key and table-header depth limits; and stringification
+  of the resulting valid documents.
+- `tests/integration/positive/std_toml_index_invariants/` (`1.097-psi`) -
+  TOML key-index growth past the initial slot count, duplicate rejection,
+  removal and reinsertion of the same node, `table_set` replacement, sibling
+  table isolation and lookups after many removals.
 - Module resolution fixtures: `tests/integration/projects/module_graph_dependencies/`
   (direct, transitive, diamond and repeated imports),
   `module_graph_missing_chain/` (missing transitive module with import chain),

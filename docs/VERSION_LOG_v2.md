@@ -12,6 +12,123 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.097-psi
+
+### Summary of Changes (since `1.093-psi`)
+
+Release label `1.093-psi` -> `1.097-psi`. This is the fourth stabilization
+milestone toward `1.1-stable`; it adds no language features and does not expand
+the public runtime API. Starting from `86b95573`, the work is an
+evidence-driven audit-and-fix pass over the compiler and platform-neutral
+standard-library foundations, with security adversarial inputs, regression
+fixtures and paired performance measurements. Only Windows x64 was built,
+tested and benchmarked for this release; Linux and macOS were not built or
+tested. Out-of-scope areas (Linux/POSIX, networking/TLS/process/child I/O/
+console, threads/synchronization/futures/schedulers/channels/async, runtime
+lifecycle and runtime performance owned by the parallel `1.095-psi` work,
+macOS, unrelated features) were not modified; deferred and unconfirmed audit
+leads are recorded in `docs/KNOWN_DEFECTS.md` and `TODO.md`.
+
+### Findings and fixes
+
+- **Comptime integer and cast folding (`867a5b99`, `ff99038c`, `11562bd2`,
+  `cf787be8`, `445a7058`, `3c6d16e4`, `5bc20515`, `0553b6ab`):** compile-time
+  integer evaluation previously read every operand as a host `long long` and
+  applied signed host operations without width/signedness normalization.
+  Results are now wrapped to the declared type's width and signedness in
+  `make_int` and for unary negation/bitwise not; ordering uses unsigned
+  comparison when an operand is unsigned; `+`, `-`, `*`, division, remainder,
+  bitwise operations and exponentiation use unsigned-aware wrapping arithmetic
+  (with `min / -1` still rejected); shift counts are validated against the
+  operand type's bit width and signed right shift is arithmetic; integer
+  literal suffixes select the folded constant's type; and float-to-integer
+  casts reject non-finite or out-of-range values before truncation instead of
+  invoking host undefined behavior.
+- **Pattern and cast representability (`01513e1e`, `0d4e0067`, `532bc486`):**
+  integer pattern literals and range-pattern endpoints are checked against the
+  expected scalar type's range (`signed`/`unsigned` widths, `char`); the
+  `uint64` literal-range exemption now applies only when the cast operand is
+  directly an integer literal, so an out-of-range literal nested in an
+  expression such as `(BIG + 1) as uint64` is still rejected.
+- **TOML and JSON builders (`70dffde8`, `ccc98233`, `ac8449a3`, `bb81d244`):**
+  both document builders track parent links and reject attaching a node to
+  itself, to an ancestor (cycle) or to a second parent while still attached,
+  preserving sibling/key invariants; removal and replacement detach the old
+  node. TOML dotted keys and table headers now count toward the configured
+  nesting depth (including the value's container depth), closing a bypass that
+  could build documents deep enough to exhaust the serializer stack. TOML
+  tables also keep an open-addressing key index so `find_key`/`get`/`has_key`
+  avoid linear sibling scans on wide tables; stale slots are validated against
+  the live parent link and entry key, and the index is rebuilt as it grows.
+- **Compression and archive (`bbbc601e`, `7375d877`, `6cdb7121`):**
+  `inflate`/`inflate_with_limit` reject trailing bytes after a complete DEFLATE
+  stream with `ERR_MALFORMED`. Archive preflight computes the exact
+  compression ratio with floor quotient and remainder, rejecting any entry
+  whose `size > compressed_size * max_compression_ratio` without overflow.
+  Extraction records a newly created target file before writing it (after a
+  collision recheck), so a failed create or partial write is rolled back and a
+  non-ASCII case collision that preflight did not fold (for example
+  `Ä.txt`/`ä.txt` on Windows) returns `ERR_EXISTS` instead of overwriting an
+  earlier entry.
+- **Windows text reads (`8e70c3d6`):** `nrq_file_read_text` and
+  `read_owned_text` used a 32-bit `DWORD` read total and cast the remaining
+  byte count directly, truncating files of 4 GiB or more. The total is now
+  `size_t` and each `ReadFile` chunk is capped at `0x7fffffffu`.
+- **Regression and adversarial fixtures (`30704ad0`, `69639dda`, `7ec2bada`,
+  `3f963961`, `28a5006a`, `fc7fa5ea`, `fc1be2ee`, `7d8f3fdc`, `3b94fda1`,
+  `018a00fc`):** added/updated `std_compression_inflate`,
+  `std_archive_adversarial`, `std_serialization_safety`,
+  `std_toml_index_invariants`, `comptime_integer_semantics` and negative
+  fixtures for compile-time shift width, float-to-int cast range, nested cast
+  literal range, pattern literal range and pattern range bounds.
+
+### Documentation
+
+`docs/comptime.md`, `docs/compression.md`, `docs/archive.md`,
+`docs/serialization.md`, `docs/KNOWN_DEFECTS.md`, `TODO.md`, `README.md`,
+`docs/readiness.md` and `docs/VERSION_LOG_v2.md` are updated (`4c12ea8e`,
+`a8e4b545`, `c1c2c481`, `e93f34a1`, `4cfa4de7`, `d3451b56`, `daf00cda` and
+the release-record commit).
+
+### Performance evidence
+
+- **TOML table key index (retained):** paired A/B over 5 interleaved sessions
+  on Windows x64 `RelWithDebInfo`, alternating the pre-index and indexed
+  `lib/std/tomlsupport.nrqba` source through `benchmarks/serialization/run_benchmark.py`
+  (the serialization runner compiles without `-O2`): numeric-heavy TOML parse
+  median 861 ms -> 781 ms with 4 of 5 sessions faster; strings 258 ms -> 263
+  ms, manifest 141 ms -> 137 ms, nested tables 534 ms -> 548 ms (base faster in
+  4 of 5 sessions, within host noise); unchanged JSON metrics stayed inside
+  noise. The index is justified by the repeated wide-table gain plus O(1)
+  expected lookup, with stale-slot validation keeping removal/replacement
+  correct.
+- **CRC-32 table experiments (negative, reverted):** a module-level 256-entry
+  `const` table was roughly six times slower than the bitwise loop, and a
+  per-call local table showed no consistent win in paired runs. The original
+  bitwise 8-shifts-per-byte implementation is retained.
+- **Single-run baseline vs final not comparable:** final single-run archive,
+  hashing and serialization outputs were roughly twice as fast on unchanged
+  code (for example SHA-256 and SHA-512 timings, whose source did not change
+  in this milestone), showing large host drift; absolute cross-milestone
+  speedups are not claimed, only the paired A/B result above.
+
+### Validation
+
+- Build: `powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+  -Configuration RelWithDebInfo` succeeded; runtime parity check reported
+  `452` invariant checks in both configurations.
+- Unit tests: `build\msvc-dev\tests\nirqoba_unit_tests.exe` -> `965` ran,
+  `965` passed.
+- Integration and memory-model tests: `python tests\run_tests.py --compiler
+  build\msvc-dev\bin\nirqoba.exe --configuration RelWithDebInfo` ->
+  `Total: 1499 | Passed: 1497 | Failed: 0 | Skipped: 2` (both skips are the
+  PGO fixtures because the pinned toolchain has no
+  `clang_rt.profile-x86_64.lib`).
+- Not validated: end-to-end >4 GiB text-read fixture (fix is source-reviewed
+  and compiled), Linux/macOS builds, and any runtime/concurrency scope.
+
+---
+
 ## Version 1.095-psi
 
 ### Summary of Changes (since `1.093-psi`)
@@ -234,6 +351,7 @@ results in `results.json` remain the historical 18-metric Windows baseline.
   F-09/async/F-11 commits.
 - macOS remains unsupported and unvalidated; Vulkan was skipped for lack of an
   installed ICD.
+
 
 ---
 

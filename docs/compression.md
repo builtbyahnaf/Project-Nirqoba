@@ -83,8 +83,10 @@ switch (packed) {
 The decoder accepts stored, fixed-Huffman and dynamic-Huffman blocks and
 verifies that the stream ends cleanly. Truncated input returns `ERR_TRUNCATED`;
 invalid block types, malformed Huffman trees, bad back-references and trailing
-garbage return `ERR_MALFORMED`. Exceeding the output limit returns `ERR_LIMIT`
-and releases the partial output.
+garbage return `ERR_MALFORMED`. `inflate` and `inflate_with_limit` require the
+complete input to be consumed: since `1.097-psi`, trailing bytes after the
+final DEFLATE block are rejected with `ERR_MALFORMED` instead of being ignored.
+Exceeding the output limit returns `ERR_LIMIT` and releases the partial output.
 
 The encoder uses greedy LZ77 matches of 3 to 258 bytes with a 32 KiB distance
 window and a single-slot hash table. It emits fixed Huffman codes when the
@@ -156,11 +158,23 @@ not a streaming decompressor.
 - The encoder is a portable baseline. It does not claim a specific compression
   ratio or speed compared with native libraries.
 
+### CRC-32 performance note (`1.097-psi`)
+
+Two table-driven CRC-32 variants were measured on Windows x64
+`RelWithDebInfo`: a module-level 256-entry `const` table was roughly six times
+slower than the bitwise loop (each lookup copies/indexes a constant aggregate),
+and a per-call local table showed no consistent win over bitwise shifts across
+paired benchmark sessions on a noisy shared host. Both were reverted; the
+bitwise 8-shifts-per-byte loop is retained and remains the documented
+implementation.
+
 ## Tests and Benchmarks
 
 - `tests/integration/positive/std_compression_crc32`
 - `tests/integration/positive/std_compression_deflate`
-- `tests/integration/positive/std_compression_inflate`
+- `tests/integration/positive/std_compression_inflate` (since `1.097-psi` also
+  checks that trailing bytes after a complete stream, including with an
+  explicit output limit, return `ERR_MALFORMED`)
 - `tests/integration/positive/std_compression_gzip` (Python-generated fixtures,
   including multiple members, optional fields, bad CRC, bad method, truncated
   data)

@@ -1,0 +1,213 @@
+import archive;
+import fs;
+import list;
+import result;
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function ok_bool(result.Result<bool, int> outcome) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return value; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function failed_with(result.Result<bool, int> outcome, int wanted) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return false; }
+        case Result.Err(int code): { return code == wanted; }
+    }
+    return false;
+}
+
+int function find_bytes(
+    borrow ptr list.List<uint8> data,
+    borrow ptr list.List<uint8> needle,
+    int start
+) {
+    let int count = list.list_len<uint8>(data);
+    let int needle_len = list.list_len<uint8>(needle);
+    if (needle_len == 0 || count < needle_len) {
+        return -1;
+    }
+    var int i = start;
+    while (i <= count - needle_len) {
+        var bool matched = true;
+        var int j = 0;
+        while (j < needle_len) {
+            if ((*data).items[i + j] != (*needle).items[j]) {
+                matched = false;
+                break;
+            }
+            j = j + 1;
+        }
+        if (matched) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+// The ratio guard rejects a payload when size / compressed_size rounds down to
+// the configured cap and the division is not exact. The floor ratio must pass,
+// one below the floor must fail, and one above must pass.
+void function check_ratio_rounding() {
+    var list.List<uint8> payload = list.list_new<uint8>(4096);
+    var int i = 0;
+    while (i < 4096) {
+        list.list_push<uint8>(&payload, 65 as uint8);
+        i = i + 1;
+    }
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    let added = writer.add_file_with_options("ratio.bin", &payload, 0, archive.METHOD_DEFLATE);
+    print(ok_bool(added));
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            let opened = archive.open_archive_bytes(&data);
+            switch (opened) {
+                case Result.Ok(archive.ArchiveReader reader): {
+                    let entry_result = reader.entry_at(0);
+                    switch (entry_result) {
+                        case Result.Ok(archive.ArchiveEntry entry): {
+                            print(entry.method == archive.METHOD_DEFLATE);
+                            print(entry.compressed_size > 0);
+                            print(entry.size > entry.compressed_size);
+                            let int64 floor_ratio = entry.size / entry.compressed_size;
+                            let bool exact = (entry.size % entry.compressed_size) == 0;
+
+                            var archive.ExtractOptions at_floor = archive.default_extract_options();
+                            at_floor.max_compression_ratio = floor_ratio;
+                            let floor_outcome = reader.extract_to("ratio_floor", at_floor);
+                            switch (floor_outcome) {
+                                case Result.Ok(bool ok): { print(ok && exact); }
+                                case Result.Err(int code): {
+                                    print((!exact) && code == archive.ERR_LIMIT);
+                                }
+                            }
+
+                            var archive.ExtractOptions below = archive.default_extract_options();
+                            below.max_compression_ratio = floor_ratio > 0 ? floor_ratio - 1 : 0;
+                            print(failed_with(reader.extract_to("ratio_below", below), archive.ERR_LIMIT));
+                            print(fs.exists("ratio_below") == false);
+
+                            var archive.ExtractOptions above = archive.default_extract_options();
+                            above.max_compression_ratio = floor_ratio + 1;
+                            print(ok_bool(reader.extract_to("ratio_above", above)));
+                        }
+                        case Result.Err(int code): {
+                            print(false); print(false); print(false);
+                            print(false); print(false); print(false); print(false);
+                        }
+                    }
+                }
+                case Result.Err(int code): {
+                    print(false); print(false); print(false);
+                    print(false); print(false); print(false); print(false);
+                }
+            }
+        }
+        case Result.Err(int code): {
+            print(false); print(false); print(false);
+            print(false); print(false); print(false); print(false);
+        }
+    }
+}
+
+// ASCII case-folded duplicate names are rejected by the writer, but non-ASCII
+// names that collide only under the destination filesystem's case rules are
+// not folded by the archive logic. Extraction must not silently overwrite the
+// first file: it returns ERR_EXISTS and rolls back everything it created.
+void function check_unicode_case_collision() {
+    var list.List<uint8> first = bytes_of("first payload");
+    var list.List<uint8> second = bytes_of("second payload");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(writer.add_file_with_options("Ä.txt", &first, 0, archive.METHOD_STORED)));
+    print(ok_bool(writer.add_file_with_options("ä.txt", &second, 0, archive.METHOD_STORED)));
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            let opened = archive.open_archive_bytes(&data);
+            switch (opened) {
+                case Result.Ok(archive.ArchiveReader reader): {
+                    print(reader.entry_count() == 2);
+                    let extracted = reader.extract_to("unicode_out", archive.default_extract_options());
+                    print(failed_with(extracted, archive.ERR_EXISTS));
+                    print(fs.exists("unicode_out") == false);
+                }
+                case Result.Err(int code): {
+                    print(false); print(false); print(false);
+                }
+            }
+        }
+        case Result.Err(int code): {
+            print(false); print(false); print(false);
+        }
+    }
+}
+
+// A stored entry whose payload no longer matches its recorded CRC-32 must be
+// rejected when reading and before extraction creates the destination.
+void function check_corrupt_stored_crc() {
+    var list.List<uint8> payload = bytes_of("ARCHIVE_PAYLOAD_UNIQUE_0123456789");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(writer.add_file_with_options("stored.bin", &payload, 0, archive.METHOD_STORED)));
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            let int start = find_bytes(&data, &payload, 0);
+            print(start >= 0);
+            if (start >= 0) {
+                let int current = list.list_get<uint8>(&data, start + 5) as int;
+                list.list_set<uint8>(&data, start + 5, (current ^ 1) as uint8);
+            }
+            let opened = archive.open_archive_bytes(&data);
+            switch (opened) {
+                case Result.Ok(archive.ArchiveReader reader): {
+                    let loaded = reader.read_entry(0, 1000);
+                    switch (loaded) {
+                        case Result.Ok(list.List<uint8> got): { print(false); }
+                        case Result.Err(int code): { print(code == archive.ERR_CHECKSUM); }
+                    }
+                    let extracted = reader.extract_to("corrupt_out", archive.default_extract_options());
+                    print(failed_with(extracted, archive.ERR_CHECKSUM));
+                    print(fs.exists("corrupt_out") == false);
+                }
+                case Result.Err(int code): {
+                    print(false); print(false); print(false);
+                }
+            }
+        }
+        case Result.Err(int code): {
+            print(false); print(false); print(false);
+            print(false);
+        }
+    }
+}
+
+int function main() {
+    check_ratio_rounding();
+    check_unicode_case_collision();
+    check_corrupt_stored_crc();
+    // The fixture runs with its source directory as the working directory.
+    fs.remove_dir_all("ratio_floor");
+    fs.remove_dir_all("ratio_below");
+    fs.remove_dir_all("ratio_above");
+    fs.remove_dir_all("unicode_out");
+    fs.remove_dir_all("corrupt_out");
+    print("archive_adversarial_ok");
+    return 0;
+}

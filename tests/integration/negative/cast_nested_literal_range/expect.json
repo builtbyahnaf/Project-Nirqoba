@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "integer literal '9223372036854775808' is out of range for type 'int'"
+}

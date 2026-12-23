@@ -39,6 +39,7 @@ public class JsonDocument {
     private list.List<int32> last_child;
     private list.List<int32> child_count;
     private list.List<int32> next_sibling;
+    private list.List<int32> parent;
     private list.List<string_owned> entry_keys;
     private int32 root_id;
 
@@ -54,6 +55,7 @@ public class JsonDocument {
             last_child: list_new<int32>(16),
             child_count: list_new<int32>(16),
             next_sibling: list_new<int32>(16),
+            parent: list_new<int32>(16),
             entry_keys: list_new<string_owned>(16),
             root_id: JSON_NONE
         };
@@ -83,6 +85,7 @@ public class JsonDocument {
         list_push<int32>(&self.last_child, JSON_NONE);
         list_push<int32>(&self.child_count, 0 as int32);
         list_push<int32>(&self.next_sibling, JSON_NONE);
+        list_push<int32>(&self.parent, JSON_NONE);
         list_push<string_owned>(&self.entry_keys, "" + "");
         return id;
     }
@@ -121,6 +124,31 @@ public class JsonDocument {
         return self.alloc_node(JSON_OBJECT, false, 0.0, "");
     }
 
+    // Attaches a node only when it is currently unattached and is not the
+    // parent or one of its ancestors. This keeps the document a tree so
+    // serialization cannot loop or recurse through a cycle.
+    bool function can_attach(int32 parent_id, int32 child_id) {
+        if (child_id == parent_id) {
+            return false;
+        }
+        if (list_get<int32>(&self.parent, child_id as int) != JSON_NONE) {
+            return false;
+        }
+        var int32 ancestor = parent_id;
+        while (ancestor != JSON_NONE) {
+            if (ancestor == child_id) {
+                return false;
+            }
+            ancestor = list_get<int32>(&self.parent, ancestor as int);
+        }
+        return true;
+    }
+
+    void function detach_node(int32 node_id) {
+        list_set<int32>(&self.parent, node_id as int, JSON_NONE);
+        list_set<int32>(&self.next_sibling, node_id as int, JSON_NONE);
+    }
+
     public bool function array_push(int32 arr_id, int32 child_id) {
         let int count = list_len<int32>(&self.kinds);
         if (arr_id < (0 as int32) || (arr_id as int) >= count ||
@@ -128,6 +156,9 @@ public class JsonDocument {
             return false;
         }
         if (list_get<int32>(&self.kinds, arr_id as int) != JSON_ARRAY) {
+            return false;
+        }
+        if (!self.can_attach(arr_id, child_id)) {
             return false;
         }
         list_set<int32>(&self.next_sibling, child_id as int, JSON_NONE);
@@ -138,6 +169,7 @@ public class JsonDocument {
             list_set<int32>(&self.next_sibling, last as int, child_id);
         }
         list_set<int32>(&self.last_child, arr_id as int, child_id);
+        list_set<int32>(&self.parent, child_id as int, arr_id);
         let int32 cur_len = list_get<int32>(&self.child_count, arr_id as int);
         list_set<int32>(&self.child_count, arr_id as int, cur_len + (1 as int32));
         return true;
@@ -152,12 +184,16 @@ public class JsonDocument {
         if (list_get<int32>(&self.kinds, obj_id as int) != JSON_OBJECT) {
             return false;
         }
-        list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
+        if (!self.can_attach(obj_id, child_id)) {
+            return false;
+        }
         var int32 prev = JSON_NONE;
         var int32 cur = list_get<int32>(&self.first_child, obj_id as int);
         while (cur != JSON_NONE) {
             if (at(&self.entry_keys, cur as int) == key) {
                 let int32 next = list_get<int32>(&self.next_sibling, cur as int);
+                self.detach_node(cur);
+                list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
                 list_set<int32>(&self.next_sibling, child_id as int, next);
                 if (prev == JSON_NONE) {
                     list_set<int32>(&self.first_child, obj_id as int, child_id);
@@ -167,11 +203,13 @@ public class JsonDocument {
                 if (list_get<int32>(&self.last_child, obj_id as int) == cur) {
                     list_set<int32>(&self.last_child, obj_id as int, child_id);
                 }
+                list_set<int32>(&self.parent, child_id as int, obj_id);
                 return true;
             }
             prev = cur;
             cur = list_get<int32>(&self.next_sibling, cur as int);
         }
+        list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
         list_set<int32>(&self.next_sibling, child_id as int, JSON_NONE);
         let int32 last = list_get<int32>(&self.last_child, obj_id as int);
         if (last == JSON_NONE) {
@@ -180,6 +218,7 @@ public class JsonDocument {
             list_set<int32>(&self.next_sibling, last as int, child_id);
         }
         list_set<int32>(&self.last_child, obj_id as int, child_id);
+        list_set<int32>(&self.parent, child_id as int, obj_id);
         let int32 cur_len = list_get<int32>(&self.child_count, obj_id as int);
         list_set<int32>(&self.child_count, obj_id as int, cur_len + (1 as int32));
         return true;
@@ -333,7 +372,7 @@ public class JsonDocument {
                 if (list_get<int32>(&self.last_child, obj_id as int) == cur) {
                     list_set<int32>(&self.last_child, obj_id as int, prev);
                 }
-                list_set<int32>(&self.next_sibling, cur as int, JSON_NONE);
+                self.detach_node(cur);
                 let int32 cur_len = list_get<int32>(&self.child_count, obj_id as int);
                 list_set<int32>(&self.child_count, obj_id as int, cur_len - (1 as int32));
                 return true;

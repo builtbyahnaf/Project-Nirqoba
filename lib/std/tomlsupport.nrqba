@@ -328,12 +328,15 @@ public class TomlDocument {
     private List<int32> last_child;
     private List<int32> child_count;
     private List<int32> next_sibling;
+    private List<int32> parent;
     private List<string_owned> entry_keys;
     private List<int32> table_states;
     private List<bool> array_is_aot;
     private List<int32> src_lines;
     private List<int32> src_cols;
     private int32 root_id;
+    private List<int32> index_slots;
+    private int index_used;
 
     // Creates an empty document with a root table.
     public static function create() -> TomlDocument {
@@ -347,13 +350,21 @@ public class TomlDocument {
             last_child: list_new<int32>(32),
             child_count: list_new<int32>(32),
             next_sibling: list_new<int32>(32),
+            parent: list_new<int32>(32),
             entry_keys: list_new<string_owned>(32),
             table_states: list_new<int32>(32),
             array_is_aot: list_new<bool>(32),
             src_lines: list_new<int32>(32),
             src_cols: list_new<int32>(32),
-            root_id: TOML_NONE
+            root_id: TOML_NONE,
+            index_slots: list_new<int32>(64),
+            index_used: 0
         };
+        var int initial_slots = 0;
+        while (initial_slots < 64) {
+            list_push<int32>(&doc.index_slots, TOML_NONE);
+            initial_slots = initial_slots + 1;
+        }
         let int32 root = doc.alloc_node(TOML_TABLE, false, 0, 0.0, "");
         doc.set_table_state(root, 2 as int32);
         doc.root_id = root;
@@ -385,6 +396,7 @@ public class TomlDocument {
         list_push<int32>(&self.last_child, TOML_NONE);
         list_push<int32>(&self.child_count, 0 as int32);
         list_push<int32>(&self.next_sibling, TOML_NONE);
+        list_push<int32>(&self.parent, TOML_NONE);
         list_push<string_owned>(&self.entry_keys, "" + "");
         list_push<int32>(&self.table_states, 0 as int32);
         list_push<bool>(&self.array_is_aot, false);
@@ -465,11 +477,61 @@ public class TomlDocument {
         return self.kind(id) == TOML_ARRAY && self.is_aot(id);
     }
 
+    // Attaches a node only when it is currently unattached and is not the
+    // parent or one of its ancestors. This keeps the document a tree so
+    // serialization cannot loop or recurse through a cycle.
+    bool function can_attach(int32 parent_id, int32 child_id) {
+        if (child_id == parent_id) {
+            return false;
+        }
+        if (list_get<int32>(&self.parent, child_id as int) != TOML_NONE) {
+            return false;
+        }
+        var int32 ancestor = parent_id;
+        while (ancestor != TOML_NONE) {
+            if (ancestor == child_id) {
+                return false;
+            }
+            ancestor = list_get<int32>(&self.parent, ancestor as int);
+        }
+        return true;
+    }
+
+    void function detach_node(int32 node_id) {
+        list_set<int32>(&self.parent, node_id as int, TOML_NONE);
+        list_set<int32>(&self.next_sibling, node_id as int, TOML_NONE);
+    }
+
+    // Number of containers between the document root and `node_id` (root is
+    // 0, a direct child of the root is 1).
+    public int32 function depth_of(int32 node_id) {
+        if (!self.valid_id(node_id)) {
+            return 0 as int32;
+        }
+        var int32 depth = 0 as int32;
+        var int32 cur = node_id;
+        var int32 guard = 0 as int32;
+        let int32 node_total = list_len<int32>(&self.kinds) as int32;
+        while (cur != TOML_NONE && guard <= node_total) {
+            let int32 parent_id = list_get<int32>(&self.parent, cur as int);
+            if (parent_id == TOML_NONE) {
+                break;
+            }
+            depth = depth + (1 as int32);
+            cur = parent_id;
+            guard = guard + (1 as int32);
+        }
+        return depth;
+    }
+
     public bool function array_push(int32 arr_id, int32 child_id) {
         if (!self.valid_id(arr_id) || !self.valid_id(child_id)) {
             return false;
         }
         if (self.kind(arr_id) != TOML_ARRAY) {
+            return false;
+        }
+        if (!self.can_attach(arr_id, child_id)) {
             return false;
         }
         list_set<int32>(&self.next_sibling, child_id as int, TOML_NONE);
@@ -480,27 +542,139 @@ public class TomlDocument {
             list_set<int32>(&self.next_sibling, last as int, child_id);
         }
         list_set<int32>(&self.last_child, arr_id as int, child_id);
+        list_set<int32>(&self.parent, child_id as int, arr_id);
         let int32 cur_len = list_get<int32>(&self.child_count, arr_id as int);
         list_set<int32>(&self.child_count, arr_id as int, cur_len + (1 as int32));
         return true;
+    }
+
+    // Hash of a table handle and key for the key index. The table handle is
+    // folded in so sibling tables spread across the same slots.
+    int function key_hash(int32 table_id, string key) {
+        var int total = 0;
+        var int index = 0;
+        while (index < key.length) {
+            total = (total * 31 + (key[index] as int)) % 1000003;
+            index = index + 1;
+        }
+        return (total + (table_id as int) * 7919) % 1000003;
+    }
+
+    // Fills the slot array with empty markers. Capacity is a power of two and
+    // stays at least 64, so the low bits of the hash select a slot directly.
+    void function index_reset() {
+        let int capacity = list_len<int32>(&self.index_slots);
+        var int slot = 0;
+        while (slot < capacity) {
+            list_set<int32>(&self.index_slots, slot, TOML_NONE);
+            slot = slot + 1;
+        }
+        self.index_used = 0;
+    }
+
+    // Rebuilds the key index from the node pool. Every attached child of a
+    // table is found through its parent handle and entry key, so stale slots
+    // left by removals or replacements are dropped.
+    void function index_rebuild() {
+        let int capacity = list_len<int32>(&self.index_slots);
+        if (capacity < 64) {
+            return;
+        }
+        self.index_reset();
+        var int mask = capacity - 1;
+        let int32 total = self.node_count();
+        var int32 cur = 0 as int32;
+        while (cur < total) {
+            let int32 p = list_get<int32>(&self.parent, cur as int);
+            if (p != TOML_NONE && self.kind(p) == TOML_TABLE) {
+                let string k = at(&self.entry_keys, cur as int);
+                var int slot = self.key_hash(p, k) & mask;
+                while (list_get<int32>(&self.index_slots, slot) != TOML_NONE) {
+                    slot = (slot + 1) & mask;
+                }
+                list_set<int32>(&self.index_slots, slot, cur);
+                self.index_used = self.index_used + 1;
+            }
+            cur = cur + (1 as int32);
+        }
+    }
+
+    // Adds `child_id` to the index for `(table_id, key)`. Grows and rebuilds
+    // when the load would pass one half. A slot that already points at the
+    // child is reused, so attaching the same child again cannot leave two.
+    void function index_put(int32 table_id, string key, int32 child_id) {
+        var int capacity = list_len<int32>(&self.index_slots);
+        if (capacity < 64) {
+            return;
+        }
+        if ((self.index_used + 1) * 2 > capacity) {
+            var int extra = capacity;
+            while (extra > 0) {
+                list_push<int32>(&self.index_slots, TOML_NONE);
+                extra = extra - 1;
+            }
+            self.index_rebuild();
+            capacity = list_len<int32>(&self.index_slots);
+        }
+        var int mask = capacity - 1;
+        var int slot = self.key_hash(table_id, key) & mask;
+        var int probes = 0;
+        while (probes < capacity) {
+            let int32 occupant = list_get<int32>(&self.index_slots, slot);
+            if (occupant == TOML_NONE) {
+                list_set<int32>(&self.index_slots, slot, child_id);
+                self.index_used = self.index_used + 1;
+                return;
+            }
+            if (occupant == child_id) {
+                return;
+            }
+            slot = (slot + 1) & mask;
+            probes = probes + 1;
+        }
+    }
+
+    // True when `child_id` is currently attached to `table_id` under `key`.
+    // Checked against the live links, so a slot whose child was removed or
+    // replaced never matches.
+    bool function index_matches(int32 table_id, string key, int32 child_id) {
+        if (child_id == TOML_NONE || !self.valid_id(child_id)) {
+            return false;
+        }
+        if (list_get<int32>(&self.parent, child_id as int) != table_id) {
+            return false;
+        }
+        return at(&self.entry_keys, child_id as int) == key;
     }
 
     public int32 function find_key(int32 table_id, string key) {
         if (!self.valid_id(table_id) || self.kind(table_id) != TOML_TABLE) {
             return TOML_NONE;
         }
-        var int32 cur = list_get<int32>(&self.first_child, table_id as int);
-        while (cur != TOML_NONE) {
-            if (at(&self.entry_keys, cur as int) == key) {
-                return cur;
+        let int capacity = list_len<int32>(&self.index_slots);
+        if (capacity < 64) {
+            return TOML_NONE;
+        }
+        var int mask = capacity - 1;
+        var int slot = self.key_hash(table_id, key) & mask;
+        var int probes = 0;
+        while (probes < capacity) {
+            let int32 occupant = list_get<int32>(&self.index_slots, slot);
+            if (occupant == TOML_NONE) {
+                return TOML_NONE;
             }
-            cur = list_get<int32>(&self.next_sibling, cur as int);
+            if (self.index_matches(table_id, key, occupant)) {
+                return occupant;
+            }
+            slot = (slot + 1) & mask;
+            probes = probes + 1;
         }
         return TOML_NONE;
     }
 
     // Inserts a new key. Returns false when the key already exists, when the
-    // parent is not a table, or when a handle is invalid.
+    // parent is not a table, when a handle is invalid, or when attaching the
+    // child would create a cycle or reuse an already-attached node.
     public bool function insert_key(int32 table_id, string key, int32 child_id) {
         if (!self.valid_id(table_id) || !self.valid_id(child_id)) {
             return false;
@@ -509,6 +683,9 @@ public class TomlDocument {
             return false;
         }
         if (self.find_key(table_id, key) != TOML_NONE) {
+            return false;
+        }
+        if (!self.can_attach(table_id, child_id)) {
             return false;
         }
         list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
@@ -520,14 +697,16 @@ public class TomlDocument {
             list_set<int32>(&self.next_sibling, last as int, child_id);
         }
         list_set<int32>(&self.last_child, table_id as int, child_id);
+        list_set<int32>(&self.parent, child_id as int, table_id);
         let int32 cur_len = list_get<int32>(&self.child_count, table_id as int);
         list_set<int32>(&self.child_count, table_id as int, cur_len + (1 as int32));
+        self.index_put(table_id, key, child_id);
         return true;
     }
 
     // Sets `key` in table `table_id`. An existing key keeps its position and
     // receives the new value; a new key is appended. Returns false on a bad
-    // parent or child handle.
+    // parent or child handle, a cycle, or a child that is already attached.
     public bool function table_set(int32 table_id, string key, int32 child_id) {
         if (!self.valid_id(table_id) || !self.valid_id(child_id)) {
             return false;
@@ -539,11 +718,15 @@ public class TomlDocument {
         if (existing == TOML_NONE) {
             return self.insert_key(table_id, key, child_id);
         }
+        if (!self.can_attach(table_id, child_id)) {
+            return false;
+        }
         var int32 prev = TOML_NONE;
         var int32 cur = list_get<int32>(&self.first_child, table_id as int);
         while (cur != TOML_NONE) {
             if (at(&self.entry_keys, cur as int) == key) {
                 let int32 next = list_get<int32>(&self.next_sibling, cur as int);
+                self.detach_node(cur);
                 list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
                 list_set<int32>(&self.next_sibling, child_id as int, next);
                 if (prev == TOML_NONE) {
@@ -554,6 +737,8 @@ public class TomlDocument {
                 if (list_get<int32>(&self.last_child, table_id as int) == cur) {
                     list_set<int32>(&self.last_child, table_id as int, child_id);
                 }
+                list_set<int32>(&self.parent, child_id as int, table_id);
+                self.index_put(table_id, key, child_id);
                 return true;
             }
             prev = cur;
@@ -581,7 +766,7 @@ public class TomlDocument {
                 if (list_get<int32>(&self.last_child, table_id as int) == cur) {
                     list_set<int32>(&self.last_child, table_id as int, prev);
                 }
-                list_set<int32>(&self.next_sibling, cur as int, TOML_NONE);
+                self.detach_node(cur);
                 let int32 cur_len = list_get<int32>(&self.child_count, table_id as int);
                 list_set<int32>(&self.child_count, table_id as int, cur_len - (1 as int32));
                 return true;
@@ -1550,6 +1735,25 @@ int32 function parse_array_value(string src, borrow mut ptr ParseState st, borro
     return arr;
 }
 
+// Maximum number of container nodes in the subtree rooted at `node_id`
+// (0 for a scalar, 1 for a container of scalars, and so on).
+int32 function node_container_depth(borrow mut ptr TomlDocument doc, int32 node_id) {
+    let int32 k = (*doc).kind(node_id);
+    if (k != TOML_TABLE && k != TOML_ARRAY) {
+        return 0 as int32;
+    }
+    var int32 best = 0 as int32;
+    var int32 cur = (*doc).first_child_of(node_id);
+    while (cur != TOML_NONE) {
+        let int32 child_depth = node_container_depth(doc, cur);
+        if (child_depth > best) {
+            best = child_depth;
+        }
+        cur = (*doc).next_sibling_of(cur);
+    }
+    return best + (1 as int32);
+}
+
 void function insert_dotted_key(
     borrow mut ptr TomlDocument doc,
     int32 table_id,
@@ -1559,6 +1763,13 @@ void function insert_dotted_key(
 ) {
     var int32 cur = table_id;
     let int count = list_len<string_owned>(path);
+    let int32 added_tables = (count > 0 ? (count - 1) : 0) as int32;
+    let int32 resulting_depth = (*doc).depth_of(table_id) + added_tables +
+                                node_container_depth(doc, value_id);
+    if (resulting_depth > (*st).max_depth) {
+        fail_at(st, "maximum TOML nesting depth exceeded");
+        return;
+    }
     var int i = 0;
     while (i < count - 1) {
         let string key = at(path, i);
@@ -1738,6 +1949,11 @@ int32 function open_table_header(
 ) {
     var int32 cur = (*doc).root();
     let int count = list_len<string_owned>(path);
+    let int32 header_depth = (count + (array_of_tables ? 1 : 0)) as int32;
+    if (header_depth > (*st).max_depth) {
+        fail_at(st, "maximum TOML nesting depth exceeded");
+        return TOML_NONE;
+    }
     var int i = 0;
     while (i < count) {
         let string key = at(path, i);

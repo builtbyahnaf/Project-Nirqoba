@@ -1,0 +1,11 @@
+int function classify(uint8 x) {
+    switch (x) {
+        case 0: { return 0; }
+        case 256: { return 1; }
+        default: { return 2; }
+    }
+}
+
+int function main() {
+    return classify(0 as uint8);
+}
