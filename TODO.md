@@ -5,6 +5,40 @@ current checkout. It was created in V2 Micro-Phase 6 (`1.014-beta`) to record
 the exact portability and validation gaps instead of claiming platform support
 that has not been implemented or tested.
 
+## Compiler and stdlib follow-ups (`1.097-psi`)
+
+**Status:** `1.097-psi` hardened the compiler and platform-neutral stdlib
+foundations on Windows x64 (see `docs/VERSION_LOG_v2.md`): comptime integer
+and float-cast folding, pattern literal/range representability, the `uint64`
+cast literal exemption, TOML builder/depth invariants and key index, JSON/TOML
+builder tree invariants, strict DEFLATE trailing-data rejection, exact archive
+compression-ratio checks, archive extraction collision/rollback recording, and
+the Windows >4 GiB text-read truncation. No runtime, concurrency, networking,
+process or language-feature work was performed in this milestone (the parallel
+`1.095-psi` branch owns runtime lifecycle/performance). Remaining items:
+
+- **Unconfirmed parser lead:** backtracking resets `position_` in
+  `Parser.cpp` (around 4862, 4937, 5001) without restoring `delimiter_depth_`;
+  needs a concrete failing repro before a fix.
+- **Unverified TIR ownership leads:** overwrite-release excluding
+  `owned_array` but not `dynamic_array` (`TIR/Builder.cpp` around 3614-3665)
+  and rvalue index base release via `denotes_existing_storage` (around 7932+);
+  no failing lifetime repro yet.
+- **Archive extraction TOCTOU:** check-then-open between preflight and write
+  remains; use a private destination directory for untrusted archives.
+- **Large-file text read not tested:** the Windows >4 GiB truncation fix has
+  no automated >4 GiB fixture; add one where disk/time allows.
+- **PGO fixtures skipped:** `pgo/profile_consumption_branch` and
+  `pgo/profile_consumption_loop` skip on Windows due to missing
+  `clang_rt.profile-x86_64.lib`.
+- **Performance follow-ups measured or identified:** CRC-32 table variants were
+  slower or neutral and reverted; JSON `object_set` O(k^2), `parse_number`
+  allocations and SHA-256 32-bit-in-`uint64` words remain unoptimized.
+  Host-dependent benchmark noise was handled with paired sessions; no
+  universal speedup is claimed.
+- **Linux/macOS unvalidated:** Windows x64 only; Linux build/tests and macOS
+  remain unsupported/unvalidated for this milestone.
+
 ## Runtime and concurrency follow-ups (`1.093-psi`)
 
 **Status:** `1.093-psi` fixed the confirmed runtime/concurrency findings
