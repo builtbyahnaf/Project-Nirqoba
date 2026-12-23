@@ -705,6 +705,22 @@ The record is its own TIR operation rather than a call to an internal function, 
 the escape and lifetime analyses do not read it as passing the storage to a callee
 and demote the site to the collector.
 
+When a later aggregate-literal store repeatedly overwrites the same dereferenced
+storage (`*p = Box { items: first }; *p = Box { items: second };`), the
+destination is traced as live so the previous pointee's managed fields are
+released before the new literal lands (`1.098-psi`). The same milestone fixed
+two adjacent paths: `resolve_lvalue_ptr` now treats `dynamic_array<T>`
+indexing as descriptor-backed (like `owned_array`/`array_view`), addressing the
+buffer element instead of writing into the descriptor header; and storing a
+live `dynamic_array` into a non-indexed aggregate member moves it into the owning
+slot instead of leaving the source to free the same buffer. Regression fixtures
+are `ownership_dynamic_array_element_overwrite`,
+`ownership_deref_aggregate_overwrite` and
+`ownership_dynamic_array_member_overwrite`. Known remaining leaks (a
+call-returned aggregate overwrite `*p = make_box(1)`, owned-pointer temporaries
+with managed fields, and direct `owned_array<string_owned>` element teardown)
+are recorded in `docs/KNOWN_DEFECTS.md`.
+
 ## The arc is closed
 
 The selector decides every allocation site the compiler can see - written by hand or
