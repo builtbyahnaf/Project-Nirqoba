@@ -63,6 +63,9 @@ per-object registration or extra header.
 Every blocking primitive parks on a condition variable; none spins, polls or
 busy-waits. Every token is validated on every operation, and destroying a
 resource that is still in use is a fatal error rather than a use-after-free.
+An operation that looked up a resource just before a concurrent destroy still
+observes the destroyed state under the resource lock and reports the same fatal
+error, including notifiers and read-only queries.
 
 ### Mutex (`mutex.*`)
 

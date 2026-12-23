@@ -13,6 +13,7 @@
 #include "runtime_shutdown.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -28,6 +29,20 @@ using Clock = std::chrono::steady_clock;
 
 std::mutex registry_mutex;
 uint32_t next_generation = 1;
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+// Test seam: runs after a lookup has taken its reference and released the
+// registry lock, so a test can retire the resource before the caller takes its
+// state lock and observes `closing`.
+std::atomic<void (*)()> debug_lookup_hook{nullptr};
+
+void run_lookup_hook() {
+  auto hook = debug_lookup_hook.exchange(nullptr, std::memory_order_acq_rel);
+  if (hook != nullptr) hook();
+}
+#else
+void run_lookup_hook() {}
+#endif
 
 bool decode_token(void* handle, uint32_t& index, uint32_t& generation) {
   const uintptr_t raw = reinterpret_cast<uintptr_t>(handle);
@@ -66,9 +81,14 @@ struct Registry {
     uint32_t index = 0;
     uint32_t generation = 0;
     if (!decode_token(handle, index, generation)) return nullptr;
-    std::lock_guard<std::mutex> lock(registry_mutex);
-    if (index >= slots.size() || generations[index] != generation) return nullptr;
-    return slots[index];
+    std::shared_ptr<Resource> resource;
+    {
+      std::lock_guard<std::mutex> lock(registry_mutex);
+      if (index >= slots.size() || generations[index] != generation) return nullptr;
+      resource = slots[index];
+    }
+    run_lookup_hook();
+    return resource;
   }
 
   // Removes the token from the registry and returns what it named. The caller
@@ -189,6 +209,7 @@ bool mutex_lock_for_impl(MutexResource& resource, int64_t milliseconds) {
 void mutex_unlock_impl(MutexResource& resource) {
   {
     std::lock_guard<std::mutex> lock(resource.state);
+    if (resource.closing) nrq_runtime_fatal("mutex.unlock received a destroyed mutex");
     if (!resource.locked || resource.owner != std::this_thread::get_id())
       nrq_runtime_fatal("mutex.unlock must be called by the owning thread");
     resource.locked = false;
@@ -762,6 +783,7 @@ int32_t nrq_condvar_wait_for(void* condvar_handle, void* mutex_handle,
 void nrq_condvar_notify_one(void* handle) {
   auto resource = find_condvar(handle);
   std::lock_guard<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("condvar.notify received a destroyed condvar");
   for (CondvarWaiter* waiter : resource->waiters) {
     if (!waiter->notified) {
       waiter->notified = true;
@@ -774,6 +796,7 @@ void nrq_condvar_notify_one(void* handle) {
 void nrq_condvar_notify_all(void* handle) {
   auto resource = find_condvar(handle);
   std::lock_guard<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("condvar.notify received a destroyed condvar");
   notify_condvar_waiters_locked(*resource, true);
 }
 
@@ -886,6 +909,7 @@ int32_t nrq_barrier_wait(void* handle) {
 int64_t nrq_barrier_parties(void* handle) {
   auto resource = find_barrier(handle);
   std::lock_guard<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("barrier.parties received a destroyed barrier");
   return resource->parties;
 }
 
@@ -946,6 +970,7 @@ void nrq_once_finish(void* handle) {
 int32_t nrq_once_is_done(void* handle) {
   auto resource = find_once(handle);
   std::lock_guard<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("once.is_done received a destroyed once");
   return resource->done ? 1 : 0;
 }
 
@@ -967,6 +992,10 @@ int64_t nrq_debug_semaphore_waiter_count(void* handle) {
   auto resource = find_semaphore(handle);
   std::lock_guard<std::mutex> lock(resource->state);
   return resource->waiters;
+}
+
+void nrq_debug_set_sync_lookup_hook(void (*hook)(void)) {
+  debug_lookup_hook.store(hook, std::memory_order_release);
 }
 #endif
 

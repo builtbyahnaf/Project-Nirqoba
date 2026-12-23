@@ -8,7 +8,27 @@
 #include "nirqoba/runtime/future.h"
 #include "nirqoba/runtime/io.h"
 
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+extern "C" void nrq_debug_set_future_lookup_hook(void (*hook)(void));
+#endif
+
 namespace {
+
+struct FutureLookupHookState {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+};
+
+std::atomic<FutureLookupHookState*> g_future_lookup_hook_state{nullptr};
+
+void blocking_future_lookup_hook() {
+  auto* state = g_future_lookup_hook_state.load(std::memory_order_acquire);
+  if (state == nullptr) return;
+  state->entered.store(true, std::memory_order_release);
+  while (!state->release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
 
 std::atomic<int64_t> g_continuation_value{-999};
 std::atomic<int> g_continuation_runs{0};
@@ -198,6 +218,60 @@ TEST(FutureTest, DestroyWaitsForSettlementContinuation) {
   ASSERT_TRUE(destroyed.load(std::memory_order_acquire));
   ASSERT_EQ(nrq_future_live_count(), baseline);
   g_blocking_context.store(nullptr, std::memory_order_release);
+}
+
+TEST(FutureTest, IsReadyRejectsConcurrentDestroy) {
+  EXPECT_FATAL({
+    void* future = nrq_future_create();
+    ASSERT_NE(future, nullptr);
+    ASSERT_EQ(nrq_future_complete(future, 1), int32_t{1});
+    FutureLookupHookState state;
+    g_future_lookup_hook_state.store(&state, std::memory_order_release);
+    nrq_debug_set_future_lookup_hook(&blocking_future_lookup_hook);
+    std::thread reader([future] { (void)nrq_future_is_ready(future); });
+    while (!state.entered.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    nrq_future_destroy(future);
+    state.release.store(true, std::memory_order_release);
+    reader.join();
+  });
+}
+
+TEST(FutureTest, StatusRejectsConcurrentDestroy) {
+  EXPECT_FATAL({
+    void* future = nrq_future_create();
+    ASSERT_NE(future, nullptr);
+    ASSERT_EQ(nrq_future_complete(future, 1), int32_t{1});
+    FutureLookupHookState state;
+    g_future_lookup_hook_state.store(&state, std::memory_order_release);
+    nrq_debug_set_future_lookup_hook(&blocking_future_lookup_hook);
+    std::thread reader([future] { (void)nrq_future_status(future); });
+    while (!state.entered.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    nrq_future_destroy(future);
+    state.release.store(true, std::memory_order_release);
+    reader.join();
+  });
+}
+
+TEST(FutureTest, ErrorRejectsConcurrentDestroy) {
+  EXPECT_FATAL({
+    void* future = nrq_future_create();
+    ASSERT_NE(future, nullptr);
+    ASSERT_EQ(nrq_future_fail(future, 3), int32_t{1});
+    FutureLookupHookState state;
+    g_future_lookup_hook_state.store(&state, std::memory_order_release);
+    nrq_debug_set_future_lookup_hook(&blocking_future_lookup_hook);
+    std::thread reader([future] { (void)nrq_future_error(future); });
+    while (!state.entered.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    nrq_future_destroy(future);
+    state.release.store(true, std::memory_order_release);
+    reader.join();
+  });
 }
 
 TEST(FutureTest, RuntimeShutdownWaitsForRunningContinuation) {

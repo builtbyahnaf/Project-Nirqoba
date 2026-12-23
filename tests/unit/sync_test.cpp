@@ -6,11 +6,33 @@
 #include <thread>
 #include <vector>
 
+#include "nirqoba/runtime/io.h"
 #include "nirqoba/runtime/sync.h"
 
 #if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
 extern "C" int64_t nrq_debug_semaphore_waiter_count(void* handle);
+extern "C" void nrq_debug_set_sync_lookup_hook(void (*hook)(void));
 #endif
+
+namespace {
+
+struct SyncLookupHookState {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+};
+
+std::atomic<SyncLookupHookState*> g_sync_lookup_hook_state{nullptr};
+
+void blocking_sync_lookup_hook() {
+  auto* state = g_sync_lookup_hook_state.load(std::memory_order_acquire);
+  if (state == nullptr) return;
+  state->entered.store(true, std::memory_order_release);
+  while (!state->release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+
+}  // namespace
 
 TEST(SyncTest, MutexSerializesConcurrentNativeCallers) {
   void* mutex = nrq_mutex_create();
@@ -509,6 +531,87 @@ TEST(SyncTest, SemaphoreTimedOutWaiterDoesNotBlockDestroy) {
   ASSERT_EQ(nrq_sem_acquire_for(semaphore, 5), int32_t{0});
   ASSERT_EQ(nrq_debug_semaphore_waiter_count(semaphore), int64_t{0});
   nrq_sem_destroy(semaphore);
+}
+
+TEST(SyncTest, CondvarNotifyRejectsConcurrentDestroy) {
+  EXPECT_FATAL({
+    void* condvar = nrq_condvar_create();
+    ASSERT_NE(condvar, nullptr);
+    SyncLookupHookState state;
+    g_sync_lookup_hook_state.store(&state, std::memory_order_release);
+    nrq_debug_set_sync_lookup_hook(&blocking_sync_lookup_hook);
+    std::thread notifier([condvar] { nrq_condvar_notify_all(condvar); });
+    while (!state.entered.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    nrq_condvar_destroy(condvar);
+    state.release.store(true, std::memory_order_release);
+    notifier.join();
+  });
+}
+
+TEST(SyncTest, BarrierPartiesRejectsConcurrentDestroy) {
+  EXPECT_FATAL({
+    void* barrier = nrq_barrier_create(2);
+    ASSERT_NE(barrier, nullptr);
+    SyncLookupHookState state;
+    g_sync_lookup_hook_state.store(&state, std::memory_order_release);
+    nrq_debug_set_sync_lookup_hook(&blocking_sync_lookup_hook);
+    std::thread reader([barrier] { (void)nrq_barrier_parties(barrier); });
+    while (!state.entered.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    nrq_barrier_destroy(barrier);
+    state.release.store(true, std::memory_order_release);
+    reader.join();
+  });
+}
+
+TEST(SyncTest, OnceIsDoneRejectsConcurrentDestroy) {
+  EXPECT_FATAL({
+    void* once = nrq_once_create();
+    ASSERT_NE(once, nullptr);
+    SyncLookupHookState state;
+    g_sync_lookup_hook_state.store(&state, std::memory_order_release);
+    nrq_debug_set_sync_lookup_hook(&blocking_sync_lookup_hook);
+    std::thread reader([once] { (void)nrq_once_is_done(once); });
+    while (!state.entered.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    nrq_once_destroy(once);
+    state.release.store(true, std::memory_order_release);
+    reader.join();
+  });
+}
+
+TEST(SyncTest, MutexUnlockRejectsConcurrentShutdown) {
+  EXPECT_FATAL({
+    void* mutex = nrq_mutex_create();
+    ASSERT_NE(mutex, nullptr);
+    std::atomic<bool> locked{false};
+    std::atomic<bool> unlock_now{false};
+    std::thread owner([&] {
+      nrq_mutex_lock(mutex);
+      locked.store(true, std::memory_order_release);
+      while (!unlock_now.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      nrq_mutex_unlock(mutex);
+    });
+    while (!locked.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    SyncLookupHookState state;
+    g_sync_lookup_hook_state.store(&state, std::memory_order_release);
+    nrq_debug_set_sync_lookup_hook(&blocking_sync_lookup_hook);
+    unlock_now.store(true, std::memory_order_release);
+    while (!state.entered.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    nrq_runtime_shutdown();
+    state.release.store(true, std::memory_order_release);
+    owner.join();
+  });
 }
 
 TEST(SyncTest, OnceDestroySucceedsAfterWaitersReturn) {

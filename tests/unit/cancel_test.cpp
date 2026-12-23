@@ -10,9 +10,26 @@
 
 #if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
 extern "C" int64_t nrq_debug_cancel_waiter_count(void* handle);
+extern "C" void nrq_debug_set_cancel_lookup_hook(void (*hook)(void));
 #endif
 
 namespace {
+
+struct CancelLookupHookState {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+};
+
+std::atomic<CancelLookupHookState*> g_cancel_lookup_hook_state{nullptr};
+
+void blocking_cancel_lookup_hook() {
+  auto* state = g_cancel_lookup_hook_state.load(std::memory_order_acquire);
+  if (state == nullptr) return;
+  state->entered.store(true, std::memory_order_release);
+  while (!state->release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
 
 std::atomic<int> g_callback_runs{0};
 std::atomic<int> g_callback_other{0};
@@ -124,6 +141,24 @@ TEST(CancelTest, DestroyRejectsBlockedWaiter) {
     }
     nrq_cancel_token_destroy(token);
     waiter.detach();
+  });
+}
+
+TEST(CancelTest, IsCancelledRejectsConcurrentDestroy) {
+  EXPECT_FATAL({
+    void* token = nrq_cancel_token_create();
+    ASSERT_NE(token, nullptr);
+    CancelLookupHookState state;
+    g_cancel_lookup_hook_state.store(&state, std::memory_order_release);
+    nrq_debug_set_cancel_lookup_hook(&blocking_cancel_lookup_hook);
+    std::thread reader(
+        [token] { (void)nrq_cancel_token_is_cancelled(token); });
+    while (!state.entered.load(std::memory_order_acquire)) {
+      std::this_thread::yield();
+    }
+    nrq_cancel_token_destroy(token);
+    state.release.store(true, std::memory_order_release);
+    reader.join();
   });
 }
 

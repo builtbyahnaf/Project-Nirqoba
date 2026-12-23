@@ -42,6 +42,19 @@ std::vector<uint32_t> generations;
 uint32_t next_generation = 1;
 std::atomic<int64_t> live_tokens{0};
 
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+// Test seam: runs after a lookup has taken its reference and released the
+// registry lock, before the caller takes the token's state lock.
+std::atomic<void (*)()> debug_lookup_hook{nullptr};
+
+void run_lookup_hook() {
+  auto hook = debug_lookup_hook.exchange(nullptr, std::memory_order_acq_rel);
+  if (hook != nullptr) hook();
+}
+#else
+void run_lookup_hook() {}
+#endif
+
 bool decode_token(void* handle, uint32_t& index, uint32_t& generation) {
   const uintptr_t raw = reinterpret_cast<uintptr_t>(handle);
   const uint32_t encoded_index = static_cast<uint32_t>(raw & 0xffffffffu);
@@ -55,10 +68,15 @@ std::shared_ptr<CancelResource> find_token(void* handle, const char* who) {
   uint32_t index = 0;
   uint32_t generation = 0;
   if (!decode_token(handle, index, generation)) nrq_runtime_fatal(who);
-  std::lock_guard<std::mutex> lock(registry_mutex);
-  if (index >= slots.size() || generations[index] != generation || !slots[index])
-    nrq_runtime_fatal(who);
-  return slots[index];
+  std::shared_ptr<CancelResource> resource;
+  {
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    if (index >= slots.size() || generations[index] != generation || !slots[index])
+      nrq_runtime_fatal(who);
+    resource = slots[index];
+  }
+  run_lookup_hook();
+  return resource;
 }
 
 void begin_callback_locked(CancelResource& resource) {
@@ -188,6 +206,7 @@ int32_t nrq_cancel_token_cancel(void* handle) {
 int32_t nrq_cancel_token_is_cancelled(void* handle) {
   auto resource = find_token(handle, "cancel.is_cancelled received an invalid or destroyed token");
   std::lock_guard<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("cancel.is_cancelled received a destroyed token");
   return resource->cancelled ? 1 : 0;
 }
 
@@ -275,6 +294,10 @@ int64_t nrq_debug_cancel_waiter_count(void* handle) {
       find_token(handle, "cancel debug waiter count received an invalid token");
   std::lock_guard<std::mutex> lock(resource->state);
   return resource->waiters;
+}
+
+void nrq_debug_set_cancel_lookup_hook(void (*hook)(void)) {
+  debug_lookup_hook.store(hook, std::memory_order_release);
 }
 #endif
 

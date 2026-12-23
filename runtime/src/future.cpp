@@ -32,6 +32,19 @@ struct FutureResource {
 
 thread_local FutureResource* tls_continuation_resource = nullptr;
 std::mutex registry_mutex;
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+// Test seam: runs after a lookup has taken its reference and released the
+// registry lock, before the caller takes the future's state lock.
+std::atomic<void (*)()> debug_lookup_hook{nullptr};
+
+void run_lookup_hook() {
+  auto hook = debug_lookup_hook.exchange(nullptr, std::memory_order_acq_rel);
+  if (hook != nullptr) hook();
+}
+#else
+void run_lookup_hook() {}
+#endif
 std::vector<std::shared_ptr<FutureResource>> slots;
 std::vector<uint32_t> generations;
 uint32_t next_generation = 1;
@@ -50,10 +63,15 @@ std::shared_ptr<FutureResource> find_future(void* handle, const char* who) {
   uint32_t index = 0;
   uint32_t generation = 0;
   if (!decode_token(handle, index, generation)) nrq_runtime_fatal(who);
-  std::lock_guard<std::mutex> lock(registry_mutex);
-  if (index >= slots.size() || generations[index] != generation || !slots[index])
-    nrq_runtime_fatal(who);
-  return slots[index];
+  std::shared_ptr<FutureResource> resource;
+  {
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    if (index >= slots.size() || generations[index] != generation || !slots[index])
+      nrq_runtime_fatal(who);
+    resource = slots[index];
+  }
+  run_lookup_hook();
+  return resource;
 }
 
 void* insert_future(std::shared_ptr<FutureResource> resource) {
@@ -199,18 +217,21 @@ int32_t nrq_future_cancel(void* handle) {
 int32_t nrq_future_is_ready(void* handle) {
   auto resource = find_future(handle, "future.is_ready received an invalid or destroyed future");
   std::lock_guard<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("future.is_ready received a destroyed future");
   return resource->status != NRQ_FUTURE_PENDING ? 1 : 0;
 }
 
 int64_t nrq_future_status(void* handle) {
   auto resource = find_future(handle, "future.status received an invalid or destroyed future");
   std::lock_guard<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("future.status received a destroyed future");
   return resource->status;
 }
 
 int64_t nrq_future_error(void* handle) {
   auto resource = find_future(handle, "future.error received an invalid or destroyed future");
   std::lock_guard<std::mutex> lock(resource->state);
+  if (resource->closing) nrq_runtime_fatal("future.error received a destroyed future");
   return resource->error;
 }
 
@@ -301,5 +322,11 @@ void nrq_future_destroy(void* handle) {
 int64_t nrq_future_live_count(void) {
   return live_futures.load(std::memory_order_relaxed);
 }
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+void nrq_debug_set_future_lookup_hook(void (*hook)(void)) {
+  debug_lookup_hook.store(hook, std::memory_order_release);
+}
+#endif
 
 }  // extern "C"
