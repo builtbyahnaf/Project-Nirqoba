@@ -487,10 +487,12 @@ Constant functions:
   `attribute_archive() = 16`, `attribute_reparse_point() = 32`.
 - Open-mode flags for `File.open` (bitwise OR): `open_read() = 1`,
   `open_write() = 2`, `open_append() = 4`, `open_create() = 8`,
-  `open_truncate() = 16`, `open_exclusive() = 32`. At least one access flag
-  (read/write/append) is required; `open_create()` opens an existing file without
-  truncating it or makes a new file; `open_exclusive()` with create fails if the
-  path exists.
+  `open_truncate() = 16`, `open_exclusive() = 32`, `open_secure() = 64`. At
+  least one access flag (read/write/append) is required; `open_create()` opens
+  an existing file without truncating it or makes a new file;
+  `open_exclusive()` with create fails if the path exists; `open_secure()` is
+  the handle-anchored secure-open hint described in section 3.6 (since
+  `1.098-psi`).
 - Seek origins: `seek_begin() = 0`, `seek_current() = 1`, `seek_end() = 2`.
 
 ### 3.3 Whole-file and directory API
@@ -539,11 +541,16 @@ public result.Result<list.List<WalkEntry>, int> function walk(string root);
 - **`append_bytes`**: Appends raw bytes, creating the file when absent.
 - **`create_dir`**: Creates one directory; fails if parent is missing or path
   exists. **`create_dir_all`** creates missing parents and accepts existing
-  directories; a file in the path is an error.
-- **`remove_file`**: Deletes a file; read-only files fail.
-- **`remove_dir`**: Deletes an empty directory only.
+  directories; a file in the path is an error. Since `1.098-psi` these use the
+  same pinned, non-reparse traversal as secure opens on Windows.
+- **`remove_file`**: Deletes a file; read-only files fail. Since `1.098-psi`
+  the target is opened/removed without following a final reparse point on
+  Windows.
+- **`remove_dir`**: Deletes an empty directory only. Since `1.098-psi` the
+  directory is validated through pinned ancestor handles on Windows.
 - **`remove_dir_all`**: Recursively deletes a directory tree, clearing
   read-only attributes and removing reparse points as links without descending.
+  Since `1.098-psi` traversal uses the same secure path checks on Windows.
 - **`rename(src, dst)`**: Renames or moves, replacing an existing destination
   file.
 - **`copy_file` / `move_file`**: Explicit `overwrite` policy. With `false`, an
@@ -591,7 +598,16 @@ public class File {
 ```
 
 - **`open(path, mode)`**: Opens with the OR of `open_*` flags. **`open_existing`**
-  is `open(path, open_read())`.
+  is `open(path, open_read())`. With `open_secure()` on Windows, the runtime
+  rejects `\\?\` and `\\.\` prefixes, pins the root and every strict ancestor
+  directory with `FILE_FLAG_OPEN_REPARSE_POINT` handles without delete sharing,
+  rejects any ancestor or target reparse point with Win32 error `1921`
+  (`ERROR_CANT_RESOLVE_FILENAME`), and opens the target without following a
+  final reparse point. Secure opens use `CREATE_NEW` for `open_create()` plus
+  `open_exclusive()`, `OPEN_ALWAYS` for `open_create()`, and `OPEN_EXISTING`
+  otherwise; truncation is applied only after the handle is validated, never
+  via `CREATE_ALWAYS`/`TRUNCATE_EXISTING`. On platforms without
+  handle-anchored opens the bit is ignored as an unknown mode bit.
 - **`is_open()`**: True until `close()` or `Drop`.
 - **`read_chunk(max_bytes)`**: Reads up to `max_bytes` bytes from the current
   position into an owned `List<uint8>`. An empty list means EOF. Chunked reads
@@ -645,6 +661,12 @@ int function main() {
 - Reparse points are reported with `attribute_reparse_point()`; `walk` and
   `remove_dir_all` intentionally do not traverse directory links to prevent
   cycles or deleting another tree.
+- Secure opens (`open_secure()`, and the secure traversal used by
+  `create_dir*`/`remove_file`/`remove_dir*` since `1.098-psi`) reject
+  `\\?\`/`\\.\` prefixes and any reparse point in an ancestor or target with
+  error `1921`. Ordinary `rename`, `copy_file`, `move_file` and non-secure
+  metadata/read helpers were not converted to the pinned traversal in this
+  milestone. Secure-open validation was built and tested on Windows x64 only.
 - There are no ACL/security APIs, file locking APIs, atomic multi-file
   transactions, or change notifications in this phase. Share modes follow the
   Win32 calls used by the runtime, so another process can lock or deny access,
