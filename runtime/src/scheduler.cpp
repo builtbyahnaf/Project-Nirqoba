@@ -43,8 +43,21 @@ void run_timer_arm_hook() {
     hook();
   }
 }
+
+// Test seam: runs while a priority change holds the pool lock after capturing
+// the queued deque and before moving the task between lanes.
+void (*debug_priority_hook)() = nullptr;
+
+void run_priority_hook() {
+  if (debug_priority_hook != nullptr) {
+    auto hook = debug_priority_hook;
+    debug_priority_hook = nullptr;
+    hook();
+  }
+}
 #else
 void run_timer_arm_hook() {}
+void run_priority_hook() {}
 #endif
 
 enum class TaskState : int32_t {
@@ -1626,6 +1639,10 @@ int32_t nrq_debug_scheduler_timer_stopping(void) {
 void nrq_debug_set_scheduler_timer_arm_hook(void (*hook)(void)) {
   debug_timer_arm_hook = hook;
 }
+
+void nrq_debug_set_scheduler_priority_hook(void (*hook)(void)) {
+  debug_priority_hook = hook;
+}
 #endif
 
 void nrq_scheduler_shutdown(void) {
@@ -1719,6 +1736,15 @@ int32_t nrq_task_set_priority(void* handle, int32_t priority) {
   check_priority(priority, "nrq_task_set_priority received an invalid priority");
   Task* task = static_cast<Task*>(handle);
   if (!task) return NRQ_TASK_PRIORITY_NORMAL;
+  // Hold the owning pool's wait_mutex while reading `queued_in` and moving the
+  // task: shutdown clears `pool.deques` under this mutex after the workers have
+  // joined, so without it a queued pointer captured here could name a deque
+  // freed by teardown before the deque lock is taken. Lock order matches the
+  // rest of the scheduler: wait_mutex, deque mutex, task mutex.
+  Scheduler& sched = scheduler();
+  WorkerPool& pool = (task->pool_kind == NRQ_TASK_POOL_IO) ? sched.io_pool
+                                                           : sched.cpu_pool;
+  std::lock_guard<std::mutex> wait_lock(pool.wait_mutex);
   WorkDeque* deque = nullptr;
   int32_t previous = NRQ_TASK_PRIORITY_NORMAL;
   {
@@ -1728,6 +1754,7 @@ int32_t nrq_task_set_priority(void* handle, int32_t priority) {
     deque = task->queued_in;
     if (deque == nullptr) return previous;
   }
+  run_priority_hook();
   // Move the queued task between lanes under the deque lock. The task might
   // have been popped while this thread waited for that lock; re-checking
   // `queued_in` under the task lock catches that so a running task is never

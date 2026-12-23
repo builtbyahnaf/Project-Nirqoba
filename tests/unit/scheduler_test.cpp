@@ -14,6 +14,7 @@ extern "C" int64_t nrq_debug_scheduler_timer_count(void);
 extern "C" int32_t nrq_debug_scheduler_cancelling_pending_tokens(void);
 extern "C" int32_t nrq_debug_scheduler_timer_stopping(void);
 extern "C" void nrq_debug_set_scheduler_timer_arm_hook(void (*hook)(void));
+extern "C" void nrq_debug_set_scheduler_priority_hook(void (*hook)(void));
 #endif
 
 namespace {
@@ -1976,6 +1977,85 @@ TEST(SchedulerTest, PriorityQueriesAndMovesForQueuedTasks) {
   ASSERT_EQ(nrq_task_set_current_priority(NRQ_TASK_PRIORITY_HIGH),
             int32_t{NRQ_TASK_PRIORITY_NORMAL});
   nrq_scheduler_shutdown();
+}
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+namespace {
+std::atomic<bool> g_priority_entered{false};
+std::atomic<bool> g_priority_release{false};
+
+void hold_priority_move() {
+  g_priority_entered.store(true, std::memory_order_release);
+  while (!g_priority_release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+}  // namespace
+#endif
+
+TEST(SchedulerTest, PriorityChangeSerializesWithPoolTeardown) {
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+  const int64_t baseline = nrq_scheduler_active_task_count();
+
+  std::atomic<bool> started{false};
+  std::atomic<bool> release_busy{false};
+  std::atomic<int64_t> result{-1};
+  BusyBlockFrame busy{&started, &release_busy, &result};
+  void* worker = nrq_task_spawn(&busy, sizeof(busy), &busy_block_step,
+                                NRQ_TASK_POOL_CPU);
+  ASSERT_NE(worker, nullptr);
+  while (!started.load(std::memory_order_acquire)) std::this_thread::yield();
+
+  // With the only worker busy, this task stays queued while its priority is
+  // changed, so the change captures a non-null deque pointer.
+  AddFrame child{4, 5};
+  void* queued = nrq_task_spawn(&child, sizeof(child), &add_step,
+                                NRQ_TASK_POOL_CPU);
+  ASSERT_NE(queued, nullptr);
+  ASSERT_EQ(nrq_task_priority(queued), int32_t{NRQ_TASK_PRIORITY_NORMAL});
+
+  g_priority_entered.store(false, std::memory_order_relaxed);
+  g_priority_release.store(false, std::memory_order_relaxed);
+  nrq_debug_set_scheduler_priority_hook(&hold_priority_move);
+  int32_t previous = -1;
+  std::thread setter([&] {
+    previous = nrq_task_set_priority(queued, NRQ_TASK_PRIORITY_HIGH);
+  });
+  while (!g_priority_entered.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+
+  std::atomic<bool> shutdown_done{false};
+  std::thread shutdown_thread([&] {
+    nrq_scheduler_shutdown();
+    shutdown_done.store(true, std::memory_order_release);
+  });
+  // Let the busy worker retire, so teardown would otherwise reach the point
+  // where pool deques are cleared while the priority change still holds the
+  // captured pointer.
+  release_busy.store(true, std::memory_order_release);
+  for (int i = 0; i < 200 && !shutdown_done.load(std::memory_order_acquire);
+       ++i) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_TRUE(!shutdown_done.load(std::memory_order_acquire));
+
+  g_priority_release.store(true, std::memory_order_release);
+  setter.join();
+  shutdown_thread.join();
+  ASSERT_TRUE(shutdown_done.load(std::memory_order_acquire));
+  ASSERT_EQ(previous, int32_t{NRQ_TASK_PRIORITY_NORMAL});
+  ASSERT_EQ(nrq_task_priority(queued), int32_t{NRQ_TASK_PRIORITY_HIGH});
+  ASSERT_EQ(nrq_task_status(worker), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  const int64_t queued_status = nrq_task_status(queued);
+  ASSERT_TRUE(queued_status == NRQ_TASK_STATUS_COMPLETED ||
+              queued_status == NRQ_TASK_STATUS_CANCELLED);
+  ASSERT_TRUE(wait_for_active_at_most(baseline));
+  nrq_task_release(worker);
+  nrq_task_release(queued);
+#endif
 }
 
 TEST(SchedulerTest, SpawnPrioritySetsInitialTaskPriority) {

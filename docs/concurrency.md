@@ -221,6 +221,11 @@ both.
   join. A token created by a step while shutdown is draining is cancelled on
   creation; its resolver reference stays with the subsystem that queued it so
   the later resolve/abort consumes it safely.
+- **Priority changes and queue teardown.** Changing a task's priority takes
+  its pool's queue lock before reading the task's queue membership and holds it
+  across the lane move. Shutdown clears a pool's deques under the same lock
+  after joining its workers, so a priority change cannot capture a deque that
+  teardown then frees.
 - **Spawns during shutdown.** Once shutdown starts, a concurrent spawn of a
   task, timer, timed region or pending token is rejected with an already
   terminal cancelled handle (the normal resolver reference is still retained
