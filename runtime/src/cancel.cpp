@@ -27,6 +27,9 @@ struct CancelResource {
   bool closing = false;
   Callback callback = nullptr;
   void* context = nullptr;
+  // Threads currently parked in `cancel.wait`; explicit destroy rejects a token
+  // that is still in use, matching futures and synchronization primitives.
+  int64_t waiters = 0;
   // Threads currently executing a callback for this token. `destroy` waits for
   // every callback except one running on the calling thread, so a callback may
   // still destroy its own token without deadlocking.
@@ -193,11 +196,13 @@ int32_t nrq_cancel_token_wait(void* handle, int64_t timeout_ms) {
   std::unique_lock<std::mutex> lock(resource->state);
   auto done = [&] { return resource->closing || resource->cancelled; };
   if (!done()) {
+    ++resource->waiters;
     if (timeout_ms < 0) {
       resource->cv.wait(lock, done);
     } else {
       resource->cv.wait_until(lock, deadline_from(timeout_ms), done);
     }
+    --resource->waiters;
   }
   if (resource->closing) nrq_runtime_fatal("cancel.wait resumed on a destroyed token");
   return resource->cancelled ? 1 : 0;
@@ -228,6 +233,8 @@ void nrq_cancel_token_destroy(void* handle) {
   {
     std::unique_lock<std::mutex> lock(resource->state);
     if (resource->closing) nrq_runtime_fatal("cancel.destroy received a destroyed token");
+    if (resource->waiters != 0)
+      nrq_runtime_fatal("cancel.destroy cannot destroy a token with blocked waiters");
     resource->closing = true;
     resource->callback = nullptr;
     resource->context = nullptr;
@@ -261,5 +268,14 @@ void nrq_cancel_token_destroy(void* handle) {
 int64_t nrq_cancel_token_live_count(void) {
   return live_tokens.load(std::memory_order_relaxed);
 }
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+int64_t nrq_debug_cancel_waiter_count(void* handle) {
+  auto resource =
+      find_token(handle, "cancel debug waiter count received an invalid token");
+  std::lock_guard<std::mutex> lock(resource->state);
+  return resource->waiters;
+}
+#endif
 
 }  // extern "C"

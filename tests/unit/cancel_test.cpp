@@ -8,6 +8,10 @@
 #include "nirqoba/runtime/cancel.h"
 #include "nirqoba/runtime/io.h"
 
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+extern "C" int64_t nrq_debug_cancel_waiter_count(void* handle);
+#endif
+
 namespace {
 
 std::atomic<int> g_callback_runs{0};
@@ -106,6 +110,28 @@ TEST(CancelTest, BlockedWaiterWakesOnCancel) {
   ASSERT_EQ(nrq_cancel_token_cancel(token), int32_t{1});
   waiter.join();
   ASSERT_EQ(result.load(std::memory_order_relaxed), int32_t{1});
+  nrq_cancel_token_destroy(token);
+}
+
+TEST(CancelTest, DestroyRejectsBlockedWaiter) {
+  EXPECT_FATAL({
+    void* token = nrq_cancel_token_create();
+    ASSERT_NE(token, nullptr);
+    std::thread waiter(
+        [token] { (void)nrq_cancel_token_wait(token, -1); });
+    while (nrq_debug_cancel_waiter_count(token) == 0) {
+      std::this_thread::yield();
+    }
+    nrq_cancel_token_destroy(token);
+    waiter.detach();
+  });
+}
+
+TEST(CancelTest, TimedOutWaiterDoesNotBlockDestroy) {
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  ASSERT_EQ(nrq_cancel_token_wait(token, 5), int32_t{0});
+  ASSERT_EQ(nrq_debug_cancel_waiter_count(token), int64_t{0});
   nrq_cancel_token_destroy(token);
 }
 
