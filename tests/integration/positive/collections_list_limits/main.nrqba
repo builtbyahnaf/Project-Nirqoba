@@ -1,0 +1,49 @@
+import list;
+
+// Capacity arithmetic in `list_new` and `list_grow` is checked before the
+// element count is multiplied by `sizeof(T)`. An impossible request leaves the
+// list empty/unmodified instead of wrapping into a small allocation that the
+// list then indexes past. A list returned with no backing block still grows on
+// the next push.
+
+struct Pair {
+    public int a;
+    public int b;
+    public int c;
+}
+
+int function main() {
+    // `2147483647 * sizeof(int)` cannot be represented in `int`.
+    var list.List<int> huge = list.list_new<int>(2147483647);
+    print(huge.cap);
+    print(huge.len);
+    print(huge.items == nullptr);
+
+    // The empty list can still be used: push grows from capacity zero.
+    print(list.list_push<int>(&huge, 7));
+    print(huge.cap);
+    print(huge.len);
+    print(list.list_get<int>(&huge, 0));
+
+    // Negative capacity clamps to one element as before.
+    var list.List<int> clamped = list.list_new<int>(-5);
+    print(clamped.cap);
+
+    // `old_cap * 2` would overflow signed int.
+    var list.List<int> small = list.list_new<int>(2);
+    print(list.list_push<int>(&small, 11));
+    print(list.list_push<int>(&small, 22));
+    small.cap = 1073741824;
+    print(list.list_grow<int>(&small));
+    print(small.cap);
+
+    // Capacity doubling fits in int, but `sizeof(Pair) * bigger` does not.
+    var list.List<Pair> pairs = list.list_new<Pair>(2);
+    print(list.list_push<Pair>(&pairs, Pair { a: 1, b: 2, c: 3 }));
+    print(list.list_push<Pair>(&pairs, Pair { a: 4, b: 5, c: 6 }));
+    pairs.cap = 44739243;
+    print(list.list_grow<Pair>(&pairs));
+    print(pairs.len);
+    print(list.list_get<Pair>(&pairs, 1).c);
+    return 0;
+}
