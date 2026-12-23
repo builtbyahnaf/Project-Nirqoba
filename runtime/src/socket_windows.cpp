@@ -30,13 +30,16 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -112,6 +115,205 @@ bool wide_to_utf8(const std::wstring& in, std::string& out) {
   return WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, in.data(),
                              static_cast<int>(in.size()), out.data(), needed,
                              nullptr, nullptr) == needed;
+}
+
+// Deadline-aware wide-character DNS resolution. A fixed process-lifetime
+// worker set runs GetAddrInfoW so a slow resolver cannot hold a finite-deadline
+// connect/send past its deadline. Platform lookups cannot be cancelled; an
+// abandoned lookup frees its result when the worker eventually returns.
+constexpr int kWideResolverWorkers = 4;
+
+struct WideDnsRequest {
+  std::wstring host;
+  std::wstring service;
+  ADDRINFOW hints{};
+  std::mutex mutex;
+  std::condition_variable changed;
+  bool done = false;
+  bool abandoned = false;
+  int lookup_error = 0;
+  ADDRINFOW* results = nullptr;
+};
+
+struct WideDnsResult {
+  bool timed_out = false;
+  int lookup_error = 0;
+  ADDRINFOW* results = nullptr;
+};
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+std::atomic<void (*)()> debug_dns_hook{nullptr};
+std::atomic<int64_t> debug_dns_pending{0};
+
+void run_dns_hook() {
+  auto hook = debug_dns_hook.exchange(nullptr, std::memory_order_acq_rel);
+  if (hook != nullptr) hook();
+}
+
+void note_dns_queued() {
+  debug_dns_pending.fetch_add(1, std::memory_order_relaxed);
+}
+
+void note_dns_finished() {
+  debug_dns_pending.fetch_sub(1, std::memory_order_relaxed);
+}
+#else
+inline void run_dns_hook() {}
+inline void note_dns_queued() {}
+inline void note_dns_finished() {}
+#endif
+
+bool wide_request_abandoned(const std::shared_ptr<WideDnsRequest>& request) {
+  std::lock_guard<std::mutex> lock(request->mutex);
+  return request->abandoned;
+}
+
+void complete_wide_request(const std::shared_ptr<WideDnsRequest>& request,
+                           int lookup_error, ADDRINFOW* results) {
+  bool abandoned = false;
+  {
+    std::lock_guard<std::mutex> lock(request->mutex);
+    abandoned = request->abandoned;
+    if (!abandoned) {
+      request->lookup_error = lookup_error;
+      request->results = results;
+      request->done = true;
+    }
+  }
+  if (abandoned) {
+    if (results != nullptr) FreeAddrInfoW(results);
+  } else {
+    request->changed.notify_all();
+  }
+  note_dns_finished();
+}
+
+class WideDnsPool {
+ public:
+  static WideDnsPool& instance() {
+    static WideDnsPool* pool = new WideDnsPool();
+    return *pool;
+  }
+
+  void enqueue(const std::shared_ptr<WideDnsRequest>& request) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      queue_.push_back(request);
+    }
+    changed_.notify_one();
+  }
+
+  bool remove_queued(const WideDnsRequest* request) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto it = queue_.begin(); it != queue_.end(); ++it) {
+      if (it->get() == request) {
+        queue_.erase(it);
+        return true;
+      }
+    }
+    return false;
+  }
+
+ private:
+  WideDnsPool() {
+    for (int i = 0; i < kWideResolverWorkers; ++i) {
+      std::thread([this] { worker_loop(); }).detach();
+    }
+  }
+
+  void worker_loop() {
+    for (;;) {
+      std::shared_ptr<WideDnsRequest> request;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        changed_.wait(lock, [this] { return !queue_.empty(); });
+        request = std::move(queue_.front());
+        queue_.pop_front();
+      }
+      if (wide_request_abandoned(request)) {
+        note_dns_finished();
+        continue;
+      }
+      run_dns_hook();
+      if (wide_request_abandoned(request)) {
+        note_dns_finished();
+        continue;
+      }
+      ADDRINFOW* results = nullptr;
+      const int lookup = GetAddrInfoW(
+          request->host.c_str(),
+          request->service.empty() ? nullptr : request->service.c_str(),
+          &request->hints, &results);
+      complete_wide_request(request, lookup, results);
+    }
+  }
+
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  std::deque<std::shared_ptr<WideDnsRequest>> queue_;
+};
+
+int64_t steady_now_ms() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+WideDnsResult resolve_wide_with_deadline(const std::wstring& host,
+                                         const wchar_t* service,
+                                         const ADDRINFOW& hints,
+                                         int64_t deadline_at_ms) {
+  WideDnsResult result;
+  if (deadline_at_ms < 0) {
+    ADDRINFOW* results = nullptr;
+    result.lookup_error =
+        GetAddrInfoW(host.c_str(), service, &hints, &results);
+    if (result.lookup_error != 0 || results == nullptr) {
+      if (results != nullptr) FreeAddrInfoW(results);
+      return result;
+    }
+    result.results = results;
+    return result;
+  }
+  if (deadline_at_ms <= steady_now_ms()) {
+    result.timed_out = true;
+    return result;
+  }
+
+  auto request = std::make_shared<WideDnsRequest>();
+  request->host = host;
+  request->service = service ? service : L"";
+  request->hints = hints;
+  note_dns_queued();
+  WideDnsPool& pool = WideDnsPool::instance();
+  pool.enqueue(request);
+
+  {
+    std::unique_lock<std::mutex> lock(request->mutex);
+    const std::chrono::steady_clock::time_point deadline{
+        std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+            std::chrono::milliseconds(deadline_at_ms))};
+    request->changed.wait_until(lock, deadline,
+                                [&] { return request->done; });
+    if (!request->done) {
+      request->abandoned = true;
+      lock.unlock();
+      if (pool.remove_queued(request.get())) note_dns_finished();
+      result.timed_out = true;
+      return result;
+    }
+    if (request->lookup_error != 0 || request->results == nullptr) {
+      result.lookup_error = request->lookup_error;
+      if (request->results != nullptr) {
+        FreeAddrInfoW(request->results);
+        request->results = nullptr;
+      }
+      return result;
+    }
+    result.results = request->results;
+    request->results = nullptr;
+    return result;
+  }
 }
 
 int32_t status_from_wsa(int error, bool connecting) {
@@ -1034,18 +1236,26 @@ int32_t nrq_net_tcp_connect(const char* host, uint16_t port, int32_t timeout_ms,
   for (size_t i = 0; service[i] != '\0' && i < 7; ++i) {
     wide_service[i] = static_cast<wchar_t>(service[i]);
   }
+  const Deadline deadline = make_deadline(timeout_ms);
   ADDRINFOW hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   hints.ai_protocol = IPPROTO_TCP;
-  ADDRINFOW* results = nullptr;
-  const int lookup =
-      GetAddrInfoW(wide_host.c_str(), wide_service, &hints, &results);
-  if (lookup != 0 || results == nullptr) {
-    if (out_detail) *out_detail = lookup != 0 ? lookup : WSAGetLastError();
+  const WideDnsResult lookup = resolve_wide_with_deadline(
+      wide_host, wide_service, hints,
+      deadline.infinite ? -1 : deadline.at_ms);
+  if (lookup.timed_out) {
+    if (out_detail) *out_detail = WSAETIMEDOUT;
+    return NRQ_NET_ERR_TIMEOUT;
+  }
+  if (lookup.lookup_error != 0 || lookup.results == nullptr) {
+    if (out_detail) {
+      *out_detail = lookup.lookup_error != 0 ? lookup.lookup_error
+                                             : WSAHOST_NOT_FOUND;
+    }
     return NRQ_NET_ERR_DNS;
   }
-  const Deadline deadline = make_deadline(timeout_ms);
+  ADDRINFOW* results = lookup.results;
   SOCKET connected = INVALID_SOCKET;
   int32_t last_detail = 0;
   int32_t last_status = NRQ_NET_ERR_CONNECT;
@@ -1429,18 +1639,26 @@ int32_t nrq_net_udp_send_to(void* handle, const char* host, uint16_t port,
   std::snprintf(service, sizeof(service), "%u", static_cast<unsigned>(port));
   for (size_t i = 0; service[i] != '\0' && i < 7; ++i)
     wide_service[i] = static_cast<wchar_t>(service[i]);
+  const Deadline deadline = make_deadline(timeout_ms);
   ADDRINFOW hints{};
   hints.ai_family = resource->family == 6 ? AF_INET6 : AF_INET;
   hints.ai_socktype = SOCK_DGRAM;
   hints.ai_protocol = IPPROTO_UDP;
-  ADDRINFOW* results = nullptr;
-  const int lookup =
-      GetAddrInfoW(wide_host.c_str(), wide_service, &hints, &results);
-  if (lookup != 0 || results == nullptr) {
-    if (out_detail) *out_detail = lookup != 0 ? lookup : WSAGetLastError();
+  const WideDnsResult lookup = resolve_wide_with_deadline(
+      wide_host, wide_service, hints,
+      deadline.infinite ? -1 : deadline.at_ms);
+  if (lookup.timed_out) {
+    if (out_detail) *out_detail = WSAETIMEDOUT;
+    return NRQ_NET_ERR_TIMEOUT;
+  }
+  if (lookup.lookup_error != 0 || lookup.results == nullptr) {
+    if (out_detail) {
+      *out_detail = lookup.lookup_error != 0 ? lookup.lookup_error
+                                             : WSAHOST_NOT_FOUND;
+    }
     return NRQ_NET_ERR_DNS;
   }
-  const Deadline deadline = make_deadline(timeout_ms);
+  ADDRINFOW* results = lookup.results;
   int32_t status = NRQ_NET_OK;
   while (true) {
     const int32_t wait_status = wait_socket(
@@ -1568,18 +1786,26 @@ int32_t nrq_tls_connect(const char* host, uint16_t port, int32_t timeout_ms,
   wchar_t wide_service[8]{};
   for (size_t i = 0; service_text[i] != '\0' && i < 7; ++i)
     wide_service[i] = static_cast<wchar_t>(service_text[i]);
+  const Deadline deadline = make_deadline(timeout_ms);
   ADDRINFOW hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   hints.ai_protocol = IPPROTO_TCP;
-  ADDRINFOW* results = nullptr;
-  const int lookup =
-      GetAddrInfoW(wide_host.c_str(), wide_service, &hints, &results);
-  if (lookup != 0 || results == nullptr) {
-    if (out_detail) *out_detail = lookup != 0 ? lookup : WSAGetLastError();
+  const WideDnsResult lookup = resolve_wide_with_deadline(
+      wide_host, wide_service, hints,
+      deadline.infinite ? -1 : deadline.at_ms);
+  if (lookup.timed_out) {
+    if (out_detail) *out_detail = WSAETIMEDOUT;
+    return NRQ_NET_ERR_TIMEOUT;
+  }
+  if (lookup.lookup_error != 0 || lookup.results == nullptr) {
+    if (out_detail) {
+      *out_detail = lookup.lookup_error != 0 ? lookup.lookup_error
+                                             : WSAHOST_NOT_FOUND;
+    }
     return NRQ_NET_ERR_DNS;
   }
-  const Deadline deadline = make_deadline(timeout_ms);
+  ADDRINFOW* results = lookup.results;
   SOCKET connected = INVALID_SOCKET;
   int32_t last_detail = 0;
   int32_t last_status = NRQ_NET_ERR_CONNECT;
@@ -1767,6 +1993,16 @@ int64_t nrq_socket_receive(void* handle, void* destination, size_t capacity) {
     return result;
   }
 }
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+void nrq_debug_set_dns_resolve_hook(void (*hook)(void)) {
+  debug_dns_hook.store(hook, std::memory_order_release);
+}
+
+int64_t nrq_debug_dns_pending_count(void) {
+  return debug_dns_pending.load(std::memory_order_relaxed);
+}
+#endif
 
 int32_t nrq_socket_close_handle(void* handle) {
   if (!handle) return WSAENOTSOCK;

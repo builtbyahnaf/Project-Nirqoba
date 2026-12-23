@@ -34,6 +34,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "dns_deadline.h"
 #include "nirqoba/runtime/net.h"
 #include "nirqoba/runtime/socket.h"
 
@@ -377,18 +378,26 @@ int32_t nrq_net_tcp_connect(const char* host, uint16_t port, int32_t timeout_ms,
   if (out_handle) *out_handle = nullptr;
   if (!out_handle || !host || !*host || port == 0)
     return NRQ_NET_ERR_INVALID;
+  const Deadline deadline = make_deadline(timeout_ms);
   addrinfo hints{};
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   const std::string service = service_text(port);
-  addrinfo* results = nullptr;
-  const int lookup =
-      ::getaddrinfo(host, service.c_str(), &hints, &results);
-  if (lookup != 0 || results == nullptr) {
-    if (out_detail) *out_detail = lookup != 0 ? lookup : EAI_NONAME;
+  const nirq::net_internal::DnsLookupResult lookup =
+      nirq::net_internal::resolve_with_deadline(
+          host, service.c_str(), hints,
+          deadline.infinite ? -1 : deadline.at_ms);
+  if (lookup.timed_out) {
+    if (out_detail) *out_detail = ETIMEDOUT;
+    return NRQ_NET_ERR_TIMEOUT;
+  }
+  if (lookup.lookup_error != 0 || lookup.results == nullptr) {
+    if (out_detail) {
+      *out_detail = lookup.lookup_error != 0 ? lookup.lookup_error : EAI_NONAME;
+    }
     return NRQ_NET_ERR_DNS;
   }
-  const Deadline deadline = make_deadline(timeout_ms);
+  addrinfo* results = lookup.results;
   int connected = -1;
   int32_t last_detail = 0;
   int32_t last_status = NRQ_NET_ERR_CONNECT;
@@ -715,24 +724,32 @@ int32_t nrq_net_udp_send_to(void* handle, const char* host, uint16_t port,
   if (!resource) return NRQ_NET_ERR_CLOSED;
   std::lock_guard<std::mutex> lock(resource->send_mutex);
   if (resource->closed.load() || resource->fd < 0) return NRQ_NET_ERR_CLOSED;
+  const Deadline deadline = make_deadline(timeout_ms);
   addrinfo hints{};
   hints.ai_family = resource->family == 6 ? AF_INET6 : AF_INET;
   hints.ai_socktype = SOCK_DGRAM;
   hints.ai_protocol = IPPROTO_UDP;
   const std::string service = service_text(port);
-  addrinfo* results = nullptr;
-  const int lookup =
-      ::getaddrinfo(host, service.c_str(), &hints, &results);
-  if (lookup != 0 || results == nullptr) {
-    if (out_detail) *out_detail = lookup != 0 ? lookup : EAI_NONAME;
+  const nirq::net_internal::DnsLookupResult lookup =
+      nirq::net_internal::resolve_with_deadline(
+          host, service.c_str(), hints,
+          deadline.infinite ? -1 : deadline.at_ms);
+  if (lookup.timed_out) {
+    if (out_detail) *out_detail = ETIMEDOUT;
+    return NRQ_NET_ERR_TIMEOUT;
+  }
+  if (lookup.lookup_error != 0 || lookup.results == nullptr) {
+    if (out_detail) {
+      *out_detail = lookup.lookup_error != 0 ? lookup.lookup_error : EAI_NONAME;
+    }
     return NRQ_NET_ERR_DNS;
   }
+  addrinfo* results = lookup.results;
 #ifdef MSG_NOSIGNAL
   const int send_flags = MSG_NOSIGNAL;
 #else
   const int send_flags = 0;
 #endif
-  const Deadline deadline = make_deadline(timeout_ms);
   int32_t status = NRQ_NET_OK;
   while (true) {
     const int32_t wait_status = wait_fd(resource->fd, POLLOUT, deadline,

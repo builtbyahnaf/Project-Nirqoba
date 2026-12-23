@@ -41,6 +41,7 @@
 #include <openssl/x509.h>
 #include <openssl/x509_vfy.h>
 
+#include "dns_deadline.h"
 #include "nirqoba/runtime/net.h"
 
 namespace {
@@ -455,12 +456,21 @@ int32_t connect_tcp(const char* host, uint16_t port, const Deadline& deadline,
   hints.ai_socktype = SOCK_STREAM;
   hints.ai_protocol = IPPROTO_TCP;
   const std::string service = service_text(port);
-  addrinfo* results = nullptr;
-  const int lookup = ::getaddrinfo(host, service.c_str(), &hints, &results);
-  if (lookup != 0 || results == nullptr) {
-    if (out_detail) *out_detail = lookup != 0 ? lookup : EAI_NONAME;
+  const nirq::net_internal::DnsLookupResult lookup =
+      nirq::net_internal::resolve_with_deadline(
+          host, service.c_str(), hints,
+          deadline.infinite ? -1 : deadline.at_ms);
+  if (lookup.timed_out) {
+    if (out_detail) *out_detail = ETIMEDOUT;
+    return NRQ_NET_ERR_TIMEOUT;
+  }
+  if (lookup.lookup_error != 0 || lookup.results == nullptr) {
+    if (out_detail) {
+      *out_detail = lookup.lookup_error != 0 ? lookup.lookup_error : EAI_NONAME;
+    }
     return NRQ_NET_ERR_DNS;
   }
+  addrinfo* results = lookup.results;
   int connected = -1;
   int32_t last_detail = 0;
   int32_t last_status = NRQ_NET_ERR_CONNECT;

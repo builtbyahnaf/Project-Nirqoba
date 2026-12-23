@@ -994,4 +994,109 @@ TEST(NetTest, LinuxTlsCleanupLeavesNoOpenDescriptors) {
   }
   ASSERT_EQ(open_fd_count(), baseline_fds);
 }
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+extern "C" {
+void nrq_debug_set_dns_resolve_hook(void (*hook)(void));
+int64_t nrq_debug_dns_pending_count(void);
+}
+
+namespace {
+
+struct DnsHookState {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+};
+
+std::atomic<DnsHookState*> g_dns_hook_state{nullptr};
+
+void blocking_dns_hook() {
+  auto* state = g_dns_hook_state.load(std::memory_order_acquire);
+  if (state == nullptr) return;
+  state->entered.store(true, std::memory_order_release);
+  while (!state->release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+
+struct DnsTimeoutOutcome {
+  int32_t status = NRQ_NET_ERR_IO;
+  int64_t elapsed_ms = 0;
+  bool hook_entered = false;
+  int64_t pending_after_release = -1;
+};
+
+template <typename Operation>
+DnsTimeoutOutcome run_blocked_dns_operation(Operation operation) {
+  DnsHookState state;
+  g_dns_hook_state.store(&state, std::memory_order_release);
+  nrq_debug_set_dns_resolve_hook(&blocking_dns_hook);
+  const auto started = std::chrono::steady_clock::now();
+  DnsTimeoutOutcome outcome;
+  outcome.status = operation();
+  outcome.elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                           std::chrono::steady_clock::now() - started)
+                           .count();
+  outcome.hook_entered = state.entered.load(std::memory_order_acquire);
+  nrq_debug_set_dns_resolve_hook(nullptr);
+  g_dns_hook_state.store(nullptr, std::memory_order_release);
+  state.release.store(true, std::memory_order_release);
+  for (int i = 0; i < 2000; ++i) {
+    outcome.pending_after_release = nrq_debug_dns_pending_count();
+    if (outcome.pending_after_release == 0) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return outcome;
+}
+
+}  // namespace
+
+TEST(NetTest, LinuxDeadlinesCoverBlockedDnsResolution) {
+  int32_t detail = 0;
+  void* tcp_handle = reinterpret_cast<void*>(1);
+  const DnsTimeoutOutcome tcp = run_blocked_dns_operation([&] {
+    return nrq_net_tcp_connect("dns-deadline.invalid", 80, 200, &tcp_handle,
+                               &detail);
+  });
+  ASSERT_EQ(tcp.status, NRQ_NET_ERR_TIMEOUT);
+  ASSERT_EQ(tcp_handle, nullptr);
+  ASSERT_EQ(detail, ETIMEDOUT);
+  ASSERT_TRUE(tcp.hook_entered);
+  ASSERT_TRUE(tcp.elapsed_ms >= 150);
+  ASSERT_TRUE(tcp.elapsed_ms < 2500);
+  ASSERT_EQ(tcp.pending_after_release, int64_t{0});
+
+  void* udp = nullptr;
+  detail = 0;
+  ASSERT_EQ(nrq_net_udp_open(4, &udp, &detail), NRQ_NET_OK);
+  int32_t sent = -1;
+  const DnsTimeoutOutcome udp_send = run_blocked_dns_operation([&] {
+    return nrq_net_udp_send_to(udp, "dns-deadline.invalid", 53, "x", 1, 200,
+                               &sent, &detail);
+  });
+  ASSERT_EQ(udp_send.status, NRQ_NET_ERR_TIMEOUT);
+  ASSERT_EQ(sent, 0);
+  ASSERT_EQ(detail, ETIMEDOUT);
+  ASSERT_TRUE(udp_send.hook_entered);
+  ASSERT_TRUE(udp_send.elapsed_ms >= 150);
+  ASSERT_TRUE(udp_send.elapsed_ms < 2500);
+  ASSERT_EQ(udp_send.pending_after_release, int64_t{0});
+  ASSERT_EQ(nrq_net_udp_close(udp), NRQ_NET_OK);
+
+  void* tls_handle = reinterpret_cast<void*>(1);
+  detail = 0;
+  const DnsTimeoutOutcome tls = run_blocked_dns_operation([&] {
+    return nrq_tls_connect("dns-deadline.invalid", 443, 200,
+                           NRQ_TLS_TRUST_SYSTEM, nullptr, 0, &tls_handle,
+                           &detail);
+  });
+  ASSERT_EQ(tls.status, NRQ_NET_ERR_TIMEOUT);
+  ASSERT_EQ(tls_handle, nullptr);
+  ASSERT_EQ(detail, ETIMEDOUT);
+  ASSERT_TRUE(tls.hook_entered);
+  ASSERT_TRUE(tls.elapsed_ms >= 150);
+  ASSERT_TRUE(tls.elapsed_ms < 2500);
+  ASSERT_EQ(tls.pending_after_release, int64_t{0});
+}
+#endif
 #endif

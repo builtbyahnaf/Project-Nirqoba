@@ -107,6 +107,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/file_linux.cpp
     src/glob_linux.cpp
     src/process_linux.cpp
+    src/dns_deadline.h
+    src/dns_deadline.cpp
     src/net_linux.cpp
     src/tls_openssl.cpp
     src/fs_linux.cpp
