@@ -226,13 +226,19 @@ created:
    directory), a destination reparse point, or a reparse point in any existing
    prefix returns `ERR_UNSAFE_PATH`/`ERR_IO`.
 3. Entry count, per-entry size, total expanded size and compression ratio are
-   checked against `ExtractOptions`.
+   checked against `ExtractOptions`. Since `1.097-psi`, the ratio check is exact:
+   the floor quotient and remainder are computed so an entry is rejected when
+   `size > compressed_size * max_compression_ratio` (any fractional amount above
+   the limit is rejected), without overflow.
 4. Every entry kind must be a regular file or directory; symlinks, hard links
    and other kinds return `ERR_UNSAFE_ENTRY`.
 5. Every entry name is canonicalized; traversal, absolute, drive, UNC, reserved
    device and other unsafe names return `ERR_UNSAFE_PATH`.
 6. Duplicate names (ASCII case-insensitive) and file/directory prefix conflicts
-   return `ERR_MALFORMED`.
+   return `ERR_MALFORMED`. Because Windows filesystems fold some non-ASCII names
+   that preflight does not fold, extraction rechecks each newly created target;
+   a collision such as `Ä.txt`/`ä.txt` returns `ERR_EXISTS` and rolls back
+   instead of overwriting the earlier entry (`1.097-psi`).
 7. Existing target conflicts follow `options.overwrite`: existing directories
    are reused, existing files fail with `ERR_EXISTS` unless overwrite is true,
    and readonly targets fail with `ERR_IO`. Existing path prefixes that are
@@ -243,10 +249,13 @@ created:
    also verify the checksum computed during parse.
 
 Only after preflight succeeds does extraction create the destination root
-(if missing), create parent directories, and write files. If a later directory
-or file write fails, newly created files and directories are removed in reverse
-order. Files that already existed and were replaced under `overwrite` cannot be
-restored; this is a documented rollback limitation.
+(if missing), create parent directories, and write files. Since `1.097-psi`, a
+newly created target file is recorded for rollback before it is written (and
+after the collision recheck), so a create failure or partial write of a new
+entry is also removed. If a later directory or file write fails, newly created
+files and directories are removed in reverse order. Files that already existed
+and were replaced under `overwrite` cannot be restored; this is a documented
+rollback limitation.
 
 ### Security protections
 
@@ -347,6 +356,9 @@ int function main() {
   and unsupported methods, truncated/corrupt data, bombs and limits.
 - `std_archive_reparse`: refuses directory junctions as destination, as existing
   destination prefixes, and inside destination paths.
+- `std_archive_adversarial` (`1.097-psi`): exact compression-ratio boundary
+  (floor/remainder), Unicode case-collision rollback, partial/corrupt entry
+  rollback, and cleanup of all created paths.
 - `std_archive_cleanup` memory-model test: repeated writer, reader and metadata
   cycles return live owned text to zero.
 - `tests/tools/generate_archive_fixtures.py` regenerates the deterministic
