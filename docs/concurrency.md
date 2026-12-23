@@ -82,11 +82,15 @@ starved by new readers. Non-recursive and not upgradable. `rwlock.create`,
 ### Condition variable (`condvar.*`)
 
 `condvar.create`, `condvar.wait(cond, mutex)`,
-`condvar.wait_for(cond, mutex, ms)` (returns `true` when notified, `false` on
-timeout), `condvar.notify_one`, `condvar.notify_all`, `condvar.destroy`. The
-mutex must be held by the caller; `wait` atomically releases it and reacquires
-it before returning. Spurious wakeups are permitted, so callers re-check their
-predicate in a loop.
+`condvar.wait_for(cond, mutex, ms)` (returns `true` when notified before the
+deadline, `false` on timeout; negative waits without a deadline),
+`condvar.notify_one` (wakes exactly one waiter), `condvar.notify_all`,
+`condvar.destroy`. The mutex must be held by the waiting caller; `wait`
+atomically releases it and reacquires it before returning. Notifiers do not
+need to hold the associated mutex, and a notification that races with a
+waiter's deadline is forwarded rather than lost while the deadline still wins
+for the timed-out waiter. Spurious wakeups are permitted, so callers re-check
+their predicate in a loop.
 
 ### Semaphore (`sem.*`)
 

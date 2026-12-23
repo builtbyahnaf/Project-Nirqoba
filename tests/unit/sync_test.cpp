@@ -1,5 +1,7 @@
 #include "test_harness.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <thread>
 #include <vector>
@@ -152,6 +154,122 @@ TEST(SyncTest, CondvarWaitForWakesOnNotify) {
   nrq_mutex_unlock(mutex);
   waiter.join();
   ASSERT_TRUE(notified.load(std::memory_order_acquire));
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, CondvarTimedWaitDeadlineWinsOverLateNotify) {
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  ASSERT_NE(mutex, nullptr);
+  ASSERT_NE(condvar, nullptr);
+
+  nrq_mutex_lock(mutex);
+  std::atomic<bool> entered{false};
+  std::atomic<int32_t> result{-1};
+  std::thread waiter([&] {
+    nrq_mutex_lock(mutex);
+    entered.store(true, std::memory_order_release);
+    result.store(nrq_condvar_wait_for(condvar, mutex, 25),
+                 std::memory_order_release);
+    nrq_mutex_unlock(mutex);
+  });
+  nrq_mutex_unlock(mutex);
+  while (!entered.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  // Reacquire the mutex while the waiter is parked, hold it past the deadline,
+  // then notify: the timed-out waiter must still report timeout.
+  nrq_mutex_lock(mutex);
+  std::this_thread::sleep_for(std::chrono::milliseconds(60));
+  nrq_condvar_notify_one(condvar);
+  nrq_mutex_unlock(mutex);
+  waiter.join();
+  ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{0});
+
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, CondvarNotifyOneWakesSingleWaiter) {
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  ASSERT_NE(mutex, nullptr);
+  ASSERT_NE(condvar, nullptr);
+  std::atomic<int> ready{0};
+  std::atomic<int> woken{0};
+  std::vector<std::thread> waiters;
+  for (int i = 0; i < 4; ++i) {
+    waiters.emplace_back([&] {
+      nrq_mutex_lock(mutex);
+      ready.fetch_add(1, std::memory_order_release);
+      // Notify without holding the associated mutex, exercising the state-lock
+      // handoff between registering and parking.
+      if (nrq_condvar_wait_for(condvar, mutex, 5000) == 1) {
+        woken.fetch_add(1, std::memory_order_release);
+      }
+      nrq_mutex_unlock(mutex);
+    });
+  }
+  while (ready.load(std::memory_order_acquire) < 4) {
+    std::this_thread::yield();
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  nrq_condvar_notify_one(condvar);
+  std::this_thread::sleep_for(std::chrono::milliseconds(40));
+  ASSERT_EQ(woken.load(std::memory_order_acquire), 1);
+  nrq_condvar_notify_all(condvar);
+  for (std::thread& waiter : waiters) waiter.join();
+  ASSERT_EQ(woken.load(std::memory_order_acquire), 4);
+  nrq_condvar_destroy(condvar);
+  nrq_mutex_destroy(mutex);
+}
+
+TEST(SyncTest, CondvarTimeoutForwardsNotificationToNextWaiter) {
+  void* mutex = nrq_mutex_create();
+  void* condvar = nrq_condvar_create();
+  ASSERT_NE(mutex, nullptr);
+  ASSERT_NE(condvar, nullptr);
+
+  nrq_mutex_lock(mutex);
+  std::atomic<bool> first_entered{false};
+  std::atomic<int32_t> first_result{-1};
+  std::thread first([&] {
+    nrq_mutex_lock(mutex);
+    first_entered.store(true, std::memory_order_release);
+    first_result.store(nrq_condvar_wait_for(condvar, mutex, 120),
+                       std::memory_order_release);
+    nrq_mutex_unlock(mutex);
+  });
+  nrq_mutex_unlock(mutex);
+  while (!first_entered.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  nrq_mutex_lock(mutex);  // Wait until the first waiter is registered.
+
+  std::atomic<bool> second_entered{false};
+  std::atomic<int32_t> second_result{-1};
+  std::thread second([&] {
+    nrq_mutex_lock(mutex);
+    second_entered.store(true, std::memory_order_release);
+    second_result.store(nrq_condvar_wait(condvar, mutex),
+                        std::memory_order_release);
+    nrq_mutex_unlock(mutex);
+  });
+  nrq_mutex_unlock(mutex);
+  while (!second_entered.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  nrq_mutex_lock(mutex);  // Wait until the second waiter is registered.
+  std::this_thread::sleep_for(std::chrono::milliseconds(180));
+  // notify_one targets the first waiter, which has already timed out but could
+  // not reacquire this mutex yet. It must return timeout and forward the wake.
+  nrq_condvar_notify_one(condvar);
+  nrq_mutex_unlock(mutex);
+  first.join();
+  second.join();
+  ASSERT_EQ(first_result.load(std::memory_order_acquire), int32_t{0});
+  ASSERT_EQ(second_result.load(std::memory_order_acquire), int32_t{1});
   nrq_condvar_destroy(condvar);
   nrq_mutex_destroy(mutex);
 }

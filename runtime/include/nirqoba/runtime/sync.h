@@ -49,7 +49,9 @@ void nrq_rwlock_destroy(void* lock);
 // The mutex must be locked by the calling thread; wait atomically releases it
 // and reacquires it before returning. Spurious wakeups are permitted by the
 // condition-variable contract, so callers re-check their predicate in a loop.
-// `wait_for` answers 1 when notified and 0 when the timeout expired.
+// `wait_for` answers 1 when notified before the deadline and 0 when the
+// deadline expired (negative timeouts wait without a deadline). `notify_one`
+// wakes exactly one waiter; notifiers need not hold the associated mutex.
 void* nrq_condvar_create(void);
 int32_t nrq_condvar_wait(void* condvar, void* mutex);
 int32_t nrq_condvar_wait_for(void* condvar, void* mutex, int64_t milliseconds);

@@ -369,24 +369,15 @@ void rwlock_write_unlock_impl(RWLockResource& resource) {
 
 // ---- Condition variable --------------------------------------------------
 
-struct CondvarResource;
-
-// Adapter that lets std::condition_variable_any release and reacquire the
-// native mutex resource atomically around a wait.
-struct MutexAdapter {
-  MutexResource* resource = nullptr;
-
-  void lock() { mutex_lock_impl(*resource); }
-  void unlock() { mutex_unlock_impl(*resource); }
-};
-
 struct CondvarWaiter {
+  // Each waiter sleeps on its own condition variable, so notify_one only wakes
+  // the single selected waiter instead of the whole waiter set.
+  std::condition_variable cv;
   bool notified = false;
 };
 
 struct CondvarResource {
   std::mutex state;
-  std::condition_variable_any cv;
   std::vector<CondvarWaiter*> waiters;
   bool closing = false;
 };
@@ -399,6 +390,14 @@ std::shared_ptr<CondvarResource> find_condvar(void* handle) {
   return resource;
 }
 
+void notify_condvar_waiters_locked(CondvarResource& condvar,
+                                   bool mark_notified) {
+  for (CondvarWaiter* waiter : condvar.waiters) {
+    if (mark_notified) waiter->notified = true;
+    waiter->cv.notify_one();
+  }
+}
+
 int32_t condvar_wait_impl(CondvarResource& condvar, MutexResource& mutex,
                           bool timed, int64_t milliseconds) {
   {
@@ -407,55 +406,52 @@ int32_t condvar_wait_impl(CondvarResource& condvar, MutexResource& mutex,
       nrq_runtime_fatal("condvar.wait requires the calling thread to hold the mutex");
   }
   CondvarWaiter waiter;
-  {
-    std::lock_guard<std::mutex> lock(condvar.state);
-    if (condvar.closing) nrq_runtime_fatal("condvar.wait received a destroyed condvar");
-    condvar.waiters.push_back(&waiter);
-  }
-  MutexAdapter adapter{&mutex};
-  // The predicate is checked under the condition variable's state lock so a
-  // notification racing with the wait cannot be lost, and a spurious wakeup
-  // cannot report success before a notification arrives.
-  auto ready = [&] {
-    std::lock_guard<std::mutex> lock(condvar.state);
-    return waiter.notified || condvar.closing;
-  };
-  int32_t result = 1;
-  if (timed) {
-    if (milliseconds < 0) {
-      // Negative timeout means wait without a deadline.
-      condvar.cv.wait(adapter, ready);
+  std::unique_lock<std::mutex> lock(condvar.state);
+  if (condvar.closing) nrq_runtime_fatal("condvar.wait received a destroyed condvar");
+  condvar.waiters.push_back(&waiter);
+  // Release the caller's mutex while holding the condvar state lock. A notifier
+  // has to take the same lock, so it cannot publish a notification and notify
+  // this waiter's condition variable before the waiter enters the wait.
+  mutex_unlock_impl(mutex);
+
+  auto ready = [&] { return waiter.notified || condvar.closing; };
+  int32_t result = 0;
+  Clock::time_point deadline{};
+  bool use_deadline = timed && milliseconds >= 0;
+  if (use_deadline) deadline = deadline_from(milliseconds);
+
+  if (use_deadline) {
+    if (milliseconds == 0) {
+      result = waiter.notified ? 1 : 0;
     } else {
-      const Clock::time_point deadline = deadline_from(milliseconds);
-      // Only a notification counts as a wake before the deadline. If the
-      // deadline passed, the wait reports timeout even if a notify raced with
-      // the return.
-      result = condvar.cv.wait_until(adapter, deadline, ready) ? 1 : 0;
+      const bool woken = waiter.cv.wait_until(lock, deadline, ready);
+      // A notification arriving at or after the deadline does not override the
+      // timeout for this caller; the late notification is forwarded below.
+      result = (woken && waiter.notified && Clock::now() < deadline) ? 1 : 0;
     }
   } else {
-    condvar.cv.wait(adapter, ready);
+    // Untimed and negative-timeout waits both wait without a deadline.
+    waiter.cv.wait(lock, ready);
+    result = waiter.notified ? 1 : 0;
   }
-  bool forward_notification = false;
-  {
-    std::lock_guard<std::mutex> lock(condvar.state);
-    auto entry = std::find(condvar.waiters.begin(), condvar.waiters.end(),
-                           &waiter);
-    if (entry != condvar.waiters.end()) condvar.waiters.erase(entry);
-    if (condvar.closing) nrq_runtime_fatal("condvar.wait resumed on a destroyed condvar");
-    // A notify_one can select this waiter just as its deadline expires. The
-    // timeout still wins for this caller, so hand the notification to another
-    // waiter instead of dropping it.
-    if (timed && result == 0 && waiter.notified) {
-      for (CondvarWaiter* other : condvar.waiters) {
-        if (!other->notified) {
-          other->notified = true;
-          forward_notification = true;
-          break;
-        }
+
+  auto entry = std::find(condvar.waiters.begin(), condvar.waiters.end(), &waiter);
+  if (entry != condvar.waiters.end()) condvar.waiters.erase(entry);
+  if (condvar.closing) nrq_runtime_fatal("condvar.wait resumed on a destroyed condvar");
+  // A notify_one can select this waiter just as its deadline expires. The
+  // timeout still wins for this caller, so hand the notification to another
+  // waiter instead of dropping it.
+  if (use_deadline && result == 0 && waiter.notified) {
+    for (CondvarWaiter* other : condvar.waiters) {
+      if (!other->notified) {
+        other->notified = true;
+        other->cv.notify_one();
+        break;
       }
     }
   }
-  if (forward_notification) condvar.cv.notify_all();
+  lock.unlock();
+  mutex_lock_impl(mutex);
   return result;
 }
 
@@ -568,8 +564,11 @@ void release_mutex_resources(bool wait) noexcept {
     if (wait || condvars.try_drain(doomed)) {
       if (wait) { doomed.clear(); condvars.drain(doomed); }
       for (auto& resource : doomed) {
-        { std::lock_guard<std::mutex> lock(resource->state); resource->closing = true; }
-        resource->cv.notify_all();
+        {
+          std::lock_guard<std::mutex> lock(resource->state);
+          resource->closing = true;
+          notify_condvar_waiters_locked(*resource, false);
+        }
       }
     }
   }
@@ -749,43 +748,30 @@ int32_t nrq_condvar_wait_for(void* condvar_handle, void* mutex_handle,
 
 void nrq_condvar_notify_one(void* handle) {
   auto resource = find_condvar(handle);
-  bool woke = false;
-  {
-    std::lock_guard<std::mutex> lock(resource->state);
-    for (CondvarWaiter* waiter : resource->waiters) {
-      if (!waiter->notified) {
-        waiter->notified = true;
-        woke = true;
-        break;
-      }
+  std::lock_guard<std::mutex> lock(resource->state);
+  for (CondvarWaiter* waiter : resource->waiters) {
+    if (!waiter->notified) {
+      waiter->notified = true;
+      waiter->cv.notify_one();
+      break;
     }
   }
-  // The native condition variable has no way to select the waiter whose flag
-  // was set, so wake all waiters and let only the selected predicate return.
-  if (woke) resource->cv.notify_all();
 }
 
 void nrq_condvar_notify_all(void* handle) {
   auto resource = find_condvar(handle);
-  {
-    std::lock_guard<std::mutex> lock(resource->state);
-    for (CondvarWaiter* waiter : resource->waiters)
-      waiter->notified = true;
-  }
-  resource->cv.notify_all();
+  std::lock_guard<std::mutex> lock(resource->state);
+  notify_condvar_waiters_locked(*resource, true);
 }
 
 void nrq_condvar_destroy(void* handle) {
   if (!handle) return;
   auto resource = condvars.take(handle);
   if (!resource) nrq_runtime_fatal("condvar.destroy received an invalid or destroyed condvar");
-  {
-    std::lock_guard<std::mutex> lock(resource->state);
-    if (!resource->waiters.empty())
-      nrq_runtime_fatal("condvar.destroy cannot destroy a condvar with waiters");
-    resource->closing = true;
-  }
-  resource->cv.notify_all();
+  std::lock_guard<std::mutex> lock(resource->state);
+  if (!resource->waiters.empty())
+    nrq_runtime_fatal("condvar.destroy cannot destroy a condvar with waiters");
+  resource->closing = true;
 }
 
 // ---- Counting semaphore --------------------------------------------------
