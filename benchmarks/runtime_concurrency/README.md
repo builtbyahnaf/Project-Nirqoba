@@ -117,6 +117,95 @@ Notes on reading these numbers:
   single-digit deltas. Those artifacts are under the git-ignored `build/` and
   are not part of the committed result.
 
+## Result (`1.095-psi` Linux x86_64, paired against `1.091-psi` and `1.093-psi`)
+
+Native Linux x86_64 host: Zorin OS 18.2, Linux 7.0.0-44-generic, 12th Gen
+Intel Core i5-1235U, 4 logical CPUs, GCC/G++ 13.3.0, LLVM/MLIR 23.1.4. All
+three runtime libraries were `RelWithDebInfo` builds; the benchmark harness was
+compiled identically against each side with
+`-std=c++20 -O2 -DNDEBUG -DNRQ_RUNTIME_DEBUG_ENABLED=0 -pthread`. Each run used
+1 discarded warmup session, 6 timed sessions alternating A/B and B/A, CPU
+pinning to auto-selected distinct physical cores (`[0, 1]`), 21 metrics per
+session, and identical work checksums across all runs (`8304861834426496932`).
+Full per-session samples, dispersion (median/IQR/MAD/stdev/range), paired
+deltas, host metadata and library SHA-256 digests are in the committed raw
+files:
+
+- `results-1.095-linux-vs-1.091.json` — A `9cdce858` (`1.091-psi`,
+  sha256 `f9be080e...d23d`), B `230b5aca` (`1.095-psi`,
+  sha256 `98ad2e3a...f833`)
+- `results-1.095-linux-vs-1.093.json` — A `86b95573` (`1.093-psi`,
+  sha256 `fe225d87...9323`), B `230b5aca` (`1.095-psi`,
+  sha256 `98ad2e3a...f833`)
+
+The host was not fully idle: start load averages were `1.63` and `1.19` on 4
+logical CPUs, and several metrics show wide IQRs and split win counts. Treat
+deltas as observations from repeated paired sessions, not as universal
+performance claims.
+
+### vs `1.091-psi` (6 sessions)
+
+| Metric (ns/op) | A med | A IQR | B med | B IQR | B/A | A/B wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `atomic.compare_exchange_seq_cst` | 9.92 | 0.92 | 10.49 | 1.21 | 1.057 | 1/5 |
+| `atomic.fetch_add_relaxed` | 11.10 | 0.91 | 10.80 | 0.43 | 0.974 | 3/3 |
+| `atomic.load_store_relaxed` | 13.34 | 0.65 | 13.67 | 0.65 | 1.025 | 2/4 |
+| `atomic.release_acquire_pair` | 12.10 | 0.61 | 12.98 | 1.07 | 1.073 | 2/4 |
+| `barrier.two_threads_rendezvous` | 27755.16 | 5802.86 | 31514.91 | 12838.68 | 1.135 | 1/5 |
+| `cancel.create_cancel_destroy` | 321.60 | 72.07 | 362.10 | 39.89 | 1.126 | 2/4 |
+| `condvar.notify_all_no_waiters` | 79.52 | 7.07 | 91.97 | 10.21 | 1.157 | 0/6 |
+| `condvar.notify_one_no_waiters` | 61.14 | 6.06 | 57.43 | 6.45 | 0.939 | 2/4 |
+| `condvar.notify_one_pingpong_round_trip` | 57935.41 | 16726.90 | 58080.69 | 6787.30 | 1.003 | 4/2 |
+| `condvar.pingpong_round_trip` | 57088.63 | 7091.51 | 47554.48 | 28733.95 | 0.833 | 4/2 |
+| `future.create_complete_destroy` | 378.61 | 84.22 | 319.48 | 38.74 | 0.844 | 4/2 |
+| `future.create_then_complete_destroy` | 288.64 | 13.40 | 303.92 | 13.16 | 1.053 | 2/4 |
+| `mutex.contended_two_threads` | 278.17 | 37.52 | 262.50 | 43.78 | 0.944 | 3/3 |
+| `mutex.create_destroy` | 54.40 | 9.94 | 59.47 | 2.53 | 1.093 | 2/4 |
+| `mutex.lock_unlock` | 58.69 | 4.50 | 72.66 | 5.46 | 1.238 | 1/5 |
+| `once.enter_finish_destroy` | 288.83 | 3.59 | 292.11 | 53.75 | 1.011 | 2/4 |
+| `rwlock.read_lock_unlock` | 125.77 | 20.24 | 133.93 | 14.57 | 1.065 | 2/4 |
+| `rwlock.write_lock_unlock` | 130.41 | 10.48 | 123.81 | 9.45 | 0.949 | 4/2 |
+| `semaphore.acquire_release` | 186.62 | 20.81 | 203.77 | 19.15 | 1.092 | 3/3 |
+| `semaphore.pingpong_round_trip` | 34236.71 | 19766.44 | 29298.47 | 26284.51 | 0.856 | 4/2 |
+| `thread.spawn_join` | 122123.38 | 19867.69 | 133883.61 | 21063.59 | 1.096 | 2/4 |
+
+### vs `1.093-psi` (6 sessions)
+
+| Metric (ns/op) | A med | A IQR | B med | B IQR | B/A | A/B wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `atomic.compare_exchange_seq_cst` | 8.22 | 0.21 | 7.69 | 1.05 | 0.936 | 4/2 |
+| `atomic.fetch_add_relaxed` | 9.10 | 0.65 | 8.88 | 0.77 | 0.976 | 4/2 |
+| `atomic.load_store_relaxed` | 10.76 | 1.39 | 10.35 | 1.11 | 0.962 | 4/2 |
+| `atomic.release_acquire_pair` | 10.20 | 0.29 | 9.69 | 0.96 | 0.950 | 4/2 |
+| `barrier.two_threads_rendezvous` | 22653.94 | 1396.65 | 22217.38 | 1009.44 | 0.981 | 2/4 |
+| `cancel.create_cancel_destroy` | 268.32 | 14.50 | 273.67 | 33.87 | 1.020 | 2/4 |
+| `condvar.notify_all_no_waiters` | 47.65 | 4.20 | 82.54 | 14.49 | 1.732 | 1/5 |
+| `condvar.notify_one_no_waiters` | 48.01 | 2.91 | 52.54 | 11.33 | 1.095 | 2/4 |
+| `condvar.notify_one_pingpong_round_trip` | 45620.19 | 2346.44 | 46937.47 | 10192.00 | 1.029 | 3/3 |
+| `condvar.pingpong_round_trip` | 42981.50 | 7301.77 | 47686.32 | 7957.71 | 1.109 | 1/5 |
+| `future.create_complete_destroy` | 256.45 | 27.78 | 255.65 | 12.23 | 0.997 | 3/3 |
+| `future.create_then_complete_destroy` | 252.50 | 30.71 | 232.55 | 27.38 | 0.921 | 4/2 |
+| `mutex.contended_two_threads` | 208.93 | 39.83 | 219.87 | 12.41 | 1.052 | 4/2 |
+| `mutex.create_destroy` | 49.78 | 6.25 | 47.06 | 3.62 | 0.945 | 4/2 |
+| `mutex.lock_unlock` | 56.07 | 5.47 | 53.80 | 4.59 | 0.959 | 5/1 |
+| `once.enter_finish_destroy` | 245.71 | 32.82 | 244.50 | 25.27 | 0.995 | 2/4 |
+| `rwlock.read_lock_unlock` | 106.52 | 7.14 | 102.72 | 2.22 | 0.964 | 4/2 |
+| `rwlock.write_lock_unlock` | 100.07 | 11.90 | 97.99 | 4.92 | 0.979 | 4/2 |
+| `semaphore.acquire_release` | 149.13 | 6.04 | 162.61 | 17.26 | 1.090 | 2/4 |
+| `semaphore.pingpong_round_trip` | 38806.99 | 8068.13 | 39328.07 | 6896.05 | 1.013 | 2/4 |
+| `thread.spawn_join` | 79664.45 | 18419.08 | 81018.94 | 15971.58 | 1.017 | 3/3 |
+
+Condvar notes: the per-thread `CondvarWaiter` design is retained for exact
+`notify_one`, `notify_all` and no-lost-notification semantics; candidate
+shared-resource designs were slower and less fair on Linux. `1.095-psi` adds
+publication-time classification (`notified_at < deadline` under the condvar
+state lock) and a debug notify hook for deterministic late-waiter tests. The
+Linux runs show high condvar ping-pong dispersion on this shared host (IQRs of
+thousands to tens of thousands of ns) and mixed wins; `notify_all_no_waiters`
+was slower than `1.093-psi` in this run (`A/B 1/5`), so it is recorded as an
+observed cost/regression candidate to recheck on an idle host, not hidden.
+Correctness and exact-one notification were not traded for speed.
+
 ## Usage
 
 ```powershell
@@ -132,6 +221,19 @@ python benchmarks\runtime_concurrency\run_benchmark.py `
   --out benchmarks\runtime_concurrency\results.json
 ```
 
+```sh
+# Linux example (serial; build baseline/candidate RelWithDebInfo libraries first).
+python3 benchmarks/runtime_concurrency/run_benchmark.py \
+  --baseline-lib /path/to/baseline/lib/libnirqoba_runtime.a \
+  --baseline-rev 86b95573 \
+  --candidate-lib build/linux-1095/lib/libnirqoba_runtime.a \
+  --candidate-rev 230b5aca \
+  --baseline-config RelWithDebInfo \
+  --candidate-config RelWithDebInfo \
+  --sessions 6 --warmup 1 \
+  --out benchmarks/runtime_concurrency/results-1.095-linux-vs-1.093.json
+```
+
 Options: `--candidate-lib` defaults to
 `build/msvc-dev/lib/nirqoba_runtime.lib`; `--work-dir` defaults to
 `benchmarks/runtime_concurrency/build` (git-ignored); `--warmup N` sets
@@ -144,9 +246,9 @@ sets the per-binary timeout; use `--sessions N` for a shorter smoke run
 
 ## Platform limits
 
-The recorded result below is Windows x64 only and predates the three
-`condvar.notify_*` metrics (it used the original 18-metric harness). The runner
-has a Linux branch (compiles with `$CXX`, default `c++`, `-std=c++20 -O2
--DNDEBUG -DNRQ_RUNTIME_DEBUG_ENABLED=0 -pthread`); it has been smoke-checked on
-Linux for compilation/output/metric validation, but no Linux paired A/B
-performance numbers are claimed here.
+The `1.093-psi` Windows x64 result above predates the three `condvar.notify_*`
+metrics (it used the original 18-metric harness). The `1.095-psi` Linux x86_64
+result uses the 21-metric harness, CPU pinning, warmup, dispersion and raw
+sessions; it was run on a shared host with elevated load, so its deltas carry
+the stated noise caveat. Windows x64 was not built, tested or benchmarked for
+`1.095-psi` on the Linux validation host.
