@@ -8,7 +8,11 @@ that has not been implemented or tested.
 ## Compiler and stdlib follow-ups (`1.098-psi`)
 
 **Status:** `1.098-psi` closed the verified correctness and security gaps
-carried from `1.097-psi` on Windows x64 (see `docs/VERSION_LOG_v2.md`):
+carried from `1.097-psi` on Windows x64 (see `docs/VERSION_LOG_v2.md`); the
+merged tree including the post-1.098 follow-ups was also validated natively on
+Linux x86_64 (unit `1010/1010`, integration/memory-model `1504/1520` with `0`
+failed and `16` platform/Vulkan skips, stress `3/3`, PGO `2/2`; see
+`TODO_FOR_LINUX.md`):
 speculative parser state/diagnostic restoration, TIR `dynamic_array` indexed
 lvalue and dereferenced aggregate overwrite release, secure handle-anchored
 archive extraction and filesystem traversal, the GZIP file-helper write-count
@@ -112,12 +116,24 @@ open performance follow-ups:
   per-round switch (possible 64-entry `uint32` table); SHA-512 untouched.
   Table-driven CRC-32 variants were slower or neutral and reverted in
   `1.097-psi`.
-- **Linux/macOS unvalidated:** Windows x64 only; Linux build/tests and macOS
-  remain unsupported/unvalidated for this milestone. Secure-open is a hint on
-  other platforms, which were not built or tested. The post-`1.098-psi`
-  working-tree fixes were build/test validated on Windows x64 (full build,
-  integration `1517/1517`, unit `991/991`, stress `3/3`); Linux and macOS
-  remain unvalidated.
+- **Linux validated natively (`1.098-psi`):** Linux x86_64 (Zorin OS 18.2,
+  Linux `7.0.0-44-generic`, GCC 13.3.0, LLVM/MLIR 23.1.4) was configured,
+  built serially and tested on the merged tree including the post-1.098
+  follow-ups: unit `1010/1010`; integration/memory-model `1520` total,
+  `1504` passed, `0` failed, `16` skipped (`15` `win32`-target fixtures and `1`
+  Vulkan ICD fixture, not counted as passes); stress `3/3` (`3030` test passes,
+  zero failures/timeouts); both PGO fixtures `2/2` with the vendored
+  compiler-rt runtime `build/linux-1098/lib/libclang_rt.profile-x86_64.a`;
+  native Linux archive/compression and paired runtime-concurrency results
+  recorded under `benchmarks/`. Secure-open remains a Windows handle-anchored
+  traversal guarantee and is a hint on POSIX; the POSIX physical same-file
+  check (`st_dev`/`st_ino`) and owned-text OOM sentinel are compiled and
+  unit-tested on Linux. Windows-only secure-open/archive-rollback/adversarial/
+  same-path-alias/>4 GiB-probe fixtures skipped on Linux are not passes.
+  Historical Windows x64 results recorded in the snapshot (post-follow-up
+  build parity `452`, unit `992/992`, integration/memory-model `1520/1520`,
+  stress `3/3` on the original `1.098-psi` tree) were not reproduced on this
+  Linux host. macOS remains unsupported/unvalidated.
 
 ## Runtime and concurrency follow-ups (`1.095-psi`)
 

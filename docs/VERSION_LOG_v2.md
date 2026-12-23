@@ -24,9 +24,12 @@ the work closes the verified correctness and security gaps left by the
 `1.097-psi` audit, adds targeted regression and adversarial fixtures, vendors
 the Windows compiler-rt profile runtime so the PGO fixtures run without skips,
 and records the remaining audit findings in `docs/KNOWN_DEFECTS.md` and
-`TODO.md`. Only Windows x64 was built, tested and benchmarked for this release;
-Linux and macOS were not built or tested, and no Linux/POSIX or macOS file was
-modified. Out-of-scope areas (networking/TLS, process/child I/O, threads/
+`TODO.md`. The original `1.098-psi` feature work was built, tested and
+benchmarked on Windows x64; post-1.098 follow-ups also updated the POSIX
+physical same-file and owned-text OOM paths, and the merged tree (including
+those follow-ups) was subsequently built, tested and benchmarked natively on
+Linux x86_64 (see Validation below). macOS was not built or tested, and no
+macOS file was modified. Out-of-scope areas (networking/TLS, process/child I/O, threads/
 synchronization/futures/cancellation/schedulers/channels/async sync, unrelated
 language features and broad refactors) were not changed.
 
@@ -196,6 +199,8 @@ not compared.
 
 ### Validation
 
+#### Windows x64 (recorded in the original snapshot; not rerun on this Linux host)
+
 - Build: `powershell -ExecutionPolicy Bypass -File scripts\build.ps1
   -Configuration RelWithDebInfo` succeeded; `nirqoba --version` reports
   `1.098-psi`; runtime parity reported `452` invariant checks in both
@@ -211,9 +216,51 @@ not compared.
 - Targeted fixtures: parser backtracking 3/3, ownership 3/3, archive/fs 6/6,
   gzip file helper 1/1, large-file Windows probe 1/1 and PGO round trips 2/2
   (no skips); all are included in the full integration count above.
+- Post-1.098 follow-up Windows x64 results reported in the snapshot:
+  build parity `452`, unit `992/992`, integration/memory-model `1520/1520`;
+  those are historical Windows results, not native Linux results.
+
+#### Native Linux x86_64 (merged tree with post-1.098 follow-ups)
+
+- Host/toolchain: Zorin OS 18.2, Linux `7.0.0-44-generic` x86_64, 12th Gen
+  Intel Core i5-1235U (4 logical CPUs), GCC/G++ 13.3.0, CMake 3.31.6, Ninja
+  1.12.1, Python 3.12.3, OpenSSL 3.0.13, LLVM/MLIR 23.1.4 from the in-repo
+  `toolchain/llvm-23.1.4-linux`, with OpenSSL/zlib libraries from
+  `/tmp/opencode/sysroot`. Fresh `build/linux-1098` Ninja `RelWithDebInfo`
+  build, assertions ON, WERROR OFF, serial `--parallel 1`.
+- Build: succeeded serially (`BUILD_EXIT=0`).
+- Unit tests: `build/linux-1098/tests/nirqoba_unit_tests` -> `1010/1010`
+  passed, 0 failed, including the owned-text OOM sentinel and physical
+  same-file tests.
+- Integration and memory-model tests: `python3 tests/run_tests.py --compiler
+  build/linux-1098/bin/nirqoba --configuration RelWithDebInfo` ->
+  `Total: 1520 | Passed: 1504 | Failed: 0 | Skipped: 16`. The skips were `15`
+  `win32`-target fixtures and `1` Vulkan ICD fixture; skips were not counted
+  as passes. Platform-neutral new fixtures including `std_archive_preflight`
+  and `std_compression_gzip_file` passed; Windows-only secure-open, archive
+  rollback/adversarial, same-path GZIP alias and >4 GiB sparse-probe fixtures
+  were skipped on Linux.
+- Stress: `python3 tests/stress/run_linux_stress.py --binary
+  build/linux-1098/tests/nirqoba_unit_tests --repeat 3 --timeout 300` ->
+  `3/3` PASS, `3030` test passes, 0 failures, 0 timeouts.
+- PGO fixtures: `pgo/profile_consumption_branch` and
+  `pgo/profile_consumption_loop` passed (`2/2`, `0` skipped) using the
+  vendored compiler-rt runtime
+  `build/linux-1098/lib/libclang_rt.profile-x86_64.a` built by
+  `nirqoba_pgo_profile_runtime`.
+- Benchmarks: single native Linux archive/compression run recorded in
+  `benchmarks/archive_compression/results-1.098-linux.json`; paired
+  runtime-concurrency run against the `1.095-psi` baseline (`6` timed sessions
+  plus `1` warmup, pinned cores `[0, 1]`, matching checksum
+  `8304861834426496932`) recorded in
+  `benchmarks/runtime_concurrency/results-1.098-linux-vs-1.095.json`. The host
+  was not idle (start load average `1.13`); most metrics were near parity with
+  mixed win counts, while two future create/complete metrics were recorded as
+  observed deltas to recheck on an idle host.
 - Not validated: actual 4 GiB destination allocation in
-  `read_text`/`read_owned_text`, Linux/macOS builds and tests, and any
-  out-of-scope networking/process/concurrency areas.
+  `read_text`/`read_owned_text`; macOS builds and tests; Windows-only fixtures
+  skipped on Linux; and any out-of-scope networking/process/concurrency areas.
+  Full Linux commands and remaining platform limits are in `TODO_FOR_LINUX.md`.
 
 ---
 

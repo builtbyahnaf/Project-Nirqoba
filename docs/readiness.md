@@ -13,7 +13,18 @@
 >   pass with the bundled compiler-rt profile runtime; stress was **3/3** runs
 >   (`2,973` test passes, 0 failures, 0 timeouts) on the `1.098-psi` tree and was
 >   not rerun for the follow-ups.
-> - **Post-1.098 follow-ups (validated on Windows x64):** physical file-identity
+> - **Verification Gates (Linux x86_64, native, merged `1.095-psi` + `1.097-psi` + `1.098-psi` tree with post-1.098 follow-ups):**
+>   **1,010 / 1,010** C++ unit tests passing; **1,504 / 1,520** end-to-end integration
+>   and memory-model tests passing (0 failed, 16 skipped: 15 `win32`-target fixtures
+>   and 1 Vulkan ICD fixture; skips not counted as passes). Both PGO fixtures pass
+>   with the vendored compiler-rt profile runtime; stress was **3/3** runs
+>   (`3,030` test passes, 0 failures, 0 timeouts). Host/toolchain: Zorin OS 18.2,
+>   Linux 7.0.0-44-generic, GCC/G++ 13.3.0, LLVM/MLIR 23.1.4; serial build in
+>   `build/linux-1098`, `RelWithDebInfo`, assertions ON, WERROR OFF. Native Linux
+>   archive/compression and paired runtime-concurrency results are recorded under
+>   `benchmarks/`; shared-host benchmark caveats and skipped Windows-only fixtures
+>   are documented in `TODO_FOR_LINUX.md`.
+> - **Post-1.098 follow-ups (validated on Windows x64 and natively on Linux x86_64):** physical file-identity
 >   same-path GZIP rejection (`fs.same_file` / `nrq_fs_same_file`), destination-local
 >   reserved archive rollback backups, and typed null-arena plus nested owned-array
 >   element teardown. No confirmed critical or high-severity release blocker remains
@@ -30,8 +41,12 @@
 >   empty-file member; a genuine `4 GiB + 8 KiB` sparse read probe (the real
 >   >4 GiB text destination allocation remains unexecuted on this host); and
 >   vendored upstream compiler-rt profile sources so PGO fixtures run without
->   skips. Linux and macOS were not built, tested or benchmarked for this
->   release; `LNX-01` was fixed on Linux in the parallel `1.095-psi`
+>   skips. The merged tree including post-1.098 follow-ups was also built,
+>   tested and benchmarked natively on Linux x86_64 (see Verification Gates
+>   above and `TODO_FOR_LINUX.md`); Windows-only secure-open/archive-rollback/
+>   adversarial/same-path-alias/>4 GiB-probe fixtures were skipped on Linux
+>   and not counted as passes. macOS was not built, tested or benchmarked for
+>   this release; `LNX-01` was fixed on Linux in the parallel `1.095-psi`
 >   release (see below). See
 >   [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md), `TODO.md` and
 >   [`KNOWN_DEFECTS.md`](KNOWN_DEFECTS.md).
@@ -76,10 +91,10 @@
 > historical record of early bring-up.
 
 **Release date:** 2026-12-23
-**Current Compiler:** Nirqoba `1.098-psi` (compiler/stdlib stabilization milestone), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
+**Current Compiler:** Nirqoba `1.098-psi` (compiler/stdlib stabilization milestone), LLVM/MLIR 23.1.4 (Windows x64 primary target; Linux x86_64 natively validated)
 **Historical Audit Compiler:** Nirqoba `0.266-beta` -> `0.571-beta` (MMM Phase 5)
-**Build:** RelWithDebInfo (`build/linux-1095`, Ninja, `-j1`)
-**Host:** Linux x86_64, 12th Gen Intel Core i5-1235U, 4 logical CPUs (Windows x64 historical baseline from `1.093-psi`)
+**Build:** RelWithDebInfo (`build/linux-1098`, Ninja, `-j1`, assertions ON, WERROR OFF)
+**Host:** Linux x86_64, Zorin OS 18.2 / Linux 7.0.0-44-generic, 12th Gen Intel Core i5-1235U, 4 logical CPUs, GCC/G++ 13.3.0 (Windows x64 historical baseline from `1.093-psi`)
 **Historical Corpus:** `tests/readiness/` (13 programs, 5 gap probes, 4 benchmarks)
 **Runner:** `python tests/readiness/run_readiness.py --runs 7`
 

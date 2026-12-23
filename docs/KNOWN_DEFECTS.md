@@ -5,8 +5,9 @@ bound, and not yet verified closed. Each entry records the symptom as the
 tooling reports it, what was tried and rejected, what remains unknown, and what
 the current mitigation is. An entry leaves this file only when a fix is verified
 by the gate the entry itself states. Sections below may also record unreleased
-fixes applied in the working tree; those are validated by the Windows x64
-build and test run recorded below, while their residual limits remain open.
+fixes applied in the working tree; those are validated by the recorded
+Windows x64 and/or native Linux x86_64 validation runs, while their residual
+limits remain open.
 
 > Note for `1.098-psi`: `KD-001` and `KD-002` remain resolved and gate-verified
 > in `0.957-beta`. `1.098-psi` closed the verified parser speculative-state,
@@ -15,9 +16,14 @@ build and test run recorded below, while their residual limits remain open.
 > `1.097-psi` deferred list was either fixed or disproven and is removed. The
 > confirmed audit findings are listed under "Deferred audit findings
 > (`1.098-psi`)" below; that section includes post-1.098 follow-up fixes
-> (validated on Windows x64) as well as the remaining low-severity coverage gap.
-> `LNX-01` (Linux executable lookup/exec race) is fixed on Linux in
-> `1.095-psi` (see the note below).
+> (validated on Windows x64 and natively on Linux x86_64) as well as the
+> remaining low-severity coverage gap. Native Linux x86_64 validation of the
+> merged tree with post-1.098 follow-ups passed unit `1010/1010`,
+> integration/memory-model `1504/1520` (`0` failed, `16` platform/Vulkan
+> skips; skips not counted as passes), stress `3/3` and PGO `2/2`; Windows-only
+> fixtures skipped on Linux are not counted as passes. `LNX-01` (Linux
+> executable lookup/exec race) is fixed on Linux in `1.095-psi` (see the note
+> below).
 >
 > Note for `1.097-psi`: `KD-001` and `KD-002` remain resolved and
 > gate-verified in `0.957-beta`. `1.097-psi` fixed the confirmed
@@ -72,8 +78,11 @@ The `1.098-psi` audit confirmed the findings below. All of them except the
 >4 GiB coverage gap have since been addressed in the post-1.098 follow-ups;
 those fixes were validated on Windows x64 (full build with `452`
 runtime-parity checks, integration/memory-model `1520/1520`, unit `992/992`,
-`0` failures). None is a confirmed critical or high-severity issue or release
-blocker in the audited scope.
+`0` failures) and natively on Linux x86_64 (unit `1010/1010`,
+integration/memory-model `1504/1520` with `0` failed and `16` platform/Vulkan
+skips, stress `3/3`, PGO `2/2`; Windows-only fixtures skipped on Linux are not
+counted as passes). None is a confirmed critical or high-severity issue or
+release blocker in the audited scope.
 
 ### Fixed in post-1.098 follow-ups
 
@@ -122,7 +131,8 @@ blocker in the audited scope.
   recognizes the sentinel and `nullptr` without deallocation or live-count
   change. Unit test `AllocationFailureYieldsAReleasableSentinel` added in
   `tests/unit/file_owned_text_test.cpp` and passing in the Windows x64 full
-  validation run described above.
+  validation run described above and in the native Linux x86_64 unit run
+  (`1010/1010`).
 - **Archive non-ASCII case collision and rollback (fixed with residual
   limits):** `lib/std/archive.nrqba` preflight rejects non-ASCII case aliases
   of existing overwrite targets with `ERR_EXISTS` and rejects archive entries
@@ -201,11 +211,12 @@ blocker in the audited scope.
   were slower or neutral and were reverted in `1.097-psi`; the TOML key index
   retained in `1.097-psi` remains in place.
 
-Explicitly out of scope and only noted, not investigated or fixed: Linux/POSIX
-paths (including `LNX-01`), networking, TLS, process/child I/O, console,
+Explicitly out of scope for the `1.098-psi` audit and only noted, not
+investigated or fixed: networking, TLS, process/child I/O, console,
 threads/synchronization/futures/schedulers/channels/async, runtime lifecycle
 and runtime performance owned by parallel work, macOS, and unrelated feature
-work. Linux/macOS were not built, tested or benchmarked for `1.098-psi`.
+work. Linux x86_64 was subsequently validated natively for the merged tree
+(see above); macOS was not built, tested or benchmarked for `1.098-psi`.
 
 ---
 
