@@ -1,6 +1,6 @@
 # Nirqoba Compiler CLI Reference
 
-**Current Release:** `1.086-beta`
+**Current Release:** `1.098-psi`
 
 ## Commands
 
@@ -26,6 +26,7 @@ nirqoba help [command] | -h | --help
 | `--ipo=<mode>` | Whole-program IPO policy: `standard` (default), `aggressive`, `minimal`. |
 | `--pgo-generate` | Instrument binary to emit `default.profraw`. |
 | `--pgo-use=<file>` | Optimize with a merged `.profdata` instrumentation profile. |
+| `NIRQOBA_PROFILE_RUNTIME` (environment) | Optional path to a matching `clang_rt.profile-<arch>.lib`; if set, it must exist and is used without fallback. |
 | `--pgo-sample=<file>` | Optimize with an LLVM sample profile. |
 | `--pgo-cold=<mode>` | Cold-function optimization: `default`, `optsize`, `minsize`, `optnone`. |
 | `--target-profile=<p>` | Target profile: `portable` (default), `native`, `explicit`. |
@@ -52,6 +53,28 @@ Warning options are accepted by `build`, `run`, `check` and `test`; use
 codes are validated against the warning catalog and unknown codes are rejected
 as usage errors. Warnings are non-fatal and separate from errors (see
 [warnings.md](../warnings.md)).
+
+### PGO Runtime Discovery (`1.098-psi`)
+
+Both `--pgo-generate` and `--pgo-use` link a compiler-rt profile runtime that
+matches the pinned LLVM 23 raw profile format. The driver resolves it in this
+order:
+
+1. `NIRQOBA_PROFILE_RUNTIME` if set; a missing file is an error and does not
+   fall back.
+2. The archive bundled next to the compiler: `../lib/clang_rt.profile-<arch>.lib`,
+   `../../runtime/clang_rt.profile-<arch>.lib`, then the executable directory.
+3. The packaged LLVM toolchain's matching runtime, if present.
+
+The Windows runtime is built from vendored upstream LLVM `release/23.x`
+compiler-rt profile sources in `runtime/third_party/compiler-rt/lib/profile/`
+(`InstrProfilingPlatformWindows.c`, `WindowsMMap.c`, `WindowsMMap.h`) with
+`COMPILER_RT_HAS_ATOMICS=1` and the static CRT, and installed as
+`<build>/lib/clang_rt.profile-x86_64.lib`. The pinned LLVM SDK does not ship
+compiler-rt, and distribution runtimes can use a different raw profile version
+that rejects the instrumentation LLVM 23 emits. The PGO round-trip fixtures
+`pgo/profile_consumption_branch` and `pgo/profile_consumption_loop` run without
+skips in the Windows validation for this release.
 
 ### Argument Forwarding (`run` and `test`)
 
