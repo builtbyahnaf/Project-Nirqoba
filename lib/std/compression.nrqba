@@ -1411,6 +1411,23 @@ public result.Result<bool, int> function gzip_compress_file_with_buffer(
                             error_code = chunk_error;
                         } else if (accepted == 0) {
                             eof = true;
+                        } else {
+                            wrote_member = true;
+                        }
+                    }
+                    if (error_code == 0 && !wrote_member) {
+                        // An empty source still needs one complete GZIP member
+                        // (header, empty DEFLATE block, trailer); otherwise the
+                        // destination is a 0-byte file that is not a GZIP stream.
+                        var list.List<uint8> empty_chunk = list_new<uint8>(1);
+                        let result.Result<list.List<uint8>, int> empty_member =
+                            gzip_compress(&empty_chunk);
+                        switch (empty_member) {
+                            case Result.Ok(list.List<uint8> empty_bytes): {
+                                var list.List<uint8> member = empty_bytes;
+                                error_code = gzip_write_all(&writer, &member);
+                            }
+                            case Result.Err(int code): { error_code = code; }
                         }
                     }
                     let result.Result<bool, int> closed_writer = writer.close();
