@@ -1484,4 +1484,101 @@ TEST(ProcessRuntimeTest, LinuxWriteStdinPreservesAlreadyPendingSigpipe) {
   ASSERT_EQ(::pthread_sigmask(SIG_SETMASK, &previous, nullptr), 0);
   nrq_process_free(process);
 }
+
+TEST(ProcessRuntimeTest, LinuxCapturedAndSpooledOutputAreBoundedAndReported) {
+  constexpr int64_t kLimit = 16 * 1024 * 1024;
+  constexpr int64_t kProduced = kLimit + 1024 * 1024;
+
+  // Mode 1: keep draining the child pipe but capture at most 16 MiB.
+  {
+    void* command = create_shell_command();
+    add_shell_script(command, "head -c " + std::to_string(kProduced) +
+                                  " /dev/zero");
+    set_stdio(command, 0, 2);
+    set_stdio(command, 1, 1);
+    set_stdio(command, 2, 1);
+    void* process = spawn_or_fail(command);
+    nrq_process_command_free(command);
+    ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+
+    void* bytes = nullptr;
+    int64_t byte_count = 0;
+    ASSERT_EQ(nrq_process_stdout_bytes(process, &bytes, &byte_count),
+              int32_t{0});
+    ASSERT_EQ(byte_count, kLimit);
+    nrq_process_free_bytes(bytes);
+
+    int32_t truncated = -1;
+    ASSERT_EQ(nrq_process_stream_truncated(process, 1, &truncated), int32_t{0});
+    ASSERT_EQ(truncated, 1);
+    truncated = -1;
+    ASSERT_EQ(nrq_process_stream_truncated(process, 2, &truncated), int32_t{0});
+    ASSERT_EQ(truncated, 0);
+    nrq_process_free(process);
+  }
+
+  // Mode 3: unread spool backlog is capped at 16 MiB; waiting forces the
+  // reader to discard the excess while keeping EOF condition intact.
+  {
+    void* command = create_shell_command();
+    add_shell_script(command, "head -c " + std::to_string(kProduced) +
+                                  " /dev/zero");
+    set_stdio(command, 0, 2);
+    set_stdio(command, 1, 3);
+    set_stdio(command, 2, 3);
+    void* process = spawn_or_fail(command);
+    nrq_process_command_free(command);
+    ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+
+    int64_t total = 0;
+    bool eof = false;
+    int guard = 0;
+    while (!eof && guard < 1000) {
+      ++guard;
+      void* raw = nullptr;
+      int64_t len = 0;
+      int32_t eof_flag = 0;
+      const int32_t status = nrq_process_read_stream(
+          process, 1, 1024 * 1024, 0, &raw, &len, &eof_flag);
+      ASSERT_EQ(status, int32_t{0});
+      total += len;
+      eof = eof_flag != 0;
+      nrq_process_free_bytes(raw);
+    }
+    ASSERT_TRUE(eof);
+    ASSERT_EQ(total, kLimit);
+
+    int32_t truncated = -1;
+    ASSERT_EQ(nrq_process_stream_truncated(process, 1, &truncated), int32_t{0});
+    ASSERT_EQ(truncated, 1);
+    truncated = -1;
+    ASSERT_EQ(nrq_process_stream_truncated(process, 2, &truncated), int32_t{0});
+    ASSERT_EQ(truncated, 0);
+    nrq_process_free(process);
+  }
+
+  // Small output is not reported as truncated, and invalid queries fail.
+  {
+    void* command = create_shell_command();
+    add_shell_script(command, "printf small");
+    set_stdio(command, 0, 2);
+    set_stdio(command, 1, 1);
+    set_stdio(command, 2, 1);
+    void* process = spawn_or_fail(command);
+    nrq_process_command_free(command);
+    ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+    int32_t truncated = -1;
+    ASSERT_EQ(nrq_process_stream_truncated(process, 1, &truncated), int32_t{0});
+    ASSERT_EQ(truncated, 0);
+    ASSERT_EQ(nrq_process_stream_truncated(nullptr, 1, &truncated),
+              static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+    ASSERT_EQ(nrq_process_stream_truncated(process, 0, &truncated),
+              static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+    ASSERT_EQ(nrq_process_stream_truncated(process, 3, &truncated),
+              static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+    ASSERT_EQ(nrq_process_stream_truncated(process, 1, nullptr),
+              static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+    nrq_process_free(process);
+  }
+}
 #endif
