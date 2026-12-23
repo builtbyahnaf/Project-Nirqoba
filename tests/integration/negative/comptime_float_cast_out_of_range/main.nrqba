@@ -1,0 +1,5 @@
+const int X = (1e300 as f64) as int;
+
+int function main() {
+    return 0;
+}
