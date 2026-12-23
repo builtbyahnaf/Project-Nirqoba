@@ -1,0 +1,12 @@
+// The second arm's label falls back from the pattern grammar to an expression,
+// then is missing `=>`. The abandoned pattern attempt must not leak its own
+// "close tuple pattern" diagnostic, and recovery must report only the missing
+// arm arrow without cascading or crashing.
+int function main() {
+    int x = 2;
+    match x {
+        (-2) => { print(1); }
+        (1 + 2) + 3
+    };
+    return 0;
+}
