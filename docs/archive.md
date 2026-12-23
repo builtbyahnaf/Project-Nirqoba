@@ -376,6 +376,12 @@ int function main() {
 - `std_archive_adversarial` (`1.097-psi`): exact compression-ratio boundary
   (floor/remainder), Unicode case-collision rollback, partial/corrupt entry
   rollback, and cleanup of all created paths.
+- `std_archive_preflight` (`1.098-psi`): extraction preflight failures leave no
+  output, empty and Unicode entries round-trip, overwrite and collision policy,
+  and reparse-point/unsafe-target rejection through the secure extraction path.
+- `std_fs_secure_open` (`1.098-psi`): exclusive/create/truncate secure opens,
+  reparse-point ancestor and target rejection, secure directory creation and
+  removal, and cleanup.
 - `std_archive_cleanup` memory-model test: repeated writer, reader and metadata
   cycles return live owned text to zero.
 - `tests/tools/generate_archive_fixtures.py` regenerates the deterministic
