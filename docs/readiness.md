@@ -1,30 +1,38 @@
 # Language Readiness Audit and Benchmark
 
-> **Release Status (`1.097-psi`, 2026-12-23):** Nirqoba is in the fourth
+> **Release Status (`1.098-psi`, 2026-12-23):** Nirqoba is in the fifth
 > stabilization milestone toward `1.1-stable`, following the audited
-> `1.0-stable` release cut on 2026-12-12, `1.089-psi`, `1.091-psi` and
-> `1.093-psi`.
+> `1.0-stable` release cut on 2026-12-12, `1.089-psi`, `1.091-psi`,
+> `1.093-psi` and `1.097-psi`.
 >
 > - **Verification Gates (Windows x64):** **965 / 965** C++ unit tests passing;
->   **1,497 / 1,499** end-to-end integration and
->   memory-model tests passing (0 failed, 2 PGO skips); runtime parity
->   **452** checks present in both build configurations. The PGO skips are
->   `pgo/profile_consumption_branch` and
->   `pgo/profile_consumption_loop` because the pinned LLVM toolchain has no
->   `clang_rt.profile-x86_64.lib`.
-> - **Current Release (`1.097-psi`):** Compiler and platform-neutral stdlib
->   hardening only, with no new language features or public API expansion:
->   comptime integer width/signedness normalization, wrapping arithmetic,
->   unsigned comparisons, width-aware shifts and literal suffixes; float-to-int
->   cast range checks; pattern literal and range representability; scoped
->   `uint64` cast literal exemption; JSON/TOML builder cycle and duplicate
->   attachment rejection; TOML dotted-key/table-header depth limits and table
->   key index; strict DEFLATE trailing-data rejection; exact archive
->   compression-ratio preflight and extraction collision/rollback recording;
->   and Windows text reads above 4 GiB. Linux and macOS were not built, tested
->   or benchmarked for this release; LNX-01 remains deferred. See
+>   **1,509 / 1,509** end-to-end integration and memory-model tests passing
+>   (0 failed, 0 skipped); runtime parity **452** checks present in both build
+>   configurations. The previously skipped `pgo/profile_consumption_branch` and
+>   `pgo/profile_consumption_loop` fixtures now pass with the bundled
+>   compiler-rt profile runtime.
+> - **Current Release (`1.098-psi`):** Correctness and security hardening with
+>   no new language features and only the `fs.open_secure() = 64` public mode
+>   constant added: speculative parser checkpoint restoring delimiter depth,
+>   buffered diagnostics and `>>` token splits; TIR `dynamic_array` indexed
+>   lvalue and dereferenced aggregate overwrite release plus dynamic-array
+>   member move; handle-anchored Windows filesystem opens and archive
+>   extraction without check-then-open traversal, with exclusive target
+>   creation and rollback; GZIP file-helper write-count check and valid
+>   empty-file member; a genuine `4 GiB + 8 KiB` sparse read probe (the real
+>   >4 GiB text destination allocation remains unexecuted on this host); and
+>   vendored upstream compiler-rt profile sources so PGO fixtures run without
+>   skips. Linux and macOS were not built, tested or benchmarked for this
+>   release; LNX-01 remains deferred. See
 >   [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md), `TODO.md` and
 >   [`KNOWN_DEFECTS.md`](KNOWN_DEFECTS.md).
+> - **Previous Release (`1.097-psi`):** Compiler and platform-neutral stdlib
+>   hardening for comptime integer/cast folding, pattern literal/range
+>   representability, TOML/JSON builder tree invariants and TOML key index,
+>   strict DEFLATE trailing-data rejection, exact archive compression-ratio
+>   preflight, archive extraction collision/rollback recording and Windows
+>   >4 GiB text reads (Windows x64 build parity `452`, unit `965/965`,
+>   integration and memory-model `1,497/1,499` with `2` PGO skips).
 > - **Previous Release (`1.093-psi`):** Runtime/concurrency hardening for
 >   synchronization destroy races and lost wakeups, in-flight future
 >   continuation and cancellation callback waits, scheduler timer/shutdown/
@@ -51,7 +59,7 @@
 > historical record of early bring-up.
 
 **Release date:** 2026-12-23
-**Current Compiler:** Nirqoba `1.097-psi` (compiler/stdlib stabilization milestone), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
+**Current Compiler:** Nirqoba `1.098-psi` (compiler/stdlib stabilization milestone), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
 **Historical Audit Compiler:** Nirqoba `0.266-beta` -> `0.571-beta` (MMM Phase 5)
 **Build:** RelWithDebInfo (`build/msvc-dev`)
 **Host:** Windows x64, Intel Family 6 Model 154, 8+ logical cores
