@@ -5,6 +5,66 @@ current checkout. It was created in V2 Micro-Phase 6 (`1.014-beta`) to record
 the exact portability and validation gaps instead of claiming platform support
 that has not been implemented or tested.
 
+## Runtime and concurrency follow-ups (`1.095-psi`)
+
+**Status:** `1.095-psi` closed the Linux validation/process gaps from
+`1.093-psi` and the confirmed findings in
+`docs/audits/1.095-psi-security-audit.md`. Linux x86_64 was configured, built,
+unit-tested, integration/memory-model-tested, stress-run and benchmarked
+natively (see `docs/VERSION_LOG_v2.md`); `LNX-01` is fixed with an opened-file
+`execveat` launch path. The condvar keeps the per-thread waiter path for exact
+`notify_one` semantics and now classifies timed-wait success by notification
+publication time. The following items remain open or deferred:
+
+- **F-09 blocking DNS outside deadlines:** `runtime/src/tls_openssl.cpp`,
+  `net_linux.cpp` and `socket_windows.cpp` still call blocking
+  `getaddrinfo`/`GetAddrInfoW`; resolution is not bounded by the operation
+  deadline. Deferred to `1.098-psi`; callers must not assume DNS is covered by a
+  socket/connect timeout.
+- **Windows x64 validation for `1.095-psi`:** no Windows build/test/benchmark
+  was run on this Linux host. Windows source was updated for F-02 (capture/spool
+  caps), F-05 (read to EOF and read-error rejection), F-08 (print validation)
+  and F-10 (atomic append, read-line invalid-handle error) but those edits are
+  uncompiled and untested here. The last recorded Windows baseline is
+  `1.093-psi` (parity `452`, unit `971/971`, integration/memory-model
+  `1,488/1,490`, 2 PGO skips); it is not a `1.095-psi` result.
+- **F-11 token-generation wrap:** retained as informational; 32-bit registry
+  generation wrap remains theoretical and bounded by active-handle checks.
+- **F-10 Linux `NUL` mapping:** the intentional Linux `NUL` → `/dev/null`
+  mapping is retained for Windows-compatible standard-library behavior and
+  documented in the audit report.
+- **Process stream cap policy (F-02):** mode-1 captured output and mode-3
+  unread spool backlog are capped at 16 MiB per stream; the reader keeps
+  draining and discarding excess bytes so children cannot block on a full pipe.
+  `nrq_process_stream_truncated(process, stream, out)` reports truncation. Callers
+  needing larger output must drain incrementally or use another mechanism.
+- **LNX-01 script limitation:** shebang scripts are retried with
+  `FD_CLOEXEC` cleared so the kernel can reopen `/dev/fd/N` (or `/proc/self/fd/N`);
+  the interpreter itself is resolved by normal kernel shebang rules. Explicit
+  relative program paths retain parent-CWD meaning; relative `PATH` entries
+  resolve against the child working directory. Documented in
+  `TODO_FOR_LINUX.md`.
+- **Async sync cancellation limits (retained):** rollback after a cancelled
+  await still covers only direct awaited `mutex.lock`/`semaphore.acquire` calls
+  with a simple cloneable resource expression, and cancelled async waiters are
+  still pruned lazily on the next public operation. `1.095-psi` fixed pending
+  token cancellation ordering in rollback handoff and serialized scheduler
+  shutdown/first-init through a lifecycle mutex; eager waiter removal and
+  aliased/complex resource rollback remain open.
+- **Condvar lower-cost wake design:** candidate shared-resource waiter designs
+  were evaluated and rejected because they were slower and less fair on Linux;
+  the per-thread `CondvarWaiter` path is retained. It remains slower than the
+  `1.091-psi` condvar ping-pong baseline where present; see the `1.095-psi`
+  runtime-concurrency benchmark notes and `docs/VERSION_LOG_v2.md`.
+- **Benchmark limits:** the 21-metric paired harness now records warmup, raw
+  sessions, dispersion, pinning and library digests. Results are still
+  host-dependent; treat deltas as evidence only when paired sessions,
+  dispersion and win counts agree.
+- **PGO fixtures:** both PGO fixtures pass on Linux in `1.095-psi` using the
+  vendored `compiler-rt` profile runtime and `bin/llvm-profdata`; Windows PGO
+  still skips on the pinned toolchain without `clang_rt.profile-x86_64.lib`.
+- **macOS:** still unsupported and unvalidated.
+
 ## Runtime and concurrency follow-ups (`1.093-psi`)
 
 **Status:** `1.093-psi` fixed the confirmed runtime/concurrency findings
