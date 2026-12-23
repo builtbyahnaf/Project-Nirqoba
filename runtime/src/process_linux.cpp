@@ -11,6 +11,7 @@
 
 #include "nirqoba/runtime/process.h"
 
+#include "env_sync.h"
 #include "posix_errno_win32.h"
 #include "win32_errors_linux.h"
 
@@ -154,9 +155,13 @@ void close_fd(int& fd) {
 
 bool create_spool_file(SpoolFile& out, int32_t& error) {
     error = 0;
-    const char* temp_dir = std::getenv("TMPDIR");
-    std::string directory =
-        (temp_dir != nullptr && temp_dir[0] != '\0') ? temp_dir : "/tmp";
+    std::string directory;
+    {
+        std::lock_guard<std::mutex> lock(nirq::runtime::environment_mutex());
+        const char* temp_dir = std::getenv("TMPDIR");
+        directory =
+            (temp_dir != nullptr && temp_dir[0] != '\0') ? temp_dir : "/tmp";
+    }
     if (directory.back() == '/') directory.pop_back();
     std::string pattern = directory + "/nrq_process_XXXXXX";
     std::vector<char> path(pattern.begin(), pattern.end());
@@ -220,14 +225,17 @@ void reset_spool_locked(SpoolFile& spool, uint64_t& produced,
 int32_t build_environment(const Command& command,
                           std::vector<std::string>& entries) {
     std::map<std::string, std::string> environment;
-    if (command.inherit_env && environ != nullptr) {
-        for (char** entry = environ; *entry != nullptr; ++entry) {
-            const char* text = *entry;
-            if (text == nullptr || text[0] == '\0') continue;
-            const char* separator = std::strchr(text, '=');
-            if (separator == nullptr || separator == text) continue;
-            environment[std::string(text, separator - text)] =
-                std::string(separator + 1);
+    if (command.inherit_env) {
+        std::lock_guard<std::mutex> lock(nirq::runtime::environment_mutex());
+        if (environ != nullptr) {
+            for (char** entry = environ; *entry != nullptr; ++entry) {
+                const char* text = *entry;
+                if (text == nullptr || text[0] == '\0') continue;
+                const char* separator = std::strchr(text, '=');
+                if (separator == nullptr || separator == text) continue;
+                environment[std::string(text, separator - text)] =
+                    std::string(separator + 1);
+            }
         }
     }
     for (const EnvOp& op : command.env_ops) {

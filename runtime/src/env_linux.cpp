@@ -8,6 +8,7 @@
 
 #include "nirqoba/runtime/env.h"
 
+#include "env_sync.h"
 #include "win32_errors_linux.h"
 #include "posix_errno_win32.h"
 
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <new>
 #include <string>
 #include <unistd.h>
@@ -53,6 +55,31 @@ char* duplicate_cstr(const char* text) {
     return nirq::posix::duplicate_cstr(text, length);
 }
 
+// Caller must hold nirq::runtime::environment_mutex(). Looks up `name` and
+// returns a newly allocated copy on success. The value is duplicated while the
+// lock is held, so a later environment mutation cannot free or move the bytes
+// returned to the caller.
+int32_t read_env_locked(const char* name, void** out_value) {
+    *out_value = nullptr;
+    errno = 0;
+    const char* value = std::getenv(name);
+    if (value == nullptr) {
+        // getenv returns null both for an unset variable and (on some libcs)
+        // when the environment cannot be searched; distinguish the latter by
+        // checking errno.
+        if (errno != 0) {
+            return remember_env_error(nirq::posix::win32_from_errno(errno));
+        }
+        return remember_env_error(ERROR_ENVVAR_NOT_FOUND);
+    }
+    char* copy = duplicate_cstr(value);
+    if (copy == nullptr) {
+        return remember_env_error(ERROR_NOT_ENOUGH_MEMORY);
+    }
+    *out_value = copy;
+    return 0;
+}
+
 }  // namespace
 
 extern "C" {
@@ -65,30 +92,22 @@ int32_t nrq_env_read(const char* name, void** out_value) {
         return remember_env_error(ERROR_INVALID_PARAMETER);
     }
 
-    errno = 0;
-    const char* value = std::getenv(name);
-    if (value == nullptr) {
-        // getenv returns null both for an unset variable and (on some libcs)
-        // when the environment cannot be searched; distinguish the latter by
-        // checking errno.
-        if (errno != 0) {
-            return remember_env_error(nirq::posix::win32_from_errno(errno));
-        }
-        return remember_env_error(ERROR_ENVVAR_NOT_FOUND);
-    }
-
-    char* copy = duplicate_cstr(value);
-    if (copy == nullptr) {
-        return remember_env_error(ERROR_NOT_ENOUGH_MEMORY);
-    }
-    *out_value = copy;
-    return 0;
+    std::lock_guard<std::mutex> lock(nirq::runtime::environment_mutex());
+    return read_env_locked(name, out_value);
 }
 
 int32_t nrq_env_has(const char* name) {
     if (name == nullptr || name[0] == '\0') return 0;
+    if (!valid_env_name(name)) {
+        remember_env_error(ERROR_INVALID_PARAMETER);
+        return 0;
+    }
     void* value = nullptr;
-    const int32_t status = nrq_env_read(name, &value);
+    int32_t status = 0;
+    {
+        std::lock_guard<std::mutex> lock(nirq::runtime::environment_mutex());
+        status = read_env_locked(name, &value);
+    }
     if (value != nullptr) std::free(value);
     return status == 0 ? 1 : 0;
 }
@@ -98,6 +117,7 @@ int32_t nrq_env_set(const char* name, const char* value) {
     if (!valid_env_name(name)) {
         return remember_env_error(ERROR_INVALID_PARAMETER);
     }
+    std::lock_guard<std::mutex> lock(nirq::runtime::environment_mutex());
     if (::setenv(name, value != nullptr ? value : "", 1) != 0) {
         return remember_env_error(
             nirq::posix::win32_from_errno(errno));
@@ -110,7 +130,10 @@ int32_t nrq_env_remove(const char* name) {
     if (!valid_env_name(name)) {
         return remember_env_error(ERROR_INVALID_PARAMETER);
     }
-    if (nrq_env_has(name) == 0) {
+    std::lock_guard<std::mutex> lock(nirq::runtime::environment_mutex());
+    errno = 0;
+    const char* existing = std::getenv(name);
+    if (existing == nullptr) {
         return remember_env_error(ERROR_ENVVAR_NOT_FOUND);
     }
     if (::unsetenv(name) != 0) {
@@ -121,6 +144,7 @@ int32_t nrq_env_remove(const char* name) {
 }
 
 void* nrq_env_list_open(void) {
+    std::lock_guard<std::mutex> lock(nirq::runtime::environment_mutex());
     if (environ == nullptr) {
         remember_env_error(ERROR_ENVVAR_NOT_FOUND);
         return nullptr;
