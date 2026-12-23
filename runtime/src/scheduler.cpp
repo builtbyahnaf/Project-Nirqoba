@@ -30,6 +30,23 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+// Test seam: runs after a timer task has been accounted/attached and before it
+// takes the timer lock to publish a wheel entry, so a test can retire the
+// scheduler in that window.
+void (*debug_timer_arm_hook)() = nullptr;
+
+void run_timer_arm_hook() {
+  if (debug_timer_arm_hook != nullptr) {
+    auto hook = debug_timer_arm_hook;
+    debug_timer_arm_hook = nullptr;
+    hook();
+  }
+}
+#else
+void run_timer_arm_hook() {}
+#endif
+
 enum class TaskState : int32_t {
   Pending = 0,
   Running = 1,
@@ -1159,6 +1176,10 @@ bool ensure_scheduler_initialized() {
   sched.active_cpu_workers = cpu_count;
   sched.active_io_workers = io_count;
 
+  // Advance the generation before touching any shared state or starting the
+  // pools: a task or timer created in a previous run carries an older
+  // generation and can never enter this run's queues or timer wheel.
+  sched.generation.fetch_add(1, std::memory_order_acq_rel);
   {
     std::lock_guard<std::mutex> l(sched.timer_mutex);
     sched.timer_stopping = false;
@@ -1187,10 +1208,6 @@ bool ensure_scheduler_initialized() {
                                 pool.deques[static_cast<size_t>(i)].get());
     }
   };
-  // Advance the generation before publishing `initialized` and before the
-  // pools start accepting work: a task created in a previous run carries an
-  // older generation and can never enqueue into these fresh pools.
-  sched.generation.fetch_add(1, std::memory_order_acq_rel);
   start_pool(sched.cpu_pool, cpu_count);
   start_pool(sched.io_pool, io_count);
 
@@ -1264,17 +1281,38 @@ void* spawn_timer_task(int64_t milliseconds, int64_t payload) {
   if (!accepting) {
     return static_cast<void*>(reject_task(task));
   }
+  task->scheduler_generation = sched.generation.load(std::memory_order_acquire);
   sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
   attach_task_to_current_scope(task);
 
   // Retain one ref for the timer wheel entry (caller owns the initial ref).
   retain_task(task);
   const Clock::time_point deadline = deadline_after(milliseconds);
+  run_timer_arm_hook();
+  bool armed = false;
   {
+    // Re-validate the run under the same lock that publishes the wheel entry.
+    // Shutdown can start after `ensure_scheduler_initialized` returned, and a
+    // restarted scheduler has a different generation; either way the task must
+    // not be inserted into a wheel that is being retired or belongs to another
+    // run.
     std::lock_guard<std::mutex> lock(sched.timer_mutex);
-    task->timer_deadline = deadline;
-    task->timer_armed = true;
-    sched.timers.emplace(deadline, task);
+    if (task->scheduler_generation ==
+            sched.generation.load(std::memory_order_acquire) &&
+        !sched.stopping.load(std::memory_order_acquire) &&
+        !sched.timer_exit && !sched.timer_stopping) {
+      task->timer_deadline = deadline;
+      task->timer_armed = true;
+      sched.timers.emplace(deadline, task);
+      armed = true;
+    }
+  }
+  if (!armed) {
+    // Finish cancels the task, removes it from its scope and balances
+    // active_tasks; the wheel reference was never transferred.
+    finish_task(task, TaskState::Cancelled, 0, 0);
+    release_task(task);
+    return static_cast<void*>(task);
   }
   sched.timer_cv.notify_one();
   return static_cast<void*>(task);
@@ -1297,8 +1335,7 @@ void* spawn_timeout_timer(int64_t milliseconds, TimeoutState* state) {
     // ref is taken and no wheel entry is created for the rejected deadline.
     return static_cast<void*>(reject_task(task));
   }
-  task->timeout_state = state;
-  retain_timeout_state(state);
+  task->scheduler_generation = sched.generation.load(std::memory_order_acquire);
   sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
   // The timer is an internal deadline owned by the region's TimeoutState, not a
   // child of the region: attaching it to the scope would make the region's own
@@ -1306,11 +1343,28 @@ void* spawn_timeout_timer(int64_t milliseconds, TimeoutState* state) {
 
   retain_task(task);
   const Clock::time_point deadline = deadline_after(milliseconds);
+  run_timer_arm_hook();
+  bool armed = false;
   {
     std::lock_guard<std::mutex> lock(sched.timer_mutex);
-    task->timer_deadline = deadline;
-    task->timer_armed = true;
-    sched.timers.emplace(deadline, task);
+    if (task->scheduler_generation ==
+            sched.generation.load(std::memory_order_acquire) &&
+        !sched.stopping.load(std::memory_order_acquire) &&
+        !sched.timer_exit && !sched.timer_stopping) {
+      task->timeout_state = state;
+      retain_timeout_state(state);
+      task->timer_deadline = deadline;
+      task->timer_armed = true;
+      sched.timers.emplace(deadline, task);
+      armed = true;
+    }
+  }
+  if (!armed) {
+    // No wheel or TimeoutState reference was taken; cancel the timer so the
+    // region's handle is immediately terminal and balance active_tasks.
+    finish_task(task, TaskState::Cancelled, 0, 0);
+    release_task(task);
+    return static_cast<void*>(task);
   }
   sched.timer_cv.notify_one();
   return static_cast<void*>(task);
@@ -1567,6 +1621,10 @@ int32_t nrq_debug_scheduler_timer_stopping(void) {
   Scheduler& sched = scheduler();
   std::lock_guard<std::mutex> lock(sched.timer_mutex);
   return sched.timer_stopping ? 1 : 0;
+}
+
+void nrq_debug_set_scheduler_timer_arm_hook(void (*hook)(void)) {
+  debug_timer_arm_hook = hook;
 }
 #endif
 

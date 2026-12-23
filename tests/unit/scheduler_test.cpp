@@ -13,6 +13,7 @@
 extern "C" int64_t nrq_debug_scheduler_timer_count(void);
 extern "C" int32_t nrq_debug_scheduler_cancelling_pending_tokens(void);
 extern "C" int32_t nrq_debug_scheduler_timer_stopping(void);
+extern "C" void nrq_debug_set_scheduler_timer_arm_hook(void (*hook)(void));
 #endif
 
 namespace {
@@ -1767,6 +1768,61 @@ TEST(SchedulerTest, CancelledFarFutureTimersLeaveTimerWheel) {
   nrq_scope_exit(scope);
   ASSERT_EQ(nrq_debug_scheduler_timer_count(), baseline);
 
+  nrq_scheduler_shutdown();
+#endif
+}
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+namespace {
+void shutdown_during_timer_arm() { nrq_scheduler_shutdown(); }
+}  // namespace
+#endif
+
+TEST(SchedulerTest, TimerArmingRacingShutdownIsRejectedWithoutLeaking) {
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 1);
+
+  // A sleep that passed the accepting pre-check before shutdown started must
+  // not insert a wheel entry into the retired scheduler.
+  nrq_debug_set_scheduler_timer_arm_hook(&shutdown_during_timer_arm);
+  void* timer = nrq_task_sleep(60000);
+  ASSERT_NE(timer, nullptr);
+  ASSERT_EQ(nrq_task_status(timer), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(nrq_task_await_sync(timer), int64_t{0});
+  ASSERT_EQ(nrq_scheduler_active_task_count(), int64_t{0});
+  ASSERT_EQ(nrq_debug_scheduler_timer_count(), int64_t{0});
+  nrq_task_release(timer);
+
+  // Same for a scope-attached timer: the scope child accounting rolls back.
+  void* scope = nrq_scope_enter();
+  nrq_debug_set_scheduler_timer_arm_hook(&shutdown_during_timer_arm);
+  void* scoped_timer = nrq_task_sleep(60000);
+  ASSERT_NE(scoped_timer, nullptr);
+  ASSERT_EQ(nrq_task_status(scoped_timer), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(nrq_scope_child_count(), int64_t{0});
+  ASSERT_EQ(nrq_scheduler_active_task_count(), int64_t{0});
+  nrq_task_release(scoped_timer);
+  nrq_scope_exit(scope);
+
+  // And for a timed region: the internal deadline is cancelled immediately and
+  // the region exits without leaking a wheel entry or TimeoutState reference.
+  nrq_debug_set_scheduler_timer_arm_hook(&shutdown_during_timer_arm);
+  void* region = nrq_timeout_enter(60000);
+  ASSERT_NE(region, nullptr);
+  ASSERT_EQ(nrq_scheduler_active_task_count(), int64_t{0});
+  ASSERT_EQ(nrq_timeout_exit(region), int32_t{0});
+  ASSERT_EQ(nrq_debug_scheduler_timer_count(), int64_t{0});
+
+  // A fresh scheduler run arms and delivers timers normally afterwards.
+  nrq_scheduler_configure(1, 1);
+  void* live = nrq_task_io_work(1, 55);
+  ASSERT_NE(live, nullptr);
+  ASSERT_EQ(nrq_task_status(live), int64_t{NRQ_TASK_STATUS_ACTIVE});
+  ASSERT_EQ(nrq_task_await_sync(live), int64_t{55});
+  ASSERT_EQ(nrq_task_status(live), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(nrq_debug_scheduler_timer_count(), int64_t{0});
+  nrq_task_release(live);
   nrq_scheduler_shutdown();
 #endif
 }

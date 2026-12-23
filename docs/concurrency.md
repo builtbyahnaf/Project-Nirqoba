@@ -225,10 +225,15 @@ both.
   task, timer, timed region or pending token is rejected with an already
   terminal cancelled handle (the normal resolver reference is still retained
   for a rejected pending token, and an owning task frame is dropped through its
-  teardown hook). No queue entry, timer-wheel entry or active task is left
-  behind. Tasks and resumptions created in the retiring run carry a scheduler
-  generation and cannot enqueue into a later restart; a spawn after shutdown
-  completes starts a fresh scheduler generation normally.
+  teardown hook). Timer arming re-checks the scheduler generation and teardown
+  flags under the timer lock before publishing a wheel entry, so a timer that
+  passed the pre-check before shutdown cannot land in a retired (or restarted)
+  wheel; a rejected timer or timed region releases its task, scope and
+  `TimeoutState` accounting immediately. No queue entry, timer-wheel entry or
+  active task is left behind. Tasks, timers and resumptions created in the
+  retiring run carry a scheduler generation and cannot enter a later restart;
+  a spawn after shutdown completes starts a fresh scheduler generation
+  normally.
 - **Channel delivery and rendezvous.** A direct hand-off writes the receiver's
   slot and marks both the sender and receiver terminal in one atomic commit:
   cancellation of either side cannot slip between the slot write and terminal
