@@ -1,6 +1,6 @@
 # 00: Architecture Overview
 
-**Current Release:** `1.0-stable` (LLVM/MLIR 23.1.4, Windows x64 MSVC)
+**Current Release:** `1.098-psi` (LLVM/MLIR 23.1.4, Windows x64 MSVC)
 
 ## 1. Compiler Pipeline
 

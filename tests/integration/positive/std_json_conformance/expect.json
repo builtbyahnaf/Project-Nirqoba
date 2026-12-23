@@ -1,5 +1,5 @@
 {
   "mode": "build_and_run",
   "expect_exit": 0,
-  "expect_stdout": "true\n64\njson_conformance_ok\n"
+  "expect_stdout": "true\n68\njson_conformance_ok\n"
 }

@@ -123,6 +123,19 @@ empty GZIP member rather than a 0-byte file (`1.098-psi`). `gzip_decompress_file
 reads the compressed file into memory and writes the expanded output in one
 call; it is not a streaming decompressor.
 
+File compression returns `ERR_INVALID_ARGUMENT` before opening either file if
+the source and destination resolve to the same absolute, normalized Windows
+path, including separator, `.`/`..`, and ASCII case variants. This preserves
+the source instead of truncating it. The ASCII case-fold comparison runs on
+every platform, so paths that differ only in ASCII case are conservatively
+treated as the same target even on case-sensitive filesystems. The check is
+lexical: hard links, junctions, symlinks, 8.3 short names, `\\?\` prefixes,
+trailing dot/space aliases and non-ASCII case variants are not detected, and
+there is a TOCTOU window between the check and the open. The check is also
+skipped if either `path.absolute` call returns `Err` (for example
+drive-relative paths naming another drive or a cwd lookup failure), so a
+same-string drive-relative path can still truncate itself.
+
 Since `1.098-psi`, `gzip_decompress_file_with_limit` requires the count returned
 by `fs.write_bytes` to equal the expanded output length and returns `ERR_IO` on
 a mismatch. The runtime contract makes that check meaningful: `write_bytes`
@@ -163,10 +176,6 @@ destination when the file could not be opened or written.
 - `gzip_compress_file_with_buffer` is bounded in memory, but
   `gzip_decompress_file` loads the compressed input and expanded output into
   memory. Use `gzip_decompress_with_limit` when decompressing untrusted data.
-- `gzip_compress_file(source, destination)` with the same path for both
-  arguments opens the source and then truncates the destination, destroying the
-  source contents; this is a known unfixed defect in `docs/KNOWN_DEFECTS.md`.
-  Always use a distinct destination path.
 - No encryption, digital signature, password handling or authentication is
   provided.
 - The encoder is a portable baseline. It does not claim a specific compression
@@ -195,9 +204,10 @@ implementation.
 - `tests/integration/positive/std_compression_stream` (Python `gzip.decompress`
   verification of streaming output)
 - `tests/integration/positive/std_compression_gzip_file` (`1.098-psi`): file
-  helper round trips, empty payload/source, exact/below/zero/negative output
-  limits, destination preservation on failure, malformed/missing input, write
-  failures and cleanup.
+  helper round trips, empty payload/source, same-path rejection with source
+  preservation, exact/below/zero/negative output limits, destination
+  preservation on failure, malformed/missing input, write failures and
+  cleanup.
 - `tests/memory_model/std_compression_cleanup` (repeated deflate, inflate, GZIP
   compress and decompress cycles; live owned text must return to zero)
 - `benchmarks/archive_compression/` records reproducible throughput, compressed

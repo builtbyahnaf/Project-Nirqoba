@@ -828,6 +828,8 @@ std::unordered_set<int> storage_alias_closure(const Function& function, int seed
                      (op.rhs.is_valid() && aliases.count(op.rhs.id) != 0);
       for (const Value& argument : op.arguments)
         derived = derived || (argument.is_valid() && aliases.count(argument.id) != 0);
+      for (const Value& element : op.aggregate_elements)
+        derived = derived || (element.is_valid() && aliases.count(element.id) != 0);
       if (!derived) continue;
       aliases.insert(op.result.id);
       changed = true;
@@ -882,6 +884,62 @@ bool storage_stays_in_frame(const Function& function,
       if (!op.lhs.is_valid()) return false;
       if (local_slots.count(op.lhs.id) != 0) continue;
       if (arena_roots.count(op.lhs.id) == 0) return false;
+    }
+  }
+  return true;
+}
+
+bool release_touches_storage(const Op& op,
+                             const std::unordered_set<int>& aliases) {
+  if (op.kind == OpKind::Drop) {
+    return (op.operand.is_valid() && aliases.count(op.operand.id) != 0) ||
+           (op.lhs.is_valid() && aliases.count(op.lhs.id) != 0);
+  }
+  if (op.kind == OpKind::AggregateFieldDestroy) {
+    return (op.operand.is_valid() && aliases.count(op.operand.id) != 0) ||
+           (op.lhs.is_valid() && aliases.count(op.lhs.id) != 0);
+  }
+  return false;
+}
+
+// A release of bounded-call storage is only safe to fold into the region's bulk
+// teardown when nothing observable happens after it before the region ends.
+// Otherwise the region would keep the storage alive past the point the program
+// asked for it to be destroyed, and the suppression of the Drop would change the
+// observed lifetime of its fields.
+bool storage_releases_are_epilogue(
+    const Function& function, const std::unordered_set<int>& aliases,
+    const LoopScope& scope) {
+  const auto& operations = function.operations();
+  if (operations.empty()) return true;
+  std::unordered_set<int> local_slots;
+  for (const Op& op : operations)
+    if ((op.kind == OpKind::Alloca || op.kind == OpKind::ArrayAlloca) &&
+        op.result.is_valid())
+      local_slots.insert(op.result.id);
+
+  const std::size_t scope_end =
+      scope.scoped ? scope.end + 1 : operations.size();
+  for (std::size_t index = 0; index < operations.size(); ++index) {
+    const Op& op = operations[index];
+    if (!release_touches_storage(op, aliases)) continue;
+    if (index >= scope_end) return false;
+    for (std::size_t next = index + 1; next < scope_end; ++next) {
+      const Op& following = operations[next];
+      switch (following.kind) {
+        case OpKind::Call:
+        case OpKind::CallIndirect:
+        case OpKind::Print:
+        case OpKind::PrintString:
+          return false;
+        case OpKind::Store:
+          if (following.lhs.is_valid() &&
+              local_slots.count(following.lhs.id) == 0)
+            return false;
+          break;
+        default:
+          break;
+      }
     }
   }
   return true;
@@ -1000,6 +1058,20 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
   // handle that gets forwarded is this activation's, so the site only counts once
   // promotion gives that activation a handle.
   std::unordered_map<std::string, std::unordered_set<int>> forwarded;
+  // Functions whose activation is guaranteed to receive a non-null arena handle
+  // from every caller. They may publish bounded child calls into their returned
+  // storage; a function that can also be called with null may not, because a local
+  // arena would die while the returned heap object kept pointing into it. Start
+  // from every returning function and shrink to the greatest fixpoint.
+  std::unordered_set<std::string> guaranteed = returns_storage;
+
+  for (;;) {
+  callees.clear();
+  collected.clear();
+  escaped.clear();
+  forwarded.clear();
+  plan.promoted_callees.clear();
+  plan.partially_promoted.clear();
 
   for (const auto& function : module.functions()) {
     if (function == nullptr) continue;
@@ -1026,6 +1098,12 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
         arena_roots.insert(site->aliases.begin(), site->aliases.end());
       }
     }
+    // Only a guaranteed handle can own children published into returned storage.
+    // A partial activation may have arrived with null and allocated its returned
+    // storage on the heap; placing a child in a frame-local arena would leave the
+    // parent pointing at memory that dies before it does.
+    std::unordered_set<int> effective_roots;
+    if (guaranteed.count(caller) != 0) effective_roots = arena_roots;
 
     for (std::size_t index = 0; index < function->operations().size();
          ++index) {
@@ -1056,7 +1134,7 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
           state.any_escaping = true;
           continue;
         }
-        if (!storage_stays_in_frame(*function, aliases, arena_roots)) {
+        if (!storage_stays_in_frame(*function, aliases, effective_roots)) {
           state.any_escaping = true;
           escaped[caller].emplace_back(op.result.id, op.callee);
           continue;
@@ -1076,7 +1154,7 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
       site.result = op.result.id;
       site.callee = op.callee;
       site.aliases = storage_alias_closure(*function, op.result.id);
-      if (!storage_stays_in_frame(*function, site.aliases, arena_roots)) {
+      if (!storage_stays_in_frame(*function, site.aliases, effective_roots)) {
         state.any_escaping = true;
         escaped[caller].emplace_back(site.result, site.callee);
         continue;
@@ -1085,6 +1163,15 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
       // A site outside any loop, or one whose value outlives its loop, keeps the
       // frame's arena: the region cannot be released before its last read.
       const LoopScope scope = nesting.scope_of(index, site.aliases);
+      if (!storage_releases_are_epilogue(*function, site.aliases, scope)) {
+        // A real Drop before later observable work cannot be folded into the
+        // region's bulk teardown: the arena outlives the release, and suppressing
+        // the Drop would keep fields alive past the point the program released
+        // them. Leave this site on the general allocator so its cleanup runs.
+        state.any_escaping = true;
+        escaped[caller].emplace_back(site.result, site.callee);
+        continue;
+      }
       site.loop_scoped = scope.scoped;
       site.scope_begin = scope.begin;
       site.scope_end = scope.end;
@@ -1096,10 +1183,18 @@ CallSiteArenaPlan analyze_call_site_arenas(const Module& module) {
 
   // One bounded call site is enough to give the callee a handle: the other callers
   // do not have to agree any more, because they pass null and the callee checks.
+  std::unordered_set<std::string> next_guaranteed;
   for (const auto& entry : callees) {
     if (!entry.second.called || !entry.second.any_bounded) continue;
     plan.promoted_callees.insert(entry.first);
-    if (entry.second.any_escaping) plan.partially_promoted.insert(entry.first);
+    if (entry.second.any_escaping) {
+      plan.partially_promoted.insert(entry.first);
+    } else {
+      next_guaranteed.insert(entry.first);
+    }
+  }
+  if (next_guaranteed == guaranteed) break;
+  guaranteed = std::move(next_guaranteed);
   }
 
   for (auto& entry : collected) {

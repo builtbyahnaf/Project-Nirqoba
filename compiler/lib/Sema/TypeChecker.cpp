@@ -4021,7 +4021,13 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       const_cast<Expr&>(declaration.initializer()).set_type(annotation);
     } else if (annotation.is_valid() && initializer_type.is_valid() &&
         annotation != initializer_type && !missing_attempt_prefix &&
-        !interface_accepts(annotation, initializer_type)) {
+        !interface_accepts(annotation, initializer_type) &&
+        // A fresh allocation or pointer producer arrives as `T*`; an
+        // `owned ptr T` binding takes ownership exactly as an owned pointer
+        // struct field does (same element type, not already an owned pointer).
+        !(annotation.is_owned_pointer() && initializer_type.is_pointer() &&
+          !initializer_type.is_owned_pointer() &&
+          initializer_type.element_type() == annotation.element_type())) {
       // A C function returning `char*` hands back a NUL-terminated buffer this
       // language did not allocate. Reading it as a `string` borrows the text: the
       // bytes are already the representation a string uses, so nothing is copied,
@@ -5570,14 +5576,18 @@ void TypeChecker::consume_field_move(Expr& expression, const Type& value_type) {
   string root;
   string path;
   if (!field_path(expression, root, path)) {
-    // A field of an rvalue aggregate (a call result, an aggregate literal or a
-    // match value) has no live binding owner to mark: the aggregate temporary's
-    // remainder is released after the field is extracted, and the field itself
-    // transfers to the consumer as a moved owner.
+    // A field of an rvalue aggregate or owned-pointer temporary has no live
+    // binding owner to mark: the temporary's remainder is released after the
+    // field is extracted, and the field itself transfers to its consumer.
     const Type base_type = member.base().type();
-    if (base_type.is_valid() && !base_type.is_pointer() &&
-        (base_type.is_struct() || base_type.is_tuple() || base_type.is_adt()) &&
-        !expression_denotes_existing_storage(member.base())) {
+    const bool owned_pointer_temporary =
+        base_type.is_owned_pointer() &&
+        !expression_denotes_existing_storage(member.base());
+    if (base_type.is_valid() &&
+        ((!base_type.is_pointer() &&
+          (base_type.is_struct() || base_type.is_tuple() || base_type.is_adt()) &&
+          !expression_denotes_existing_storage(member.base())) ||
+         owned_pointer_temporary)) {
       expression.set_ownership(ValueOwnership::Owned);
       expression.set_transfers_ownership();
     }

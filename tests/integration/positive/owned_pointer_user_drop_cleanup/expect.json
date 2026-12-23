@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "owned-label\nowned-child\n2\ndrop owner\nowned-label\n1\ndrop child\nowned-child\n2\n0\nstack-label\nstack-child\n2\ndrop owner\nstack-label\n3\ndrop child\nstack-child\n4\n0\n"
+}

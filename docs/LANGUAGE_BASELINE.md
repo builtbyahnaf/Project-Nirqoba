@@ -1,5 +1,12 @@
 # Nirqoba Language Baseline — Version 1.0 Audit
 
+> **Historical document — not the current language baseline.** This file
+> documents the historical `0.918-beta` language baseline (2026-12-01) and its
+> earlier `0.670-beta` body. It is retained for audit history only. For the
+> current language surface and release status, see
+> [`NIRQOBA_DOCUMENTATION_FOR_AGENTS.md`](NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)
+> and [`readiness.md`](readiness.md).
+
 **Version audited:** `0.918-beta` (2026-12-01, §0). The body below is the
 `0.670-beta` measurement; §0a is the `0.761-beta` correction and §0b the
 `0.733-beta` correction.
@@ -20,8 +27,8 @@ not necessarily today; §0 is the current measurement.
 
 ## 0. Language surface audit at `0.918-beta` (2026-12-01)
 
-**Method:** read-only audit of the current working tree (HEAD `12b5ae4c`, plus
-the uncommitted TIR/MLIR interface changes present in the tree). The lexer keyword
+**Method:** read-only audit of the working tree at audit time (HEAD `12b5ae4c`,
+plus the TIR/MLIR interface changes then present in the tree). The lexer keyword
 table (`compiler/lib/Frontend/Token.cpp`), grammar (`Frontend/Parser.cpp`), type
 model (`Common/Type.h`), checker (`Sema/TypeChecker.cpp`), TIR/MLIR lowering, the
 diagnostic catalogue and the integration fixture names were read. No compiler,
@@ -56,7 +63,7 @@ core model is strong; the product surface is not yet 1.0.
 | Declarations | `function`, `extern … function`, `struct`, `class` (fields + methods), `enum` (C-style and payload ADT), `interface`/`trait`, `impl … for`, `const`, `module`/`import` (with item alias), `public`/`private` | Parser, fixtures |
 | Type model | Scalars, `string`/`string_owned`, fixed/dynamic/owned arrays, array views, owned/shared/managed/raw pointers, tuples, structs, enums, SOA, `Task`/`Channel`/`Stream`/`Mutex`/`Semaphore`, function types, ADTs, generic structs/enums, `@Nullable`, `Result` | `Common/Type.h` |
 | Closures | `fn(...) -> T { … }` and `\|...\| -> T { … }`; capture by value or boxed cell; escaping environments go to GC, non-escaping ones stay in frame arenas; capture-free closures degrade to C function pointers | Phase 15, `closure_*` fixtures |
-| Interfaces | Non-generic `interface`/`trait`, `impl … for`, dynamic dispatch with implicit `self`, concrete-to-interface coercion. The committed surface builds a table per coercion; the working tree contains an uncommitted static-vtable (`VtableRef`) and interface-drop path (see 0.6, items 30–33) | Phase 16d, `interface_*` fixtures |
+| Interfaces | Non-generic `interface`/`trait`, `impl … for`, dynamic dispatch with implicit `self`, concrete-to-interface coercion. The `0.918-beta` committed surface builds a table per coercion; the working tree at audit time contained a static-vtable (`VtableRef`) and interface-drop path (see 0.6, items 30–33) | Phase 16d, `interface_*` fixtures |
 | Error channel | `Result<T,E>`, `Option<T>`, explicit `propagate` (Result/Option, `Into<T>` error conversion), postfix `?`, `panic`/`assert`, inline `attempt expr fetch_error { … }`, grouped `attempt { … } fetch_error { … }`, `resolve`, `fallback`, `is` with payload binding, `error_type` arms, `OR` routing, drop-walk on failure | Phase 14 (`1.055-beta`), `propagate_*` fixtures |
 | Concurrency | `async` functions, `await` (standalone or on `Task<T>`), `Task<T>`, `launch`/`launch_io`, `task_scope`, cancellation, `Channel`, `Stream`/`await for`, `Mutex`, `Semaphore`, `with_timeout` | Phases 10–12, `async_*` fixtures |
 | Memory | `borrow`/`borrow mut`/`shared`/`owned`/`out`, move checking, `defer`, CDMM stack/arena/pool/GC selection, `memory.*` allocators, SOA, secure memory, mapped files, GC controls | Fixtures |
@@ -125,7 +132,7 @@ Ordered by how much they block ordinary programs, not by implementation cost.
 | P0 | **Two open runtime defects** | KD-001 (headerless mark-loss race in full GC) and KD-002 (H0 TLAB performance inversion) are open and unmitigated |
 | P0 | **No production tooling** | No formatter, language server, REPL, package manager, test runner, doc generator or debug-info switch; the CLI is compiler-only |
 | P1 | **Async is partial** | No `async` methods; state hoisting is limited to scalars, strings and one-word handles (pointer/task/channel/stream/mutex/semaphore); non-`Task` `await` must be a standalone statement; no `select`/`join`/`Future` combinators; no atomics or OS threads |
-| P1 | **Interfaces are partial** | No generic interfaces or bounds. The committed surface has no interface ownership and builds a table per coercion; the uncommitted working-tree fix adds a static table and `__iface_drop`, but only for pointer-initialized interfaces and without field destructors |
+| P1 | **Interfaces are partial** | No generic interfaces or bounds. The `0.918-beta` committed surface has no interface ownership and builds a table per coercion; the audit-time working-tree fix adds a static table and `__iface_drop`, but only for pointer-initialized interfaces and without field destructors |
 | P1 | **No constructors or destructors** | Destruction is compiler-generated only. User resource types cannot define their own teardown, and there is no constructor syntax beyond struct literals and factories |
 | P1 | **No type aliases or newtypes** | Long generic spellings cannot be named, and primitive types cannot be made distinct for API safety |
 | P1 | **No operator overloading / conversions** | Numeric and container types cannot define arithmetic or comparison; every operation is spelled as a builtin call |
@@ -224,14 +231,15 @@ boundaries.
 **Interfaces**
 
 30. **Interface tables and drop are in flux.** The committed surface materializes
-    a table per coercion. The working tree adds `OpKind::VtableRef` (one static
-    table per implementation) and `__iface_drop`; that change is uncommitted, has
-    no fixtures, and is not counted as shipped above.
+    a table per coercion. The working tree at audit time added `OpKind::VtableRef`
+    (one static table per implementation) and `__iface_drop`; that change was
+    uncommitted at audit time, had no fixtures, and is not counted as part of
+    the `0.918-beta` baseline above.
 31. **An interface cannot be returned from a frame that owns its object.** The
     object must already outlive the return.
 32. **Interface-typed parameters are not implicitly converted at a dispatch
     call.** The caller must pass an interface-shaped value.
-33. **Interface ownership is incomplete.** The working-tree `__iface_drop` calls
+33. **Interface ownership is incomplete.** The audit-time `__iface_drop` calls
     `memory.deallocate(self)` but does not run the concrete type's field
     destructors; a borrowed pointer would be deallocated as if owned, and a
     value-initialized interface registers no drop at all. Uncommitted and

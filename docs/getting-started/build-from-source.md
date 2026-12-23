@@ -30,7 +30,7 @@ Build the compiler and runtime library using MSVC and Ninja:
 .\scripts\build.ps1 -Configuration Release
 ```
 
-The resulting compiler binary is located at `build/msvc-dev/bin/nirqoba.exe`.
+The resulting compiler binary is located at `build/msvc-dev/bin/nirqoba.exe` for the default `RelWithDebInfo` build, or `build/msvc-release/bin/nirqoba.exe` when building with `-Configuration Release`.
 
 ## 3. Running the Test Suite
 

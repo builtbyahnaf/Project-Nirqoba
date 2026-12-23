@@ -21,8 +21,9 @@ dependency, compiler change or runtime change. It does not implement Altair.
 
 Both implementations are pure Nirqoba and portable:
 
-- SHA-256 works on 32-bit words stored in `uint64` values with an explicit
-  `0xFFFFFFFF` mask after every arithmetic step.
+- SHA-256 works on native `uint32` wrapping arithmetic for its state words,
+  message schedule and round functions. Finished digests still expose each
+  32-bit word in the low bits of one `HashDigest.words` element (`uint64[8]`).
 - SHA-512 works on native `uint64` wrapping arithmetic and tracks the input
   length as two 64-bit words (`total_lo`, `total_hi`), producing the full 128-bit
   bit-length field required by FIPS 180-4.
@@ -228,7 +229,7 @@ Each context owns two deterministic buffers created by `create()`:
 
 | Context | Block buffer | Schedule buffer | Approximate buffer bytes |
 |---|---:|---:|---:|
-| `Sha256Context` | 64 bytes | 64 x 8 bytes | 576 |
+| `Sha256Context` | 64 bytes | 64 x 4 bytes | 320 |
 | `Sha512Context` | 128 bytes | 80 x 8 bytes | 768 |
 
 Buffers are allocated once per context and are reused across `update`, `reset`
@@ -438,8 +439,9 @@ Baseline environment recorded in `results.json`:
 - CPU: `Intel64 Family 6 Model 154 Stepping 4, GenuineIntel`, 12 logical CPUs
 - Workload input pattern: `byte[i] = (i * 37 + 11) % 256`
 
-Measured baseline (see `benchmarks/hashing/README.md` for the full table and
-`results.json` for raw metrics):
+Measured `1.008-beta` baseline (pre-change; not re-measured after the SHA-256
+native `uint32` rewrite; see `benchmarks/hashing/README.md` for the full table
+and `results.json` for raw metrics):
 
 | Workload | Algorithm | Throughput (MiB/s) | Latency (us/hash) |
 |---|---|---:|---:|
@@ -475,10 +477,13 @@ Notes:
   divided by iterations.
 - Timings are machine-dependent and vary with background load. Compare changes
   on the same machine using raw `results.json` values.
-- On this machine the portable SHA-512 path measured higher throughput than the
-  portable SHA-256 path. SHA-256 masks 32-bit words on every arithmetic step,
-  while SHA-512 uses native 64-bit wrapping arithmetic. Both remain unoptimized
-  portable baselines.
+- In the `1.008-beta` baseline above, the portable SHA-512 path measured higher
+  throughput than the portable SHA-256 path. SHA-256 has since been rewritten
+  to native `uint32` state, message-schedule and round arithmetic (the table
+  above predates that change); SHA-512 is untouched and still uses native
+  64-bit wrapping arithmetic with eight more rounds per block. Remaining
+  SHA-256 follow-ups: `update` copies block bytes byte-by-byte, and `sha256_k`
+  is a per-round switch (possibly a 64-entry `uint32` table).
 - No SHA-NI or other hardware acceleration is used in these numbers.
 
 ---

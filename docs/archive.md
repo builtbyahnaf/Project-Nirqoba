@@ -212,8 +212,8 @@ switch (opened) {
 | 6 | `ERR_UNSAFE_ENTRY` | Symlink, hard link, special entry or directory payload |
 | 7 | `ERR_LIMIT` | Entry count, entry size, total size or compression ratio limit exceeded |
 | 8 | `ERR_CHECKSUM` | ZIP CRC-32 or TAR computed checksum mismatch |
-| 9 | `ERR_EXISTS` | Destination entry or archive name already exists and overwrite is disabled |
-| 10 | `ERR_IO` | Filesystem open, read, write or metadata failure; readonly target |
+| 9 | `ERR_EXISTS` | Destination entry or archive name already exists, overwrite is disabled, or an overwrite target aliases an on-disk name through non-ASCII case folding |
+| 10 | `ERR_IO` | Filesystem open, read, write, metadata, backup or rollback-cleanup failure; readonly target |
 | 11 | `ERR_NOT_FOUND` | Input archive or source path does not exist |
 
 ## Extraction Safety and Behavior
@@ -242,7 +242,19 @@ created:
 7. Existing target conflicts follow `options.overwrite`: existing directories
    are reused, existing files fail with `ERR_EXISTS` unless overwrite is true,
    and readonly targets fail with `ERR_IO`. Existing path prefixes that are
-   reparse points fail with `ERR_UNSAFE_PATH`.
+   reparse points fail with `ERR_UNSAFE_PATH`. For every existing file that
+   would be overwritten (`overwrite=true`), preflight also checks each existing
+   path component against the parent directory listing: a component must match
+   the on-disk spelling byte-for-byte or differ only by ASCII case. A non-ASCII
+   alias returns `ERR_EXISTS` before any output is written, so two entries
+   cannot replace the same pre-existing file under `overwrite=true`. An archive
+   entry such as `ädir/file.txt` triggers this rejection only when its target
+   directory or file already exists on disk under the differently cased name
+   (for example an existing `Ädir`); fresh paths with no existing component
+   are unaffected by this check, and non-existing non-ASCII duplicate targets
+   are still caught at the exclusive-create recheck/rollback. This check needs
+   directory-listing permission (`fs.list_dir`) on the destination and existing
+   parent directories; a listing failure returns `ERR_IO`.
 8. For every file entry, its declared size and CRC-32 are verified before any
    output is created. Stored payloads are checked in place inside the archive
    buffer; deflate payloads are bounded-inflated and checksummed. TAR entries
@@ -262,10 +274,23 @@ or target reparse point fails with Win32 error `1921`
 check-then-open window on the validated path components once the secure open
 begins. A newly created target file is recorded for rollback only after the
 exclusive open succeeds, so a create failure or partial write of a new entry is
-removed. If a later directory or file write fails, newly created files and
-directories are removed in reverse order. Files that already existed and were
-replaced under `overwrite` cannot be restored, and rollback removal errors are
-not reported; these are documented rollback limitations.
+removed. Before a pre-existing file is truncated under `overwrite`, its bytes
+are streamed in bounded chunks through secure handles into a unique temporary
+backup file in the system temp directory; backup failures return `ERR_IO`
+without modifying the target. Temporary backups are created, closed and
+reopened by path, leaving a TOCTOU window for another actor with access to the
+system temp directory. Hard-link targets are still overwritten through the
+link because extraction truncates the target path's contents. If a later
+directory or file write fails, newly created files and directories are removed
+in reverse order and every replaced file is restored from its backup with a
+bounded secure copy. Backups are removed after a successful extraction. Any
+removal, restore or backup-cleanup failure makes extraction return `ERR_IO`
+instead of leaving cleanup failures silent; a failed restore leaves its
+temporary backup in place for manual recovery. A failed backup copy also
+attempts to remove its temp file but ignores removal failure, and rollback or
+open-failure cleanup failures may similarly leave `nrqba_archive_backup_*.tmp`
+files behind without returning their paths; backup-cleanup failure after a
+successful extraction returns `ERR_IO` while the extracted files remain.
 
 ### Security protections
 
@@ -304,10 +329,28 @@ not reported; these are documented rollback limitations.
   only; other platforms treat `open_secure()` as a hint and were not built or
   tested for this release. Secure traversal costs measurable extraction time
   (see `docs/VERSION_LOG_v2.md`).
-- With `overwrite=true`, entries whose names fold together only under non-ASCII
-  Windows case rules can still resolve to the same pre-existing target, and
-  rollback cannot restore a replaced file or report removal errors. Extract
-  untrusted archives into a fresh destination with `overwrite=false`.
+- On case-insensitive filesystems, overwriting an existing target whose
+  on-disk spelling differs from the archive name only by non-ASCII case is
+  rejected conservatively with `ERR_EXISTS`, even for a single entry, because
+  matching spellings are checked through directory listings rather than full
+  Unicode case folding. Spell the archive entry as the existing file is spelled
+  on disk when replacement is intended.
+- Rollback backups require read access to the existing target and write access
+  to the system temp directory; either failure returns `ERR_IO` before the
+  target is changed. Failed restore or backup cleanup may leave
+  `nrqba_archive_backup_*.tmp` files in the system temp directory, and
+  backup-cleanup failure after a successful extraction returns `ERR_IO` while
+  the extracted files remain. Backup temp files are created, closed and
+  reopened by path (TOCTOU for temp-directory attackers), and hard-link targets
+  are still overwritten through the link. Overwriting a pre-existing file
+  requires `fs.list_dir` permission on the destination and existing parent
+  directories; listing failure returns `ERR_IO`. Non-existing non-ASCII
+  duplicate targets are caught only at the exclusive-create recheck/rollback.
+  The `Result<bool, int>` API reports a rollback, restore or backup-cleanup
+  failure only as `ERR_IO` (it cannot identify the failed path or return the
+  leftover backup path), and recovery runs only for handled extraction errors,
+  not process termination or power loss. Extract untrusted archives into a
+  fresh destination with `overwrite=false`.
 - Filesystem metadata restoration is limited to archive metadata reporting.
   Extracted files do not receive archived permissions, ownership or timestamps.
 - Long entry paths are subject to the host operating system's path length
@@ -379,6 +422,11 @@ int function main() {
 - `std_archive_preflight` (`1.098-psi`): extraction preflight failures leave no
   output, empty and Unicode entries round-trip, overwrite and collision policy,
   and reparse-point/unsafe-target rejection through the secure extraction path.
+- `std_archive_overwrite_rollback`: on case-insensitive filesystems, non-ASCII
+  case aliases of pre-existing targets are rejected under `overwrite=true`
+  without modifying the original, distinct Unicode paths still overwrite
+  correctly, and a multi-entry failure after an overwrite restores the original
+  large file and removes new output.
 - `std_fs_secure_open` (`1.098-psi`): exclusive/create/truncate secure opens,
   reparse-point ancestor and target rejection, secure directory creation and
   removal, and cleanup.

@@ -18,7 +18,9 @@ const char* nrq_file_read_text(const char* path);
 // the language surface (`file.read_text_owned`) binds that release as the
 // value's destructor, so a lexical scope releases it without the programmer
 // naming it. An unreadable file yields an owned empty string rather than null,
-// so the release path never has to special-case failure.
+// so the release path never has to special-case failure. If allocation itself
+// fails, the runtime returns a process-lifetime empty sentinel that release
+// recognizes without deallocating or counting it as a live buffer.
 char* nrq_file_read_text_owned(const char* path);
 // Releases a buffer from nrq_file_read_text_owned. The ownership registry
 // rejects a pointer it did not hand out, so a double release is a diagnostic

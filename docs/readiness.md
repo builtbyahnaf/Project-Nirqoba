@@ -6,9 +6,9 @@
 > `1.093-psi`, `1.095-psi` and `1.097-psi`.
 >
 > - **Verification Gates (Windows x64, merged `1.095-psi` + `1.097-psi` + `1.098-psi` tree):**
->   **990 / 990** C++ unit tests passing; **1,511 / 1,511** end-to-end integration
+>   **991 / 991** C++ unit tests passing; **1,517 / 1,517** end-to-end integration
 >   and memory-model tests passing (0 failed, 0 skipped); stress **3/3** runs
->   (`2,970` test passes, 0 failures, 0 timeouts); runtime parity **452** checks
+>   (`2,973` test passes, 0 failures, 0 timeouts); runtime parity **452** checks
 >   present in both build configurations. The previously skipped
 >   `pgo/profile_consumption_branch` and `pgo/profile_consumption_loop` fixtures
 >   now pass with the bundled compiler-rt profile runtime.

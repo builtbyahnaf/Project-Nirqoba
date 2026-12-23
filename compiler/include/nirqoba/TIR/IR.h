@@ -299,6 +299,12 @@ struct Op {
   bool mutable_borrow = false;    // Borrow: exclusive access
   std::string borrow_path;        // Borrow: field path or empty for the whole value
   int obligation_id = -1;         // Drop: the obligation being discharged
+
+  // AggregateFieldDestroy expansion: this field walk runs inside collector-owned
+  // storage, whose shared fields the collector releases while tracing. Inline
+  // struct/tuple/array leaves must skip shared releases; separately allocated
+  // payload teardowns still release their own.
+  bool skip_shared_releases = false;
 };
 
 class Function {

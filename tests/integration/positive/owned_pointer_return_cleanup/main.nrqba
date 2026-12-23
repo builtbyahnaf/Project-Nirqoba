@@ -1,0 +1,65 @@
+struct Box {
+    string_owned label;
+    string_owned other;
+    int id;
+}
+
+struct NestedBox {
+    string_owned text;
+}
+
+struct ParentBox {
+    owned ptr NestedBox child;
+    string_owned label;
+}
+
+owned ptr Box function make_ptr(string_owned label, string_owned other) {
+    var owned ptr Box result = memory.allocate<Box>(sizeof(Box));
+    (*result).label = label;
+    (*result).other = other;
+    (*result).id = 7;
+    return result;
+}
+
+owned ptr ParentBox function make_parent(string_owned child_text,
+                                          string_owned label) {
+    var owned ptr NestedBox child = memory.allocate<NestedBox>(sizeof(NestedBox));
+    (*child).text = child_text;
+    var owned ptr ParentBox result = memory.allocate<ParentBox>(sizeof(ParentBox));
+    (*result).child = child;
+    (*result).label = label;
+    return result;
+}
+
+void function report_live_texts() {
+    print(file.text_live_count());
+}
+
+int function main() {
+    {
+        var owned ptr Box owned = make_ptr("bound" + "-value",
+                                           "bound" + "-other");
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    {
+        var owned ptr ParentBox nested = make_parent("nested" + "-text",
+                                                     "nested" + "-label");
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    {
+        print(make_ptr("temporary" + "-value",
+                       "temporary" + "-other").label);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    print(make_ptr("scalar" + "-value", "scalar" + "-other").id);
+    print(file.text_live_count());
+    {
+        defer report_live_texts();
+        defer print(make_ptr("deferred" + "-value",
+                             "deferred" + "-other").id);
+    }
+    return 0;
+}

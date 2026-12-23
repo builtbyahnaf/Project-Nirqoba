@@ -1,0 +1,201 @@
+import archive;
+import fs;
+import list;
+import result;
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function ok_bool(result.Result<bool, int> outcome) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return value; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function failed_with(result.Result<bool, int> outcome, int wanted) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return false; }
+        case Result.Err(int code): { return code == wanted; }
+    }
+    return false;
+}
+
+bool function text_equals(string path, string expected) {
+    let result.Result<string_owned, int> loaded = fs.read_text(path);
+    switch (loaded) {
+        case Result.Ok(string_owned text): { return text == expected; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function equal_bytes(borrow ptr list.List<uint8> a, borrow ptr list.List<uint8> b) {
+    if (list.list_len<uint8>(a) != list.list_len<uint8>(b)) {
+        return false;
+    }
+    var int i = 0;
+    while (i < list.list_len<uint8>(a)) {
+        if ((*a).items[i] != (*b).items[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function file_equals_bytes(string path, borrow ptr list.List<uint8> want) {
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes(path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data): {
+            var list.List<uint8> got = data;
+            return equal_bytes(&got, want);
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+list.List<uint8> function long_bytes(int count) {
+    var list.List<uint8> out = list.list_new<uint8>(count);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&out, ((i % 251) as int) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+string_owned function long_component_name() {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < 300) {
+        string_builder.append(sb, "a");
+        i = i + 1;
+    }
+    string_builder.append(sb, ".bin");
+    return string_builder.build(sb);
+}
+
+void function cleanup() {
+    fs.remove_dir_all("overwrite_unicode_upper");
+    fs.remove_dir_all("overwrite_unicode_lower");
+    fs.remove_dir_all("overwrite_unicode_distinct");
+    fs.remove_dir_all("rollback_overwrite");
+}
+
+void function check_unicode_upper() {
+    let string dest = "overwrite_unicode_upper";
+    fs.create_dir_all(dest);
+    fs.write_text(dest + "/Ä.txt", "original-upper");
+    var list.List<uint8> first = bytes_of("first");
+    var list.List<uint8> second = bytes_of("second");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(writer.add_file_with_options("Ä.txt", &first, 0, archive.METHOD_STORED)));
+    print(ok_bool(writer.add_file_with_options("ä.txt", &second, 0, archive.METHOD_STORED)));
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            var archive.ExtractOptions overwrite = archive.default_extract_options();
+            overwrite.overwrite = true;
+            print(failed_with(archive.extract_archive_bytes(&data, dest, overwrite), archive.ERR_EXISTS));
+            print(text_equals(dest + "/Ä.txt", "original-upper"));
+        }
+        case Result.Err(int code): { print(false); print(false); print(false); }
+    }
+}
+
+void function check_unicode_lower() {
+    let string dest = "overwrite_unicode_lower";
+    fs.create_dir_all(dest);
+    fs.write_text(dest + "/ä.txt", "original-lower");
+    var list.List<uint8> first = bytes_of("first");
+    var list.List<uint8> second = bytes_of("second");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(writer.add_file_with_options("Ä.txt", &first, 0, archive.METHOD_STORED)));
+    print(ok_bool(writer.add_file_with_options("ä.txt", &second, 0, archive.METHOD_STORED)));
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            var archive.ExtractOptions overwrite = archive.default_extract_options();
+            overwrite.overwrite = true;
+            print(failed_with(archive.extract_archive_bytes(&data, dest, overwrite), archive.ERR_EXISTS));
+            print(text_equals(dest + "/ä.txt", "original-lower"));
+        }
+        case Result.Err(int code): { print(false); print(false); print(false); }
+    }
+}
+
+void function check_unicode_distinct() {
+    let string dest = "overwrite_unicode_distinct";
+    fs.create_dir_all(dest);
+    fs.write_text(dest + "/Ä.txt", "old");
+    var list.List<uint8> replacement = bytes_of("new");
+    var list.List<uint8> other = bytes_of("other");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(writer.add_file_with_options("Ä.txt", &replacement, 0, archive.METHOD_STORED)));
+    print(ok_bool(writer.add_file_with_options("ö.txt", &other, 0, archive.METHOD_STORED)));
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            var archive.ExtractOptions overwrite = archive.default_extract_options();
+            overwrite.overwrite = true;
+            print(ok_bool(archive.extract_archive_bytes(&data, dest, overwrite)));
+            print(text_equals(dest + "/Ä.txt", "new"));
+            print(text_equals(dest + "/ö.txt", "other"));
+        }
+        case Result.Err(int code): { print(false); print(false); print(false); print(false); }
+    }
+}
+
+void function check_rollback() {
+    let string dest = "rollback_overwrite";
+    fs.create_dir_all(dest);
+    var list.List<uint8> original = long_bytes(70000);
+    let wrote = fs.write_bytes(dest + "/large.bin", &original);
+    print(wrote.is_ok());
+
+    var list.List<uint8> replacement = bytes_of("replacement");
+    var list.List<uint8> created_payload = bytes_of("created");
+    var list.List<uint8> bad = bytes_of("bad");
+    let string_owned long_name = long_component_name();
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(writer.add_file_with_options("large.bin", &replacement, 0, archive.METHOD_STORED)));
+    print(ok_bool(writer.add_file_with_options("created.txt", &created_payload, 0, archive.METHOD_STORED)));
+    print(ok_bool(writer.add_file_with_options(long_name, &bad, 0, archive.METHOD_STORED)));
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            var archive.ExtractOptions overwrite = archive.default_extract_options();
+            overwrite.overwrite = true;
+            print(failed_with(archive.extract_archive_bytes(&data, dest, overwrite), archive.ERR_IO));
+            print(fs.exists(dest + "/created.txt") == false);
+            print(fs.is_dir(dest));
+            print(file_equals_bytes(dest + "/large.bin", &original));
+        }
+        case Result.Err(int code): { print(false); print(false); print(false); print(false); print(false); }
+    }
+}
+
+int function main() {
+    cleanup();
+    check_unicode_upper();
+    check_unicode_lower();
+    check_unicode_distinct();
+    check_rollback();
+    cleanup();
+    print("archive_overwrite_rollback_ok");
+    return 0;
+}

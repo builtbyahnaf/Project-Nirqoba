@@ -3,7 +3,7 @@
 **Suite:** `benchmarks/stress_test_4`  
 **Status:** Benchmark Framework & Metric Schema Initialized  
 **Reference Document:** [`INSTRUCTIONS.md`](INSTRUCTIONS.md) & [`METHODOLOGY.md`](METHODOLOGY.md)  
-**Machine-Readable Matrix:** [`artifacts/stress_test_4_metrics_matrix.csv`](artifacts/stress_test_4_metrics_matrix.csv)
+**Machine-Readable Matrix:** [`results/processed/stress_test_4_metrics_matrix.csv`](results/processed/stress_test_4_metrics_matrix.csv)
 
 ---
 

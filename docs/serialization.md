@@ -626,9 +626,11 @@ Parsing behavior:
 - Numbers follow strict JSON grammar: no leading `+`, no leading zero before
   another digit, a digit required after `.` and after an exponent marker, and
   digits required in the exponent. An integer token without fraction/exponent
-  that fits in `int64` is stored exactly as an integer node. Other numbers are
-  stored as `double`; if a value overflows to infinity it becomes a non-finite
-  number node (see serialization below).
+  that fits in `int64` is accumulated directly from the input bytes without
+  allocating a substring and stored exactly as an integer node. Out-of-range
+  integers and fractional/exponent forms are parsed from one exact-length copy
+  and stored as `double`; if a value overflows to infinity it becomes a
+  non-finite number node (see serialization below).
 - Duplicate object keys use the last value while keeping the original key
   position. Insertion order is preserved.
 - Comments and trailing commas are rejected.
@@ -659,7 +661,10 @@ public result.Result<string_owned, JsonError> function try_stringify(
 - Exact integer nodes emit `int64` decimal digits. Double nodes use
   `string.from_float` formatting.
 - Strings escape quote, backslash and control characters (`\b`, `\f`, `\n`,
-  `\r`, `\t`, and other controls as `\u00XX`). Valid UTF-8 is emitted directly.
+  `\r`, `\t`, and other controls as `\u00XX`). Valid UTF-8 is emitted directly
+  through a plain-run scan that copies each unescaped segment in one slice
+  append; valid text skips the sanitized copy, while invalid text is sanitized
+  to U+FFFD first.
 - RFC 8259 has no NaN or Infinity. Plain serialization emits `null` for a
   non-finite number so output stays valid JSON. `try_stringify` rejects a
   non-finite number with `Err` at line 0, column 0.
@@ -723,15 +728,26 @@ Notes:
   serialize without double rounding.
 - `object_set` inserts a new key or replaces an existing key in place (same
   position). `object_remove` detaches a key and returns whether it existed.
+  Duplicate keys parsed from input follow the same rule: the last value wins
+  and the key keeps its first position.
 - Since `1.097-psi`, `array_push` and `object_set` maintain parent links and
   reject attaching the parent to itself, attaching an ancestor (a cycle), or
   attaching a child that is already attached to another parent; they return
   `false` without modifying the document. Replacement and removal detach the
   old node before attaching or returning.
+- Objects keep an internal open-addressing key index in addition to the
+  sibling list, so `get`/`has_key` do not walk every entry. Sibling links are
+  doubly linked, so replacing or removing an entry does not scan its neighbors.
+  Index slots are validated against the live parent and entry key; when an
+  insertion would pass half the capacity, capacity doubles first and the index
+  is then rebuilt. Stale slots left by removal or replacement are ignored until
+  that rebuild and can make the table grow under replace/remove churn. The
+  public API and entry order are unchanged.
 - `get`/`has_key` look up object properties. `at` indexes array elements or
   object entries by insertion order; `key_at` returns an entry key and
-  `value_at` is an alias of `at`. `first_child_of`/`next_sibling_of` iterate
-  containers in order.
+  `value_at` is an alias of `at`. `at`/`key_at`/`value_at` still walk siblings
+  from the first entry, so indexing a single position is linear in that
+  position. `first_child_of`/`next_sibling_of` iterate containers in order.
 - `as_bool`, `as_number`, `as_int`, `as_string` return zero/false/`""` on a
   mismatched kind. `as_int` returns the exact integer for integer nodes and
   truncates a double (use `as_number` for floating-point values).
@@ -977,9 +993,16 @@ Integration fixtures:
 - `tests/integration/positive/std_json_api/` — all JSON values, exact 64-bit
   integers, Unicode/surrogates, file parsing, property removal, pretty output,
   non-finite handling, invalid input and depth limits.
-- `tests/integration/positive/std_json_conformance/` — 64 RFC 8259 valid and
+- `tests/integration/positive/std_json_conformance/` — 68 RFC 8259 valid and
   invalid cases covering literals, strings, numeric grammar, containers,
-  trailing content, comments and depth boundaries.
+  trailing content, comments and depth boundaries, including four object index
+  and mutation cases (wide-object growth, duplicate-key order, mutation
+  serialization and detached-node reuse).
+- `tests/integration/positive/std_json_index_invariants/` — JSON object key
+  index growth and rebuild, duplicate-key first-position/last-value rules,
+  replacement, first/middle/last removal, detached-node reuse, sibling object
+  isolation, serialization order, numeric boundary parsing and escape
+  round-trips.
 - `tests/integration/positive/std_toml_serializer/` — deterministic TOML output
   for quoted and escaped keys, control strings, floats, special values,
   dates, arrays, inline tables, empty and nested tables, and nested arrays of

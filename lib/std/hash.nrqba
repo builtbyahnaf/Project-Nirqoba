@@ -188,8 +188,8 @@ public bool function digest_matches_hex(
 const uint64 MASK32 = 0xFFFFFFFF;
 const uint64 MASK64 = 0xFFFFFFFFFFFFFFFF;
 
-uint64 function sha256_rotr(uint64 value, uint64 count) {
-    return ((value >> count) | (value << ((32 as uint64) - count))) & MASK32;
+uint32 function sha256_rotr(uint32 value, uint32 count) {
+    return (value >> count) | (value << ((32 as uint32) - count));
 }
 
 // FIPS 180-4 SHA-256 round constants (first 32 bits of the cube roots of the
@@ -271,45 +271,45 @@ int function sha256_k(int index) {
 // context can be reused safely; `reset` does the same without producing a
 // digest. Process one context from one thread at a time.
 public class Sha256Context {
-    private uint64 h0;
-    private uint64 h1;
-    private uint64 h2;
-    private uint64 h3;
-    private uint64 h4;
-    private uint64 h5;
-    private uint64 h6;
-    private uint64 h7;
+    private uint32 h0;
+    private uint32 h1;
+    private uint32 h2;
+    private uint32 h3;
+    private uint32 h4;
+    private uint32 h5;
+    private uint32 h6;
+    private uint32 h7;
     private uint64 total_lo;
     private int buffered;
     private owned ptr uint8 block;
-    private owned ptr uint64 words;
+    private owned ptr uint32 words;
 
     public static function create() -> Sha256Context {
         return Sha256Context {
-            h0: 0x6A09E667 as uint64,
-            h1: 0xBB67AE85 as uint64,
-            h2: 0x3C6EF372 as uint64,
-            h3: 0xA54FF53A as uint64,
-            h4: 0x510E527F as uint64,
-            h5: 0x9B05688C as uint64,
-            h6: 0x1F83D9AB as uint64,
-            h7: 0x5BE0CD19 as uint64,
+            h0: 0x6A09E667 as uint32,
+            h1: 0xBB67AE85 as uint32,
+            h2: 0x3C6EF372 as uint32,
+            h3: 0xA54FF53A as uint32,
+            h4: 0x510E527F as uint32,
+            h5: 0x9B05688C as uint32,
+            h6: 0x1F83D9AB as uint32,
+            h7: 0x5BE0CD19 as uint32,
             total_lo: 0 as uint64,
             buffered: 0,
             block: memory.allocate<uint8>(64),
-            words: memory.allocate<uint64>(sizeof(uint64) * 64)
+            words: memory.allocate<uint32>(sizeof(uint32) * 64)
         };
     }
 
     public void function reset() {
-        self.h0 = 0x6A09E667 as uint64;
-        self.h1 = 0xBB67AE85 as uint64;
-        self.h2 = 0x3C6EF372 as uint64;
-        self.h3 = 0xA54FF53A as uint64;
-        self.h4 = 0x510E527F as uint64;
-        self.h5 = 0x9B05688C as uint64;
-        self.h6 = 0x1F83D9AB as uint64;
-        self.h7 = 0x5BE0CD19 as uint64;
+        self.h0 = 0x6A09E667 as uint32;
+        self.h1 = 0xBB67AE85 as uint32;
+        self.h2 = 0x3C6EF372 as uint32;
+        self.h3 = 0xA54FF53A as uint32;
+        self.h4 = 0x510E527F as uint32;
+        self.h5 = 0x9B05688C as uint32;
+        self.h6 = 0x1F83D9AB as uint32;
+        self.h7 = 0x5BE0CD19 as uint32;
         self.total_lo = 0 as uint64;
         self.buffered = 0;
     }
@@ -318,64 +318,64 @@ public class Sha256Context {
         var int i = 0;
         while (i < 16) {
             let int base = i * 4;
-            var uint64 word = self.block[base] as uint64;
-            word = word << (24 as uint64);
-            word = word | ((self.block[base + 1] as uint64) << (16 as uint64));
-            word = word | ((self.block[base + 2] as uint64) << (8 as uint64));
-            word = word | (self.block[base + 3] as uint64);
+            var uint32 word = self.block[base] as uint32;
+            word = word << (24 as uint32);
+            word = word | ((self.block[base + 1] as uint32) << (16 as uint32));
+            word = word | ((self.block[base + 2] as uint32) << (8 as uint32));
+            word = word | (self.block[base + 3] as uint32);
             self.words[i] = word;
             i = i + 1;
         }
         while (i < 64) {
-            let uint64 w15 = self.words[i - 15];
-            let uint64 w2 = self.words[i - 2];
-            let uint64 s0 = sha256_rotr(w15, 7 as uint64) ^
-                sha256_rotr(w15, 18 as uint64) ^
-                (w15 >> (3 as uint64));
-            let uint64 s1 = sha256_rotr(w2, 17 as uint64) ^
-                sha256_rotr(w2, 19 as uint64) ^
-                (w2 >> (10 as uint64));
-            self.words[i] = (self.words[i - 16] + s0 + self.words[i - 7] + s1) & MASK32;
+            let uint32 w15 = self.words[i - 15];
+            let uint32 w2 = self.words[i - 2];
+            let uint32 s0 = sha256_rotr(w15, 7 as uint32) ^
+                sha256_rotr(w15, 18 as uint32) ^
+                (w15 >> (3 as uint32));
+            let uint32 s1 = sha256_rotr(w2, 17 as uint32) ^
+                sha256_rotr(w2, 19 as uint32) ^
+                (w2 >> (10 as uint32));
+            self.words[i] = self.words[i - 16] + s0 + self.words[i - 7] + s1;
             i = i + 1;
         }
-        var uint64 a = self.h0;
-        var uint64 b = self.h1;
-        var uint64 c = self.h2;
-        var uint64 d = self.h3;
-        var uint64 e = self.h4;
-        var uint64 f = self.h5;
-        var uint64 g = self.h6;
-        var uint64 h = self.h7;
+        var uint32 a = self.h0;
+        var uint32 b = self.h1;
+        var uint32 c = self.h2;
+        var uint32 d = self.h3;
+        var uint32 e = self.h4;
+        var uint32 f = self.h5;
+        var uint32 g = self.h6;
+        var uint32 h = self.h7;
         var int round = 0;
         while (round < 64) {
-            let uint64 s1 = sha256_rotr(e, 6 as uint64) ^
-                sha256_rotr(e, 11 as uint64) ^
-                sha256_rotr(e, 25 as uint64);
-            let uint64 ch = (e & f) ^ ((e ^ MASK32) & g);
-            let uint64 temp1 = (h + s1 + ch + (sha256_k(round) as uint64) + self.words[round]) & MASK32;
-            let uint64 s0 = sha256_rotr(a, 2 as uint64) ^
-                sha256_rotr(a, 13 as uint64) ^
-                sha256_rotr(a, 22 as uint64);
-            let uint64 maj = (a & b) ^ (a & c) ^ (b & c);
-            let uint64 temp2 = (s0 + maj) & MASK32;
+            let uint32 s1 = sha256_rotr(e, 6 as uint32) ^
+                sha256_rotr(e, 11 as uint32) ^
+                sha256_rotr(e, 25 as uint32);
+            let uint32 ch = (e & f) ^ ((e ^ (0xFFFFFFFF as uint32)) & g);
+            let uint32 temp1 = h + s1 + ch + (sha256_k(round) as uint32) + self.words[round];
+            let uint32 s0 = sha256_rotr(a, 2 as uint32) ^
+                sha256_rotr(a, 13 as uint32) ^
+                sha256_rotr(a, 22 as uint32);
+            let uint32 maj = (a & b) ^ (a & c) ^ (b & c);
+            let uint32 temp2 = s0 + maj;
             h = g;
             g = f;
             f = e;
-            e = (d + temp1) & MASK32;
+            e = d + temp1;
             d = c;
             c = b;
             b = a;
-            a = (temp1 + temp2) & MASK32;
+            a = temp1 + temp2;
             round = round + 1;
         }
-        self.h0 = (self.h0 + a) & MASK32;
-        self.h1 = (self.h1 + b) & MASK32;
-        self.h2 = (self.h2 + c) & MASK32;
-        self.h3 = (self.h3 + d) & MASK32;
-        self.h4 = (self.h4 + e) & MASK32;
-        self.h5 = (self.h5 + f) & MASK32;
-        self.h6 = (self.h6 + g) & MASK32;
-        self.h7 = (self.h7 + h) & MASK32;
+        self.h0 = self.h0 + a;
+        self.h1 = self.h1 + b;
+        self.h2 = self.h2 + c;
+        self.h3 = self.h3 + d;
+        self.h4 = self.h4 + e;
+        self.h5 = self.h5 + f;
+        self.h6 = self.h6 + g;
+        self.h7 = self.h7 + h;
     }
 
     // Hashes the bytes in `data`. The list is borrowed and remains owned by the
@@ -473,7 +473,16 @@ public class Sha256Context {
         }
         self.compress_block();
         let HashDigest out = HashDigest {
-            words: [self.h0, self.h1, self.h2, self.h3, self.h4, self.h5, self.h6, self.h7],
+            words: [
+                self.h0 as uint64,
+                self.h1 as uint64,
+                self.h2 as uint64,
+                self.h3 as uint64,
+                self.h4 as uint64,
+                self.h5 as uint64,
+                self.h6 as uint64,
+                self.h7 as uint64
+            ],
             byte_length: 32
         };
         self.reset();

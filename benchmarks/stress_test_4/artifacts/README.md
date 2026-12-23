@@ -6,7 +6,7 @@ This directory contains the benchmark suite artifacts and dataset files:
 |---|---|---|
 | [`st4_15_benchmark_5m.csv`](st4_15_benchmark_5m.csv) | 429.52 MiB | **ST4-15 Dataset:** Exactly 5,000,000 rows × 8 columns containing deterministic integers, decimal values, quoted strings with commas, empty fields, and escaped quotes (`""`). |
 | [`st4_15_benchmark_5m_summary.json`](st4_15_benchmark_5m_summary.json) | 598 B | Precalculated mathematical aggregates and invariants for ST4-15 verification across all 7 languages. |
-| [`stress_test_4_metrics_matrix.csv`](stress_test_4_metrics_matrix.csv) | 35.7 KiB | 154-row results schema matrix covering all 16 workloads + concurrency across Nirqoba, C, C++, Rust, Java, JavaScript, and Python. |
+| [`results/processed/stress_test_4_metrics_matrix.csv`](../results/processed/stress_test_4_metrics_matrix.csv) | 35.7 KiB | 154-row results schema matrix covering all 16 workloads + concurrency across Nirqoba, C, C++, Rust, Java, JavaScript, and Python. |
 
 ## ST4-15 Validation Aggregates Invariant
 

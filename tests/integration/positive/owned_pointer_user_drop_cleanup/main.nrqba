@@ -1,0 +1,76 @@
+// An `owned ptr` whose pointee implements `Drop` and owns managed fields: the
+// pointer's teardown runs the user destructor, then releases the pointee's own
+// text and nested owned pointer payload. A local struct value of the same shape
+// drives AggregateFieldDestroy, whose owned-pointer release is rewritten to the
+// block-aware deallocator when the owner has a user Drop.
+
+struct Child {
+    string_owned payload;
+    int code;
+}
+
+impl Drop for Child {
+    void function drop() {
+        print("drop child");
+        print(self.payload);
+        print(self.code);
+    }
+}
+
+struct Owner {
+    string_owned label;
+    owned ptr Child child;
+    int tag;
+}
+
+impl Drop for Owner {
+    void function drop() {
+        print("drop owner");
+        print(self.label);
+        print(self.tag);
+    }
+}
+
+owned ptr Child function make_child(string_owned payload, int code) {
+    var owned ptr Child result = memory.allocate<Child>(sizeof(Child));
+    (*result).payload = payload;
+    (*result).code = code;
+    return result;
+}
+
+owned ptr Owner function make_owner(string_owned label,
+                                    string_owned child_payload,
+                                    int tag,
+                                    int child_code) {
+    var owned ptr Child child = make_child(child_payload, child_code);
+    var owned ptr Owner result = memory.allocate<Owner>(sizeof(Owner));
+    (*result).label = label;
+    (*result).child = child;
+    (*result).tag = tag;
+    return result;
+}
+
+int function main() {
+    {
+        var owned ptr Owner owner =
+            make_owner("owned" + "-label", "owned" + "-child", 1, 2);
+        print((*owner).label);
+        print((*(*owner).child).payload);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    {
+        var owned ptr Child stack_child =
+            make_child("stack" + "-child", 4);
+        let Owner owner = Owner {
+            label: "stack" + "-label",
+            child: stack_child,
+            tag: 3
+        };
+        print(owner.label);
+        print((*(owner.child)).payload);
+        print(file.text_live_count());
+    }
+    print(file.text_live_count());
+    return 0;
+}

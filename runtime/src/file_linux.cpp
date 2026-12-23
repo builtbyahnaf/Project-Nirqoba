@@ -244,12 +244,18 @@ namespace {
 
 std::atomic<uint64_t> live_owned_texts{0};
 
+// A read failure must still produce a non-null owned-text value, even when
+// the deterministic allocator cannot provide the one-byte empty buffer.  This
+// sentinel is process-lifetime storage and is intentionally not counted as a
+// live allocation; nrq_file_text_release recognizes it and leaves it alone.
+char kOwnedTextAllocationFailure[] = "";
+
 // Reads the file into a deterministic allocation of exactly the requested size.
 // A failure path still returns an owned empty string, because the language-level
 // destructor always runs and must always have something valid to release.
 char* empty_owned_text() {
     char* buffer = static_cast<char*>(nrq_memory_allocate(1, 1));
-    if (!buffer) return nullptr;
+    if (!buffer) return kOwnedTextAllocationFailure;
     buffer[0] = '\0';
     live_owned_texts.fetch_add(1, std::memory_order_relaxed);
     return buffer;
@@ -285,7 +291,7 @@ char* read_owned_text(const char* path) {
             content.resize(bytes_to_read);
         } catch (...) {
             ::close(fd);
-            return nullptr;
+            return kOwnedTextAllocationFailure;
         }
         size_t total_read = 0;
         while (total_read < bytes_to_read) {
@@ -306,7 +312,7 @@ char* read_owned_text(const char* path) {
 
     char* buffer =
         static_cast<char*>(nrq_memory_allocate(content.size() + 1, 1));
-    if (!buffer) return nullptr;
+    if (!buffer) return kOwnedTextAllocationFailure;
     live_owned_texts.fetch_add(1, std::memory_order_relaxed);
     std::memcpy(buffer, content.data(), content.size());
     buffer[content.size()] = '\0';
@@ -330,7 +336,7 @@ char* nrq_owned_text_allocate(int64_t bytes) {
 }
 
 void nrq_file_text_release(char* text) {
-    if (!text) return;
+    if (!text || text == kOwnedTextAllocationFailure) return;
     nrq_memory_deallocate_checked(text);
     live_owned_texts.fetch_sub(1, std::memory_order_relaxed);
 }

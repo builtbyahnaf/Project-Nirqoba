@@ -6,6 +6,12 @@ struct Box {
     dynamic_array<int> items;
 }
 
+Box function make_box(int value) {
+    var items = memory.dynamic_array<int>();
+    memory.array_append(items, value);
+    return Box { items: items };
+}
+
 int function main() {
     {
         var ptr Box p = memory.allocate<Box>(24);
@@ -16,6 +22,9 @@ int function main() {
         var second = memory.dynamic_array<int>();
         memory.array_append(second, 2);
         *p = Box { items: second };
+        print(memory.array_live_count());
+        print((*p).items[0]);
+        *p = make_box(3);
         print(memory.array_live_count());
         print((*p).items[0]);
     }

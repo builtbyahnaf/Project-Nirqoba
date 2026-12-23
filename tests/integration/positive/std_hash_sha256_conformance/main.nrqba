@@ -51,6 +51,69 @@ bool function check_repeated_abc() {
     );
 }
 
+bool function check_incremental_repeated(uint8 value, int count, string expected) {
+    var list.List<uint8> data = list.list_new<uint8>(count > 0 ? count : 1);
+    var hash.Sha256Context ctx = hash.Sha256Context.create();
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&data, value);
+        ctx.update_byte(value);
+        i = i + 1;
+    }
+    let hash.HashDigest incremental = ctx.finalize();
+    if (!hash.digest_matches_hex(&incremental, expected)) { return false; }
+    let hash.HashDigest once = hash.sha256(&data);
+    if (!hash.digest_compare(&incremental, &once)) { return false; }
+    // finalize leaves the context reset to the empty-input state.
+    i = 0;
+    while (i < count) {
+        ctx.update_byte(value);
+        i = i + 1;
+    }
+    let hash.HashDigest reused = ctx.finalize();
+    return hash.digest_compare(&reused, &incremental);
+}
+
+bool function check_incremental_reset() {
+    let string abc_hex = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let string empty_hex = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    var list.List<uint8> junk = list.list_new<uint8>(70);
+    var int i = 0;
+    while (i < 70) {
+        list.list_push<uint8>(&junk, 120 as uint8);
+        i = i + 1;
+    }
+    var hash.Sha256Context ctx = hash.Sha256Context.create();
+    ctx.update(&junk);
+    ctx.reset();
+    // Byte-by-byte "abc" after reset must match the known vector and one-shot.
+    ctx.update_byte(97 as uint8);
+    ctx.update_byte(98 as uint8);
+    ctx.update_byte(99 as uint8);
+    let hash.HashDigest abc = ctx.finalize();
+    let hash.HashDigest abc_once = hash.sha256_string("abc");
+    if (!hash.digest_matches_hex(&abc, abc_hex)) { return false; }
+    if (!hash.digest_compare(&abc, &abc_once)) { return false; }
+    // finalize reset the context; an empty finalize yields the empty vector.
+    let hash.HashDigest empty = ctx.finalize();
+    if (!hash.digest_matches_hex(&empty, empty_hex)) { return false; }
+    // A second explicit reset discards partial state from a fresh update.
+    ctx.update_string("junk");
+    ctx.reset();
+    ctx.update_string("abc");
+    let hash.HashDigest abc2 = ctx.finalize();
+    return hash.digest_compare(&abc2, &abc);
+}
+
+bool function check_incremental_boundaries() {
+    if (!check_incremental_repeated(97 as uint8, 55, "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318")) { return false; }
+    if (!check_incremental_repeated(97 as uint8, 56, "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a")) { return false; }
+    if (!check_incremental_repeated(97 as uint8, 63, "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34")) { return false; }
+    if (!check_incremental_repeated(97 as uint8, 64, "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb")) { return false; }
+    if (!check_incremental_repeated(97 as uint8, 65, "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0")) { return false; }
+    return check_incremental_repeated(0 as uint8, 0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+}
+
 int function main() {
     var int passed = 0;
     var int total = 0;
@@ -95,6 +158,11 @@ int function main() {
     total = total + 1;
 
     if (check_repeated(97 as uint8, 1000000, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")) { passed = passed + 1; } else { print("fail_million_a"); }
+    total = total + 1;
+
+    if (check_incremental_reset()) { passed = passed + 1; } else { print("fail_incremental_reset"); }
+    total = total + 1;
+    if (check_incremental_boundaries()) { passed = passed + 1; } else { print("fail_incremental_boundaries"); }
     total = total + 1;
 
     if (passed == total) {

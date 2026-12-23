@@ -5,7 +5,7 @@ current checkout. It was created in V2 Micro-Phase 6 (`1.014-beta`) to record
 the exact portability and validation gaps instead of claiming platform support
 that has not been implemented or tested.
 
-## Compiler and stdlib follow-ups (`1.098-psi`)
+## Compiler and stdlib fixes in the working tree / follow-ups (`1.098-psi`)
 
 **Status:** `1.098-psi` closed the verified correctness and security gaps
 carried from `1.097-psi` on Windows x64 (see `docs/VERSION_LOG_v2.md`):
@@ -16,38 +16,101 @@ check and empty-member fix, an automated genuine >4 GiB sparse read probe, and a
 vendored compiler-rt Windows PGO profile runtime. No runtime/concurrency,
 networking, process or language-feature work was performed in this milestone.
 Remaining confirmed items (details, severity and repro notes in
-`docs/KNOWN_DEFECTS.md`):
+`docs/KNOWN_DEFECTS.md`). The working tree after `1.098-psi` (unreleased;
+validated on Windows x64: full build with `452` runtime-parity checks,
+integration/memory-model `1517/1517`, unit `991/991`, stress `3/3` with
+`2973` test passes, `0` failures) implements fixes for the confirmed defects
+below; what remains is the >4 GiB coverage gap, residual limits of the fixes,
+and open performance follow-ups:
 
-- **TIR dereference/temporary leaks:** repeated `*p = make_box(1)` from a call
-  result, owned-pointer temporaries with managed fields, and direct
-  `owned_array<string_owned>` element teardown do not release all managed
-  fields. They leak only (no invalid free observed in probes).
-- **Same-path GZIP compression:** `gzip_compress_file(path, path)` truncates
-  the source and writes an empty-member archive; use distinct paths.
-- **`read_owned_text` OOM contract:** returns `nullptr` on allocation failure
-  for a non-empty file; OOM semantics need a language/runtime decision.
+- **TIR dereference/temporary leaks (implemented in working tree):**
+  call-returned aggregate assignment (`*p = make_box(1)`), owned-pointer
+  binding/temporary pointee teardown and direct `owned_array<string_owned>`
+  element teardown are now registered in `compiler/lib/TIR/Builder.cpp` and
+  `compiler/lib/Lowering/TirToMlir.cpp`. Direct `owned_array` teardown is
+  limited to `string_owned` elements; generic owning-element teardown stays
+  with container `Drop`/`OwnedSlab<T>`. Residual leaks: the null-arena path of
+  `emit_release_unless_arena` raw-frees without typed field walking (leak-only
+  on non-return paths; no invalid free); owned-array/dynamic-array elements
+  inside payload/aggregate walks free buffers only (managed elements may
+  leak); foreign-returned nested managed aggregates skip cleanup to avoid
+  invalid free across allocator provenance; borrowed/deferred temporary
+  pointee cleanup stays live to scope exit instead of expression exit.
+  Regression fixtures include the extended `ownership_deref_aggregate_overwrite`
+  plus `owned_pointer_return_cleanup`, `owned_pointer_user_drop_cleanup`,
+  `owned_array_string_elements_direct` and
+  `ownership_deref_nested_call_aggregate` (nested call-returned aggregate
+  overwrite). Validated in the Windows x64 full build and test run above.
+- **Same-path GZIP compression (implemented in working tree):**
+  `lib/std/compression.nrqba` rejects a lexically normalized absolute-path
+  match with `ERR_INVALID_ARGUMENT` before opening or truncating either file.
+  Residual limits: lexical only (hard links, junctions, symlinks, 8.3 short
+  names, `\\?\` prefixes, trailing dot/space aliases and non-ASCII case
+  variants are not detected), ASCII case comparison, the check is skipped if
+  `path.absolute` fails (for example drive-relative paths naming another drive
+  or a cwd lookup failure), and the inherent TOCTOU between check and open.
+- **`read_owned_text` OOM contract (implemented in working tree):** returns a
+  process-lifetime static empty sentinel instead of `nullptr` on allocation
+  failure; release accepts the sentinel and `nullptr` without deallocation or
+  live-count change. Unit test added and passing in the Windows x64 full
+  validation run above.
 - **Full >4 GiB text destination allocation unexecuted:** the sparse Windows
   probe streams a genuine `4,294,975,488`-byte file through the shared
   `read_file_chunks` loop with a 1 MiB scratch buffer, but the real
   `read_text`/`read_owned_text` 4 GiB destination allocation was not run on this
   host (~15.7 GB RAM, ~1.7 GB free). Run it on a host with sufficient free
   memory.
-- **Archive residual limits:** non-ASCII case-folding collisions under
-  `overwrite=true` can overwrite the same pre-existing target, and rollback
-  cannot restore replaced files or report removal errors; extract untrusted
-  archives into a fresh destination with `overwrite=false`.
+- **Archive non-ASCII collision/rollback (fix implemented; remaining limits listed here):**
+  non-ASCII case aliases of existing overwrite targets are rejected in
+  preflight with `ERR_EXISTS`; overwrite targets are backed up to unique temp
+  files (`nrqba_archive_backup_*.tmp` via `fs.create_temp_file`) with a
+  bounded 64 KiB secure copy and restored on rollback; removal, restore and
+  backup-cleanup errors return `ERR_IO`. Remaining limits: backups need read
+  access to the target and temp-dir write access; rollback reports only
+  `ERR_IO` with no failed path; failed restore or backup cleanup (including
+  the ignored removal attempt after a failed backup copy, rollback-cleanup
+  removal failures or open-failure cleanup) may leave backup temp files
+  unreturned in the system temp directory; backup-cleanup failure leaves
+  extracted files; overwriting a pre-existing file now requires
+  directory-listing permission (`fs.list_dir`) on the destination and existing
+  parent directories, and listing failure returns `ERR_IO`; non-existing
+  non-ASCII duplicate targets are caught only at exclusive-create
+  recheck/rollback; no process-kill/power-loss/concurrent-modification
+  recovery; backup temp files are created, closed and reopened by path (TOCTOU
+  for temp-directory attackers); hard-link targets are still overwritten
+  through the link; per-entry backup copies cost byte-at-a-time FFI reads.
+  Extract untrusted archives into a fresh destination with `overwrite=false`.
 - **Archive secure-open extraction cost:** paired sessions show extraction
   about 1.57x slower for ZIP/TAR and 2.81x for directory ZIP because every
   target and ancestor is validated through pinned handles. This is the measured
   cost of the security requirement and is retained; no optimization was
   attempted. See `docs/VERSION_LOG_v2.md` for all benchmark numbers.
-- **Performance follow-ups measured or identified:** CRC-32 table variants were
-  slower or neutral and reverted in `1.097-psi`; JSON `object_set` O(k^2),
-  `parse_number` allocations and SHA-256 32-bit-in-`uint64` words remain
-  unoptimized.
+- **Performance follow-ups (JSON/SHA fixed in working tree):** JSON object key
+  index + `prev_sibling`, direct integer accumulation in `parse_number`, and
+  bulk column/UTF-8 escaping fast paths are implemented; SHA-256 uses native
+  `uint32` state/schedule/rounds (digest still `uint64[8]` low bits, 320-byte
+  buffers). Existing-compiler A/B measurements reported by the optimizer
+  (pre-change vs post-change on a shared host with the prebuilt compiler;
+  the validated tree now includes these fixes, but the figures remain
+  prebuilt-compiler A/B measurements and are not recorded in the docs
+  benchmark tables) show large lookup gains and smaller parse/SHA-256 gains;
+  no universal speedup is claimed. Remaining follow-ups: JSON `at`/`key_at`/`value_at` still walk the
+  sibling list; the index retains stale slots and can grow with
+  replace/remove churn (currently doubles capacity then rebuilds; consider
+  rebuilding in place before doubling when live entries are well below half
+  capacity); 64-slot index overhead for tiny documents; checked
+  serialization formats floats twice; `alloc_node` appends ~13 parallel lists
+  per node; `parse_raw_string`/escaping allocate one slice per plain segment;
+  SHA-256 `update` copies block bytes byte-by-byte and `sha256_k` is a
+  per-round switch (possible 64-entry `uint32` table); SHA-512 untouched.
+  Table-driven CRC-32 variants were slower or neutral and reverted in
+  `1.097-psi`.
 - **Linux/macOS unvalidated:** Windows x64 only; Linux build/tests and macOS
   remain unsupported/unvalidated for this milestone. Secure-open is a hint on
-  other platforms, which were not built or tested.
+  other platforms, which were not built or tested. The post-`1.098-psi`
+  working-tree fixes were build/test validated on Windows x64 (full build,
+  integration `1517/1517`, unit `991/991`, stress `3/3`); Linux and macOS
+  remain unvalidated.
 
 ## Runtime and concurrency follow-ups (`1.095-psi`)
 

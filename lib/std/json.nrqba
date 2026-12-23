@@ -39,12 +39,15 @@ public class JsonDocument {
     private list.List<int32> last_child;
     private list.List<int32> child_count;
     private list.List<int32> next_sibling;
+    private list.List<int32> prev_sibling;
     private list.List<int32> parent;
     private list.List<string_owned> entry_keys;
     private int32 root_id;
+    private list.List<int32> index_slots;
+    private int index_used;
 
     public static function create() -> JsonDocument {
-        return JsonDocument {
+        var JsonDocument doc = JsonDocument {
             kinds: list_new<int32>(16),
             bool_vals: list_new<bool>(16),
             num_vals: list_new<double>(16),
@@ -55,10 +58,19 @@ public class JsonDocument {
             last_child: list_new<int32>(16),
             child_count: list_new<int32>(16),
             next_sibling: list_new<int32>(16),
+            prev_sibling: list_new<int32>(16),
             parent: list_new<int32>(16),
             entry_keys: list_new<string_owned>(16),
-            root_id: JSON_NONE
+            root_id: JSON_NONE,
+            index_slots: list_new<int32>(64),
+            index_used: 0
         };
+        var int initial_slots = 0;
+        while (initial_slots < 64) {
+            list_push<int32>(&doc.index_slots, JSON_NONE);
+            initial_slots = initial_slots + 1;
+        }
+        return doc;
     }
 
     public int32 function root() {
@@ -85,6 +97,7 @@ public class JsonDocument {
         list_push<int32>(&self.last_child, JSON_NONE);
         list_push<int32>(&self.child_count, 0 as int32);
         list_push<int32>(&self.next_sibling, JSON_NONE);
+        list_push<int32>(&self.prev_sibling, JSON_NONE);
         list_push<int32>(&self.parent, JSON_NONE);
         list_push<string_owned>(&self.entry_keys, "" + "");
         return id;
@@ -147,6 +160,141 @@ public class JsonDocument {
     void function detach_node(int32 node_id) {
         list_set<int32>(&self.parent, node_id as int, JSON_NONE);
         list_set<int32>(&self.next_sibling, node_id as int, JSON_NONE);
+        list_set<int32>(&self.prev_sibling, node_id as int, JSON_NONE);
+    }
+
+    // Hash of an object handle and key for the entry index. The object handle
+    // is folded in so sibling objects spread across the same slots.
+    int function key_hash(int32 obj_id, string key) {
+        var uint64 total = 0xCBF29CE484222325 as uint64;
+        var int index = 0;
+        while (index < key.length) {
+            let uint64 byte_value = (((key[index] as int) & 255)) as uint64;
+            total = (total ^ byte_value) * (0x100000001B3 as uint64);
+            index = index + 1;
+        }
+        total = total + ((obj_id as uint64) * (7919 as uint64));
+        return (total & (1073741823 as uint64)) as int;
+    }
+
+    // Fills the slot array with empty markers. Capacity is a power of two and
+    // stays at least 64, so the low bits of the hash select a slot directly.
+    void function index_reset() {
+        let int capacity = list_len<int32>(&self.index_slots);
+        var int slot = 0;
+        while (slot < capacity) {
+            list_set<int32>(&self.index_slots, slot, JSON_NONE);
+            slot = slot + 1;
+        }
+        self.index_used = 0;
+    }
+
+    // Rebuilds the entry index from the node pool. Every attached child of an
+    // object is found through its parent handle and entry key, so stale slots
+    // left by removals or replacements are dropped.
+    void function index_rebuild() {
+        let int capacity = list_len<int32>(&self.index_slots);
+        if (capacity < 64) {
+            return;
+        }
+        self.index_reset();
+        var int mask = capacity - 1;
+        let int32 total = self.node_count();
+        var int32 cur = 0 as int32;
+        while (cur < total) {
+            let int32 p = list_get<int32>(&self.parent, cur as int);
+            if (p != JSON_NONE && self.kind(p) == JSON_OBJECT) {
+                let string k = at(&self.entry_keys, cur as int);
+                var int slot = self.key_hash(p, k) & mask;
+                while (list_get<int32>(&self.index_slots, slot) != JSON_NONE) {
+                    slot = (slot + 1) & mask;
+                }
+                list_set<int32>(&self.index_slots, slot, cur);
+                self.index_used = self.index_used + 1;
+            }
+            cur = cur + (1 as int32);
+        }
+    }
+
+    // Adds `child_id` to the index for `(obj_id, key)`. Grows and rebuilds when
+    // the load would pass one half. A slot that already points at the child is
+    // reused, so attaching the same child again cannot leave two.
+    void function index_put(int32 obj_id, string key, int32 child_id) {
+        var int capacity = list_len<int32>(&self.index_slots);
+        if (capacity < 64) {
+            return;
+        }
+        if ((self.index_used + 1) * 2 > capacity) {
+            let int original_capacity = capacity;
+            var int extra = capacity;
+            var bool grown = true;
+            while (extra > 0) {
+                if (!list_push<int32>(&self.index_slots, JSON_NONE)) {
+                    self.index_slots.len = original_capacity;
+                    grown = false;
+                    break;
+                }
+                extra = extra - 1;
+            }
+            if (grown) {
+                self.index_rebuild();
+                capacity = list_len<int32>(&self.index_slots);
+            }
+        }
+        var int mask = capacity - 1;
+        var int slot = self.key_hash(obj_id, key) & mask;
+        var int probes = 0;
+        while (probes < capacity) {
+            let int32 occupant = list_get<int32>(&self.index_slots, slot);
+            if (occupant == JSON_NONE) {
+                list_set<int32>(&self.index_slots, slot, child_id);
+                self.index_used = self.index_used + 1;
+                return;
+            }
+            if (occupant == child_id) {
+                return;
+            }
+            slot = (slot + 1) & mask;
+            probes = probes + 1;
+        }
+    }
+
+    // True when `child_id` is currently attached to `obj_id` under `key`.
+    // Checked against the live links, so a slot whose child was removed or
+    // replaced never matches.
+    bool function index_matches(int32 obj_id, string key, int32 child_id) {
+        if (child_id == JSON_NONE || !self.valid_id(child_id)) {
+            return false;
+        }
+        if (list_get<int32>(&self.parent, child_id as int) != obj_id) {
+            return false;
+        }
+        return at(&self.entry_keys, child_id as int) == key;
+    }
+
+    int32 function find_key(int32 obj_id, string key) {
+        if (!self.valid_id(obj_id) || self.kind(obj_id) != JSON_OBJECT) {
+            return JSON_NONE;
+        }
+        let int capacity = list_len<int32>(&self.index_slots);
+        if (capacity < 64) {
+            return JSON_NONE;
+        }
+        var int mask = capacity - 1;
+        var int slot = self.key_hash(obj_id, key) & mask;
+        var int probes = 0;
+        while (probes < capacity) {
+            let int32 occupant = list_get<int32>(&self.index_slots, slot);
+            if (occupant == JSON_NONE) {
+                return JSON_NONE;
+            }
+            if (self.index_matches(obj_id, key, occupant)) {
+                return occupant;
+            }
+            slot = (slot + 1) & mask;
+            probes = probes + 1;
+        }
+        return JSON_NONE;
     }
 
     public bool function array_push(int32 arr_id, int32 child_id) {
@@ -163,6 +311,7 @@ public class JsonDocument {
         }
         list_set<int32>(&self.next_sibling, child_id as int, JSON_NONE);
         let int32 last = list_get<int32>(&self.last_child, arr_id as int);
+        list_set<int32>(&self.prev_sibling, child_id as int, last);
         if (last == JSON_NONE) {
             list_set<int32>(&self.first_child, arr_id as int, child_id);
         } else {
@@ -187,31 +336,33 @@ public class JsonDocument {
         if (!self.can_attach(obj_id, child_id)) {
             return false;
         }
-        var int32 prev = JSON_NONE;
-        var int32 cur = list_get<int32>(&self.first_child, obj_id as int);
-        while (cur != JSON_NONE) {
-            if (at(&self.entry_keys, cur as int) == key) {
-                let int32 next = list_get<int32>(&self.next_sibling, cur as int);
-                self.detach_node(cur);
-                list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
-                list_set<int32>(&self.next_sibling, child_id as int, next);
-                if (prev == JSON_NONE) {
-                    list_set<int32>(&self.first_child, obj_id as int, child_id);
-                } else {
-                    list_set<int32>(&self.next_sibling, prev as int, child_id);
-                }
-                if (list_get<int32>(&self.last_child, obj_id as int) == cur) {
-                    list_set<int32>(&self.last_child, obj_id as int, child_id);
-                }
-                list_set<int32>(&self.parent, child_id as int, obj_id);
-                return true;
+        let int32 existing = self.find_key(obj_id, key);
+        if (existing != JSON_NONE) {
+            let int32 prev = list_get<int32>(&self.prev_sibling, existing as int);
+            let int32 next = list_get<int32>(&self.next_sibling, existing as int);
+            self.detach_node(existing);
+            list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
+            list_set<int32>(&self.next_sibling, child_id as int, next);
+            list_set<int32>(&self.prev_sibling, child_id as int, prev);
+            if (next != JSON_NONE) {
+                list_set<int32>(&self.prev_sibling, next as int, child_id);
             }
-            prev = cur;
-            cur = list_get<int32>(&self.next_sibling, cur as int);
+            if (prev == JSON_NONE) {
+                list_set<int32>(&self.first_child, obj_id as int, child_id);
+            } else {
+                list_set<int32>(&self.next_sibling, prev as int, child_id);
+            }
+            if (list_get<int32>(&self.last_child, obj_id as int) == existing) {
+                list_set<int32>(&self.last_child, obj_id as int, child_id);
+            }
+            list_set<int32>(&self.parent, child_id as int, obj_id);
+            self.index_put(obj_id, key, child_id);
+            return true;
         }
         list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
         list_set<int32>(&self.next_sibling, child_id as int, JSON_NONE);
         let int32 last = list_get<int32>(&self.last_child, obj_id as int);
+        list_set<int32>(&self.prev_sibling, child_id as int, last);
         if (last == JSON_NONE) {
             list_set<int32>(&self.first_child, obj_id as int, child_id);
         } else {
@@ -221,6 +372,7 @@ public class JsonDocument {
         list_set<int32>(&self.parent, child_id as int, obj_id);
         let int32 cur_len = list_get<int32>(&self.child_count, obj_id as int);
         list_set<int32>(&self.child_count, obj_id as int, cur_len + (1 as int32));
+        self.index_put(obj_id, key, child_id);
         return true;
     }
 
@@ -338,14 +490,7 @@ public class JsonDocument {
         if (!self.is_object(obj_id)) {
             return JSON_NONE;
         }
-        var int32 cur = list_get<int32>(&self.first_child, obj_id as int);
-        while (cur != JSON_NONE) {
-            if (at(&self.entry_keys, cur as int) == key) {
-                return cur;
-            }
-            cur = list_get<int32>(&self.next_sibling, cur as int);
-        }
-        return JSON_NONE;
+        return self.find_key(obj_id, key);
     }
 
     public bool function has_key(int32 obj_id, string key) {
@@ -359,28 +504,27 @@ public class JsonDocument {
         if (!self.is_object(obj_id)) {
             return false;
         }
-        var int32 prev = JSON_NONE;
-        var int32 cur = list_get<int32>(&self.first_child, obj_id as int);
-        while (cur != JSON_NONE) {
-            if (at(&self.entry_keys, cur as int) == key) {
-                let int32 next = list_get<int32>(&self.next_sibling, cur as int);
-                if (prev == JSON_NONE) {
-                    list_set<int32>(&self.first_child, obj_id as int, next);
-                } else {
-                    list_set<int32>(&self.next_sibling, prev as int, next);
-                }
-                if (list_get<int32>(&self.last_child, obj_id as int) == cur) {
-                    list_set<int32>(&self.last_child, obj_id as int, prev);
-                }
-                self.detach_node(cur);
-                let int32 cur_len = list_get<int32>(&self.child_count, obj_id as int);
-                list_set<int32>(&self.child_count, obj_id as int, cur_len - (1 as int32));
-                return true;
-            }
-            prev = cur;
-            cur = list_get<int32>(&self.next_sibling, cur as int);
+        let int32 cur = self.find_key(obj_id, key);
+        if (cur == JSON_NONE) {
+            return false;
         }
-        return false;
+        let int32 prev = list_get<int32>(&self.prev_sibling, cur as int);
+        let int32 next = list_get<int32>(&self.next_sibling, cur as int);
+        if (prev == JSON_NONE) {
+            list_set<int32>(&self.first_child, obj_id as int, next);
+        } else {
+            list_set<int32>(&self.next_sibling, prev as int, next);
+        }
+        if (next != JSON_NONE) {
+            list_set<int32>(&self.prev_sibling, next as int, prev);
+        }
+        if (list_get<int32>(&self.last_child, obj_id as int) == cur) {
+            list_set<int32>(&self.last_child, obj_id as int, prev);
+        }
+        self.detach_node(cur);
+        let int32 cur_len = list_get<int32>(&self.child_count, obj_id as int);
+        list_set<int32>(&self.child_count, obj_id as int, cur_len - (1 as int32));
+        return true;
     }
 
     public int32 function at(int32 container_id, int32 index) {
@@ -496,9 +640,12 @@ string_owned function parse_raw_string(string src, borrow mut ptr ParseState st)
             if (c == '"' || c == '\\' || code < 32) {
                 break;
             }
-            advance_char(src, st);
+            (*st).pos = (*st).pos + 1;
         }
         if ((*st).pos > seg_start) {
+            // Every skipped byte is printable ASCII or a UTF-8 continuation
+            // byte, never a newline, so the byte column advances in one step.
+            (*st).col = (*st).col + (((*st).pos - seg_start) as int32);
             string_builder.append(sb, string.slice(src, seg_start, (*st).pos));
         }
         if ((*st).pos >= (*st).len) {
@@ -581,9 +728,12 @@ string_owned function parse_raw_string(string src, borrow mut ptr ParseState st)
 
 int32 function parse_number(string src, borrow mut ptr ParseState st, borrow mut ptr JsonDocument doc) {
     let int start = (*st).pos;
+    var bool neg = false;
     if ((*st).pos < (*st).len && src[(*st).pos] == '-') {
+        neg = true;
         advance_char(src, st);
     }
+    let int digits_start = (*st).pos;
     if ((*st).pos >= (*st).len || !is_digit(src[(*st).pos])) {
         fail_at(st, "invalid number literal");
         return JSON_NONE;
@@ -625,18 +775,37 @@ int32 function parse_number(string src, borrow mut ptr ParseState st, borrow mut
             advance_char(src, st);
         }
     }
-    let string_owned slice = string.slice(src, start, (*st).pos);
+    // Integer tokens are accumulated straight from the input range, with the
+    // same strict int64 range check as string.parse_int, so no owned slice is
+    // allocated for them. Out-of-range integers and fractional/exponent forms
+    // still go through the runtime double parser on one exact-length copy.
     if (!is_float) {
-        let result.Result<int64, int> parsed_int = parse_int(slice);
-        switch (parsed_int) {
-            case Result.Ok(int64 exact): {
-                return (*doc).make_int(exact);
-            }
-            case Result.Err(int code): {
-                // Values outside int64 remain available as double numbers.
+        // int64 bounds as "all digits but the last" plus the largest final
+        // digit, so the per-digit range check needs no division.
+        let uint64 max_before = 922337203685477580 as uint64;
+        let uint64 last_max = neg ? (8 as uint64) : (7 as uint64);
+        var uint64 acc = 0 as uint64;
+        var bool overflow = false;
+        var int i = digits_start;
+        while (i < (*st).pos) {
+            let uint64 d = ((((src[i] as int) & 255) - 48)) as uint64;
+            if (acc > max_before || (acc == max_before && d > last_max)) {
+                overflow = true;
+                i = (*st).pos;
+            } else {
+                acc = acc * (10 as uint64) + d;
+                i = i + 1;
             }
         }
+        if (!overflow) {
+            var int64 exact = acc as int64;
+            if (neg) {
+                exact = ((0 as uint64) - acc) as int64;
+            }
+            return (*doc).make_int(exact);
+        }
     }
+    let string_owned slice = string.slice(src, start, (*st).pos);
     let double val = string.to_float(slice);
     return (*doc).make_number(val);
 }
@@ -866,15 +1035,14 @@ public result.Result<JsonDocument, JsonError> function parse_file(string path) {
     }
 }
 
-void function append_escaped_string(borrow mut ptr byte sb, string text) {
-    let string_owned clean = sanitize_utf8(text);
+void function append_escaped_valid(borrow mut ptr byte sb, string text) {
     string_builder.append(sb, "\"");
-    let int len = clean.length;
+    let int len = text.length;
     var int i = 0;
     while (i < len) {
         let int seg_start = i;
         while (i < len) {
-            let char c = clean[i];
+            let char c = text[i];
             let int code = (c as int) & 255;
             if (c == '"' || c == '\\' || code < 32) {
                 break;
@@ -882,10 +1050,10 @@ void function append_escaped_string(borrow mut ptr byte sb, string text) {
             i = i + 1;
         }
         if (i > seg_start) {
-            string_builder.append(sb, string.slice(clean, seg_start, i));
+            string_builder.append(sb, string.slice(text, seg_start, i));
         }
         if (i < len) {
-            let char c = clean[i];
+            let char c = text[i];
             let int code = (c as int) & 255;
             if (c == '"') {
                 string_builder.append(sb, "\\\"");
@@ -909,6 +1077,16 @@ void function append_escaped_string(borrow mut ptr byte sb, string text) {
         }
     }
     string_builder.append(sb, "\"");
+}
+
+void function append_escaped_string(borrow mut ptr byte sb, string text) {
+    // Valid UTF-8 needs no sanitized copy; only invalid text is replaced.
+    if (valid_utf8(text)) {
+        append_escaped_valid(sb, text);
+        return;
+    }
+    let string_owned clean = sanitize_utf8(text);
+    append_escaped_valid(sb, clean);
 }
 
 void function append_indent(borrow mut ptr byte sb, int32 spaces) {

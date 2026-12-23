@@ -5,7 +5,7 @@
 **Author:** Nirqoba architecture
 **Plan version:** 1.0
 **Scope sources:** [`project_context/ROADMAP.md`](../project_context/ROADMAP.md) §"Phase 6",
-[`project_context/ARCHITECTURE.md`](../project_context/ARCHITECTURE.md)
+[`docs/architecture/00-overview.md`](../docs/architecture/00-overview.md)
 **Target report:** [`reports/phase-06.md`](../reports/phase-06.md)
 
 ---

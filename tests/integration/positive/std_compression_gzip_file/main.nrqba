@@ -49,6 +49,7 @@ int function main() {
             let string_owned empty_archive = path.join(root, "empty.gz");
             let string_owned empty_file_archive = path.join(root, "empty_file.gz");
             let string_owned bad_archive = path.join(root, "bad.gz");
+            let string_owned same_path = path.join(root, "same.bin");
 
             var list.List<uint8> payload = list.list_new<uint8>(4096);
             var int i = 0;
@@ -57,6 +58,16 @@ int function main() {
                 i = i + 1;
             }
             print(fs.write_bytes(source, &payload).is_ok());
+            print(fs.write_bytes(same_path, &payload).is_ok());
+            let result.Result<bool, int> same_path_result =
+                compression.gzip_compress_file(same_path, same_path);
+            switch (same_path_result) {
+                case Result.Ok(bool ok): { print(false); }
+                case Result.Err(int code): {
+                    print(code == compression.ERR_INVALID_ARGUMENT &&
+                          file_equals(same_path, &payload));
+                }
+            }
             var list.List<uint8> empty_payload = list.list_new<uint8>(1);
             print(fs.write_bytes(empty_source, &empty_payload).is_ok());
 

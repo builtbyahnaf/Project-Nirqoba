@@ -277,8 +277,10 @@ bool builds_owned_text_temporary(const Expr& expression) {
   if (expression.kind() == Expr::Kind::MemberAccess) {
     const auto& member = static_cast<const MemberAccessExpr&>(expression);
     return expression.ownership() == ValueOwnership::Owned &&
-           !member.base().type().is_pointer() &&
-           !denotes_existing_storage(member.base());
+           (!member.base().type().is_pointer() ||
+            member.base().type().is_owned_pointer()) &&
+           (expression.transfers_ownership() ||
+            !denotes_existing_storage(member.base()));
   }
   return false;
 }
@@ -2030,8 +2032,8 @@ void TirBuilder::discard_temporary(const Expr& expression,
     return;
   if (expression.kind() == Expr::Kind::MemberAccess) {
     const auto& member = static_cast<const MemberAccessExpr&>(expression);
-    if (member.base().type().is_pointer() ||
-        denotes_existing_storage(member.base()))
+    if (denotes_existing_storage(member.base()) &&
+        !expression.transfers_ownership())
       return;
   }
   // Sema records what the expression produces; the TIR value record is only a
@@ -2110,6 +2112,34 @@ static bool managed_field_release(const Type& type,
     release = cleanup_for_resource_domain(type.resource_domain());
     return !release.empty();
   }
+  if (type.is_soa()) {
+    release = "soa.owned_release";
+    return true;
+  }
+  if (type.is_shared_pointer()) {
+    release = "memory.shared_release";
+    return true;
+  }
+  if (type.is_owned_pointer()) {
+    release = foreign ? "nrq_ffi_free" : "memory.deallocate";
+    return true;
+  }
+  if ((type.is_struct() || type.is_tuple() || type.is_adt() || type.is_array()) &&
+      contains_owned_resource_tir(type) && !foreign) {
+    release = "aggregate.owned_drop";
+    return true;
+  }
+  return false;
+}
+
+static bool has_nested_managed_aggregate(const Type& type) {
+  if (type.is_owned_pointer()) {
+    const Type& payload = type.element_type();
+    return (payload.is_struct() || payload.is_tuple() || payload.is_adt() ||
+            payload.is_array()) && contains_owned_resource_tir(payload);
+  }
+  if (type.is_struct() || type.is_tuple() || type.is_adt() || type.is_array())
+    return contains_owned_resource_tir(type);
   return false;
 }
 
@@ -2593,6 +2623,19 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
             ld.result = fval;
             function.add_operation(std::move(ld));
           }
+          auto release_for_field = [](const Type& type) -> std::string {
+            if (type.is_soa()) return "soa.owned_release";
+            if (type.is_shared_pointer()) return "memory.shared_release";
+            if (type.is_dynamic_array()) return "nrq_array_free";
+            if (type.is_owned_string()) return "file.free_text";
+            if (type.is_owned_array()) return "array.owned_release";
+            if (type.is_resource_pointer()) {
+              const std::string cleanup =
+                  cleanup_for_resource_domain(type.resource_domain());
+              if (!cleanup.empty()) return cleanup;
+            }
+            return "aggregate.owned_drop";
+          };
           if (!fdrop.empty()) {
             tir::Value tmp = function.allocate_value(field_type);
             {
@@ -2643,7 +2686,7 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
               tir::Op drop_sub;
               drop_sub.kind = tir::OpKind::Call;
               drop_sub.location = deferred.location;
-              drop_sub.callee = "aggregate.owned_drop";
+              drop_sub.callee = release_for_field(field_type);
               drop_sub.arguments.push_back(after);
               attach_guards(drop_sub, static_cast<int>(idx));
               function.add_operation(std::move(drop_sub));
@@ -2652,7 +2695,7 @@ void TirBuilder::emit_destruction_body(const DeferredCall& deferred,
             tir::Op drop_sub;
             drop_sub.kind = tir::OpKind::Call;
             drop_sub.location = deferred.location;
-            drop_sub.callee = "aggregate.owned_drop";
+            drop_sub.callee = release_for_field(field_type);
             drop_sub.arguments.push_back(fval);
             attach_guards(drop_sub, static_cast<int>(idx));
             function.add_operation(std::move(drop_sub));
@@ -3403,15 +3446,43 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       // fields: destruction walks those fields rather than releasing the binding
       // as one value, whose memory is the binding's own frame slot.
       std::vector<std::pair<int, std::string>> field_releases;
-      if (const tir::Op* origin = defining_operation(function, initial);
-          origin != nullptr && origin->kind == tir::OpKind::AggregatePack &&
-          initial.ownership != ValueOwnership::ArenaBound) {
-        for (std::size_t i = 0; i < origin->release_fields.size() &&
-                                i < origin->release_callees.size();
-             ++i)
-          field_releases.emplace_back(origin->release_fields[i],
-                                      origin->release_callees[i]);
+      const tir::Op* initial_origin = defining_operation(function, initial);
+      const bool initial_external_call =
+          initial_origin != nullptr && initial_origin->kind == tir::OpKind::Call &&
+          initial_origin->external_call;
+      bool foreign_nested_fields = false;
+      if (initial_external_call && slot_type.is_struct()) {
+        for (const auto& field : slot_type.struct_fields())
+          foreign_nested_fields |= has_nested_managed_aggregate(field.second);
       }
+      if (!foreign_nested_fields && initial_origin != nullptr &&
+          initial_origin->kind == tir::OpKind::AggregatePack &&
+          initial.ownership != ValueOwnership::ArenaBound) {
+        for (std::size_t i = 0; i < initial_origin->release_fields.size() &&
+                                i < initial_origin->release_callees.size();
+             ++i)
+          field_releases.emplace_back(initial_origin->release_fields[i],
+                                      initial_origin->release_callees[i]);
+      } else if (!foreign_nested_fields && !initial_external_call &&
+                 declaration.initializer().kind() == Expr::Kind::Call &&
+                 slot_type.is_struct() &&
+                 initial.ownership != ValueOwnership::ArenaBound) {
+        // Returned aggregates have no AggregatePack producer at the call site.
+        // Their managed fields still transfer to this binding and need the
+        // ordinary aggregate field teardown registered below.
+        const auto& fields = slot_type.struct_fields();
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+          std::string release;
+          if (managed_field_release(fields[i].second, function, initial,
+                                    release))
+            field_releases.emplace_back(static_cast<int>(i),
+                                        std::move(release));
+        }
+      }
+      // The generic nested drop path cannot preserve foreign allocator
+      // provenance. Leave this rare external nested case untouched rather than
+      // pass foreign blocks to the deterministic allocator's checked free.
+      if (foreign_nested_fields) return;
       // A type that implements `Drop` runs its own destructor as part of the same
       // destruction. Registering it with the field walk keeps one cleanup per
       // binding, so every path that destroys the binding - scope exit, an early
@@ -3497,6 +3568,24 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
               function, declaration.location(), declaration.name());
         }
         populate_drop_guards(cleanup, function, !uninitialized_declaration);
+        register_obligation(slot, cleanup.callee, declaration.location(),
+                            function);
+        deferred_expressions_.back().push_back(std::move(cleanup));
+      } else if (slot_type.is_owned_pointer() &&
+                 initial.ownership != ValueOwnership::ArenaBound &&
+                 initial.ownership != ValueOwnership::Borrowed &&
+                 initial.ownership != ValueOwnership::Raw) {
+        // A returned owned pointer has no source binding to carry its release.
+        // Register the same typed pointer release used by explicit drops; the
+        // lowering walks managed pointee fields before freeing the block.
+        DeferredCall cleanup;
+        cleanup.callee = slot_type.is_resource_pointer()
+                             ? cleanup_for_resource_domain(
+                                   slot_type.resource_domain())
+                             : "memory.deallocate";
+        cleanup.location = declaration.location();
+        cleanup.automatic = true;
+        cleanup.owner_slot = slot;
         register_obligation(slot, cleanup.callee, declaration.location(),
                             function);
         deferred_expressions_.back().push_back(std::move(cleanup));
@@ -3826,10 +3915,88 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       // Shared storage is destroyed by its final release, which the runtime runs
       // through the registry the allocation site filled in. A walk here would
       // free the same fields a second time, at a frame that does not own them.
-      if (const tir::Op* origin = defining_operation(function, value);
-          origin != nullptr && origin->kind == tir::OpKind::AggregatePack &&
-          !origin->release_fields.empty() &&
-          !assignment.destination_is_shared_storage()) {
+      const tir::Op* aggregate_origin = defining_operation(function, value);
+      const bool aggregate_external_call =
+          aggregate_origin != nullptr &&
+          aggregate_origin->kind == tir::OpKind::Call &&
+          aggregate_origin->external_call;
+      std::vector<std::pair<int, std::string>> value_releases;
+      if (aggregate_origin != nullptr &&
+          aggregate_origin->kind == tir::OpKind::AggregatePack) {
+        for (std::size_t i = 0; i < aggregate_origin->release_fields.size() &&
+                                i < aggregate_origin->release_callees.size(); ++i)
+          value_releases.emplace_back(aggregate_origin->release_fields[i],
+                                      aggregate_origin->release_callees[i]);
+      } else if (!aggregate_external_call &&
+                 assignment.value().kind() == Expr::Kind::Call &&
+                 slot.type.is_struct()) {
+        // A function result transfers the struct as a whole, but has no
+        // AggregatePack producer. Reconstruct the same field release table from
+        // its declared layout so dereference stores can track its pointee.
+        const auto& fields = slot.type.struct_fields();
+        for (std::size_t i = 0; i < fields.size(); ++i) {
+          std::string release;
+          if (managed_field_release(fields[i].second, function, value,
+                                    release))
+            value_releases.emplace_back(static_cast<int>(i), std::move(release));
+        }
+      }
+      if (aggregate_origin != nullptr && aggregate_origin->kind == tir::OpKind::Call &&
+          aggregate_origin->external_call && slot.type.is_struct()) {
+        for (const auto& field : slot.type.struct_fields()) {
+          if (has_nested_managed_aggregate(field.second)) {
+            // Do not route nested foreign-owned blocks into aggregate.owned_drop;
+            // that shared drop walker only knows the language allocator.
+            value_releases.clear();
+            tir::Value foreign_owner = slot;
+            bool foreign_deref_owner = false;
+            if (const tir::Op* destination_op = defining_operation(function, slot);
+                destination_op != nullptr &&
+                destination_op->kind == tir::OpKind::GetElementPtr &&
+                destination_op->lhs.is_valid()) {
+              foreign_owner = destination_op->lhs;
+              if (const tir::Op* load_op =
+                      defining_operation(function, foreign_owner);
+                  load_op != nullptr && load_op->kind == tir::OpKind::Load &&
+                  load_op->lhs.is_valid()) {
+                foreign_owner = load_op->lhs;
+                foreign_deref_owner = true;
+              }
+            }
+            // A prior language-origin assignment may already have installed a
+            // deferred field walk (and pointer cleanup) for this same owner.
+            // Turn those entries off: their old release table is not valid for
+            // the newly stored foreign nested payload. This deliberately leaves
+            // the destination allocated rather than risk an invalid free.
+            for (auto& scope : deferred_expressions_)
+              for (auto& pending : scope) {
+                if (!pending.active || !pending.automatic ||
+                    !pending.owner_slot.is_valid() ||
+                    pending.owner_slot.id != foreign_owner.id)
+                  continue;
+                if (pending.callee == "aggregate.field_destroy" &&
+                    pending.deref_owner_slot_for_field_destroy ==
+                        foreign_deref_owner) {
+                  pending.active = false;
+                  pending.field_releases.clear();
+                  pending.drop_callee.clear();
+                  pending.drop_live_slot = tir::Value{};
+                  pending.drop_guards.clear();
+                } else if (foreign_deref_owner &&
+                           (pending.callee == "memory.deallocate" ||
+                            pending.callee == "aggregate.owned_drop")) {
+                  pending.active = false;
+                  pending.field_releases.clear();
+                  pending.drop_callee.clear();
+                  pending.drop_live_slot = tir::Value{};
+                  pending.drop_guards.clear();
+                }
+              }
+            break;
+          }
+        }
+      }
+      if (!value_releases.empty() && !assignment.destination_is_shared_storage()) {
         // `*name` lowers to a zero index into the pointer the binding holds. The
         // pointer itself is the value the lifetime analysis tracks, so the record
         // names it: a destination an arena or a pool owns then matches the
@@ -3897,11 +4064,7 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
           }
         }
         std::vector<std::pair<int, std::string>> releases;
-        for (std::size_t i = 0; i < origin->release_fields.size() &&
-                                i < origin->release_callees.size();
-             ++i)
-          releases.emplace_back(origin->release_fields[i],
-                                origin->release_callees[i]);
+        releases = value_releases;
         if (owner_scope < deferred_expressions_.size()) {
           for (auto& pending : deferred_expressions_[owner_scope]) {
             if (pending.automatic && pending.owner_slot.is_valid() &&
@@ -8840,16 +9003,33 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         gep.string_value = mem.member();
         gep.result = field_ptr;
         function.add_operation(std::move(gep));
-        tir::Value loaded = function.allocate_value(
-            field_type, expr.transfers_ownership() ? expr.ownership()
-                                                   : ValueOwnership::Trivial);
+        const bool temporary_owned_pointer =
+            base_val.type.is_owned_pointer() &&
+            !denotes_existing_storage(mem.base());
+        const bool field_has_resources =
+            contains_owned_resource_tir(field_type) ||
+            has_nested_destructor(field_type) ||
+            !destructor_symbol_for(field_type).empty();
+        const bool temporary_field_owner = temporary_owned_pointer &&
+            field_has_resources && expr.ownership() == ValueOwnership::Owned;
+        const ValueOwnership loaded_ownership =
+            (expr.transfers_ownership() || temporary_field_owner ||
+             (temporary_owned_pointer &&
+              expr.ownership() == ValueOwnership::Shared))
+                ? expr.ownership() : ValueOwnership::Trivial;
+        tir::Value loaded = function.allocate_value(field_type, loaded_ownership);
         tir::Op load;
         load.kind = tir::OpKind::Load;
         load.location = mem.location();
         load.lhs = field_ptr;
         load.result = loaded;
         function.add_operation(std::move(load));
-        if (expr.transfers_ownership() && !lowering_deferred_argument_) {
+        const bool transfer_field = expr.transfers_ownership() &&
+            (!lowering_deferred_argument_ || temporary_owned_pointer);
+        const bool clear_temporary_field =
+            temporary_field_owner ||
+            (temporary_owned_pointer && expr.transfers_ownership());
+        if (transfer_field || clear_temporary_field) {
           tir::Value empty = function.allocate_value(field_type);
           tir::Op clear_value;
           clear_value.kind = tir::OpKind::ConstantNull;
@@ -8906,11 +9086,39 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
             }
           }
           if (loaded.ownership == ValueOwnership::Owned ||
-              loaded.ownership == ValueOwnership::Shared) {
+              (transfer_field && loaded.ownership == ValueOwnership::Shared)) {
             tir::Value moved;
             TransferContextGuard guard(transfer_context_, tir::TransferKind::Field);
             emit_move(loaded, function, mem.location(), moved);
             loaded = moved;
+          }
+          // A field moved out of an owned pointer temporary is now independent.
+          // Clear it above, then release the temporary pointee and any remaining
+          // managed fields. Named pointers remain owned by their binding.
+        }
+        // A pointer temporary owns the pointee for this access only. Transfer
+        // owned fields above before destroying the remainder; scalar and
+        // borrowed reads need no field mutation, but still end the temporary's
+        // pointee lifetime here. A named pointer is left to its binding.
+        if (temporary_owned_pointer) {
+          const bool must_preserve_borrow =
+              expr.ownership() == ValueOwnership::Borrowed ||
+              expr.ownership() == ValueOwnership::MutableBorrowed ||
+              expr.ownership() == ValueOwnership::Shared ||
+              lowering_deferred_argument_;
+          if (!clear_temporary_field && must_preserve_borrow) {
+            // The loaded field may be a borrow into the pointee. Keep its owner
+            // alive until the enclosing call/defer and other uses in this scope
+            // finish; releasing it here would hand a dangling argument onward.
+            DeferredCall cleanup;
+            cleanup.callee = base_val.type.is_resource_pointer()
+                ? cleanup_for_resource_domain(base_val.type.resource_domain())
+                : "memory.deallocate";
+            cleanup.location = mem.location();
+            cleanup.arguments.push_back(base_val);
+            deferred_expressions_.back().push_back(std::move(cleanup));
+          } else {
+            release_owned_value(base_val.type, base_val, mem.location(), function);
           }
         }
         return loaded;

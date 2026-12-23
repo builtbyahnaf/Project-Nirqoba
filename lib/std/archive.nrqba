@@ -1187,6 +1187,60 @@ int function check_existing_prefixes(string target) {
     return 0;
 }
 
+// Checks that each existing component of `canonical_name` under `destination`
+// is spelled on disk exactly as in the archive or differs only by ASCII case.
+// A component that exists on disk but matches neither rule is an alias created
+// by non-ASCII filesystem case folding (for example `ä.txt` resolving to an
+// existing `Ä.txt`). Preflight rejects such an overwrite target with
+// `ERR_EXISTS` so two archive entries cannot silently replace the same
+// pre-existing file. New components stop the walk because nothing exists below
+// them yet.
+int function check_existing_target_spelling(string destination, string canonical_name) {
+    var string_owned current = "" + destination;
+    var int start = 0;
+    var int i = 0;
+    while (i <= canonical_name.length) {
+        let bool boundary = (i == canonical_name.length) ||
+                            (((canonical_name[i] as int) & 255) == 47);
+        if (boundary) {
+            let string_owned piece = string.slice(canonical_name, start, i);
+            if (piece.length > 0) {
+                let result.Result<list.List<string_owned>, int> listed = fs.list_dir(current);
+                var bool exact = false;
+                var bool ascii_folded = false;
+                switch (listed) {
+                    case Result.Ok(list.List<string_owned> names): {
+                        var list.List<string_owned> entries = names;
+                        let int n = string_count(&entries);
+                        var int j = 0;
+                        while (j < n) {
+                            let string_owned candidate = get_string(&entries, j);
+                            if (candidate == piece) {
+                                exact = true;
+                            } else if (ascii_equal_fold(candidate, piece)) {
+                                ascii_folded = true;
+                            }
+                            j = j + 1;
+                        }
+                    }
+                    case Result.Err(int code): { return ERR_IO; }
+                }
+                if (!exact && !ascii_folded) {
+                    let string_owned candidate_path = join_entry_path(current, piece);
+                    if (exists(candidate_path)) {
+                        return ERR_EXISTS;
+                    }
+                    return 0;
+                }
+                current = join_entry_path(current, piece);
+            }
+            start = i + 1;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
 int function map_extract_io_error(int code) {
     if (code == 80 || code == 183) {
         return ERR_EXISTS;
@@ -1256,27 +1310,198 @@ int function ensure_relative_directories(
     return 0;
 }
 
-void function rollback_extraction(
+// Streams bytes from `source` to `target` through secure handles in bounded
+// chunks so rollback backups do not hold whole files in memory. When
+// `target_exists` is true the target is truncated and replaced; otherwise it
+// must not exist and is created exclusively.
+int function stream_copy_secure(string source, string target, bool target_exists) {
+    let result.Result<fs.File, int> source_opened =
+        fs.File.open(source, fs.open_read() | fs.open_secure());
+    switch (source_opened) {
+        case Result.Ok(fs.File source_file): {
+            var int target_mode = fs.open_write() | fs.open_secure();
+            if (target_exists) {
+                target_mode = target_mode | fs.open_truncate();
+            } else {
+                target_mode = target_mode | fs.open_create() | fs.open_exclusive();
+            }
+            let result.Result<fs.File, int> target_opened = fs.File.open(target, target_mode);
+            switch (target_opened) {
+                case Result.Ok(fs.File target_file): {
+                    var bool copied = true;
+                    var bool at_end = false;
+                    while (copied && !at_end) {
+                        let result.Result<list.List<uint8>, int> read =
+                            source_file.read_chunk(65536);
+                        switch (read) {
+                            case Result.Ok(list.List<uint8> data): {
+                                var list.List<uint8> chunk = data;
+                                let int count = list_len<uint8>(&chunk);
+                                if (count == 0) {
+                                    at_end = true;
+                                } else {
+                                    let result.Result<int, int> wrote =
+                                        target_file.write_bytes(&chunk);
+                                    switch (wrote) {
+                                        case Result.Ok(int written): {
+                                            if (written != count) { copied = false; }
+                                        }
+                                        case Result.Err(int code): { copied = false; }
+                                    }
+                                }
+                            }
+                            case Result.Err(int code): { copied = false; }
+                        }
+                    }
+                    if (copied) {
+                        let result.Result<bool, int> flushed = target_file.flush();
+                        switch (flushed) {
+                            case Result.Ok(bool value): {
+                                if (!value) { copied = false; }
+                            }
+                            case Result.Err(int code): { copied = false; }
+                        }
+                    }
+                    let result.Result<bool, int> target_closed = target_file.close();
+                    switch (target_closed) {
+                        case Result.Ok(bool value): {
+                            if (!value) { copied = false; }
+                        }
+                        case Result.Err(int code): { copied = false; }
+                    }
+                    let result.Result<bool, int> source_closed = source_file.close();
+                    switch (source_closed) {
+                        case Result.Ok(bool value): { }
+                        case Result.Err(int code): { }
+                    }
+                    if (copied) {
+                        return 0;
+                    }
+                    return ERR_IO;
+                }
+                case Result.Err(int code): {
+                    let result.Result<bool, int> source_closed = source_file.close();
+                    switch (source_closed) {
+                        case Result.Ok(bool value): { }
+                        case Result.Err(int close_code): { }
+                    }
+                    return ERR_IO;
+                }
+            }
+        }
+        case Result.Err(int code): { return ERR_IO; }
+    }
+    return ERR_IO;
+}
+
+// Copies an existing target to a unique temporary file before it is replaced.
+// The returned path is removed after a successful extraction or after the
+// backup has been restored during rollback.
+result.Result<string_owned, int> function backup_existing_target(string target) {
+    let result.Result<string_owned, int> made =
+        fs.create_temp_file("nrqba_archive_backup_", ".tmp");
+    switch (made) {
+        case Result.Ok(string_owned backup_path): {
+            let int copied = stream_copy_secure(target, backup_path, true);
+            if (copied != 0) {
+                let result.Result<bool, int> removed = remove_file(backup_path);
+                switch (removed) {
+                    case Result.Ok(bool value): { }
+                    case Result.Err(int code): { }
+                }
+                return result.err(ERR_IO);
+            }
+            return result.ok(backup_path);
+        }
+        case Result.Err(int code): { return result.err(ERR_IO); }
+    }
+    return result.err(ERR_IO);
+}
+
+// Removes temporary backups once extraction has completed successfully.
+bool function cleanup_extraction_backups(borrow ptr list.List<string_owned> overwritten_backups) {
+    var bool clean = true;
+    var int i = 0;
+    let int count = string_count(overwritten_backups);
+    while (i < count) {
+        let string_owned path = get_string(overwritten_backups, i);
+        let result.Result<bool, int> removed = remove_file(path);
+        switch (removed) {
+            case Result.Ok(bool value): {
+                if (!value) { clean = false; }
+            }
+            case Result.Err(int code): { clean = false; }
+        }
+        i = i + 1;
+    }
+    return clean;
+}
+
+// Returns true only when every created file/directory was removed and every
+// replaced pre-existing file was restored from its backup. A restore failure
+// leaves that temporary backup in place for manual recovery.
+bool function rollback_extraction(
     borrow ptr list.List<string_owned> created_files,
     borrow ptr list.List<string_owned> created_dirs,
+    borrow ptr list.List<string_owned> overwritten_targets,
+    borrow ptr list.List<string_owned> overwritten_backups,
     bool root_created,
     string destination
 ) {
+    var bool clean = true;
     var int i = string_count(created_files) - 1;
     while (i >= 0) {
         let string_owned path = get_string(created_files, i);
-        remove_file(path);
+        let result.Result<bool, int> removed = remove_file(path);
+        switch (removed) {
+            case Result.Ok(bool value): {
+                if (!value) { clean = false; }
+            }
+            case Result.Err(int code): { clean = false; }
+        }
+        i = i - 1;
+    }
+    i = string_count(overwritten_targets) - 1;
+    while (i >= 0) {
+        let string_owned target = get_string(overwritten_targets, i);
+        let string_owned backup = get_string(overwritten_backups, i);
+        let bool target_exists = exists(target);
+        let int restored = stream_copy_secure(backup, target, target_exists);
+        if (restored != 0) {
+            clean = false;
+        } else {
+            let result.Result<bool, int> removed = remove_file(backup);
+            switch (removed) {
+                case Result.Ok(bool value): {
+                    if (!value) { clean = false; }
+                }
+                case Result.Err(int code): { clean = false; }
+            }
+        }
         i = i - 1;
     }
     i = string_count(created_dirs) - 1;
     while (i >= 0) {
         let string_owned path = get_string(created_dirs, i);
-        remove_dir(path);
+        let result.Result<bool, int> removed = remove_dir(path);
+        switch (removed) {
+            case Result.Ok(bool value): {
+                if (!value) { clean = false; }
+            }
+            case Result.Err(int code): { clean = false; }
+        }
         i = i - 1;
     }
     if (root_created) {
-        remove_dir(destination);
+        let result.Result<bool, int> removed = remove_dir(destination);
+        switch (removed) {
+            case Result.Ok(bool value): {
+                if (!value) { clean = false; }
+            }
+            case Result.Err(int code): { clean = false; }
+        }
     }
+    return clean;
 }
 
 // Validates options, entry names and kinds, duplicate/case-folded target
@@ -1401,6 +1626,12 @@ int function preflight_extraction(
                 case Result.Err(int code): { return ERR_IO; }
             }
         }
+        if (existed != 0 && options.overwrite && item.kind == ENTRY_FILE) {
+            let int spelling_status = check_existing_target_spelling(destination, name);
+            if (spelling_status != 0) {
+                return spelling_status;
+            }
+        }
         if (item.kind == ENTRY_FILE) {
             let int64 offset = get_i64(offsets, i);
             let int method = get_i64(methods, i) as int;
@@ -1467,7 +1698,9 @@ int function write_extracted_entry(
     int64 expanded_size,
     uint32 expected_crc,
     int64 max_entry_size,
-    borrow mut ptr list.List<string_owned> created_files
+    borrow mut ptr list.List<string_owned> created_files,
+    borrow mut ptr list.List<string_owned> overwritten_targets,
+    borrow mut ptr list.List<string_owned> overwritten_backups
 ) {
     let result.Result<list.List<uint8>, int> decoded = decode_entry_data(
         raw, offset, stored_size, expanded_size, expected_crc, method, max_entry_size);
@@ -1475,6 +1708,15 @@ int function write_extracted_entry(
         case Result.Ok(list.List<uint8> data): {
             var list.List<uint8> content = data;
             let int64 expected = list_len<uint8>(&content) as int64;
+            var string_owned backup_path = "" + "";
+            if (existed) {
+                let result.Result<string_owned, int> backed_up =
+                    backup_existing_target(target);
+                switch (backed_up) {
+                    case Result.Ok(string_owned path): { backup_path = path; }
+                    case Result.Err(int code): { return code; }
+                }
+            }
             let result.Result<fs.File, int> opened =
                 open_extract_target(target, existed);
             switch (opened) {
@@ -1483,6 +1725,9 @@ int function write_extracted_entry(
                         // The exclusive open succeeded, so this extraction
                         // created the target and rollback may remove it.
                         push_string(created_files, "" + target);
+                    } else {
+                        push_string(overwritten_targets, "" + target);
+                        push_string(overwritten_backups, "" + backup_path);
                     }
                     var bool write_ok = true;
                     let result.Result<int, int> wrote = file.write_bytes(&content);
@@ -1512,7 +1757,18 @@ int function write_extracted_entry(
                     }
                     return write_ok ? 0 : ERR_IO;
                 }
-                case Result.Err(int code): { return code; }
+                case Result.Err(int code): {
+                    if (existed) {
+                        let result.Result<bool, int> removed = remove_file(backup_path);
+                        switch (removed) {
+                            case Result.Ok(bool value): {
+                                if (!value) { return ERR_IO; }
+                            }
+                            case Result.Err(int error_code): { return ERR_IO; }
+                        }
+                    }
+                    return code;
+                }
             }
         }
         case Result.Err(int code): { return code; }
@@ -1522,9 +1778,10 @@ int function write_extracted_entry(
 
 // Extracts a parsed archive into `destination`. Preflight validation and
 // checksum verification complete before any directory or file is created.
-// Newly created files and directories are removed on a write failure. Files
-// that already existed and were replaced under `overwrite` cannot be restored
-// on rollback; this limitation is documented in `docs/archive.md`.
+// Newly created files and directories are removed on a write failure, and
+// pre-existing files replaced under `overwrite` are restored from bounded
+// temporary backups. Rollback or backup-cleanup failures are reported as
+// `ERR_IO`.
 result.Result<bool, int> function extract_parsed_entries(
     borrow ptr list.List<uint8> raw,
     borrow ptr list.List<ArchiveEntry> entries,
@@ -1554,6 +1811,8 @@ result.Result<bool, int> function extract_parsed_entries(
     }
     var list.List<string_owned> created_files = new_string_list(16);
     var list.List<string_owned> created_dirs = new_string_list(16);
+    var list.List<string_owned> overwritten_targets = new_string_list(16);
+    var list.List<string_owned> overwritten_backups = new_string_list(16);
     var int i = 0;
     while (i < count) {
         let ArchiveEntry item = list_get<ArchiveEntry>(entries, i);
@@ -1562,7 +1821,11 @@ result.Result<bool, int> function extract_parsed_entries(
         if (item.kind == ENTRY_DIRECTORY) {
             let int made_dirs = ensure_relative_directories(destination, name, &created_dirs);
             if (made_dirs != 0) {
-                rollback_extraction(&created_files, &created_dirs, root_created, destination);
+                let bool rolled_back = rollback_extraction(
+                    &created_files, &created_dirs,
+                    &overwritten_targets, &overwritten_backups,
+                    root_created, destination);
+                if (!rolled_back) { return result.err(ERR_IO); }
                 return result.err(made_dirs);
             }
         } else {
@@ -1570,7 +1833,11 @@ result.Result<bool, int> function extract_parsed_entries(
             if (parent.length > 0) {
                 let int made_parent = ensure_relative_directories(destination, parent, &created_dirs);
                 if (made_parent != 0) {
-                    rollback_extraction(&created_files, &created_dirs, root_created, destination);
+                    let bool rolled_back = rollback_extraction(
+                        &created_files, &created_dirs,
+                        &overwritten_targets, &overwritten_backups,
+                        root_created, destination);
+                    if (!rolled_back) { return result.err(ERR_IO); }
                     return result.err(made_parent);
                 }
             }
@@ -1587,14 +1854,24 @@ result.Result<bool, int> function extract_parsed_entries(
                 item.size,
                 item.crc32,
                 options.max_entry_size,
-                &created_files
+                &created_files,
+                &overwritten_targets,
+                &overwritten_backups
             );
             if (write_status != 0) {
-                rollback_extraction(&created_files, &created_dirs, root_created, destination);
+                let bool rolled_back = rollback_extraction(
+                    &created_files, &created_dirs,
+                    &overwritten_targets, &overwritten_backups,
+                    root_created, destination);
+                if (!rolled_back) { return result.err(ERR_IO); }
                 return result.err(write_status);
             }
         }
         i = i + 1;
+    }
+    let bool backups_clean = cleanup_extraction_backups(&overwritten_backups);
+    if (!backups_clean) {
+        return result.err(ERR_IO);
     }
     return result.ok(true);
 }

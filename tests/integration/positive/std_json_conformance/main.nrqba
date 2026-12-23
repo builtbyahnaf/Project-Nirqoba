@@ -64,6 +64,122 @@ bool function duplicate_key_last_wins() {
     return false;
 }
 
+string_owned function key_name(int index) {
+    return "k" + string.from_int(index);
+}
+
+bool function wide_object_mutation() {
+    var json.JsonDocument built = json.JsonDocument.create();
+    let int32 root = built.make_object();
+    var int i = 0;
+    while (i < 150) {
+        if (!built.object_set(root, key_name(i), built.make_int(i as int64))) {
+            return false;
+        }
+        i = i + 1;
+    }
+    if (built.len(root) != (150 as int32)) { return false; }
+    if (built.key_at(root, 0 as int32) != "k0") { return false; }
+    if (built.key_at(root, 149 as int32) != "k149") { return false; }
+    if (built.get(root, "missing") != json.JSON_NONE) { return false; }
+    i = 0;
+    while (i < 150) {
+        let int32 value = built.get(root, key_name(i));
+        if (value == json.JSON_NONE) { return false; }
+        if (built.as_int(value) != (i as int64)) { return false; }
+        i = i + 1;
+    }
+    // Replacing a key preserves its slot and updates its value.
+    if (!built.object_set(root, "k75", built.make_int(9999 as int64))) { return false; }
+    if (built.len(root) != (150 as int32)) { return false; }
+    if (built.key_at(root, 75 as int32) != "k75") { return false; }
+    if (built.as_int(built.get(root, "k75")) != (9999 as int64)) { return false; }
+    // Removing first, middle, and last keeps links and count consistent.
+    if (!built.object_remove(root, "k0")) { return false; }
+    if (built.object_remove(root, "k0")) { return false; }
+    if (built.get(root, "k0") != json.JSON_NONE) { return false; }
+    if (!built.object_remove(root, "k75")) { return false; }
+    if (!built.object_remove(root, "k149")) { return false; }
+    if (built.len(root) != (147 as int32)) { return false; }
+    if (built.key_at(root, 0 as int32) != "k1") { return false; }
+    if (built.key_at(root, 73 as int32) != "k74") { return false; }
+    if (built.key_at(root, 74 as int32) != "k76") { return false; }
+    if (built.key_at(root, 146 as int32) != "k148") { return false; }
+    // A removed key is appended at the end when added again.
+    if (!built.object_set(root, "k0", built.make_int(-1 as int64))) { return false; }
+    if (built.len(root) != (148 as int32)) { return false; }
+    if (built.key_at(root, 147 as int32) != "k0") { return false; }
+    if (built.as_int(built.get(root, "k0")) != (-1 as int64)) { return false; }
+    built.set_root(root);
+    let string_owned text = json.stringify(&built);
+    if (!string.contains(text, "\"k1\":1")) { return false; }
+    if (!string.contains(text, "\"k76\":76")) { return false; }
+    if (!string.contains(text, "\"k0\":-1")) { return false; }
+    if (string.contains(text, "\"k75\"")) { return false; }
+    if (string.contains(text, "\"k149\"")) { return false; }
+    switch (json.parse(text)) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            let int32 r = doc.root();
+            return doc.len(r) == (148 as int32) &&
+                doc.key_at(r, 0 as int32) == "k1" &&
+                doc.key_at(r, 147 as int32) == "k0" &&
+                doc.as_int(doc.get(r, "k0")) == (-1 as int64) &&
+                doc.as_int(doc.get(r, "k76")) == (76 as int64);
+        }
+        case Result.Err(json.JsonError e): { return false; }
+    }
+    return false;
+}
+
+bool function duplicate_keys_preserve_order() {
+    switch (json.parse("{\"a\":1,\"b\":2,\"a\":3,\"c\":4,\"b\":5}")) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            let int32 root = doc.root();
+            return doc.len(root) == (3 as int32) &&
+                doc.key_at(root, 0 as int32) == "a" &&
+                doc.key_at(root, 1 as int32) == "b" &&
+                doc.key_at(root, 2 as int32) == "c" &&
+                doc.as_int(doc.get(root, "a")) == (3 as int64) &&
+                doc.as_int(doc.get(root, "b")) == (5 as int64) &&
+                doc.as_int(doc.get(root, "c")) == (4 as int64);
+        }
+        case Result.Err(json.JsonError e): { return false; }
+    }
+    return false;
+}
+
+bool function object_mutation_serialization() {
+    var json.JsonDocument doc = json.JsonDocument.create();
+    let int32 root = doc.make_object();
+    doc.object_set(root, "a", doc.make_int(1 as int64));
+    doc.object_set(root, "b", doc.make_int(2 as int64));
+    doc.object_set(root, "a", doc.make_int(3 as int64));
+    doc.set_root(root);
+    let string_owned first = json.stringify(&doc);
+    if (first != "{\"a\":3,\"b\":2}") { return false; }
+    doc.object_remove(root, "a");
+    doc.object_set(root, "a", doc.make_int(9 as int64));
+    let string_owned second = json.stringify(&doc);
+    return second == "{\"b\":2,\"a\":9}";
+}
+
+bool function detached_node_reuse() {
+    var json.JsonDocument built = json.JsonDocument.create();
+    let int32 root = built.make_object();
+    let int32 node = built.make_int(55 as int64);
+    if (!built.object_set(root, "tmp", node)) { return false; }
+    if (!built.object_remove(root, "tmp")) { return false; }
+    if (!built.object_set(root, "moved", node)) { return false; }
+    // An attached node cannot be claimed by a second key.
+    if (built.object_set(root, "again", node)) { return false; }
+    if (built.get(root, "again") != json.JSON_NONE) { return false; }
+    if (built.len(root) != (1 as int32)) { return false; }
+    if (built.key_at(root, 0 as int32) != "moved") { return false; }
+    return built.as_int(built.get(root, "moved")) == (55 as int64);
+}
+
 bool function levels_depth(string src, int32 depth) {
     switch (json.parse_with_depth(src, depth)) {
         case Result.Ok(json.JsonDocument d): { return true; }
@@ -85,6 +201,14 @@ int function main() {
     if (parses("[1, 2, 3]") && parses("{\"a\": 1, \"b\": [true, null]}")) { passed = passed + 1; } else { print("fail_containers"); }
     total = total + 1;
     if (duplicate_key_last_wins()) { passed = passed + 1; } else { print("fail_duplicate_last_wins"); }
+    total = total + 1;
+    if (duplicate_keys_preserve_order()) { passed = passed + 1; } else { print("fail_duplicate_order"); }
+    total = total + 1;
+    if (wide_object_mutation()) { passed = passed + 1; } else { print("fail_wide_object_mutation"); }
+    total = total + 1;
+    if (object_mutation_serialization()) { passed = passed + 1; } else { print("fail_object_mutation_serialization"); }
+    total = total + 1;
+    if (detached_node_reuse()) { passed = passed + 1; } else { print("fail_detached_node_reuse"); }
     total = total + 1;
 
     // Strings and Unicode escapes.

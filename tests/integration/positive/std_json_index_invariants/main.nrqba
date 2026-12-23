@@ -1,0 +1,253 @@
+import json;
+import result;
+import string;
+
+string_owned function key_name(int index) {
+    return "k" + string.from_int(index);
+}
+
+int function expect(bool condition, int failures) {
+    if (condition) {
+        return failures;
+    }
+    return failures + 1;
+}
+
+int function expect_parse_error(string input, int failures) {
+    let result.Result<json.JsonDocument, json.JsonError> parsed = json.parse(input);
+    switch (parsed) {
+        case Result.Ok(json.JsonDocument d): { return failures + 1; }
+        case Result.Err(json.JsonError e): { return failures; }
+    }
+}
+
+int function main() {
+    var int failures = 0;
+
+    // Wide object: crosses the initial index capacity and forces rebuilds.
+    var json.JsonDocument built = json.JsonDocument.create();
+    let int32 root = built.make_object();
+    built.set_root(root);
+    var int i = 0;
+    while (i < 150) {
+        built.object_set(root, key_name(i), built.make_int(i as int64));
+        i = i + 1;
+    }
+    failures = expect(built.len(root) == (150 as int32), failures);
+    failures = expect(built.key_at(root, 0 as int32) == "k0", failures);
+    failures = expect(built.key_at(root, 149 as int32) == "k149", failures);
+    i = 0;
+    while (i < 150) {
+        let int32 value = built.get(root, key_name(i));
+        failures = expect(value != json.JSON_NONE, failures);
+        failures = expect(built.as_int(value) == (i as int64), failures);
+        i = i + 1;
+    }
+    failures = expect(built.get(root, "missing") == json.JSON_NONE, failures);
+
+    // Replacing an existing key keeps its position and updates the value.
+    built.object_set(root, "k75", built.make_int(9999 as int64));
+    failures = expect(built.len(root) == (150 as int32), failures);
+    failures = expect(built.key_at(root, 75 as int32) == "k75", failures);
+    failures = expect(built.as_int(built.get(root, "k75")) == 9999 as int64, failures);
+    built.object_set(root, "k0", built.make_int(-1 as int64));
+    failures = expect(built.as_int(built.get(root, "k0")) == -1 as int64, failures);
+    failures = expect(built.entry_key(built.first_child_of(root)) == "k0", failures);
+    built.object_set(root, "k149", built.make_int(-149 as int64));
+    failures = expect(built.as_int(built.get(root, "k149")) == -149 as int64, failures);
+    failures = expect(built.key_at(root, (built.len(root) - (1 as int32))) == "k149", failures);
+    failures = expect(built.len(root) == (150 as int32), failures);
+
+    // Removing first, middle, and last keeps links and count consistent.
+    failures = expect(built.object_remove(root, "k0"), failures);
+    failures = expect(built.object_remove(root, "k0") == false, failures);
+    failures = expect(built.get(root, "k0") == json.JSON_NONE, failures);
+    failures = expect(built.len(root) == (149 as int32), failures);
+    failures = expect(built.key_at(root, 0 as int32) == "k1", failures);
+    failures = expect(built.entry_key(built.first_child_of(root)) == "k1", failures);
+
+    failures = expect(built.object_remove(root, "k75"), failures);
+    failures = expect(built.get(root, "k75") == json.JSON_NONE, failures);
+    failures = expect(built.len(root) == (148 as int32), failures);
+    failures = expect(built.key_at(root, 73 as int32) == "k74", failures);
+    failures = expect(built.key_at(root, 74 as int32) == "k76", failures);
+    failures = expect(built.as_int(built.get(root, "k74")) == 74 as int64, failures);
+    failures = expect(built.as_int(built.get(root, "k76")) == 76 as int64, failures);
+
+    failures = expect(built.object_remove(root, "k149"), failures);
+    failures = expect(built.get(root, "k149") == json.JSON_NONE, failures);
+    failures = expect(built.len(root) == (147 as int32), failures);
+    failures = expect(built.key_at(root, 146 as int32) == "k148", failures);
+    failures = expect(built.key_at(root, (built.len(root) - (1 as int32))) == "k148", failures);
+
+    // Keys added after removals go to the end; removed keys reappear there.
+    built.object_set(root, "k0", built.make_int(1000 as int64));
+    failures = expect(built.len(root) == (148 as int32), failures);
+    failures = expect(built.key_at(root, 147 as int32) == "k0", failures);
+    failures = expect(built.as_int(built.get(root, "k0")) == 1000 as int64, failures);
+
+    // A detached node can be attached again under a new key, but an attached
+    // node cannot be stolen by a second key.
+    let int32 movable = built.make_int(55 as int64);
+    failures = expect(built.object_set(root, "tmp", movable), failures);
+    failures = expect(built.object_remove(root, "tmp"), failures);
+    failures = expect(built.object_set(root, "moved", movable), failures);
+    failures = expect(built.object_set(root, "again", movable) == false, failures);
+    failures = expect(built.get(root, "again") == json.JSON_NONE, failures);
+    failures = expect(built.as_int(built.get(root, "moved")) == 55 as int64, failures);
+
+    // Sibling objects sharing key names do not collide in the index.
+    let int32 obj_a = built.make_object();
+    let int32 obj_b = built.make_object();
+    built.object_set(obj_a, "shared", built.make_int(1 as int64));
+    built.object_set(obj_b, "shared", built.make_int(2 as int64));
+    built.object_set(obj_a, "shared", built.make_int(3 as int64));
+    failures = expect(built.as_int(built.get(obj_a, "shared")) == 3 as int64, failures);
+    failures = expect(built.as_int(built.get(obj_b, "shared")) == 2 as int64, failures);
+    failures = expect(built.object_remove(obj_a, "shared"), failures);
+    failures = expect(built.get(obj_a, "shared") == json.JSON_NONE, failures);
+    failures = expect(built.as_int(built.get(obj_b, "shared")) == 2 as int64, failures);
+    built.object_set(root, "obj_a", obj_a);
+    built.object_set(root, "obj_b", obj_b);
+    failures = expect(built.len(obj_a) == (0 as int32), failures);
+    failures = expect(built.len(obj_b) == (1 as int32), failures);
+
+    // Serialization reflects the maintained sibling order.
+    let string_owned out = json.stringify(&built);
+    failures = expect(string.contains(out, "\"k1\":1"), failures);
+    failures = expect(string.contains(out, "\"k74\":74"), failures);
+    failures = expect(string.contains(out, "\"k76\":76"), failures);
+    failures = expect(string.contains(out, "\"k75\"") == false, failures);
+    failures = expect(string.contains(out, "\"k149\"") == false, failures);
+    let result.Result<json.JsonDocument, json.JsonError> re_out = json.parse(out);
+    switch (re_out) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            let int32 rr = doc.root();
+            failures = expect(doc.len(rr) == (151 as int32), failures);
+            failures = expect(doc.key_at(rr, 0 as int32) == "k1", failures);
+            failures = expect(doc.key_at(rr, 146 as int32) == "k148", failures);
+            failures = expect(doc.key_at(rr, 147 as int32) == "k0", failures);
+            failures = expect(doc.key_at(rr, 150 as int32) == "obj_b", failures);
+            failures = expect(doc.as_int(doc.get(rr, "moved")) == 55 as int64, failures);
+            failures = expect(doc.as_int(doc.get(rr, "k76")) == 76 as int64, failures);
+        }
+        case Result.Err(json.JsonError e): { failures = failures + 1; }
+    }
+
+    // Parsing duplicate keys: last value wins, first position is kept, and the
+    // index stays consistent across repeated replacements.
+    var sb = string_builder.new();
+    string_builder.append(sb, "{");
+    i = 0;
+    while (i < 200) {
+        if (i > 0) {
+            string_builder.append(sb, ",");
+        }
+        string_builder.append(sb, "\"k");
+        let int slot = i % 100;
+        string_builder.append(sb, string.from_int(slot));
+        string_builder.append(sb, "\":");
+        string_builder.append(sb, string.from_int(i));
+        i = i + 1;
+    }
+    string_builder.append(sb, "}");
+    let string_owned dup_text = string_builder.build(sb);
+    let result.Result<json.JsonDocument, json.JsonError> dup = json.parse(dup_text);
+    switch (dup) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            let int32 r = doc.root();
+            failures = expect(doc.len(r) == (100 as int32), failures);
+            i = 0;
+            while (i < 100) {
+                failures = expect(doc.key_at(r, i as int32) == key_name(i), failures);
+                failures = expect(doc.as_int(doc.get(r, key_name(i))) == ((i + 100) as int64), failures);
+                i = i + 1;
+            }
+        }
+        case Result.Err(json.JsonError e): { failures = failures + 1; }
+    }
+
+    // Numeric parsing edges: exact int64 bounds, out-of-range demotion to
+    // double, negative zero, and fractional/exponent forms.
+    let result.Result<json.JsonDocument, json.JsonError> nums = json.parse(
+        "[0,-0,9223372036854775807,-9223372036854775808,"
+        + "9223372036854775808,-9223372036854775809,"
+        + "1.0,1e0,1E+2,-1.5e-2,9007199254740993]");
+    switch (nums) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            let int32 r = doc.root();
+            failures = expect(doc.is_integer(doc.at(r, 0 as int32)), failures);
+            failures = expect(doc.as_int(doc.at(r, 0 as int32)) == 0 as int64, failures);
+            failures = expect(doc.is_integer(doc.at(r, 1 as int32)), failures);
+            failures = expect(doc.as_int(doc.at(r, 1 as int32)) == 0 as int64, failures);
+            failures = expect(doc.is_integer(doc.at(r, 2 as int32)), failures);
+            failures = expect(doc.as_int(doc.at(r, 2 as int32)) == 9223372036854775807 as int64, failures);
+            failures = expect(doc.is_integer(doc.at(r, 3 as int32)), failures);
+            failures = expect(doc.as_int(doc.at(r, 3 as int32)) == -9223372036854775808 as int64, failures);
+            failures = expect(doc.is_integer(doc.at(r, 4 as int32)) == false, failures);
+            failures = expect(doc.as_number(doc.at(r, 4 as int32)) == 9223372036854775808.0, failures);
+            failures = expect(doc.is_integer(doc.at(r, 5 as int32)) == false, failures);
+            failures = expect(doc.as_number(doc.at(r, 5 as int32)) < 0.0, failures);
+            failures = expect(doc.is_integer(doc.at(r, 6 as int32)) == false, failures);
+            failures = expect(doc.as_number(doc.at(r, 6 as int32)) == 1.0, failures);
+            failures = expect(doc.as_number(doc.at(r, 7 as int32)) == 1.0, failures);
+            failures = expect(doc.as_number(doc.at(r, 8 as int32)) == 100.0, failures);
+            failures = expect(doc.as_number(doc.at(r, 9 as int32)) == -0.015, failures);
+            failures = expect(doc.as_int(doc.at(r, 10 as int32)) == 9007199254740993 as int64, failures);
+        }
+        case Result.Err(json.JsonError e): { failures = failures + 1; }
+    }
+    failures = expect_parse_error("01", failures);
+    failures = expect_parse_error("-", failures);
+    failures = expect_parse_error("1.", failures);
+    failures = expect_parse_error("1e", failures);
+    failures = expect_parse_error("1e+", failures);
+    failures = expect_parse_error("+1", failures);
+    failures = expect_parse_error(".5", failures);
+    failures = expect_parse_error("-01", failures);
+    failures = expect_parse_error("NaN", failures);
+    failures = expect_parse_error("Infinity", failures);
+
+    // Plain/escaped/Unicode strings round-trip through the fast escape path.
+    let result.Result<json.JsonDocument, json.JsonError> strs = json.parse(
+        "{\"plain\":\"just text\",\"ctl\":\"a\\nb\\tc\",\"q\":\"x\\\"y\\\\z\","
+        + "\"u\":\"\\u00e9\",\"emoji\":\"\\uD83D\\uDE00\",\"utf8\":\"café 日本語\"}");
+    switch (strs) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            let int32 r = doc.root();
+            failures = expect(doc.as_string(doc.get(r, "plain")) == "just text", failures);
+            failures = expect(doc.as_string(doc.get(r, "ctl")) == "a\nb\tc", failures);
+            failures = expect(doc.as_string(doc.get(r, "q")) == "x\"y\\z", failures);
+            failures = expect(doc.as_string(doc.get(r, "u")) == "é", failures);
+            failures = expect(doc.as_string(doc.get(r, "emoji")) == "😀", failures);
+            failures = expect(doc.as_string(doc.get(r, "utf8")) == "café 日本語", failures);
+            let string_owned text = json.stringify(&doc);
+            let result.Result<json.JsonDocument, json.JsonError> again = json.parse(text);
+            switch (again) {
+                case Result.Ok(json.JsonDocument d2): {
+                    var json.JsonDocument doc2 = d2;
+                    let int32 r2 = doc2.root();
+                    failures = expect(doc2.as_string(doc2.get(r2, "plain")) == "just text", failures);
+                    failures = expect(doc2.as_string(doc2.get(r2, "ctl")) == "a\nb\tc", failures);
+                    failures = expect(doc2.as_string(doc2.get(r2, "q")) == "x\"y\\z", failures);
+                    failures = expect(doc2.as_string(doc2.get(r2, "u")) == "é", failures);
+                    failures = expect(doc2.as_string(doc2.get(r2, "emoji")) == "😀", failures);
+                    failures = expect(doc2.as_string(doc2.get(r2, "utf8")) == "café 日本語", failures);
+                }
+                case Result.Err(json.JsonError e): { failures = failures + 1; }
+            }
+        }
+        case Result.Err(json.JsonError e): { failures = failures + 1; }
+    }
+
+    print(failures);
+    if (failures == 0) {
+        print("json_index_invariants_ok");
+        return 0;
+    }
+    return 1;
+}

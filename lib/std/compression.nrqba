@@ -2,6 +2,7 @@ module compression;
 
 import fs;
 import list;
+import path;
 import result;
 
 // Pure-Nirqoba compression and checksum foundations.
@@ -1377,6 +1378,25 @@ public result.Result<bool, int> function gzip_compress_file(
     return gzip_compress_file_with_buffer(source_path, destination_path, 65536);
 }
 
+// Windows path comparison for the absolute, lexically normalized paths below.
+// ASCII case folding matches drive letters and the common case-insensitive
+// path components without allocating a second string.
+bool function same_compression_path(string a, string b) {
+    if (a.length != b.length) {
+        return false;
+    }
+    var int i = 0;
+    while (i < a.length) {
+        var int left = a[i] as int;
+        var int right = b[i] as int;
+        if (left >= 65 && left <= 90) { left = left + 32; }
+        if (right >= 65 && right <= 90) { right = right + 32; }
+        if (left != right) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
 // Streaming GZIP file compression with a caller-selected chunk size. A chunk
 // below 1 is rejected with `ERR_INVALID_ARGUMENT`; file failures return
 // `ERR_IO`. Peak memory is bounded by one chunk plus its compressed member.
@@ -1387,6 +1407,21 @@ public result.Result<bool, int> function gzip_compress_file_with_buffer(
 ) {
     if (chunk_size < 1) {
         return result.err(ERR_INVALID_ARGUMENT);
+    }
+    let result.Result<string_owned, int> absolute_source = path.absolute(source_path);
+    let result.Result<string_owned, int> absolute_destination = path.absolute(destination_path);
+    switch (absolute_source) {
+        case Result.Ok(string_owned source_absolute): {
+            switch (absolute_destination) {
+                case Result.Ok(string_owned destination_absolute): {
+                    if (same_compression_path(source_absolute, destination_absolute)) {
+                        return result.err(ERR_INVALID_ARGUMENT);
+                    }
+                }
+                case Result.Err(int code): { }
+            }
+        }
+        case Result.Err(int code): { }
     }
     let result.Result<fs.File, int> source_open = File.open_existing(source_path);
     switch (source_open) {
