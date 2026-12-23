@@ -301,6 +301,46 @@ TEST(FutureTest, RuntimeShutdownWaitsForRunningContinuation) {
   g_blocking_context.store(nullptr, std::memory_order_release);
 }
 
+TEST(FutureTest, RepeatedConcurrentSettleRacesHaveExactlyOneWinner) {
+  const int64_t baseline = nrq_future_live_count();
+  for (int round = 0; round < 200; ++round) {
+    void* future = nrq_future_create();
+    ASSERT_NE(future, nullptr);
+    std::atomic<int> winners{0};
+    std::atomic<bool> go{false};
+    std::thread completer([&] {
+      while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+      if (nrq_future_complete(future, round) == 1) {
+        winners.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    std::thread failer([&] {
+      while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+      if (nrq_future_fail(future, 9) == 1) {
+        winners.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    std::thread canceller([&] {
+      while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+      if (nrq_future_cancel(future) == 1) {
+        winners.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+    go.store(true, std::memory_order_release);
+    completer.join();
+    failer.join();
+    canceller.join();
+    ASSERT_EQ(winners.load(std::memory_order_relaxed), 1);
+    const int64_t status = nrq_future_status(future);
+    ASSERT_TRUE(status == NRQ_FUTURE_COMPLETED || status == NRQ_FUTURE_FAILED ||
+                status == NRQ_FUTURE_CANCELLED);
+    ASSERT_EQ(nrq_future_is_ready(future), int32_t{1});
+    ASSERT_EQ(nrq_future_wait(future, 0), status);
+    nrq_future_destroy(future);
+  }
+  ASSERT_EQ(nrq_future_live_count(), baseline);
+}
+
 TEST(FutureTest, DestroyWaitsForImmediateContinuationOnSettledFuture) {
   const int64_t baseline = nrq_future_live_count();
   void* future = nrq_future_create();
