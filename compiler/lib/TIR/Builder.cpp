@@ -9937,8 +9937,7 @@ tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& fun
     }
     if (!base_ptr.is_valid()) return tir::Value{};
     tir::Value idx_val = lower_expression(idx_expr.index(), function);
-    if (idx_expr.base().type().is_owned_array() ||
-        idx_expr.base().type().is_array_view()) {
+    if (descriptor_backed) {
       tir::Value length = function.allocate_value(Type::u64_type());
       tir::Op length_extract;
       length_extract.kind = tir::OpKind::AggregateExtract;
