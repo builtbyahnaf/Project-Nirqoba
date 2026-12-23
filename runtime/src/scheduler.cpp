@@ -269,7 +269,11 @@ struct Scheduler {
   // instead of lingering until its deadline.
   std::set<std::pair<Clock::time_point, Task*>> timers;
   std::thread timer_thread;
+  // `timer_stopping` asks the reactor to cancel every timer immediately while
+  // staying alive for workers that are still draining; `timer_exit` lets it
+  // leave once the active worker pools have been joined.
   bool timer_stopping = false;
+  bool timer_exit = false;
 
   // Pending completion tokens currently waiting for a resolver. Shutdown
   // cancels them so a worker blocked awaiting one can finish during the drain,
@@ -985,12 +989,12 @@ void timer_reactor_loop() {
     bool shutting_down = false;
     {
       std::unique_lock<std::mutex> lock(sched.timer_mutex);
-      if (sched.timer_stopping && sched.timers.empty()) break;
+      if (sched.timer_exit && sched.timers.empty()) break;
       if (sched.timers.empty()) {
         sched.timer_cv.wait(lock, [&] {
-          return sched.timer_stopping || !sched.timers.empty();
+          return sched.timer_exit || !sched.timers.empty();
         });
-        if (sched.timer_stopping && sched.timers.empty()) break;
+        if (sched.timer_exit && sched.timers.empty()) break;
       }
       const Clock::time_point now = Clock::now();
       auto take_front = [&]() {
@@ -1090,6 +1094,7 @@ void ensure_scheduler_initialized() {
   {
     std::lock_guard<std::mutex> l(sched.timer_mutex);
     sched.timer_stopping = false;
+    sched.timer_exit = false;
   }
   {
     std::lock_guard<std::mutex> l(sched.token_mutex);
@@ -1302,15 +1307,23 @@ void shutdown_scheduler(bool wait) noexcept {
     // step from parking on a fresh one) before joining any worker.
     cancel_pending_tokens_for_shutdown();
 
-    // Join the worker pools first while the timer reactor still runs, so a
-    // step finishing during the drain can arm and await a timer. The timer
-    // reactor is stopped only once no worker can create a new timer entry.
+    // Ask the timer reactor to cancel timers promptly while keeping it alive:
+    // a worker draining a step may still arm and synchronously await a timer,
+    // and it must be cancelled rather than waited out to a far deadline.
+    {
+      std::lock_guard<std::mutex> lock(sched.timer_mutex);
+      sched.timer_stopping = true;
+    }
+    sched.timer_cv.notify_all();
+
+    // Join the worker pools first while the timer reactor still runs, then let
+    // the reactor leave once no worker can create a new timer entry.
     stop_pool(sched.cpu_pool, true);
     stop_pool(sched.io_pool, true);
 
     {
       std::lock_guard<std::mutex> lock(sched.timer_mutex);
-      sched.timer_stopping = true;
+      sched.timer_exit = true;
     }
     sched.timer_cv.notify_all();
     if (sched.timer_thread.joinable()) sched.timer_thread.join();
@@ -1365,6 +1378,7 @@ void shutdown_scheduler(bool wait) noexcept {
     {
       std::lock_guard<std::mutex> lock(sched.timer_mutex);
       sched.timer_stopping = true;
+      sched.timer_exit = true;
     }
     sched.timer_cv.notify_all();
     if (sched.timer_thread.joinable()) sched.timer_thread.detach();
@@ -1431,6 +1445,12 @@ int32_t nrq_debug_scheduler_cancelling_pending_tokens(void) {
   Scheduler& sched = scheduler();
   std::lock_guard<std::mutex> lock(sched.token_mutex);
   return sched.cancelling_pending_tokens ? 1 : 0;
+}
+
+int32_t nrq_debug_scheduler_timer_stopping(void) {
+  Scheduler& sched = scheduler();
+  std::lock_guard<std::mutex> lock(sched.timer_mutex);
+  return sched.timer_stopping ? 1 : 0;
 }
 #endif
 

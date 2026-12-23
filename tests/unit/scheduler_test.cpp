@@ -12,6 +12,7 @@
 #if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
 extern "C" int64_t nrq_debug_scheduler_timer_count(void);
 extern "C" int32_t nrq_debug_scheduler_cancelling_pending_tokens(void);
+extern "C" int32_t nrq_debug_scheduler_timer_stopping(void);
 #endif
 
 namespace {
@@ -1336,6 +1337,77 @@ int64_t drain_pending_token_step(void* raw) {
 }
 
 }  // namespace
+
+namespace {
+
+struct BlockingTimerDrainFrame {
+  std::atomic<bool>* started;
+  std::atomic<bool>* go;
+  std::atomic<int64_t>* timer_status;
+  std::atomic<int64_t>* awaited;
+};
+
+int64_t blocking_timer_drain_step(void* raw) {
+  auto* frame = static_cast<BlockingTimerDrainFrame*>(raw);
+  frame->started->store(true, std::memory_order_release);
+  while (!frame->go->load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  void* timer = nrq_task_sleep(3600000);
+  const int64_t value = nrq_task_await_sync(timer);
+  frame->awaited->store(value, std::memory_order_release);
+  frame->timer_status->store(nrq_task_status(timer),
+                             std::memory_order_release);
+  nrq_task_release(timer);
+  nrq_task_set_current_result(value);
+  return NRQ_TASK_STEP_COMPLETED;
+}
+
+}  // namespace
+
+TEST(SchedulerTest, ShutdownCancelsTimerBlockedOnByDrainingWorker) {
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+  const int64_t baseline_timers = nrq_debug_scheduler_timer_count();
+
+  std::atomic<bool> started{false};
+  std::atomic<bool> go{false};
+  std::atomic<int64_t> timer_status{-1};
+  std::atomic<int64_t> awaited{-1};
+  BlockingTimerDrainFrame frame{&started, &go, &timer_status, &awaited};
+  void* worker = nrq_task_spawn(&frame, sizeof(frame),
+                                &blocking_timer_drain_step,
+                                NRQ_TASK_POOL_CPU);
+  ASSERT_NE(worker, nullptr);
+  while (!started.load(std::memory_order_acquire)) std::this_thread::yield();
+
+  std::thread shutdown_thread([] { nrq_scheduler_shutdown(); });
+  while (nrq_debug_scheduler_timer_stopping() == 0) {
+    std::this_thread::yield();
+  }
+  // The worker arms and synchronously awaits a far-future timer after shutdown
+  // has already started cancelling timers; the reactor stays alive and cancels
+  // the new timer promptly instead of blocking the worker join for an hour.
+  go.store(true, std::memory_order_release);
+  shutdown_thread.join();
+
+  ASSERT_EQ(timer_status.load(std::memory_order_acquire),
+            int64_t{NRQ_TASK_STATUS_CANCELLED});
+  ASSERT_EQ(awaited.load(std::memory_order_acquire), int64_t{0});
+  ASSERT_EQ(nrq_task_status(worker), int64_t{NRQ_TASK_STATUS_COMPLETED});
+  ASSERT_EQ(nrq_debug_scheduler_timer_count(), baseline_timers);
+  nrq_task_release(worker);
+
+  // The scheduler restarts cleanly with a fresh reactor after shutdown.
+  nrq_scheduler_configure(1, 0);
+  AddFrame add{11, 31};
+  void* check = nrq_task_spawn(&add, sizeof(add), &add_step, NRQ_TASK_POOL_CPU);
+  ASSERT_EQ(nrq_task_await_sync(check), int64_t{42});
+  nrq_task_release(check);
+  nrq_scheduler_shutdown();
+#endif
+}
 
 TEST(SchedulerTest, ShutdownCancelsPendingTokenAwaitedByWorker) {
   nrq_scheduler_shutdown();
