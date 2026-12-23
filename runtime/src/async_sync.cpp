@@ -219,9 +219,12 @@ void nrq_asem_destroy(nrq_asem* semaphore) {
 
 void nrq_task_rollback_handoff(void* token, void* resource, int64_t kind) {
   if (token == nullptr || resource == nullptr) return;
-  // Only a completed acquisition transferred ownership; a pending token is
-  // still queued (and will be skipped when its waiter is cancelled) and an
-  // already-cancelled token never acquired anything.
+  // Resolve the race with a concurrent hand-off before reading the outcome: a
+  // still-pending token is cancelled first so a queued hand-off observes a
+  // non-active waiter and skips it instead of stranding the resource with an
+  // owner that will never run. Cancelling a token that already completed is a
+  // no-op; its hand-off must then be returned.
+  nrq_task_cancel(token);
   if (nrq_task_status(token) != NRQ_TASK_STATUS_COMPLETED) return;
   if (kind == 0) {
     nrq_amutex_unlock(static_cast<nrq_amutex*>(resource));

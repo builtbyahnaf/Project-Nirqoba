@@ -1,0 +1,47 @@
+import time;
+
+// Cancellation of a waiter whose cancel guard runs while the resource is still
+// held must cancel its pending acquisition, so the later unlock/release leaves
+// the mutex unlocked and the permit counted.
+async int function worker_mutex(Mutex m, int tag) {
+    await mutex.lock(m);
+    mutex.unlock(m);
+    return tag;
+}
+
+async int function worker_semaphore(Semaphore s, int tag) {
+    await semaphore.acquire(s);
+    semaphore.release(s);
+    return tag;
+}
+
+int function main() {
+    task.configure(2, 2);
+    var m = Mutex.create();
+    var s = Semaphore.create(1);
+    defer mutex.release(m);
+    defer semaphore.destroy(s);
+    await mutex.lock(m);
+    await semaphore.acquire(s);
+
+    int mutex_locked = 1;
+    int semaphore_count = 0;
+    task_scope {
+        Task<int> wm = launch worker_mutex(m, 1);
+        Task<int> ws = launch worker_semaphore(s, 2);
+        time.sleep_ms(40 as int32);
+        task.cancel(wm);
+        task.cancel(ws);
+        // Wait for both cancel guards to finish before the resources are
+        // unlocked/released by their current owner.
+        await wm;
+        await ws;
+        mutex.unlock(m);
+        semaphore.release(s);
+        mutex_locked = mutex.is_locked(m) ? 1 : 0;
+        semaphore_count = semaphore.count(s);
+    }
+    print(mutex_locked);
+    print(semaphore_count);
+    return 0;
+}

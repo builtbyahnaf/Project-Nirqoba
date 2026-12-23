@@ -241,23 +241,62 @@ TEST(AsyncSyncTest, RollbackReturnsHandedOffPermit) {
   shutdown();
 }
 
-TEST(AsyncSyncTest, RollbackIgnoresPendingWaiter) {
+TEST(AsyncSyncTest, RollbackCancelsPendingMutexWaiterBeforeHandoff) {
   nrq_amutex* mutex = nrq_amutex_create();
   void* holder = nrq_amutex_lock(mutex);
   void* pending = nrq_amutex_lock(mutex);
+  void* live = nrq_amutex_lock(mutex);
   EXPECT_FALSE(token_done(pending));
+  EXPECT_FALSE(token_done(live));
 
-  // A pending token never acquired the lock, so rollback must not release it.
+  // Rollback must cancel the pending waiter atomically with respect to the
+  // hand-off. If it merely ignored the waiter, the unlock would hand it the
+  // lock and strand it with a cancelled owner.
   nrq_task_rollback_handoff(pending, mutex, 0);
+  EXPECT_EQ(nrq_task_status(pending), int64_t{NRQ_TASK_STATUS_CANCELLED});
   EXPECT_EQ(nrq_amutex_is_locked(mutex), 1);
 
-  nrq_task_cancel(pending);
+  nrq_amutex_unlock(mutex);
+  EXPECT_TRUE(token_done(live));
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 1);
+  EXPECT_EQ(nrq_task_status(pending), int64_t{NRQ_TASK_STATUS_CANCELLED});
+
   nrq_amutex_unlock(mutex);
   EXPECT_EQ(nrq_amutex_is_locked(mutex), 0);
 
   nrq_task_release(holder);
   nrq_task_release(pending);
+  nrq_task_release(live);
   nrq_amutex_release(mutex);
+  shutdown();
+}
+
+TEST(AsyncSyncTest, RollbackCancelsPendingSemaphoreWaiterBeforeHandoff) {
+  nrq_asem* semaphore = nrq_asem_create(1);
+  void* holder = nrq_asem_acquire(semaphore);
+  void* pending = nrq_asem_acquire(semaphore);
+  void* live = nrq_asem_acquire(semaphore);
+  EXPECT_FALSE(token_done(pending));
+  EXPECT_FALSE(token_done(live));
+
+  nrq_task_rollback_handoff(pending, semaphore, 1);
+  EXPECT_EQ(nrq_task_status(pending), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  EXPECT_EQ(nrq_asem_count(semaphore), int64_t{0});
+
+  // The permit goes to the next live waiter, not to the cancelled head.
+  nrq_asem_release(semaphore);
+  EXPECT_TRUE(token_done(live));
+  EXPECT_FALSE(token_done(pending));
+  EXPECT_EQ(nrq_task_status(pending), int64_t{NRQ_TASK_STATUS_CANCELLED});
+  EXPECT_EQ(nrq_asem_count(semaphore), int64_t{0});
+
+  nrq_asem_release(semaphore);
+  EXPECT_EQ(nrq_asem_count(semaphore), int64_t{1});
+
+  nrq_task_release(holder);
+  nrq_task_release(pending);
+  nrq_task_release(live);
+  nrq_asem_destroy(semaphore);
   shutdown();
 }
 
