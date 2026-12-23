@@ -64,9 +64,13 @@ implementation is `runtime/src/io_windows.cpp`; the POSIX implementation is
   `write_stderr` calls, so the bytes of one call are contiguous rather than
   interleaved with another call's bytes.
 - Stdout and stderr have separate locks and do not block each other.
-- The order between calls racing from different threads is unspecified. The
-  built-in `print`, `panic`, and assertion output paths are not serialized with
-  `io.write_stdout`/`io.write_stderr`.
+- The built-in `print`/`nrq_print_*` helpers, the input prompt, and the raw
+  stdout writer share the stdout lock: a print's payload and trailing newline
+  are written as one unit and cannot interleave with another print or
+  `io.write_stdout`. The Windows stdout handle is resolved on every call, so
+  redirecting stdout with `SetStdHandle` takes effect immediately; all print
+  paths use the same chunked complete-write loop as `write_stdout`.
+- The order between calls racing from different threads is unspecified.
 
 ### 1.3 Platform notes and limitations
 

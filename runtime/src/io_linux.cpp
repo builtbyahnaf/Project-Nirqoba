@@ -79,6 +79,34 @@ int32_t write_all(int fd, const char* data, size_t size) {
     return status;
 }
 
+// One lock per standard stream shared by the raw writer and every print
+// helper, so bytes from different calls never interleave and a print's payload
+// and trailing newline are published as one unit. Descriptors are validated on
+// every call under the lock.
+std::mutex& stdout_stream_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::mutex& stderr_stream_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+// Writes a buffer in chunks that fit POSIX's ssize_t limit, looping until every
+// byte has reached the descriptor.
+int32_t write_all_chunked(int fd, const char* data, size_t size) {
+    size_t total = 0;
+    while (total < size) {
+        const size_t remaining = size - total;
+        const size_t chunk = remaining > 0x7fffffffu ? 0x7fffffffu : remaining;
+        const int32_t status = write_all(fd, data + total, chunk);
+        if (status != 0) return status;
+        total += chunk;
+    }
+    return 0;
+}
+
 // Complete-write helper for the standard-stream API. Keeps writing until every
 // byte has reached the descriptor. Each stream has its own mutex so one call's
 // bytes are contiguous; stdout and stderr do not block each other.
@@ -89,16 +117,31 @@ int32_t write_standard_stream(int fd, std::mutex& stream_mutex,
     if (data == nullptr) return ERROR_INVALID_PARAMETER;
     std::lock_guard<std::mutex> guard(stream_mutex);
     if (fd < 0 || !descriptor_valid(fd)) return ERROR_INVALID_HANDLE;
-    int64_t total = 0;
-    while (total < len) {
-        const uint64_t remaining = static_cast<uint64_t>(len - total);
-        const size_t chunk = static_cast<size_t>(
-            remaining > 0x7fffffffu ? 0x7fffffffu : remaining);
-        const int32_t status = write_all(fd, data + total, chunk);
+    return write_all_chunked(fd, data, static_cast<size_t>(len));
+}
+
+// Writes up to two pieces to stdout under one lock. A closed stdout descriptor
+// is a no-op for the print helpers, while real write failures propagate.
+int32_t write_stdout_parts(const char* first, size_t first_len,
+                           const char* second, size_t second_len) {
+    std::lock_guard<std::mutex> guard(stdout_stream_mutex());
+    if (!descriptor_valid(1)) return 0;
+    if (first != nullptr && first_len > 0) {
+        const int32_t status = write_all_chunked(1, first, first_len);
         if (status != 0) return status;
-        total += static_cast<int64_t>(chunk);
+    }
+    if (second != nullptr && second_len > 0) {
+        return write_all_chunked(1, second, second_len);
     }
     return 0;
+}
+
+int32_t write_stdout_bytes(const char* data, size_t len) {
+    return write_stdout_parts(data, len, nullptr, 0);
+}
+
+int32_t write_stdout_line(const char* data, size_t len) {
+    return write_stdout_parts(data, len, "\n", 1);
 }
 
 }  // namespace
@@ -106,23 +149,16 @@ int32_t write_standard_stream(int fd, std::mutex& stream_mutex,
 extern "C" {
 
 int32_t nrq_io_write_stdout(const char* data, int64_t len) {
-    static std::mutex stdout_mutex;
-    return write_standard_stream(1, stdout_mutex, data, len);
+    return write_standard_stream(1, stdout_stream_mutex(), data, len);
 }
 
 int32_t nrq_io_write_stderr(const char* data, int64_t len) {
-    static std::mutex stderr_mutex;
-    return write_standard_stream(2, stderr_mutex, data, len);
+    return write_standard_stream(2, stderr_stream_mutex(), data, len);
 }
 
 int32_t nrq_print_string(const char* utf8, size_t byte_len) {
-    if (!descriptor_valid(1)) return 0;
-    if (byte_len > 0) {
-        const int32_t err = write_all(1, utf8, byte_len);
-        if (err != 0) return err;
-    }
-    const char newline = '\n';
-    return write_all(1, &newline, 1);
+    if (utf8 == nullptr && byte_len > 0) return ERROR_INVALID_PARAMETER;
+    return write_stdout_line(utf8, byte_len);
 }
 
 int32_t nrq_print_cstr(const char* utf8) {
@@ -133,7 +169,6 @@ int32_t nrq_print_cstr(const char* utf8) {
 }
 
 int32_t nrq_print_int(int64_t val) {
-    if (!descriptor_valid(1)) return 0;
     char buf[32];
     int len = 0;
     uint64_t uval;
@@ -151,7 +186,7 @@ int32_t nrq_print_int(int64_t val) {
     } while (uval > 0);
     while (dcount > 0) buf[len++] = digits[--dcount];
     buf[len++] = '\n';
-    return write_all(1, buf, static_cast<size_t>(len));
+    return write_stdout_bytes(buf, static_cast<size_t>(len));
 }
 
 // A pointer prints as its address and is never dereferenced. A null pointer
@@ -163,7 +198,6 @@ int32_t nrq_print_pointer(const void* value) {
 }
 
 int32_t nrq_print_uint(uint64_t val) {
-    if (!descriptor_valid(1)) return 0;
     char buf[32];
     int len = 0;
     char digits[24];
@@ -174,16 +208,15 @@ int32_t nrq_print_uint(uint64_t val) {
     } while (val > 0);
     while (dcount > 0) buf[len++] = digits[--dcount];
     buf[len++] = '\n';
-    return write_all(1, buf, static_cast<size_t>(len));
+    return write_stdout_bytes(buf, static_cast<size_t>(len));
 }
 
 int32_t nrq_print_f64(double val) {
-    if (!descriptor_valid(1)) return 0;
     char buf[64];
     int n = std::snprintf(buf, sizeof(buf) - 2, "%.15g", val);
     if (n < 0) n = 0;
     buf[n++] = '\n';
-    return write_all(1, buf, static_cast<size_t>(n));
+    return write_stdout_bytes(buf, static_cast<size_t>(n));
 }
 
 int32_t nrq_print_f32(float val) {
@@ -191,13 +224,11 @@ int32_t nrq_print_f32(float val) {
 }
 
 int32_t nrq_print_bool(int32_t val) {
-    if (!descriptor_valid(1)) return 0;
-    if (val != 0) return write_all(1, "true\n", 5);
-    return write_all(1, "false\n", 6);
+    if (val != 0) return write_stdout_line("true", 4);
+    return write_stdout_line("false", 5);
 }
 
 int32_t nrq_print_char(uint32_t cp) {
-    if (!descriptor_valid(1)) return 0;
     char buf[8];
     int len = 0;
     if (cp <= 0x7F) {
@@ -215,8 +246,7 @@ int32_t nrq_print_char(uint32_t cp) {
         buf[len++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
         buf[len++] = static_cast<char>(0x80 | (cp & 0x3F));
     }
-    buf[len++] = '\n';
-    return write_all(1, buf, static_cast<size_t>(len));
+    return write_stdout_line(buf, static_cast<size_t>(len));
 }
 
 void nrq_runtime_init(void) {}
@@ -284,10 +314,10 @@ int32_t nrq_read_line(char* out_buf, size_t max_bytes, size_t* out_bytes_read) {
 }
 
 char* nrq_input_line(const char* prompt) {
-    if (prompt != nullptr && descriptor_valid(1)) {
+    if (prompt != nullptr) {
         size_t prompt_bytes = 0;
         while (prompt[prompt_bytes] != '\0') ++prompt_bytes;
-        if (prompt_bytes > 0) write_all(1, prompt, prompt_bytes);
+        if (prompt_bytes > 0) write_stdout_bytes(prompt, prompt_bytes);
     }
 
     size_t capacity = 256;

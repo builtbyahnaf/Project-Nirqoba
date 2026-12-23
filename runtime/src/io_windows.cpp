@@ -19,12 +19,19 @@
 #include <cstring>
 #include <mutex>
 
-static HANDLE get_stdout_handle() {
-    static HANDLE h = INVALID_HANDLE_VALUE;
-    if (h == INVALID_HANDLE_VALUE) {
-        h = GetStdHandle(STD_OUTPUT_HANDLE);
-    }
-    return h;
+// One lock per standard stream shared by the raw writer and every print
+// helper, so bytes from different calls never interleave and a print's payload
+// and trailing newline are published as one unit. The handle is resolved on
+// every call rather than cached: SetStdHandle (redirection, tests, host
+// embedding) can replace it while the runtime is running.
+static std::mutex& stdout_stream_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+static std::mutex& stderr_stream_mutex() {
+    static std::mutex mutex;
+    return mutex;
 }
 
 static int32_t write_all(HANDLE handle, const char* data, DWORD size) {
@@ -38,6 +45,22 @@ static int32_t write_all(HANDLE handle, const char* data, DWORD size) {
         // report a write fault instead of looping forever.
         if (chunk == 0) return ERROR_WRITE_FAULT;
         written += chunk;
+    }
+    return 0;
+}
+
+// Writes every byte of a buffer whose length may exceed a DWORD (or whose
+// producer passes a size_t straight from a language string).
+static int32_t write_all_chunked(HANDLE handle, const char* data, size_t size) {
+    size_t total = 0;
+    while (total < size) {
+        const size_t remaining = size - total;
+        const DWORD chunk = static_cast<DWORD>(remaining > 0x7fffffffu
+                                                   ? 0x7fffffffu
+                                                   : remaining);
+        const int32_t status = write_all(handle, data + total, chunk);
+        if (status != 0) return status;
+        total += static_cast<size_t>(chunk);
     }
     return 0;
 }
@@ -56,43 +79,50 @@ static int32_t write_standard_stream(DWORD which, std::mutex& stream_mutex,
     if (handle == nullptr || handle == INVALID_HANDLE_VALUE) {
         return ERROR_INVALID_HANDLE;
     }
-    int64_t total = 0;
-    while (total < len) {
-        const uint64_t remaining = static_cast<uint64_t>(len - total);
-        const DWORD chunk = static_cast<DWORD>(remaining > 0x7fffffffu
-                                                   ? 0x7fffffffu
-                                                   : remaining);
-        const int32_t status =
-            write_all(handle, data + total, chunk);
+    return write_all_chunked(handle, data, static_cast<size_t>(len));
+}
+
+// Writes up to two pieces to stdout under one lock. A missing stdout handle is
+// a no-op for the print helpers (GUI hosts without a console), while real
+// write failures propagate as Win32 error codes.
+static int32_t write_stdout_parts(const char* first, size_t first_len,
+                                  const char* second, size_t second_len) {
+    std::lock_guard<std::mutex> guard(stdout_stream_mutex());
+    HANDLE handle = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (handle == nullptr || handle == INVALID_HANDLE_VALUE) return 0;
+    if (first != nullptr && first_len > 0) {
+        const int32_t status = write_all_chunked(handle, first, first_len);
         if (status != 0) return status;
-        total += static_cast<int64_t>(chunk);
+    }
+    if (second != nullptr && second_len > 0) {
+        return write_all_chunked(handle, second, second_len);
     }
     return 0;
+}
+
+static int32_t write_stdout_bytes(const char* data, size_t len) {
+    return write_stdout_parts(data, len, nullptr, 0);
+}
+
+static int32_t write_stdout_line(const char* data, size_t len) {
+    return write_stdout_parts(data, len, "\n", 1);
 }
 
 extern "C" {
 
 int32_t nrq_io_write_stdout(const char* data, int64_t len) {
-    static std::mutex stdout_mutex;
-    return write_standard_stream(STD_OUTPUT_HANDLE, stdout_mutex, data, len);
+    return write_standard_stream(STD_OUTPUT_HANDLE, stdout_stream_mutex(), data,
+                                 len);
 }
 
 int32_t nrq_io_write_stderr(const char* data, int64_t len) {
-    static std::mutex stderr_mutex;
-    return write_standard_stream(STD_ERROR_HANDLE, stderr_mutex, data, len);
+    return write_standard_stream(STD_ERROR_HANDLE, stderr_stream_mutex(), data,
+                                 len);
 }
 
 int32_t nrq_print_string(const char* utf8, size_t byte_len) {
-    HANDLE h = get_stdout_handle();
-    if (h == INVALID_HANDLE_VALUE || h == nullptr) return 0;
-
-    if (byte_len > 0) {
-        const int32_t err = write_all(h, utf8, static_cast<DWORD>(byte_len));
-        if (err != 0) return err;
-    }
-
-    const char newline = '\n';
-    return write_all(h, &newline, 1);
+    if (utf8 == nullptr && byte_len > 0) return ERROR_INVALID_PARAMETER;
+    return write_stdout_line(utf8, byte_len);
 }
 
 int32_t nrq_print_cstr(const char* utf8) {
@@ -104,9 +134,6 @@ int32_t nrq_print_cstr(const char* utf8) {
 }
 
 int32_t nrq_print_int(int64_t val) {
-    HANDLE h = get_stdout_handle();
-    if (h == INVALID_HANDLE_VALUE || h == nullptr) return 0;
-
     char buf[32];
     int len = 0;
     uint64_t uval;
@@ -129,7 +156,7 @@ int32_t nrq_print_int(int64_t val) {
     }
     buf[len++] = '\n';
 
-    return write_all(h, buf, static_cast<DWORD>(len));
+    return write_stdout_bytes(buf, static_cast<size_t>(len));
 }
 
 // §8.6: a pointer prints as its address and is never dereferenced. A null pointer
@@ -140,9 +167,6 @@ int32_t nrq_print_pointer(const void* value) {
 }
 
 int32_t nrq_print_uint(uint64_t val) {
-    HANDLE h = get_stdout_handle();
-    if (h == INVALID_HANDLE_VALUE || h == nullptr) return 0;
-
     char buf[32];
     int len = 0;
 
@@ -158,18 +182,15 @@ int32_t nrq_print_uint(uint64_t val) {
     }
     buf[len++] = '\n';
 
-    return write_all(h, buf, static_cast<DWORD>(len));
+    return write_stdout_bytes(buf, static_cast<size_t>(len));
 }
 
 int32_t nrq_print_f64(double val) {
-    HANDLE h = get_stdout_handle();
-    if (h == INVALID_HANDLE_VALUE || h == nullptr) return 0;
-
     char buf[64];
     int n = snprintf(buf, sizeof(buf) - 2, "%.15g", val);
     if (n < 0) n = 0;
     buf[n++] = '\n';
-    return write_all(h, buf, static_cast<DWORD>(n));
+    return write_stdout_bytes(buf, static_cast<size_t>(n));
 }
 
 int32_t nrq_print_f32(float val) {
@@ -177,20 +198,14 @@ int32_t nrq_print_f32(float val) {
 }
 
 int32_t nrq_print_bool(int32_t val) {
-    HANDLE h = get_stdout_handle();
-    if (h == INVALID_HANDLE_VALUE || h == nullptr) return 0;
-
     if (val != 0) {
-        return write_all(h, "true\n", 5);
+        return write_stdout_line("true", 4);
     } else {
-        return write_all(h, "false\n", 6);
+        return write_stdout_line("false", 5);
     }
 }
 
 int32_t nrq_print_char(uint32_t cp) {
-    HANDLE h = get_stdout_handle();
-    if (h == INVALID_HANDLE_VALUE || h == nullptr) return 0;
-
     char buf[8];
     int len = 0;
     if (cp <= 0x7F) {
@@ -208,9 +223,7 @@ int32_t nrq_print_char(uint32_t cp) {
         buf[len++] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
         buf[len++] = static_cast<char>(0x80 | (cp & 0x3F));
     }
-    buf[len++] = '\n';
-
-    return write_all(h, buf, static_cast<DWORD>(len));
+    return write_stdout_line(buf, static_cast<size_t>(len));
 }
 
 void nrq_runtime_init(void) {
@@ -304,12 +317,10 @@ int32_t nrq_read_line(char* out_buf, size_t max_bytes, size_t* out_bytes_read) {
 // reports a short chunk (newline or end of input). Only the finished text is
 // handed to the language, so an abandoned read leaves nothing counted behind.
 char* nrq_input_line(const char* prompt) {
-    HANDLE out = get_stdout_handle();
-    if (prompt && out != INVALID_HANDLE_VALUE && out != nullptr) {
+    if (prompt != nullptr) {
         size_t prompt_bytes = 0;
         while (prompt[prompt_bytes] != '\0') ++prompt_bytes;
-        if (prompt_bytes > 0)
-            write_all(out, prompt, static_cast<DWORD>(prompt_bytes));
+        if (prompt_bytes > 0) write_stdout_bytes(prompt, prompt_bytes);
     }
 
     size_t capacity = 256;

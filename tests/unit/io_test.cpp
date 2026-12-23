@@ -12,6 +12,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -212,6 +213,155 @@ TEST(IoTest, LargePipeWriteLoopsUntilEveryByteIsWritten) {
   ASSERT_EQ(status, int32_t{0});
   ASSERT_EQ(received.size(), total);
   ASSERT_TRUE(memcmp(received.data(), data.data(), total) == 0);
+}
+
+TEST(IoTest, PrintHelpersFollowCurrentStdoutHandleAndPublishOneLine) {
+  string expected_first;
+  expected_first.append("ab\0cd", 5);
+  expected_first.push_back('\n');
+  expected_first += "-42\n";
+  expected_first += "18446744073709551615\n";
+  expected_first += "1.5\n";
+  expected_first += "true\n";
+  expected_first += "\xC3\xA9\n";
+  expected_first += "NULL\n";
+
+#if defined(_WIN32)
+  HANDLE saved_out = GetStdHandle(STD_OUTPUT_HANDLE);
+  TemporaryFile first(L"print-first.bin");
+  TemporaryFile second(L"print-second.bin");
+  ASSERT_TRUE(first.handle != INVALID_HANDLE_VALUE);
+  ASSERT_TRUE(second.handle != INVALID_HANDLE_VALUE);
+
+  ASSERT_TRUE(SetStdHandle(STD_OUTPUT_HANDLE, first.handle));
+  ASSERT_EQ(nrq_print_string("ab\0cd", 5), int32_t{0});
+  ASSERT_EQ(nrq_print_int(-42), int32_t{0});
+  ASSERT_EQ(nrq_print_uint(18446744073709551615ULL), int32_t{0});
+  ASSERT_EQ(nrq_print_f64(1.5), int32_t{0});
+  ASSERT_EQ(nrq_print_bool(1), int32_t{0});
+  ASSERT_EQ(nrq_print_char(0xE9), int32_t{0});
+  ASSERT_EQ(nrq_print_pointer(nullptr), int32_t{0});
+
+  // Redirecting again must take effect immediately: the handle is not cached
+  // from the first print call.
+  ASSERT_TRUE(SetStdHandle(STD_OUTPUT_HANDLE, second.handle));
+  ASSERT_EQ(nrq_print_cstr("second"), int32_t{0});
+
+  SetStdHandle(STD_OUTPUT_HANDLE, saved_out);
+  CloseHandle(first.release_handle());
+  CloseHandle(second.release_handle());
+#else
+  const int saved_out = ::dup(STDOUT_FILENO);
+  TemporaryFile first("print-first.bin");
+  TemporaryFile second("print-second.bin");
+  ASSERT_TRUE(first.fd >= 0);
+  ASSERT_TRUE(second.fd >= 0);
+
+  ASSERT_EQ(::dup2(first.fd, STDOUT_FILENO), STDOUT_FILENO);
+  ASSERT_EQ(nrq_print_string("ab\0cd", 5), int32_t{0});
+  ASSERT_EQ(nrq_print_int(-42), int32_t{0});
+  ASSERT_EQ(nrq_print_uint(18446744073709551615ULL), int32_t{0});
+  ASSERT_EQ(nrq_print_f64(1.5), int32_t{0});
+  ASSERT_EQ(nrq_print_bool(1), int32_t{0});
+  ASSERT_EQ(nrq_print_char(0xE9), int32_t{0});
+  ASSERT_EQ(nrq_print_pointer(nullptr), int32_t{0});
+
+  ASSERT_EQ(::dup2(second.fd, STDOUT_FILENO), STDOUT_FILENO);
+  ASSERT_EQ(nrq_print_cstr("second"), int32_t{0});
+
+  ASSERT_EQ(::dup2(saved_out, STDOUT_FILENO), STDOUT_FILENO);
+  ::close(saved_out);
+#endif
+
+  const vector<uint8_t> first_bytes = read_all(first.path);
+  const vector<uint8_t> second_bytes = read_all(second.path);
+  ASSERT_TRUE(string(first_bytes.begin(), first_bytes.end()) == expected_first);
+  ASSERT_TRUE(string(second_bytes.begin(), second_bytes.end()) == "second\n");
+}
+
+TEST(IoTest, ConcurrentPrintAndRawWritesDoNotInterleave) {
+  const int thread_count = 8;
+  const int iterations = 120;
+  const size_t payload_size = 512;
+  atomic<int> failures{0};
+  multiset<string> expected;
+  for (int id = 0; id < thread_count; ++id) {
+    for (int i = 0; i < iterations; ++i) {
+      string label = "S" + to_string(id) + ":" + to_string(i) + ":";
+      label.append(payload_size, static_cast<char>('a' + id));
+      expected.insert(label + "\n");
+      string raw = "R" + to_string(id) + ":" + to_string(i) + ":";
+      raw.append(payload_size, static_cast<char>('A' + id));
+      expected.insert(raw + "\n");
+      expected.insert(
+          to_string(static_cast<long long>((id + 1) * 1000000 + i)) + "\n");
+    }
+  }
+
+#if defined(_WIN32)
+  HANDLE saved_out = GetStdHandle(STD_OUTPUT_HANDLE);
+  TemporaryFile out_file(L"concurrent-print.bin");
+  ASSERT_TRUE(out_file.handle != INVALID_HANDLE_VALUE);
+  ASSERT_TRUE(SetStdHandle(STD_OUTPUT_HANDLE, out_file.handle));
+#else
+  const int saved_out = ::dup(STDOUT_FILENO);
+  TemporaryFile out_file("concurrent-print.bin");
+  ASSERT_TRUE(out_file.fd >= 0);
+  ASSERT_EQ(::dup2(out_file.fd, STDOUT_FILENO), STDOUT_FILENO);
+#endif
+
+  vector<thread> workers;
+  workers.reserve(thread_count);
+  for (int id = 0; id < thread_count; ++id) {
+    workers.emplace_back([&, id]() {
+      for (int i = 0; i < iterations; ++i) {
+        string label = "S" + to_string(id) + ":" + to_string(i) + ":";
+        label.append(payload_size, static_cast<char>('a' + id));
+        if (nrq_print_string(label.data(), label.size()) != 0) {
+          failures.fetch_add(1, memory_order_relaxed);
+        }
+        string raw = "R" + to_string(id) + ":" + to_string(i) + ":";
+        raw.append(payload_size, static_cast<char>('A' + id));
+        raw.push_back('\n');
+        if (nrq_io_write_stdout(raw.data(),
+                                static_cast<int64_t>(raw.size())) != 0) {
+          failures.fetch_add(1, memory_order_relaxed);
+        }
+        if (nrq_print_int(static_cast<int64_t>((id + 1) * 1000000 + i)) != 0) {
+          failures.fetch_add(1, memory_order_relaxed);
+        }
+      }
+    });
+  }
+  for (thread& worker : workers) worker.join();
+
+#if defined(_WIN32)
+  SetStdHandle(STD_OUTPUT_HANDLE, saved_out);
+  CloseHandle(out_file.release_handle());
+#else
+  ASSERT_EQ(::dup2(saved_out, STDOUT_FILENO), STDOUT_FILENO);
+  ::close(saved_out);
+#endif
+
+  ASSERT_EQ(failures.load(memory_order_relaxed), 0);
+  const vector<uint8_t> bytes = read_all(out_file.path);
+  ASSERT_TRUE(!bytes.empty());
+  ASSERT_EQ(bytes.back(), uint8_t{'\n'});
+  const string all(bytes.begin(), bytes.end());
+  size_t offset = 0;
+  size_t lines = 0;
+  while (offset < all.size()) {
+    const size_t newline = all.find('\n', offset);
+    ASSERT_TRUE(newline != string::npos);
+    const string line = all.substr(offset, newline - offset + 1);
+    auto found = expected.find(line);
+    ASSERT_TRUE(found != expected.end());
+    expected.erase(found);
+    offset = newline + 1;
+    ++lines;
+  }
+  ASSERT_EQ(lines, size_t{thread_count * iterations * 3});
+  ASSERT_TRUE(expected.empty());
 }
 
 TEST(IoTest, ConcurrentWritesAreSerializedPerStream) {
