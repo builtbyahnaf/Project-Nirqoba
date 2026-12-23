@@ -1,0 +1,38 @@
+// Early return after moving a field out: the moved local drops once, the
+// parent drops only the fields that remain live on that path, and a later call
+// that moves a different field follows the same rule.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+struct Holder {
+    public Guard a;
+    public Guard b;
+}
+
+int function f(bool early) {
+    var Holder h = Holder {
+        a: Guard { id: 1 },
+        b: Guard { id: 2 }
+    };
+    if (early) {
+        let Guard moved = h.a;
+        print(moved.id);
+        return 5;
+    }
+    let Guard other = h.b;
+    print(other.id);
+    return 6;
+}
+
+int function main() {
+    print(f(true));
+    print(f(false));
+    return 0;
+}

@@ -1,0 +1,32 @@
+// Moving and reinitializing an owning field of a mutable capture: the moved
+// value returns through the closure, the overwritten slot is not destroyed,
+// and the capture's final live fields still run their destructors once.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+struct Holder {
+    public Guard a;
+    public Guard b;
+}
+
+int function main() {
+    var Holder h = Holder {
+        a: Guard { id: 1 },
+        b: Guard { id: 2 }
+    };
+    var f = fn () -> int {
+        let Guard m = h.a;
+        h.a = Guard { id: 3 };
+        return m.id;
+    };
+    print(f());
+    h.b = Guard { id: 4 };
+    return 0;
+}

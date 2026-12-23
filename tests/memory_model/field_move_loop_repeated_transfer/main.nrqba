@@ -1,0 +1,33 @@
+// Repeated field moves and reinitializations across loop iterations: the
+// moved slot must be inert when reassigned, the replacement must be destroyed
+// on the next overwrite, and the final live fields must drop once at scope exit.
+struct Guard {
+    int id;
+}
+
+impl Drop for Guard {
+    void function drop() {
+        print(self.id);
+    }
+}
+
+struct Holder {
+    public Guard a;
+    public Guard b;
+}
+
+int function main() {
+    var Holder h = Holder {
+        a: Guard { id: 100 },
+        b: Guard { id: 200 }
+    };
+    var int i = 0;
+    while (i < 4) {
+        let Guard m = h.a;
+        print(m.id);
+        h.a = Guard { id: i };
+        h.b = Guard { id: i + 10 };
+        i = i + 1;
+    }
+    return 0;
+}
