@@ -1,11 +1,13 @@
 // runtime/src/process_linux.cpp
 // Linux/POSIX process execution runtime behind `lib/std/process.nrqoba`.
 //
-// Processes launch through fork + execve with an explicit argv vector, so no
+// Processes launch through fork + execveat with an explicit argv vector, so no
 // shell ever interprets arguments. Pipes are used for captured streams and are
-// drained by dedicated reader threads to prevent full-pipe deadlocks. The
-// executable is resolved against PATH in the parent before fork so the child
-// only performs async-signal-safe calls between fork and exec.
+// drained by dedicated reader threads to prevent full-pipe deadlocks. In the
+// parent the executable is resolved against PATH, opened once with O_PATH and
+// validated with fstat()/faccessat() on that descriptor; the child executes
+// that same opened object with execveat(fd, "", ..., AT_EMPTY_PATH) so no
+// separate path lookup or permission check can race the launch.
 
 #include "nirqoba/runtime/process.h"
 
@@ -252,15 +254,101 @@ std::string environment_path(const std::vector<std::string>& entries) {
     return "/usr/local/bin:/usr/bin:/bin";
 }
 
+enum class CandidateResult {
+    kOk,     // opened and validated; out_fd refers to the executable
+    kSkip,   // not present/regular; try the next PATH entry
+    kError,  // report status if no later candidate matches
+};
+
+// Moves an opened executable descriptor above the standard streams so it can
+// never collide with the child's inherited stdin/stdout/stderr (a parent with
+// closed standard descriptors could otherwise hand out fd 0..2 here).
+int32_t relocate_above_stdio(int& fd) {
+    if (fd > 2) return 0;
+    const int moved = ::fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    const int error = errno;
+    ::close(fd);
+    fd = moved;
+    if (moved < 0) {
+        errno = error;
+        return nirq::posix::win32_from_errno(error);
+    }
+    return 0;
+}
+
+// Opens one candidate executable without following a swap after validation.
+// O_PATH needs no read permission on the file itself, so execute-only binaries
+// (mode 0111) remain launchable; fstat() and faccessat() inspect that exact
+// opened object instead of re-looking up the path. The returned descriptor is
+// O_PATH | O_CLOEXEC and is what the child passes to execveat().
+int32_t inspect_candidate(const std::string& candidate, bool explicit_path,
+                          int& out_fd, CandidateResult& result) {
+    out_fd = -1;
+    int fd = ::open(candidate.c_str(), O_PATH | O_CLOEXEC);
+    if (fd < 0) {
+        const int32_t error = nirq::posix::win32_from_last_errno();
+        if (explicit_path) {
+            result = CandidateResult::kError;
+            return error;
+        }
+        result = CandidateResult::kSkip;
+        return 0;
+    }
+    struct stat info {};
+    if (::fstat(fd, &info) != 0) {
+        const int32_t error = nirq::posix::win32_from_last_errno();
+        ::close(fd);
+        if (explicit_path) {
+            result = CandidateResult::kError;
+            return error;
+        }
+        result = CandidateResult::kSkip;
+        return 0;
+    }
+    if (!S_ISREG(info.st_mode)) {
+        ::close(fd);
+        // execve() on a directory or other non-regular file reports EACCES
+        // (Access is denied); a PATH entry that is not a regular file used to
+        // be skipped by the stat() check, so keep that behavior for bare names.
+        if (explicit_path) {
+            result = CandidateResult::kError;
+            return ERROR_ACCESS_DENIED;
+        }
+        result = CandidateResult::kSkip;
+        return 0;
+    }
+    // AT_EMPTY_PATH checks the opened descriptor, not the path. This mirrors
+    // access(X_OK) (real UID/GID); the kernel re-checks execute permission on
+    // this same inode inside execveat().
+    if (::faccessat(fd, "", X_OK, AT_EMPTY_PATH) != 0) {
+        const int32_t error = nirq::posix::win32_from_last_errno();
+        ::close(fd);
+        result = CandidateResult::kError;
+        return error;
+    }
+    const int32_t relocate_error = relocate_above_stdio(fd);
+    if (relocate_error != 0) {
+        result = CandidateResult::kError;
+        return relocate_error;
+    }
+    out_fd = fd;
+    result = CandidateResult::kOk;
+    return 0;
+}
+
 // Resolves `program` the way CreateProcessW searches for the executable:
 // names containing a slash are used as-is; bare names are searched against
-// PATH (and, as Windows does, the current directory first).
-int32_t resolve_program(const std::string& program,
-                        const std::vector<std::string>& env_entries,
-                        std::string& resolved) {
+// PATH (and, as Windows does, the current directory first). The candidate is
+// opened and validated once; `out_fd` is that opened object, not a path, so
+// the launch cannot be redirected by replacing the file or its permissions
+// after this lookup.
+int32_t open_program(const std::string& program,
+                     const std::vector<std::string>& env_entries,
+                     int& out_fd) {
+    out_fd = -1;
     if (program.find('/') != std::string::npos) {
-        resolved = program;
-        return 0;
+        CandidateResult result = CandidateResult::kError;
+        return inspect_candidate(program, true, out_fd, result);
     }
     std::vector<std::string> directories;
     directories.push_back(".");
@@ -280,15 +368,16 @@ int32_t resolve_program(const std::string& program,
     for (const std::string& directory : directories) {
         const std::string candidate =
             directory == "." ? program : (directory + "/" + program);
-        struct stat info {};
-        if (::stat(candidate.c_str(), &info) != 0) continue;
-        if (!S_ISREG(info.st_mode)) continue;
-        if (::access(candidate.c_str(), X_OK) != 0) {
-            fallback_error = nirq::posix::win32_from_last_errno();
-            continue;
+        int fd = -1;
+        CandidateResult result = CandidateResult::kSkip;
+        const int32_t status = inspect_candidate(candidate, false, fd, result);
+        if (result == CandidateResult::kOk) {
+            out_fd = fd;
+            return 0;
         }
-        resolved = candidate;
-        return 0;
+        if (result == CandidateResult::kError) {
+            fallback_error = status;
+        }
     }
     return fallback_error;
 }
@@ -716,13 +805,13 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
     std::vector<std::string> argv_storage;
     std::vector<char*> argv;
     std::vector<char*> envp;
-    std::string resolved_program;
+    int executable_fd = -1;
     std::string working_dir;
 
     try {
         build_environment(*command, env_entries);
         const int32_t resolve_status =
-            resolve_program(command->program, env_entries, resolved_program);
+            open_program(command->program, env_entries, executable_fd);
         if (resolve_status != 0) return resolve_status;
         argv_storage.reserve(command->args.size() + 1);
         argv_storage.push_back(command->program);
@@ -735,6 +824,7 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
         envp.push_back(nullptr);
         if (command->has_working_dir) working_dir = command->working_dir;
     } catch (...) {
+        close_fd(executable_fd);
         return ERROR_NOT_ENOUGH_MEMORY;
     }
 
@@ -750,6 +840,7 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
                                     &command->output_file[2], stderr_setup);
     }
     if (stream_error != 0) {
+        close_fd(executable_fd);
         cleanup_stream(stdin_setup);
         cleanup_stream(stdout_setup);
         cleanup_stream(stderr_setup);
@@ -767,6 +858,7 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
                 const int replacement = open_dev_null(which == 0);
                 if (replacement < 0) {
                     stream_error = nirq::posix::win32_from_last_errno();
+                    close_fd(executable_fd);
                     cleanup_stream(stdin_setup);
                     cleanup_stream(stdout_setup);
                     cleanup_stream(stderr_setup);
@@ -781,6 +873,7 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
     int error_pipe[2] = {-1, -1};
     if (::pipe2(error_pipe, O_CLOEXEC) != 0) {
         stream_error = nirq::posix::win32_from_last_errno();
+        close_fd(executable_fd);
         cleanup_stream(stdin_setup);
         cleanup_stream(stdout_setup);
         cleanup_stream(stderr_setup);
@@ -792,6 +885,7 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
         stream_error = nirq::posix::win32_from_last_errno();
         ::close(error_pipe[0]);
         ::close(error_pipe[1]);
+        close_fd(executable_fd);
         cleanup_stream(stdin_setup);
         cleanup_stream(stdout_setup);
         cleanup_stream(stderr_setup);
@@ -832,13 +926,31 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
         for (int which = 0; which < 3; ++which) {
             if (child_fds[which] > 2) ::close(child_fds[which]);
         }
-        ::execve(resolved_program.c_str(), argv.data(), envp.data());
-        const int error = errno;
+        // Execute the exact object validated in the parent; no path is looked
+        // up again here, so replacing a PATH entry after validation cannot
+        // redirect the launch.
+        ::execveat(executable_fd, "", argv.data(), envp.data(), AT_EMPTY_PATH);
+        int error = errno;
+        if (error == ENOENT) {
+            // Platform limit: Linux refuses to start a shebang script from a
+            // close-on-exec descriptor because the interpreter receives
+            // /dev/fd/N as the script name and must reopen it after exec (the
+            // same restriction glibc's fexecve documents for O_CLOEXEC
+            // descriptors). Retry that same descriptor with FD_CLOEXEC cleared
+            // rather than re-looking up the path; for such scripts the
+            // descriptor stays open in the interpreter and $0 is /dev/fd/N.
+            // ELF binaries succeed on the first call and keep FD_CLOEXEC.
+            (void)::fcntl(executable_fd, F_SETFD, 0);
+            ::execveat(executable_fd, "", argv.data(), envp.data(),
+                       AT_EMPTY_PATH);
+            error = errno;
+        }
         (void)::write(error_pipe[1], &error, sizeof(error));
         ::_exit(127);
     }
 
     // Parent: close the child's ends and wait for exec to succeed or report.
+    close_fd(executable_fd);
     ::close(error_pipe[1]);
     if (stdin_setup.child_owned) close_fd(stdin_setup.child_fd);
     if (stdout_setup.child_owned) close_fd(stdout_setup.child_fd);
