@@ -4,8 +4,10 @@
 //
 // Synchronous isolation: nothing in this translation unit allocates queues or
 // spawns threads until a program explicitly invokes `task_scope`, `launch`,
-// `launch_io`, `task.sleep`, or `task.io_work`. Synchronous programs pay only
-// a single relaxed atomic check at shutdown.
+// `launch_io`, `task.sleep`, or `task.io_work`. Synchronous programs observe
+// the uninitialized scheduler at shutdown and return without tearing anything
+// down, while still taking the lifecycle lock so a concurrent first spawn
+// cannot initialize the pools after shutdown has already returned.
 
 #include "nirqoba/runtime/scheduler.h"
 #include "nirqoba/runtime/fatal.h"
@@ -68,10 +70,23 @@ void run_group_wait_hook() {
     hook();
   }
 }
+
+// Test seam: runs while the first initialization holds the lifecycle lock,
+// before any pool starts, so a test can race shutdown against that window.
+void (*debug_scheduler_init_hook)() = nullptr;
+
+void run_scheduler_init_hook() {
+  if (debug_scheduler_init_hook != nullptr) {
+    auto hook = debug_scheduler_init_hook;
+    debug_scheduler_init_hook = nullptr;
+    hook();
+  }
+}
 #else
 void run_timer_arm_hook() {}
 void run_priority_hook() {}
 void run_group_wait_hook() {}
+void run_scheduler_init_hook() {}
 #endif
 
 enum class TaskState : int32_t {
@@ -1195,6 +1210,7 @@ bool ensure_scheduler_initialized() {
   std::lock_guard<std::mutex> lock(sched.lifecycle_mutex);
   if (sched.stopping.load(std::memory_order_relaxed)) return false;
   if (sched.initialized.load(std::memory_order_relaxed)) return true;
+  run_scheduler_init_hook();
 
   int64_t cpu_count = sched.configured_cpu_workers;
   if (cpu_count <= 0) {
@@ -1469,16 +1485,17 @@ namespace nirq::runtime {
 
 void shutdown_scheduler(bool wait) noexcept {
   Scheduler& sched = scheduler();
-  // Synchronous programs never initialize the scheduler: return in one load.
-  if (!sched.initialized.load(std::memory_order_acquire)) return;
-
+  // Synchronous programs never initialize the scheduler, but shutdown still
+  // serializes on the lifecycle lock: a concurrent first spawn may be in the
+  // middle of starting the pools, and returning before it publishes
+  // `initialized` would leave a live scheduler running after shutdown.
   std::unique_lock<std::mutex> lifecycle_lock(sched.lifecycle_mutex, std::defer_lock);
   if (wait) {
     lifecycle_lock.lock();
   } else if (!lifecycle_lock.try_lock()) {
     return;
   }
-  if (!sched.initialized.load(std::memory_order_relaxed)) return;
+  if (!sched.initialized.load(std::memory_order_acquire)) return;
 
   // Reject new spawns from here until the scheduler is fully torn down. Tasks
   // already created in this generation can still be resumed and drained.
@@ -1664,6 +1681,10 @@ void nrq_debug_set_scheduler_priority_hook(void (*hook)(void)) {
 
 void nrq_debug_set_task_group_wait_hook(void (*hook)(void)) {
   debug_group_wait_hook = hook;
+}
+
+void nrq_debug_set_scheduler_init_hook(void (*hook)(void)) {
+  debug_scheduler_init_hook = hook;
 }
 #endif
 

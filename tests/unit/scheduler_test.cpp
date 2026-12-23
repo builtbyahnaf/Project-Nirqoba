@@ -16,6 +16,7 @@ extern "C" int32_t nrq_debug_scheduler_timer_stopping(void);
 extern "C" void nrq_debug_set_scheduler_timer_arm_hook(void (*hook)(void));
 extern "C" void nrq_debug_set_scheduler_priority_hook(void (*hook)(void));
 extern "C" void nrq_debug_set_task_group_wait_hook(void (*hook)(void));
+extern "C" void nrq_debug_set_scheduler_init_hook(void (*hook)(void));
 #endif
 
 namespace {
@@ -167,6 +168,24 @@ int64_t yield_steps_step(void* raw) {
   nrq_task_set_current_result(frame->sum);
   return NRQ_TASK_STEP_COMPLETED;
 }
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+struct SchedulerInitHookState {
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+};
+
+std::atomic<SchedulerInitHookState*> g_scheduler_init_hook_state{nullptr};
+
+void blocking_scheduler_init_hook() {
+  auto* state = g_scheduler_init_hook_state.load(std::memory_order_acquire);
+  if (state == nullptr) return;
+  state->entered.store(true, std::memory_order_release);
+  while (!state->release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+}
+#endif
 
 }  // namespace
 
@@ -1662,6 +1681,57 @@ TEST(SchedulerTest, SpawnDuringShutdownReturnsTerminalCancelledHandles) {
   ASSERT_EQ(nrq_task_status(check), int64_t{NRQ_TASK_STATUS_COMPLETED});
   nrq_task_release(check);
   nrq_scheduler_shutdown();
+}
+
+TEST(SchedulerTest, ShutdownSerializesWithFirstInitialization) {
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 1);
+  SchedulerInitHookState state;
+  g_scheduler_init_hook_state.store(&state, std::memory_order_release);
+  nrq_debug_set_scheduler_init_hook(&blocking_scheduler_init_hook);
+
+  std::atomic<void*> spawned{nullptr};
+  std::thread initializer([&]() {
+    AddFrame frame{20, 22};
+    void* handle = nrq_task_spawn(&frame, sizeof(frame), &add_step,
+                                  NRQ_TASK_POOL_CPU);
+    spawned.store(handle, std::memory_order_release);
+  });
+  while (!state.entered.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+
+  std::atomic<bool> shutdown_done{false};
+  std::thread shutdown_thread([&]() {
+    nrq_scheduler_shutdown();
+    shutdown_done.store(true, std::memory_order_release);
+  });
+  // Shutdown must wait for the in-flight initialization to finish, then retire
+  // the scheduler it started, instead of observing `initialized == false` and
+  // returning while the pools are still being created.
+  for (int i = 0; i < 100; ++i) {
+    if (shutdown_done.load(std::memory_order_acquire)) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  const bool returned_before_init = shutdown_done.load(std::memory_order_acquire);
+  state.release.store(true, std::memory_order_release);
+  initializer.join();
+  shutdown_thread.join();
+
+  ASSERT_FALSE(returned_before_init);
+  ASSERT_EQ(nrq_scheduler_is_initialized(), int64_t{0});
+  void* handle = spawned.load(std::memory_order_acquire);
+  ASSERT_NE(handle, nullptr);
+  nrq_task_await_sync(handle);
+  const int64_t status = nrq_task_status(handle);
+  ASSERT_TRUE(status == NRQ_TASK_STATUS_COMPLETED ||
+              status == NRQ_TASK_STATUS_CANCELLED);
+  nrq_task_release(handle);
+  g_scheduler_init_hook_state.store(nullptr, std::memory_order_release);
+  ASSERT_EQ(nrq_scheduler_active_task_count(), int64_t{0});
+  nrq_scheduler_shutdown();
+#endif
 }
 
 TEST(SchedulerTest, ConcurrentSpawnAndShutdownKeepAccountingBalanced) {
