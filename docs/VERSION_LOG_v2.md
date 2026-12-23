@@ -22,7 +22,9 @@ Linux validation/process gaps recorded after `1.093-psi`, fixes the confirmed
 findings of the `1.095-psi` security audit, hardens the condvar timeout
 publication semantics and async-sync rollback/scheduler lifecycle, makes the
 paired runtime benchmark more reliable, verifies both PGO fixtures on Linux,
-and updates the project documentation.
+implements deadline-aware DNS resolution, eager async-sync waiter pruning with
+complex-resource rollback capture, and generation-safe tagged sync tokens, and
+updates the project documentation.
 
 ### Linux validation (`1.095-psi`)
 
@@ -35,18 +37,18 @@ Python `3.12.3`, OpenSSL `3.0.13`, LLVM/MLIR `23.1.4`. The build was Ninja
 
 Recorded native results:
 
-- Unit suite: `1001/1001` passed (`/tmp/opencode/final-unit.log`, exit 0).
-- Integration and memory-model suite: `1491` total, `1480` passed, `0` failed,
-  `11` skipped (`/tmp/opencode/final-integration.log`, exit 0). The skips were
-  10 `win32`-target fixtures and 1 Vulkan ICD fixture; skips were not counted
-  as passes.
-- Repeated stress: `3/3` runs passed, `3003` test passes, `0` failures, `0`
-  timeouts (`/tmp/opencode/final-stress.log`, exit 0).
+- Unit suite: `1008/1008` passed (`/tmp/opencode/final-unit-f09.log`, exit 0).
+- Integration and memory-model suite: `1492` total, `1481` passed, `0` failed,
+  `11` skipped (`/tmp/opencode/final-integration-f09.log`, exit 0). The skips
+  were 10 `win32`-target fixtures and 1 Vulkan ICD fixture; skips were not
+  counted as passes. The new complex-resource rollback fixture passed.
+- Repeated stress: `3/3` runs passed, `3024` test passes, `0` failures, `0`
+  timeouts (`/tmp/opencode/final-stress-f09.log`, exit 0).
 - PGO: `pgo/profile_consumption_branch` and
   `pgo/profile_consumption_loop` pass on Linux with the vendored
   `compiler-rt` profile runtime (`nirqoba_pgo_profile_runtime`) and
   `bin/llvm-profdata`; `.profraw`, `.profdata` and consumed-profile IR were
-  produced and verified (`/tmp/opencode/pgo-baseline.log`). Linking required
+  produced and verified (`/tmp/opencode/pgo-final-f09.log`). Linking required
   the local sysroot/OpenSSL dev library paths.
 
 Windows x64 was not available on this Linux host and was **not** built, tested
@@ -57,8 +59,9 @@ untested. The last recorded Windows baseline remains `1.093-psi` (parity
 ### Security audit findings and remediation
 
 The independent audit is in `docs/audits/1.095-psi-security-audit.md`
-(integrated in `45bf6d0a`, statuses updated in `c4a53be0`). No Critical finding
-was identified. Confirmed findings and outcomes:
+(integrated in `45bf6d0a`, statuses updated in `c4a53be0` and closed with the
+final F-09/F-11/async work below). No Critical finding was identified.
+Confirmed findings and outcomes:
 
 - **F-01 High / LNX-01 — Linux process resolution and launch
   (`014bd498`, `c98d1f59`; tests `1f0f4ed0`, `5bcd4625`):** fixed with an
@@ -103,16 +106,33 @@ was identified. Confirmed findings and outcomes:
   `nrq_print_char` rejects surrogate/out-of-range code points;
   `nrq_print_f64` clamps the `snprintf` length before appending the newline.
   Windows source mirrored (untested).
-- **F-09 Low — blocking DNS outside deadlines:** open and deferred to
-  `1.098-psi`; recorded as `KD-003` in `docs/KNOWN_DEFECTS.md` (`230b5aca`).
+- **F-09 Low — deadline-aware DNS resolution (`bd6b8420`; regression in
+  `NetTest.LinuxDeadlinesCoverBlockedDnsResolution`):** Linux finite-deadline
+  TCP connect, UDP send-to and TLS connect resolve hostnames through a fixed
+  4-worker process-lifetime resolver pool; the deadline covers DNS plus
+  connect/send/handshake and timeout returns `NRQ_NET_ERR_TIMEOUT` with
+  `ETIMEDOUT`. Queued timed-out requests are removed and abandoned in-flight
+  lookups free results when the worker returns. `nrq_net_resolve`,
+  `tcp_listen`, `udp_bind` and `timeout_ms < 0` connect/send/TLS remain
+  synchronous and documented. Unavoidable limit: the platform resolver cannot
+  be cancelled, so a permanently hung lookup may occupy one bounded worker
+  after the caller times out. Windows source mirrors the bounded pool
+  (untested here). `KD-003` is updated as resolved on Linux in
+  `docs/KNOWN_DEFECTS.md`.
 - **F-10 Low — Windows parity gaps (`fbba0d30`; test `f1fccbca`):** Windows
   append uses `FILE_APPEND_DATA`, Windows read errors no longer truncate, and
   invalid-stdin Windows `nrq_read_line` returns `ERROR_INVALID_HANDLE`; Linux
   concurrent append regression added. The intentional Linux `NUL` -> `/dev/null`
   mapping remains documented. Windows edits were not compiled/tested here.
-- **F-11 Info — registry token generation wrap:** retained as informational
-  and documented; the theoretical 2^32-token alias remains bounded by
-  active-handle checks.
+- **F-11 Info — generation-safe sync registry tokens (`6d4de954`; tests in
+  `SyncTest`):** tokens now encode slot index (bits 0..28), resource type tag
+  (bits 29..31: 1 mutex, 2 rwlock, 3 condvar, 4 semaphore, 5 barrier, 6 once),
+  and a nonzero process-wide generation (bits 32..63). Lookups validate type,
+  slot bounds and generation; wrong-type, forged/stale/reused-slot tokens are
+  rejected. Generation exhaustion refuses creation with `nullptr` instead of
+  wrapping to 1, with a debug generation seam for the regression. Other
+  runtime registries (cancel/future/thread) retain separate generation handling
+  outside this sync-token fix.
 - **F-12 Info — PGO skip diagnostic (`f34d64ae`):** harness message now
   describes Linux `.a`/vendored profile runtime and Windows `.lib` accurately.
 
@@ -127,13 +147,22 @@ was identified. Confirmed findings and outcomes:
   (`83e017f0`) exercises notify-one/all, timeout/late forwarding, destroy races
   and waiter lifecycle churn; sync suite passed `53/53`, and the full suite
   passed.
-- **Async-sync cancellation:** `nrq_task_rollback_handoff` now cancels pending
+- **Async-sync cancellation:** `nrq_task_rollback_handoff` cancels pending
   tokens before checking handoff status (`f39c6213`), and scheduler first
   initialization is serialized with shutdown through a lifecycle mutex
-  (`edc2b904`), with debug-hook regressions. Residual limits remain: rollback
-  covers only direct awaited `mutex.lock`/`semaphore.acquire` calls with a
-  simple cloneable resource expression, and cancelled waiters are pruned lazily
-  on the next public resource operation.
+  (`edc2b904`), with debug-hook regressions. Cancelled async waiters are now
+  pruned eagerly when a task becomes terminal via a scheduler terminal observer
+  and a shared token map/ownership scheme (`64d4f1b2`; regressions in
+  `AsyncSyncTest` assert raw waiter/token counts drop without waiting for a
+  public operation); queue paths also prune cancelled waiters when they pop or
+  release them. Rollback now captures the direct one-argument
+  `mutex.lock`/`semaphore.acquire` resource expression once before prepare into
+  a state-machine field (`cb9fe5c1`), so aliases, call results and complex
+  expressions are rolled back safely; the integration fixture
+  `async_sync_cancel_rollback_complex_resource` covers mutex and semaphore
+  aliases/call results. Remaining limit: rollback still covers only direct
+  awaited `mutex.lock`/`semaphore.acquire` calls, not indirect wrappers or
+  arbitrary user code that acquires resources internally.
 
 ### Benchmark reliability and measurements
 
@@ -170,25 +199,39 @@ noisy observations rather than universal claims):
 Full tables, method and caveats are in
 `benchmarks/runtime_concurrency/README.md`; raw files contain every per-session
 sample and both library digests. Correctness/exact-one notification were not
-traded for speed. Windows `1.093-psi` results in `results.json` remain the
-historical 18-metric Windows baseline.
+traded for speed. These paired results were recorded for the `1.095-psi` tree
+at `230b5aca`/`f7c84e85`, before the final `bd6b8420` (DNS),
+`64d4f1b2`/`cb9fe5c1` (async) and `6d4de954` (tagged sync tokens) follow-up
+commits; they are not claimed as fresh final-tree medians. Windows `1.093-psi`
+results in `results.json` remain the historical 18-metric Windows baseline.
 
 ### Documentation and release
 
 - `chore(release): bump version label to 1.095-psi` (`d93d9b29`).
 - Updated `docs/audits/1.095-psi-security-audit.md`, `TODO.md`,
-  `TODO_FOR_LINUX.md`, `docs/KNOWN_DEFECTS.md` (`KD-003`), `docs/concurrency.md`,
-  `docs/readiness.md`, `README.md` and `benchmarks/runtime_concurrency/README.md`.
+  `TODO_FOR_LINUX.md` (including resolved `KD-003`/F-09 and final validation
+  counts), `docs/KNOWN_DEFECTS.md` (`KD-003` resolved), `docs/concurrency.md`,
+  `docs/networking.md`, `docs/readiness.md`, `README.md` and
+  `benchmarks/runtime_concurrency/README.md`.
 
-### Remaining risks deferred to `1.098-psi`
+### Remaining risks and platform limits
 
-- `KD-003` / F-09 blocking `getaddrinfo`/`GetAddrInfoW` outside operation
-  deadlines.
 - Full Windows x64 build/test/stress/benchmark validation of `1.095-psi`,
-  including the uncompiled Windows-only source changes from F-02/F-05/F-08/F-10.
-- Eager async waiter pruning and aliased/complex async-sync rollback coverage.
-- Informational F-11 token-generation wrap; Linux benchmark noise and the
-  `condvar.notify_all_no_waiters` observed cost need an idle-host recheck.
+  including the uncompiled Windows-only source changes from F-02/F-05/F-08/F-10
+  and the F-09 DNS worker-pool mirror, plus execution of the portable async and
+  sync-token changes on Windows.
+- F-09 unavoidable limit: the platform resolver call cannot be interrupted, so
+  a permanently stuck lookup may occupy one of the four bounded resolver
+  workers after the caller has timed out. No-deadline APIs (`nrq_net_resolve`,
+  `tcp_listen`, `udp_bind`, `timeout_ms < 0`) remain synchronous.
+- Async-sync rollback remains scoped to direct awaited
+  `mutex.lock`/`semaphore.acquire` calls; indirect wrappers/user code that
+  acquires resources internally are not rolled back. F-11 covered the sync
+  primitive registry; cancel/future/thread registries retain their own
+  generation handling.
+- Linux benchmark noise and the `condvar.notify_all_no_waiters` observed cost
+  need an idle-host recheck; the recorded paired medians predate the final
+  F-09/async/F-11 commits.
 - macOS remains unsupported and unvalidated; Vulkan was skipped for lack of an
   installed ICD.
 

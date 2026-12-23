@@ -5,10 +5,10 @@
 > `1.0-stable` release cut on 2026-12-12, `1.089-psi`, `1.091-psi` and
 > `1.093-psi`.
 >
-> - **Verification Gates (Linux x86_64, native):** **1001 / 1001** C++ unit
->   tests passing; **1,480 / 1,491** integration and memory-model tests passing
+> - **Verification Gates (Linux x86_64, native):** **1008 / 1008** C++ unit
+>   tests passing; **1,481 / 1,492** integration and memory-model tests passing
 >   (0 failed, 11 platform/Vulkan skips: 10 `win32` fixtures and 1 Vulkan ICD
->   fixture); repeated stress **3/3** runs (`3,003` test passes, 0 failures,
+>   fixture); repeated stress **3/3** runs (`3,024` test passes, 0 failures,
 >   0 timeouts); both PGO fixtures pass with the vendored `compiler-rt` profile
 >   runtime and `bin/llvm-profdata`. Host/toolchain: Zorin OS 18.2, Linux
 >   7.0.0-44-generic, GCC 13.3.0, LLVM/MLIR 23.1.4, 4 logical CPUs, Ninja
@@ -23,13 +23,19 @@
 >   launch, bounded process capture/spool with truncation query, SIGPIPE-safe
 >   file writes, serialized environment access, EOF/error file reads,
 >   pending-SIGPIPE preservation, condvar publication-time timeout
->   classification, print validation and Windows source parity updates. The
+>   classification, print validation and Windows source parity updates.
+>   `KD-003`/F-09 deadline-aware DNS resolution (`bd6b8420`), eager async-sync
+>   waiter pruning (`64d4f1b2`), complex-resource rollback capture (`cb9fe5c1`)
+>   and generation-safe tagged sync tokens (`6d4de954`) are included. The
 >   `1.095-psi` runtime-concurrency benchmark compares Linux `RelWithDebInfo`
 >   libraries against `1.091-psi` and `1.093-psi` with pinned CPUs, warmup,
->   alternating sessions, checksum equality, dispersion and library digests.
->   `KD-003` (blocking DNS outside deadlines, F-09) remains open and deferred to
->   `1.098-psi`. See [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md), `TODO.md`,
->   `TODO_FOR_LINUX.md` and `docs/audits/1.095-psi-security-audit.md`.
+>   alternating sessions, checksum equality, dispersion and library digests;
+>   those recorded medians predate the final F-09/async/F-11 commits. Remaining
+>   work is Windows x64 validation (including untested Windows source mirrors),
+>   the uninterruptible-platform-resolver worker limit, direct-awaited-call
+>   rollback scope, and idle-host benchmark recheck. See
+>   [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md), `TODO.md`, `TODO_FOR_LINUX.md`
+>   and `docs/audits/1.095-psi-security-audit.md`.
 > - **Historical `1.0-stable` Gates (2026-12-12):** **704 / 704** C++ unit
 >   tests passing; **1,102 / 1,102** end-to-end integration and memory-model
 >   tests passing (0 failed, 0 skipped).

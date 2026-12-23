@@ -125,12 +125,18 @@ net.resolve_family(host, family) -> Result<list.List<ResolvedAddress>, NetError>
   formatted entries removed.
 - A resolution failure returns `ResolveFailed(native_code)`; there is no
   silent fallback to a hard-coded address. An empty result is a failure.
-- `TcpStream.connect` and `TlsStream.connect` resolve a hostname and try the
-  returned addresses in order until one connects or the connect deadline is
-  exhausted. If a timeout occurs, the attempt stops and returns `Timeout`.
-- Resolution is **blocking** and has no individual DNS timeout or cancellation
-  argument; the OS resolver controls its own timeout behavior. Connect timeout
-  bounds connection attempts after resolution, not the resolver call itself.
+- `TcpStream.connect`, `UdpSocket.send_to` and `TlsStream.connect` resolve a
+  hostname and try the returned addresses in order until one connects/sends or
+  the operation deadline is exhausted. If a timeout occurs, the attempt stops
+  and returns `Timeout`. On Linux (and mirrored in Windows source), a finite
+  deadline covers DNS resolution as well as connect/send/TLS handshake using
+  a fixed worker pool; timeout returns `Timeout` without waiting for the
+  platform resolver. The resolver call itself cannot be cancelled, so a
+  permanently stuck lookup may occupy one bounded pool worker after the caller
+  has timed out.
+- `net.resolve`/`net.resolve_family` and no-deadline operations (negative
+  timeout, binds/listeners) remain **synchronous** and have no individual DNS
+  timeout; the OS resolver controls its own timeout behavior there.
 - Literal IPv4 and IPv6 hosts are accepted by the resolver and by `connect`
   through the same path.
 
@@ -708,9 +714,11 @@ security):**
 - No online certificate revocation (CRL/OCSP) checking; Windows chain
   validation uses chain policy without revocation flags and Linux does not
   configure CRL/OCSP fetching. No certificate pinning API.
-- No async DNS or cancellation API; DNS resolution is blocking and its
-  timeout is controlled by the OS resolver. Read/write/connect timeouts are
-  deadline-based per operation and return `Timeout`.
+- No general async DNS or cancellation API; `net.resolve` is synchronous.
+  Finite-deadline connect/send/TLS operations bound hostname resolution plus
+  the socket/TLS work with a fixed worker pool (platform resolver call cannot
+  be interrupted). Read/write/connect timeouts are deadline-based per operation
+  and return `Timeout`.
 - Linux networking and TLS are validated on Zorin OS 18.2 (Ubuntu 24.04
   noble base) with GCC 13.3.0 and OpenSSL 3.0.13 on a native host; an earlier
   Micro-Phase 8 validation also passed in an external QEMU-hosted Ubuntu 24.04

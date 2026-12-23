@@ -14,18 +14,22 @@ inspected or emulated). Host/toolchain recorded for the run:
 
 Recorded native results (all serial, no parallel build/test/benchmark):
 
-- **Build:** succeeded (`/tmp/opencode/build-full-1095.log`, exit 0).
-- **Unit tests:** `1001/1001` passed (`/tmp/opencode/final-unit.log`, exit 0).
-- **Integration and memory-model tests:** `1491` total, `1480` passed, `0`
-  failed, `11` skipped (`/tmp/opencode/final-integration.log`, exit 0). The
+- **Build:** succeeded serially (`/tmp/opencode/build-f11.log` for the final
+  runtime/compiler/test rebuild; final check `/tmp/opencode/build-final-1095.log`
+  reported no work, exit 0).
+- **Unit tests:** `1008/1008` passed (`/tmp/opencode/final-unit-f09.log`, exit
+  0), including the new deadline-DNS, eager-pruning and sync-token regressions.
+- **Integration and memory-model tests:** `1492` total, `1481` passed, `0`
+  failed, `11` skipped (`/tmp/opencode/final-integration-f09.log`, exit 0). The
   skips were 10 `win32`-target fixtures and 1 Vulkan ICD fixture; skips were
-  not counted as passes.
-- **Repeated stress:** `3/3` runs passed, `3003` test passes, `0` failures,
-  `0` timeouts (`/tmp/opencode/final-stress.log`, exit 0).
+  not counted as passes. The new
+  `async_sync_cancel_rollback_complex_resource` fixture passed.
+- **Repeated stress:** `3/3` runs passed, `3024` test passes, `0` failures,
+  `0` timeouts (`/tmp/opencode/final-stress-f09.log`, exit 0).
 - **PGO fixtures:** `pgo/profile_consumption_branch` and
   `pgo/profile_consumption_loop` passed on Linux with the vendored
   `compiler-rt` profile runtime and `bin/llvm-profdata`
-  (`/tmp/opencode/pgo-baseline.log`); the profile runtime is built by
+  (`/tmp/opencode/pgo-final-f09.log`); the profile runtime is built by
   `nirqoba_pgo_profile_runtime` and `LIBRARY_PATH` must include the local
   sysroot/OpenSSL dev libraries for linking.
 - **Runtime-concurrency benchmark:** paired Linux runs of the 21-metric C ABI
@@ -44,6 +48,9 @@ cmake --build build/linux-1095 --parallel 1
 ./build/linux-1095/tests/nirqoba_unit_tests
 python3 tests/run_tests.py --compiler build/linux-1095/bin/nirqoba \
   --configuration RelWithDebInfo --timeout 180
+python3 tests/run_tests.py --compiler build/linux-1095/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 180 \
+  --filter 'pgo/profile_consumption'
 python3 tests/stress/run_linux_stress.py \
   --binary build/linux-1095/tests/nirqoba_unit_tests --repeat 3 --timeout 300
 ```
@@ -76,21 +83,40 @@ source changed in `1.095-psi` (see `TODO.md`).
   semantics before the initial open; the guarantee is that validation and
   execution use the same opened object.
 
+## Resolved defect: KD-003 / F-09 (deadline-aware DNS)
+
+- **Component:** `runtime/src/net_linux.cpp`, `runtime/src/tls_openssl.cpp`,
+  `runtime/src/dns_deadline.*`; Windows source mirror in `socket_windows.cpp`.
+- **Status:** **Fixed on Linux in `1.095-psi`** (`bd6b8420`), with
+  `NetTest.LinuxDeadlinesCoverBlockedDnsResolution`.
+- **Correction:** finite-deadline TCP connect, UDP send-to and TLS connect
+  resolve hostnames on a fixed 4-worker process-lifetime resolver pool and wait
+  only until the operation deadline; timeout returns `NRQ_NET_ERR_TIMEOUT` with
+  `ETIMEDOUT`. Queued timed-out requests are removed, and abandoned in-flight
+  lookups free their results when the worker returns.
+- **Remaining limits:** the platform resolver call cannot be cancelled, so a
+  permanently hung lookup may keep one bounded pool worker occupied after the
+  caller has timed out. `nrq_net_resolve`, `tcp_listen`, `udp_bind` and
+  `timeout_ms < 0` connect/send/TLS remain synchronous and documented in
+  `net.h`. The Windows worker-pool mirror was not compiled or tested here.
+
 ## Remaining platform gaps
 
 - **Windows x64:** not built, tested or benchmarked for `1.095-psi` on this
-  Linux host. Windows-only source changes (F-02 stream caps in
+  Linux host. Windows source changes (F-02 stream caps in
   `process_windows.cpp`, F-04 env already used Win32 APIs, F-05/F-10
   `file_windows.cpp`/`io_windows.cpp` read/append/error changes, F-08 print
-  validation mirroring) are uncompiled and untested here. Last recorded
-  Windows baseline `1.093-psi`: parity `452`, unit `971/971`,
+  validation mirroring, F-09 deadline DNS worker pool, plus the portable
+  async-sync/sync-token changes) are uncompiled and untested here. Last
+  recorded Windows baseline `1.093-psi`: parity `452`, unit `971/971`,
   integration/memory-model `1,488/1,490` (2 PGO skips); that is not a
   `1.095-psi` result.
 - **macOS:** unsupported and unvalidated.
 - **Vulkan:** no Vulkan ICD was installed on the Linux host; the Vulkan fixture
   was skipped, not passed.
-- **Blocking DNS (`KD-003` / F-09):** `getaddrinfo`/`GetAddrInfoW` remains
-  outside operation deadlines; deferred to `1.098-psi`.
+- **Sync token scope:** F-11 fixed the sync primitive registry; cancel, future
+  and thread registries retain their own generation handling and were not part
+  of that change.
 - **sysroot note:** linking the PGO fixtures/benchmark required the local
   OpenSSL/sysroot library paths above; a missing dev symlink is a setup issue,
   not a skipped fixture.

@@ -7,16 +7,22 @@ mitigation is. An entry leaves this file only when a fix is verified by the gate
 the entry itself states.
 
 > Note for `1.095-psi`: `KD-001` and `KD-002` remain resolved and
-> gate-verified in `0.957-beta`. `1.095-psi` fixed the confirmed findings from
+> gate-verified in `0.957-beta`; `KD-003` is now resolved on Linux in
+> `1.095-psi` (`bd6b8420`, deadline-aware DNS with a bounded worker pool) with
+> its unavoidable uninterruptible-platform-resolver limit documented below.
+> `1.095-psi` also fixed the confirmed findings from
 > `docs/audits/1.095-psi-security-audit.md` on Linux (process resolution/LNX-01,
 > stream caps, SIGPIPE-safe file writes, env serialization, EOF/error file
 > reads, pending-SIGPIPE preservation, condvar publication-time classification,
-> print validation) and mirrored the portable source fixes on Windows (not
-> compiled or tested on this Linux host). The remaining open correctness risk
-> is `KD-003` (blocking DNS outside deadlines, F-09), deferred to
-> `1.098-psi`; `F-11` token-generation wrap remains informational. Linux x86_64
-> native validation was performed for `1.095-psi`; Windows x64 and macOS were
-> not validated on this host. `LNX-01` is fixed on Linux and no longer deferred.
+> print validation), fixed F-11 sync token generations (`6d4de954`), and added
+> eager async waiter pruning (`64d4f1b2`) plus complex-resource rollback capture
+> (`cb9fe5c1`). Portable source fixes were mirrored on Windows but were not
+> compiled or tested on this Linux host. Linux x86_64 native validation was
+> performed for `1.095-psi` (unit `1008/1008`, integration/memory-model
+> `1481/1492` with `0` failed and `11` skips, stress `3/3`, PGO `2/2`); Windows
+> x64 and macOS were not validated on this host. `LNX-01` is fixed on Linux
+> and no longer deferred. No confirmed open correctness defect remains in this
+> file; remaining work is platform validation and documented limits.
 
 > Note for `1.093-psi`: `KD-001` and `KD-002` remain resolved and
 > gate-verified in `0.957-beta`. `1.093-psi` fixed the confirmed
@@ -36,26 +42,40 @@ the entry itself states.
 
 ## KD-003: Blocking DNS resolution runs outside operation deadlines
 
-**Status:** open; confirmed by source inspection in the `1.095-psi` security
-audit (finding F-09); deferred to `1.098-psi`.
+**Status:** resolved on Linux in `1.095-psi`; Windows source mirrored
+(untested). Confirmed by source inspection in the `1.095-psi` security audit
+(finding F-09) and fixed in `bd6b8420`.
 **Affects:** `runtime/src/tls_openssl.cpp`, `runtime/src/net_linux.cpp`,
-`runtime/src/socket_windows.cpp`.
+`runtime/src/dns_deadline.*`, `runtime/src/socket_windows.cpp`.
 
 ### Symptom and root cause
 
-Connect/HTTP/TLS paths call blocking `getaddrinfo` on Linux/POSIX and
-`GetAddrInfoW` on Windows before entering the deadline-aware socket wait. A
-slow or unreachable resolver can therefore hold a network operation well past
-its requested deadline. No async resolver or deadline-enforced cancellation of
-the lookup was implemented in `1.095-psi`; the practical timeout impact was
-not measured.
+Connect/HTTP/TLS paths formerly called blocking `getaddrinfo` on Linux/POSIX
+and `GetAddrInfoW` on Windows before entering the deadline-aware socket wait.
+A slow or unreachable resolver could hold a network operation well past its
+requested deadline.
 
-### Mitigation and next step
+### Resolution (`1.095-psi`)
 
-Callers must treat hostname resolution as outside socket/connect timeout
-control and use numeric addresses or an external resolver/timeout policy when
-a hard bound is required. The fix and its regression coverage belong to
-`1.098-psi`; see `docs/audits/1.095-psi-security-audit.md`.
+Finite-deadline Linux TCP connect, UDP send-to and TLS connect now resolve
+hostnames through a fixed 4-worker process-lifetime resolver pool and wait
+only until the operation deadline; timeout returns `NRQ_NET_ERR_TIMEOUT` with
+`ETIMEDOUT`. Queued timed-out requests are removed, and abandoned in-flight
+lookups free their results when the worker returns. Windows source mirrors the
+same bounded worker-pool design around `GetAddrInfoW` (uncompiled/untested on
+this Linux host). Regression:
+`NetTest.LinuxDeadlinesCoverBlockedDnsResolution` in `tests/unit/net_test.cpp`
+blocks a debug resolver hook and asserts the bounded timeout and pending-count
+drain.
+
+### Remaining limits
+
+The platform resolver call itself cannot be interrupted, so a permanently hung
+lookup may continue occupying one bounded pool worker after the caller has
+timed out; callers still receive their deadline, but repeated hangs can
+consume the pool. `nrq_net_resolve`, `tcp_listen`, `udp_bind` and
+`timeout_ms < 0` connect/send/TLS have no deadline and remain synchronous as
+documented in `runtime/include/nirqoba/runtime/net.h`.
 
 ---
 

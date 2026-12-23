@@ -65,7 +65,12 @@ busy-waits. Every token is validated on every operation, and destroying a
 resource that is still in use is a fatal error rather than a use-after-free.
 An operation that looked up a resource just before a concurrent destroy still
 observes the destroyed state under the resource lock and reports the same fatal
-error, including notifiers and read-only queries.
+error, including notifiers and read-only queries. Tokens encode the resource
+type tag (bits 29..31: mutex, rwlock, condvar, semaphore, barrier, once), a
+29-bit slot index, and a nonzero process-wide generation; wrong-type,
+out-of-range-slot and stale tokens are rejected. Generations are never reused:
+once the 32-bit generation counter would wrap, create returns `nullptr`
+instead of reissuing old generations.
 
 ### Mutex (`mutex.*`)
 
@@ -275,9 +280,11 @@ both.
   `acquire` when the resource is free) resolves its token non-blockingly; if
   the token was cancelled before that resolution, the lock is released or the
   permit returned to the count/next live waiter, so a cancellation racing an
-  immediate acquisition cannot strand the resource. Both primitives prune
-  cancelled waiters anywhere in their queue on public operations, consuming the
-  queue's resolver reference.
+  immediate acquisition cannot strand the resource. Cancelled waiters are
+  removed eagerly when the task reaches a terminal state through the scheduler
+  terminal observer and shared token map/ownership, consuming the queue's
+  resolver reference; queue paths also prune cancelled waiters when they pop or
+  release them, without waiting for a later public operation.
 - **Task groups (`group.*`).** `group.create`, `group.add(group, task)`,
   `group.wait`, `group.cancel`, `group.count`, `group.destroy`. A group is a
   join point over a dynamic set of tasks: it keeps each added active task
@@ -358,10 +365,11 @@ reclaims skipped handles.
 
 - **Windows x64 and Linux x86_64 validated (different releases):** the
   portable C++20 implementations compile and link on both platforms. `1.095-psi`
-  was built, unit-tested (`1001/1001`), integration/memory-model-tested
-  (`1,480/1,491`, `0` failed, `11` platform/Vulkan skips), stress-run (`3/3`,
-  `3,003` passes) and benchmarked natively on Linux x86_64 (Zorin OS 18.2,
-  Linux 7.0.0-44-generic, GCC 13.3.0, 4 logical CPUs, LLVM/MLIR 23.1.4).
+  was built, unit-tested (`1008/1008`), integration/memory-model-tested
+  (final serial run: `1492` total, `1481` passed, `0` failed,
+  `11` platform/Vulkan skips), stress-run (`3/3`, `3,024` passes) and
+  PGO-checked (`2/2`) natively on Linux x86_64 (Zorin OS 18.2, Linux
+  7.0.0-44-generic, GCC 13.3.0, 4 logical CPUs, LLVM/MLIR 23.1.4).
   Windows x64 was not built/tested for `1.095-psi`; its last recorded result is
   `1.093-psi`. Earlier Linux `1.071-beta` validation passed the full `877/877`
   unit suite and full integration/memory-model suite (`1,375/1,386`, `11`
@@ -424,18 +432,20 @@ reclaims skipped handles.
   single-machine observations and no universal performance claim is made.
   Existing networking benchmark numbers remain unrelated to this runtime.
 - **Async sync rollback coverage:** cancellation observed after awaiting
-  `mutex.lock(resource)` or `semaphore.acquire(resource)` is rolled back only
-  for direct awaited calls with a simple cloneable `Name`/`MemberAccess`
-  resource. Aliased named task handles and complex non-name resource
-  expressions are not rolled back. `1.095-psi` also cancels pending async tokens
-  before the rollback handoff status check and serializes scheduler
-  first-initialization with shutdown through a lifecycle mutex; eager waiter
-  removal and aliased/complex rollback remain open for `1.098-psi`.
-- **Suspended-coroutine waiter list:** cancellation does not immediately
-  remove a suspended waiter from the awaited token's queue. The dead entry
-  stays reference-safe and is pruned lazily on the next public operation on
-  that token (or async mutex/semaphore); no eager removal is performed at
-  cancellation time.
+  `mutex.lock(resource)` or `semaphore.acquire(resource)` is rolled back for
+  direct awaited calls by capturing the one-argument resource expression once
+  before prepare into a state-machine field, including aliases, call results
+  and other complex expressions. Rollback still does not cover indirect
+  wrappers or arbitrary user code that acquires resources internally.
+  `1.095-psi` cancels pending async tokens before the rollback handoff status
+  check, serializes scheduler first-initialization with shutdown through a
+  lifecycle mutex, and prunes cancelled waiters eagerly; see the integration
+  fixture `async_sync_cancel_rollback_complex_resource`.
+- **Suspended-coroutine waiter list:** cancellation removes a suspended waiter
+  from the awaited token's queue eagerly when the task becomes terminal (via
+  the scheduler terminal observer and shared token map/ownership), consuming
+  the resolver reference; queue paths also prune cancelled waiters on pop or
+  release, so dead entries do not accumulate behind a live head of line.
 
 ## Tests
 

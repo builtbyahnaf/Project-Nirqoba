@@ -9,27 +9,41 @@ that has not been implemented or tested.
 
 **Status:** `1.095-psi` closed the Linux validation/process gaps from
 `1.093-psi` and the confirmed findings in
-`docs/audits/1.095-psi-security-audit.md`. Linux x86_64 was configured, built,
-unit-tested, integration/memory-model-tested, stress-run and benchmarked
-natively (see `docs/VERSION_LOG_v2.md`); `LNX-01` is fixed with an opened-file
-`execveat` launch path. The condvar keeps the per-thread waiter path for exact
-`notify_one` semantics and now classifies timed-wait success by notification
-publication time. The following items remain open or deferred:
+`docs/audits/1.095-psi-security-audit.md`, plus the deferred deadline-DNS,
+async-sync cancellation and sync-token hardening items. Linux x86_64 was
+configured, built, unit-tested (`1008/1008`), integration/memory-model-tested
+(`1492` total, `1481` passed, `0` failed, `11` platform/Vulkan skips),
+stress-run (`3/3`, `3024` test passes, zero failures/timeouts), PGO-checked
+(`2/2`) and benchmarked natively (see `docs/VERSION_LOG_v2.md`); `LNX-01` is
+fixed with an opened-file `execveat` launch path. The condvar keeps the
+per-thread waiter path for exact `notify_one` semantics and classifies
+timed-wait success by notification publication time. The following closures
+and remaining limits are recorded for the release:
 
-- **F-09 blocking DNS outside deadlines:** `runtime/src/tls_openssl.cpp`,
-  `net_linux.cpp` and `socket_windows.cpp` still call blocking
-  `getaddrinfo`/`GetAddrInfoW`; resolution is not bounded by the operation
-  deadline. Deferred to `1.098-psi`; callers must not assume DNS is covered by a
-  socket/connect timeout.
+- **F-09 deadline-aware DNS (`bd6b8420`):** deadline-bearing TCP connect, UDP
+  send-to and TLS connect on Linux resolve through a fixed 4-worker
+  process-lifetime resolver pool; a finite deadline covers DNS plus
+  connect/send/handshake, and timeout returns `NRQ_NET_ERR_TIMEOUT` with
+  `ETIMEDOUT`. Queued timed-out requests are removed; abandoned in-flight
+  lookups free their results when the worker returns. The platform resolver
+  itself cannot be cancelled, so a permanently stuck lookup can occupy one
+  bounded worker after the caller times out. `nrq_net_resolve`, `tcp_listen`,
+  `udp_bind` and `timeout_ms < 0` connect/send/TLS remain synchronous and
+  documented. Windows source mirrors the worker pool (untested here).
 - **Windows x64 validation for `1.095-psi`:** no Windows build/test/benchmark
   was run on this Linux host. Windows source was updated for F-02 (capture/spool
-  caps), F-05 (read to EOF and read-error rejection), F-08 (print validation)
-  and F-10 (atomic append, read-line invalid-handle error) but those edits are
-  uncompiled and untested here. The last recorded Windows baseline is
-  `1.093-psi` (parity `452`, unit `971/971`, integration/memory-model
-  `1,488/1,490`, 2 PGO skips); it is not a `1.095-psi` result.
-- **F-11 token-generation wrap:** retained as informational; 32-bit registry
-  generation wrap remains theoretical and bounded by active-handle checks.
+  caps), F-05 (read to EOF and read-error rejection), F-08 (print validation),
+  F-10 (atomic append, read-line invalid-handle error), F-09 deadline DNS and
+  the portable async/sync runtime changes, but those edits are uncompiled and
+  untested here. The last recorded Windows baseline is `1.093-psi` (parity
+  `452`, unit `971/971`, integration/memory-model `1,488/1,490`, 2 PGO skips);
+  it is not a `1.095-psi` result.
+- **F-11 sync token generations (`6d4de954`):** fixed. Tokens encode a
+  resource type tag (bits 29..31), a 29-bit slot index, and a nonzero
+  process-wide generation; wrong-type, out-of-range-slot, stale and forged
+  tokens are rejected. Generation exhaustion refuses creation with `nullptr`
+  instead of wrapping to 1. The separate cancel/future/thread registries retain
+  their own generation handling and were outside this sync-token fix.
 - **F-10 Linux `NUL` mapping:** the intentional Linux `NUL` → `/dev/null`
   mapping is retained for Windows-compatible standard-library behavior and
   documented in the audit report.
@@ -44,13 +58,19 @@ publication time. The following items remain open or deferred:
   relative program paths retain parent-CWD meaning; relative `PATH` entries
   resolve against the child working directory. Documented in
   `TODO_FOR_LINUX.md`.
-- **Async sync cancellation limits (retained):** rollback after a cancelled
-  await still covers only direct awaited `mutex.lock`/`semaphore.acquire` calls
-  with a simple cloneable resource expression, and cancelled async waiters are
-  still pruned lazily on the next public operation. `1.095-psi` fixed pending
-  token cancellation ordering in rollback handoff and serialized scheduler
-  shutdown/first-init through a lifecycle mutex; eager waiter removal and
-  aliased/complex resource rollback remain open.
+- **Async sync cancellation (`64d4f1b2`, `cb9fe5c1`):** cancelled waiters are
+  now pruned eagerly when a task becomes terminal (scheduler terminal observer
+  plus shared token map/ownership); queue paths also prune cancelled waiters
+  when they pop or release them. Rollback captures the direct one-argument
+  `mutex.lock`/`semaphore.acquire` resource expression once before prepare into
+  a state-machine field, so aliases, call results and other complex resource
+  expressions are rolled back correctly; the integration fixture
+  `async_sync_cancel_rollback_complex_resource` covers mutex and semaphore
+  aliases/call results. Remaining limit: rollback still covers only direct
+  awaited `mutex.lock`/`semaphore.acquire` calls, not indirect wrappers or
+  arbitrary user code that acquires resources internally. Existing pending
+  token cancellation ordering in rollback handoff and scheduler shutdown/first-init
+  lifecycle serialization remain in place.
 - **Condvar lower-cost wake design:** candidate shared-resource waiter designs
   were evaluated and rejected because they were slower and less fair on Linux;
   the per-thread `CondvarWaiter` path is retained. It remains slower than the
