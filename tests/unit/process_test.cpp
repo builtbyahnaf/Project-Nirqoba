@@ -5,14 +5,21 @@
 #else
 #include "win32_errors_linux.h"
 #include <unistd.h>
+#if defined(__linux__)
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#endif
 #endif
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -171,6 +178,94 @@ struct ScopedCwd {
     std::filesystem::current_path(previous, ec);
   }
 };
+
+#if defined(__linux__)
+struct TempDir {
+  std::filesystem::path path;
+  explicit TempDir(const string& label) {
+    static atomic<unsigned> counter{0};
+    path = std::filesystem::temp_directory_path() /
+           ("nirqoba-process-test-" + label + "-" +
+            std::to_string(current_process_id()) + "-" +
+            std::to_string(++counter));
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+    std::filesystem::create_directories(path, ec);
+  }
+  ~TempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
+void write_executable_script(const std::filesystem::path& path,
+                             const string& body) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << body;
+  out.close();
+  ASSERT_EQ(::chmod(path.c_str(), 0700), 0);
+}
+
+// Reads /proc/<tid>/syscall and reports whether the thread is parked in the
+// openat(O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC) that setup_stream issues for an
+// output-file redirect. Using that open as the blocking point parks spawn
+// deterministically after executable lookup and before fork/exec, with no
+// sleeps or timing assumptions.
+bool thread_blocked_opening_output_fifo(long tid) {
+  std::ifstream in("/proc/self/task/" + std::to_string(tid) + "/syscall");
+  string line;
+  if (!std::getline(in, line)) return false;
+  vector<string> tokens;
+  size_t pos = 0;
+  while (tokens.size() < 4 && pos < line.size()) {
+    const size_t next = line.find(' ', pos);
+    const size_t end = next == string::npos ? line.size() : next;
+    tokens.push_back(line.substr(pos, end - pos));
+    pos = end + 1;
+  }
+  if (tokens.size() < 4) return false;
+  if (tokens[0] != std::to_string(SYS_openat)) return false;
+  char* parsed_end = nullptr;
+  const unsigned long flags =
+      std::strtoul(tokens[3].c_str(), &parsed_end, 16);
+  if (parsed_end == tokens[3].c_str()) return false;
+  return (flags & O_ACCMODE) == O_WRONLY && (flags & O_CREAT) != 0 &&
+         (flags & O_TRUNC) != 0 && (flags & O_CLOEXEC) != 0 &&
+         (flags & O_PATH) == 0;
+}
+
+struct BlockedSpawnResult {
+  bool blocked = false;
+  int32_t status = -1;
+  void* process = nullptr;
+  int fifo_reader = -1;
+};
+
+BlockedSpawnResult spawn_blocked_on_output_fifo(
+    void* command, const string& fifo_path,
+    const std::function<void()>& while_blocked) {
+  BlockedSpawnResult result;
+  std::atomic<long> tid{0};
+  std::thread worker([&]() {
+    tid.store(::syscall(SYS_gettid));
+    result.status = nrq_process_spawn(command, &result.process);
+  });
+  for (int attempt = 0; attempt < 5000; ++attempt) {
+    const long thread_id = tid.load();
+    if (thread_id != 0 && thread_blocked_opening_output_fifo(thread_id)) {
+      result.blocked = true;
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  if (result.blocked) while_blocked();
+  // Opening the read end releases a writer blocked in open() (or succeeds
+  // immediately when spawn failed before reaching the redirect).
+  result.fifo_reader = ::open(fifo_path.c_str(), O_RDONLY | O_NONBLOCK);
+  worker.join();
+  return result;
+}
+#endif
 
 }  // namespace
 
@@ -989,3 +1084,258 @@ TEST(ProcessRuntimeTest, ReleasesResourcesAndQueriesHostHelpers) {
   ASSERT_EQ(nrq_process_error_message(2, nullptr),
             static_cast<int32_t>(ERROR_INVALID_PARAMETER));
 }
+
+#if defined(__linux__)
+TEST(ProcessRuntimeTest, LinuxExecutableReplacementDuringLookupRunsValidatedImage) {
+  namespace fs = std::filesystem;
+  TempDir root("replace");
+  const fs::path bin_dir = root.path / "bin";
+  ASSERT_TRUE(fs::create_directories(bin_dir));
+  const fs::path candidate = bin_dir / "nrq_race_program";
+  const fs::path replacement = bin_dir / "nrq_race_program.new";
+  write_executable_script(candidate, "#!/bin/sh\nexit 7\n");
+  write_executable_script(replacement, "#!/bin/sh\nexit 9\n");
+
+  const fs::path fifo = root.path / "spawn-block.fifo";
+  ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
+
+  void* command = create_command("nrq_race_program");
+  const string bin_utf8 = path_to_utf8(bin_dir);
+  ASSERT_EQ(nrq_process_command_set_env(command, "PATH", bin_utf8.c_str()),
+            int32_t{0});
+  set_stdio(command, 0, 2);
+  set_stdio(command, 2, 2);
+  const string fifo_utf8 = path_to_utf8(fifo);
+  ASSERT_EQ(nrq_process_command_set_output_file(command, 1, fifo_utf8.c_str()),
+            int32_t{0});
+
+  bool replaced = false;
+  BlockedSpawnResult spawned = spawn_blocked_on_output_fifo(
+      command, fifo_utf8, [&]() {
+        std::error_code ec;
+        fs::rename(replacement, candidate, ec);
+        replaced = !ec;
+      });
+  nrq_process_command_free(command);
+  if (spawned.fifo_reader >= 0) ::close(spawned.fifo_reader);
+
+  ASSERT_TRUE(spawned.blocked);
+  ASSERT_TRUE(replaced);
+  ASSERT_EQ(spawned.status, int32_t{0});
+  ASSERT_NE(spawned.process, nullptr);
+  ASSERT_EQ(nrq_process_wait(spawned.process), int32_t{0});
+  // The validated inode (exit 7) must launch, not the replacement (exit 9).
+  ASSERT_EQ(query_status(spawned.process).code, int64_t{7});
+  nrq_process_free(spawned.process);
+}
+
+TEST(ProcessRuntimeTest, LinuxPermissionChangeDuringLookupIsRejected) {
+  namespace fs = std::filesystem;
+  TempDir root("chmod");
+  const fs::path candidate = root.path / "nrq_perm_program";
+  write_executable_script(candidate, "#!/bin/sh\nexit 0\n");
+
+  const fs::path fifo = root.path / "spawn-block.fifo";
+  ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
+
+  const string candidate_utf8 = path_to_utf8(candidate);
+  void* command = create_command(candidate_utf8);
+  set_stdio(command, 0, 2);
+  set_stdio(command, 2, 2);
+  const string fifo_utf8 = path_to_utf8(fifo);
+  ASSERT_EQ(nrq_process_command_set_output_file(command, 1, fifo_utf8.c_str()),
+            int32_t{0});
+
+  bool changed = false;
+  BlockedSpawnResult spawned = spawn_blocked_on_output_fifo(
+      command, fifo_utf8, [&]() {
+        changed = (::chmod(candidate.c_str(), 0644) == 0);
+      });
+  nrq_process_command_free(command);
+  if (spawned.fifo_reader >= 0) ::close(spawned.fifo_reader);
+
+  ASSERT_TRUE(spawned.blocked);
+  ASSERT_TRUE(changed);
+  // Removing every execute bit after validation must make exec fail with
+  // access denied rather than launching the now non-executable inode.
+  ASSERT_EQ(spawned.status, static_cast<int32_t>(ERROR_ACCESS_DENIED));
+  ASSERT_EQ(spawned.process, nullptr);
+}
+
+TEST(ProcessRuntimeTest, LinuxPathLookupHandlesSpacesUnusualArgsAndShadows) {
+  namespace fs = std::filesystem;
+  TempDir root("lookup");
+  const fs::path spaced_bin = root.path / "bin dir (odd);chars";
+  ASSERT_TRUE(fs::create_directories(spaced_bin));
+  const fs::path tool = spaced_bin / "nrq tool (x)";
+  write_executable_script(tool,
+                          "#!/bin/sh\n"
+                          "for a in \"$@\"; do\n"
+                          "  printf '[%s]\\n' \"$a\"\n"
+                          "done\n");
+
+  // An earlier PATH directory holds a non-executable file with the same name;
+  // lookup must skip it and find the executable in the later directory.
+  const fs::path shadow_bin = root.path / "shadow bin";
+  ASSERT_TRUE(fs::create_directories(shadow_bin));
+  const fs::path shadow = shadow_bin / "nrq tool (x)";
+  write_executable_script(shadow, "#!/bin/sh\nexit 42\n");
+  ASSERT_EQ(::chmod(shadow.c_str(), 0644), 0);
+
+  void* command = create_command("nrq tool (x)");
+  const string path_env = path_to_utf8(shadow_bin) + ":" + path_to_utf8(spaced_bin);
+  ASSERT_EQ(nrq_process_command_set_env(command, "PATH", path_env.c_str()),
+            int32_t{0});
+  add_arg(command, "plain");
+  add_arg(command, "with space");
+  add_arg(command, "quote'\"");
+  add_arg(command, "semi;colon&amp|pipe>redir");
+  add_arg(command, "");
+  add_arg(command, "trailing ");
+  set_stdio(command, 0, 2);
+  set_stdio(command, 1, 1);
+  set_stdio(command, 2, 1);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  ASSERT_EQ(query_status(process).code, int64_t{0});
+  const string output = read_process_text(process, false);
+  nrq_process_free(process);
+  const string expected =
+      "[plain]\n"
+      "[with space]\n"
+      "[quote'\"]\n"
+      "[semi;colon&amp|pipe>redir]\n"
+      "[]\n"
+      "[trailing ]\n";
+  ASSERT_EQ(output, expected);
+}
+
+TEST(ProcessRuntimeTest, LinuxExplicitPathsReportAccurateErrors) {
+  namespace fs = std::filesystem;
+  TempDir root("explicit");
+  const fs::path spaced = root.path / "dir with space;and&odd";
+  ASSERT_TRUE(fs::create_directories(spaced));
+  const fs::path tool = spaced / "run me (1)";
+  write_executable_script(tool, "#!/bin/sh\nexit 0\n");
+
+  // Explicit paths with spaces and shell metacharacters run verbatim.
+  void* command = create_command(path_to_utf8(tool));
+  set_stdio(command, 0, 2);
+  set_stdio(command, 1, 1);
+  set_stdio(command, 2, 1);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  ASSERT_EQ(query_status(process).code, int64_t{0});
+  ASSERT_TRUE(read_process_text(process, false).empty());
+  nrq_process_free(process);
+
+  auto spawn_status = [](void* cmd, void** out_process) {
+    void* proc = reinterpret_cast<void*>(static_cast<uintptr_t>(1));
+    const int32_t status = nrq_process_spawn(cmd, &proc);
+    if (out_process != nullptr) *out_process = proc;
+    return status;
+  };
+
+  const fs::path missing = root.path / "no such program";
+  void* missing_cmd = create_command(path_to_utf8(missing));
+  void* missing_process = nullptr;
+  ASSERT_EQ(spawn_status(missing_cmd, &missing_process),
+            static_cast<int32_t>(ERROR_FILE_NOT_FOUND));
+  ASSERT_EQ(missing_process, nullptr);
+  nrq_process_command_free(missing_cmd);
+
+  const fs::path plain_dir = root.path / "plain dir";
+  ASSERT_TRUE(fs::create_directories(plain_dir));
+  void* dir_cmd = create_command(path_to_utf8(plain_dir));
+  void* dir_process = nullptr;
+  ASSERT_EQ(spawn_status(dir_cmd, &dir_process),
+            static_cast<int32_t>(ERROR_ACCESS_DENIED));
+  ASSERT_EQ(dir_process, nullptr);
+  nrq_process_command_free(dir_cmd);
+
+  const fs::path non_exec = spaced / "not executable";
+  write_executable_script(non_exec, "#!/bin/sh\nexit 0\n");
+  ASSERT_EQ(::chmod(non_exec.c_str(), 0644), 0);
+  void* non_exec_cmd = create_command(path_to_utf8(non_exec));
+  void* non_exec_process = nullptr;
+  ASSERT_EQ(spawn_status(non_exec_cmd, &non_exec_process),
+            static_cast<int32_t>(ERROR_ACCESS_DENIED));
+  ASSERT_EQ(non_exec_process, nullptr);
+  nrq_process_command_free(non_exec_cmd);
+
+  // A non-executable file found through PATH is remembered as the fallback
+  // error when no later directory has an executable match.
+  TempDir bare_root("bare-noexec");
+  const fs::path bare_bin = bare_root.path / "bin";
+  ASSERT_TRUE(fs::create_directories(bare_bin));
+  const fs::path bare_tool = bare_bin / "nrq_noexec_only";
+  write_executable_script(bare_tool, "#!/bin/sh\nexit 0\n");
+  ASSERT_EQ(::chmod(bare_tool.c_str(), 0644), 0);
+  void* bare_cmd = create_command("nrq_noexec_only");
+  ASSERT_EQ(nrq_process_command_set_env(bare_cmd, "PATH",
+                                        path_to_utf8(bare_bin).c_str()),
+            int32_t{0});
+  void* bare_process = nullptr;
+  ASSERT_EQ(spawn_status(bare_cmd, &bare_process),
+            static_cast<int32_t>(ERROR_ACCESS_DENIED));
+  ASSERT_EQ(bare_process, nullptr);
+  nrq_process_command_free(bare_cmd);
+
+  // An unreadable/unsearchable parent directory is inaccessible unless the
+  // process can bypass permission bits (for example by running as root).
+  if (::geteuid() != 0) {
+    const fs::path locked = root.path / "locked";
+    ASSERT_TRUE(fs::create_directories(locked));
+    const fs::path hidden_tool = locked / "hidden tool";
+    write_executable_script(hidden_tool, "#!/bin/sh\nexit 0\n");
+    ASSERT_EQ(::chmod(locked.c_str(), 0), 0);
+    void* locked_cmd = create_command(path_to_utf8(hidden_tool));
+    void* locked_process = nullptr;
+    const int32_t locked_status = spawn_status(locked_cmd, &locked_process);
+    nrq_process_command_free(locked_cmd);
+    ASSERT_EQ(::chmod(locked.c_str(), 0700), 0);
+    ASSERT_EQ(locked_status, static_cast<int32_t>(ERROR_ACCESS_DENIED));
+    ASSERT_EQ(locked_process, nullptr);
+
+    const fs::path unreadable = spaced / "mode zero";
+    write_executable_script(unreadable, "#!/bin/sh\nexit 0\n");
+    ASSERT_EQ(::chmod(unreadable.c_str(), 0), 0);
+    void* zero_cmd = create_command(path_to_utf8(unreadable));
+    void* zero_process = nullptr;
+    const int32_t zero_status = spawn_status(zero_cmd, &zero_process);
+    nrq_process_command_free(zero_cmd);
+    ASSERT_EQ(zero_status, static_cast<int32_t>(ERROR_ACCESS_DENIED));
+    ASSERT_EQ(zero_process, nullptr);
+  }
+}
+
+TEST(ProcessRuntimeTest, LinuxCommandInWorkingDirectoryIsFoundBeforePath) {
+  namespace fs = std::filesystem;
+  TempDir root("cwd-lookup");
+  const fs::path work = root.path / "work dir";
+  ASSERT_TRUE(fs::create_directories(work));
+  const fs::path cwd_tool = work / "nrq_cwd_first";
+  const fs::path path_tool = root.path / "nrq_cwd_first";
+  write_executable_script(cwd_tool, "#!/bin/sh\nexit 11\n");
+  write_executable_script(path_tool, "#!/bin/sh\nexit 22\n");
+
+  ScopedCwd cwd;
+  std::error_code ec;
+  fs::current_path(work, ec);
+  ASSERT_FALSE(ec);
+  void* command = create_command("nrq_cwd_first");
+  ASSERT_EQ(nrq_process_command_set_env(command, "PATH", path_to_utf8(root.path).c_str()),
+            int32_t{0});
+  set_stdio(command, 0, 2);
+  set_stdio(command, 1, 2);
+  set_stdio(command, 2, 2);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  ASSERT_EQ(query_status(process).code, int64_t{11});
+  nrq_process_free(process);
+}
+#endif
