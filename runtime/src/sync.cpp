@@ -480,9 +480,10 @@ bool semaphore_acquire_for_impl(SemaphoreResource& resource, bool timed,
   auto ready = [&] { return resource.count > 0 || resource.closing; };
   if (!ready()) {
     if (timed && milliseconds == 0) return false;
-    if (timed) {
+    if (timed && milliseconds > 0) {
       resource.changed.wait_until(lock, deadline_from(milliseconds), ready);
     } else {
+      // Untimed and negative-timeout waits both wait without a deadline.
       resource.changed.wait(lock, ready);
     }
   }
@@ -809,7 +810,7 @@ int32_t nrq_sem_try_acquire(void* handle) {
 
 int32_t nrq_sem_acquire_for(void* handle, int64_t milliseconds) {
   auto resource = find_semaphore(handle);
-  return semaphore_acquire_for_impl(*resource, true, milliseconds < 0 ? 0 : milliseconds) ? 1 : 0;
+  return semaphore_acquire_for_impl(*resource, true, milliseconds) ? 1 : 0;
 }
 
 void nrq_sem_release(void* handle) {

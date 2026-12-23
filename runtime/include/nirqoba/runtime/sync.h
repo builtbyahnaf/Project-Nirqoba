@@ -59,6 +59,8 @@ void nrq_condvar_destroy(void* condvar);
 
 // ---- Counting semaphore --------------------------------------------------
 // `permits` must be non-negative. acquire waits while the count is zero.
+// `acquire_for` answers 1 when a permit was acquired and 0 when the deadline
+// expired; a negative timeout waits without a deadline (same as acquire).
 void* nrq_sem_create(int64_t permits);
 void nrq_sem_acquire(void* semaphore);
 int32_t nrq_sem_try_acquire(void* semaphore);

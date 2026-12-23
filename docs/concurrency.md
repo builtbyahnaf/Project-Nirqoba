@@ -91,8 +91,9 @@ predicate in a loop.
 ### Semaphore (`sem.*`)
 
 Counting semaphore. `sem.create(permits)` (non-negative), `sem.acquire`,
-`sem.try_acquire` (bool), `sem.acquire_for(handle, ms)` (bool), `sem.release`,
-`sem.count`, `sem.destroy`. Acquiring blocks only while the count is zero.
+`sem.try_acquire` (bool), `sem.acquire_for(handle, ms)` (bool; negative waits
+without a deadline), `sem.release`, `sem.count`, `sem.destroy`. Acquiring
+blocks only while the count is zero.
 
 ### Barrier (`barrier.*`)
 

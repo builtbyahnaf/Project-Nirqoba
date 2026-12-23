@@ -249,6 +249,26 @@ TEST(SyncTest, MutexLockForNegativeWaitsWithoutDeadline) {
   nrq_mutex_destroy(mutex);
 }
 
+TEST(SyncTest, SemaphoreAcquireForNegativeWaitsWithoutDeadline) {
+  void* semaphore = nrq_sem_create(0);
+  ASSERT_NE(semaphore, nullptr);
+  std::atomic<int32_t> result{-1};
+  std::atomic<bool> attempted{false};
+  std::thread waiter([&] {
+    attempted.store(true, std::memory_order_release);
+    result.store(nrq_sem_acquire_for(semaphore, -1), std::memory_order_release);
+  });
+  while (!attempted.load(std::memory_order_acquire)) {
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{-1});
+  nrq_sem_release(semaphore);
+  waiter.join();
+  ASSERT_EQ(result.load(std::memory_order_acquire), int32_t{1});
+  ASSERT_EQ(nrq_sem_count(semaphore), int64_t{0});
+  nrq_sem_destroy(semaphore);
+}
+
 TEST(SyncTest, RwLockReadLockForNegativeWaitsWithoutDeadline) {
   void* lock = nrq_rwlock_create();
   ASSERT_NE(lock, nullptr);
