@@ -223,19 +223,25 @@ void nrq_runtime_init(void) {}
 
 void nrq_runtime_shutdown(void) {
     // `system.exit` reaches shutdown from an arbitrary language call site, and
-    // the normal entry return reaches it too. Serialise them so a terminating
-    // thread cannot close a registry while another thread is walking it.
+    // the normal entry return reaches it too. Only one thread walks the
+    // registries at a time. A second caller returns instead of waiting: the
+    // first shutdown joins every joinable user thread, so a worker that calls
+    // shutdown while it is being joined must not block on this mutex.
     static std::mutex shutdown_mutex;
-    std::lock_guard<std::mutex> shutdown_lock(shutdown_mutex);
+    std::unique_lock<std::mutex> shutdown_lock(shutdown_mutex, std::try_to_lock);
+    if (!shutdown_lock.owns_lock()) return;
 
-    nirq::runtime::shutdown_scheduler(true);
-    nirq::runtime::release_thread_resources(true);
+    // Retire waiting resources before joining threads: a joinable thread
+    // parked in a cancel/future/sync wait is woken first, so shutdown reports a
+    // destroyed-waiter fatal error instead of blocking in join forever.
     nirq::runtime::release_cancel_resources(true);
     nirq::runtime::release_future_resources(true);
+    nirq::runtime::release_mutex_resources(true);
+    nirq::runtime::shutdown_scheduler(true);
+    nirq::runtime::release_thread_resources(true);
     nirq::runtime::drain_gc_finalizers(true);
     nirq::runtime::release_file_resources(true);
     nirq::runtime::release_mapping_resources(true);
-    nirq::runtime::release_mutex_resources(true);
 }
 
 // Termination path for system.exit. It must not wait for an operation lock held

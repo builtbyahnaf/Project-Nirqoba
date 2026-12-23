@@ -239,21 +239,29 @@ passed.
 
 At normal program return, `nrq_runtime_shutdown` runs these steps in order:
 
-1. `shutdown_scheduler(true)` - stops and joins the timer reactor and both
+1. `release_cancel_resources(true)` - drops unreleased cancellation tokens,
+   pending callbacks, and wakes threads blocked in `cancel.wait`.
+2. `release_future_resources(true)` - wakes threads blocked in
+   `future.wait`/`future.get`; a woken waiter on a destroyed future is fatal.
+3. `release_mutex_resources(true)` - retires sync handles and wakes threads
+   parked in sync waits.
+4. `shutdown_scheduler(true)` - stops and joins the timer reactor and both
    worker pools, cancels/drains any unexecuted queued tasks so frames leak
    nothing, and resets scheduler state.
-2. `release_thread_resources(true)` - retires remaining thread handles and
+5. `release_thread_resources(true)` - retires remaining thread handles and
    joins still-joinable threads so no user thread outlives the runtime it may
    allocate from. A thread that is itself shutting the runtime down is detached
    instead of joined, and handles already detached earlier are no longer in the
-   registry.
-3. `release_cancel_resources(true)` - drops unreleased cancellation tokens and
-   pending callbacks.
-4. `release_future_resources(true)` - settles/retires remaining futures and
-   releases waiters.
-5. `drain_gc_finalizers(true)`.
-6. `release_file_resources(true)`, `release_mapping_resources(true)` and
-   `release_mutex_resources(true)`.
+   registry. Spawns that race the drain fail with a null handle instead of
+   registering a thread the drain already passed.
+6. `drain_gc_finalizers(true)`.
+7. `release_file_resources(true)` and `release_mapping_resources(true)`.
+
+Waking parked cancel/future/sync waiters happens before thread join so a live
+waiter produces a deterministic destroyed-resource fatal error instead of
+hanging the join forever. Only one thread performs shutdown at a time; a second
+caller returns without walking the registries (a worker that calls shutdown
+while the shutdown thread is joining it must not deadlock).
 
 The `system.exit` path uses the same order with `wait = false`: each registry
 uses `try_lock` and is skipped if another thread holds it, because process
