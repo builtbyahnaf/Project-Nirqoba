@@ -237,8 +237,10 @@ created:
    are reused, existing files fail with `ERR_EXISTS` unless overwrite is true,
    and readonly targets fail with `ERR_IO`. Existing path prefixes that are
    reparse points fail with `ERR_UNSAFE_PATH`.
-8. For every file entry, the payload is decoded and its CRC-32 (and declared
-   size) is verified. TAR entries verify the checksum computed during parse.
+8. For every file entry, its declared size and CRC-32 are verified before any
+   output is created. Stored payloads are checked in place inside the archive
+   buffer; deflate payloads are bounded-inflated and checksummed. TAR entries
+   also verify the checksum computed during parse.
 
 Only after preflight succeeds does extraction create the destination root
 (if missing), create parent directories, and write files. If a later directory
@@ -271,6 +273,11 @@ restored; this is a documented rollback limitation.
 
 - The archive reader holds the whole archive in memory. Archive entry reading
   and extraction decode each entry into a bounded in-memory buffer.
+- Deflate entries are inflated during extraction preflight and again when
+  written, so a valid deflate payload is decoded twice. This keeps the
+  preflight-before-any-write guarantee without caching decoded payloads in
+  memory. Stored payloads are verified in place during preflight and copied
+  only when written.
 - Extraction uses separate check-then-open filesystem calls. A concurrent
   attacker who can modify the destination between preflight and write can race
   the checks; use a private destination directory when extracting untrusted
