@@ -96,6 +96,63 @@ void release_file_resources(bool wait) noexcept {
 
 }  // namespace nirq::runtime
 
+namespace {
+
+// Reads `bytes_to_read` through the same bounded ReadFile loop used by the
+// text readers. `buffer_for(offset, request)` supplies where the next chunk
+// lands; the inflight probe reuses one fixed buffer instead of allocating the
+// whole file. Returns true only when every requested byte was observed.
+template <typename BufferFor, typename OnChunk>
+bool read_file_chunks(HANDLE handle,
+                      size_t bytes_to_read,
+                      size_t chunk_limit,
+                      BufferFor&& buffer_for,
+                      OnChunk&& on_chunk,
+                      size_t* out_total,
+                      DWORD* out_error = nullptr) {
+    if (out_total != nullptr) *out_total = 0;
+    if (out_error != nullptr) *out_error = ERROR_SUCCESS;
+    if (chunk_limit == 0) {
+        if (bytes_to_read == 0) return true;
+        if (out_error != nullptr) *out_error = ERROR_READ_FAULT;
+        return false;
+    }
+    size_t total = 0;
+    while (total < bytes_to_read) {
+        const size_t remaining = bytes_to_read - total;
+        const size_t bounded = std::min<size_t>(remaining, chunk_limit);
+        const DWORD request = static_cast<DWORD>(
+            std::min<size_t>(bounded, 0x7fffffffu));
+        if (request == 0) break;
+        char* buffer = buffer_for(total, request);
+        if (buffer == nullptr) {
+            if (out_error != nullptr) *out_error = ERROR_NOT_ENOUGH_MEMORY;
+            break;
+        }
+        DWORD chunk = 0;
+        if (!ReadFile(handle, buffer, request, &chunk, nullptr)) {
+            if (out_error != nullptr) *out_error = GetLastError();
+            break;
+        }
+        if (chunk == 0) {
+            // No bytes and no ReadFile failure means an unexpected short read:
+            // the file was smaller than its reported size or changed underneath.
+            if (out_error != nullptr) *out_error = ERROR_READ_FAULT;
+            break;
+        }
+        on_chunk(buffer, total, chunk);
+        total += chunk;
+    }
+    if (out_total != nullptr) *out_total = total;
+    if (total != bytes_to_read && out_error != nullptr &&
+        *out_error == ERROR_SUCCESS) {
+        *out_error = ERROR_READ_FAULT;
+    }
+    return total == bytes_to_read;
+}
+
+}  // namespace
+
 extern "C" {
 
 const char* nrq_file_read_text(const char* path) {
@@ -128,15 +185,10 @@ const char* nrq_file_read_text(const char* path) {
     buffer[bytes_to_read] = '\0';
 
     size_t total_read = 0;
-    while (total_read < bytes_to_read) {
-        DWORD chunk = 0;
-        const DWORD to_read = static_cast<DWORD>(
-            std::min<size_t>(bytes_to_read - total_read, 0x7fffffffu));
-        if (!ReadFile(h, buffer + total_read, to_read, &chunk, nullptr) || chunk == 0) {
-            break;
-        }
-        total_read += chunk;
-    }
+    read_file_chunks(
+        h, bytes_to_read, 0x7fffffffu,
+        [&](size_t offset, size_t) { return buffer + offset; },
+        [](char*, size_t, DWORD) {}, &total_read);
 
     buffer[total_read] = '\0';
     CloseHandle(h);
@@ -189,15 +241,10 @@ char* read_owned_text(const char* path) {
     buffer[bytes_to_read] = '\0';
 
     size_t total_read = 0;
-    while (total_read < bytes_to_read) {
-        DWORD chunk = 0;
-        const DWORD to_read = static_cast<DWORD>(
-            std::min<size_t>(bytes_to_read - total_read, 0x7fffffffu));
-        if (!ReadFile(h, buffer + total_read, to_read, &chunk, nullptr) || chunk == 0) {
-            break;
-        }
-        total_read += chunk;
-    }
+    read_file_chunks(
+        h, bytes_to_read, 0x7fffffffu,
+        [&](size_t offset, size_t) { return buffer + offset; },
+        [](char*, size_t, DWORD) {}, &total_read);
     buffer[total_read] = '\0';
     CloseHandle(h);
     return buffer;
