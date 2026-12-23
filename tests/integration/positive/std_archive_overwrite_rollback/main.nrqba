@@ -90,6 +90,7 @@ void function cleanup() {
     fs.remove_dir_all("overwrite_unicode_lower");
     fs.remove_dir_all("overwrite_unicode_distinct");
     fs.remove_dir_all("rollback_overwrite");
+    fs.remove_dir_all("reserved_backup_overwrite");
 }
 
 void function check_unicode_upper() {
@@ -154,8 +155,9 @@ void function check_unicode_distinct() {
             print(ok_bool(archive.extract_archive_bytes(&data, dest, overwrite)));
             print(text_equals(dest + "/Ä.txt", "new"));
             print(text_equals(dest + "/ö.txt", "other"));
+            print(!fs.exists(dest + "/nrqba_archive_backup"));
         }
-        case Result.Err(int code): { print(false); print(false); print(false); print(false); }
+        case Result.Err(int code): { print(false); print(false); print(false); print(false); print(false); }
     }
 }
 
@@ -184,8 +186,31 @@ void function check_rollback() {
             print(fs.exists(dest + "/created.txt") == false);
             print(fs.is_dir(dest));
             print(file_equals_bytes(dest + "/large.bin", &original));
+            print(!fs.exists(dest + "/nrqba_archive_backup"));
         }
-        case Result.Err(int code): { print(false); print(false); print(false); print(false); print(false); }
+        case Result.Err(int code): { print(false); print(false); print(false); print(false); print(false); print(false); }
+    }
+}
+
+void function check_reserved_backup() {
+    let string dest = "reserved_backup_overwrite";
+    fs.create_dir_all(dest);
+    fs.write_text(dest + "/keep.txt", "keep");
+    var list.List<uint8> bad = bytes_of("bad");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(writer.add_file_with_options(
+        "nrqba_archive_backup/keep.txt", &bad, 0, archive.METHOD_STORED)));
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            var archive.ExtractOptions overwrite = archive.default_extract_options();
+            overwrite.overwrite = true;
+            print(failed_with(archive.extract_archive_bytes(&data, dest, overwrite), archive.ERR_UNSAFE_PATH));
+            print(text_equals(dest + "/keep.txt", "keep"));
+            print(!fs.exists(dest + "/nrqba_archive_backup"));
+        }
+        case Result.Err(int code): { print(false); print(false); print(false); print(false); }
     }
 }
 
@@ -195,6 +220,7 @@ int function main() {
     check_unicode_lower();
     check_unicode_distinct();
     check_rollback();
+    check_reserved_backup();
     cleanup();
     print("archive_overwrite_rollback_ok");
     return 0;

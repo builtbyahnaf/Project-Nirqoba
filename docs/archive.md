@@ -275,22 +275,28 @@ check-then-open window on the validated path components once the secure open
 begins. A newly created target file is recorded for rollback only after the
 exclusive open succeeds, so a create failure or partial write of a new entry is
 removed. Before a pre-existing file is truncated under `overwrite`, its bytes
-are streamed in bounded chunks through secure handles into a unique temporary
-backup file in the system temp directory; backup failures return `ERR_IO`
-without modifying the target. Temporary backups are created, closed and
-reopened by path, leaving a TOCTOU window for another actor with access to the
-system temp directory. Hard-link targets are still overwritten through the
-link because extraction truncates the target path's contents. If a later
-directory or file write fails, newly created files and directories are removed
-in reverse order and every replaced file is restored from its backup with a
-bounded secure copy. Backups are removed after a successful extraction. Any
-removal, restore or backup-cleanup failure makes extraction return `ERR_IO`
-instead of leaving cleanup failures silent; a failed restore leaves its
-temporary backup in place for manual recovery. A failed backup copy also
-attempts to remove its temp file but ignores removal failure, and rollback or
-open-failure cleanup failures may similarly leave `nrqba_archive_backup_*.tmp`
-files behind without returning their paths; backup-cleanup failure after a
-successful extraction returns `ERR_IO` while the extracted files remain.
+are streamed in bounded 64 KiB chunks into a destination-local backup under
+`<destination>/nrqba_archive_backup/`; backup failures return `ERR_IO`
+without modifying the target. The backup directory is reserved: preflight
+rejects any archive entry named `nrqba_archive_backup` or under it with
+`ERR_UNSAFE_PATH`, so archive paths cannot overwrite or replace backups. An
+existing reserved directory must be a real directory (reparse points are
+refused), and the source and backup handles are opened once with secure path
+handling; the backup is created exclusively as `backup_<n>.tmp` (the next index
+is tried when an old backup already occupies that name) and receives every byte
+through that same open handle rather than being closed and reopened. Hard-link
+targets are still overwritten through the link because extraction truncates
+the target path's contents. If a later directory or file write fails, newly
+created files and directories are removed in reverse order and every replaced
+file is restored from its backup with a bounded secure copy. Backups and the
+reserved directory are removed after a successful extraction. Any removal,
+restore or backup-cleanup failure makes extraction return `ERR_IO` instead of
+leaving cleanup failures silent. A failed backup copy or open-failure cleanup
+removes its backup and attempts to remove the reserved directory; if removal
+fails, the leftover stays at the known `<destination>/nrqba_archive_backup/`
+path. A failed restore also leaves its backup there for manual recovery, and
+backup-cleanup failure after a successful extraction returns `ERR_IO` while the
+extracted files remain.
 
 ### Security protections
 
@@ -338,19 +344,23 @@ successful extraction returns `ERR_IO` while the extracted files remain.
 - Rollback backups require read access to the existing target and write access
   to the system temp directory; either failure returns `ERR_IO` before the
   target is changed. Failed restore or backup cleanup may leave
-  `nrqba_archive_backup_*.tmp` files in the system temp directory, and
-  backup-cleanup failure after a successful extraction returns `ERR_IO` while
-  the extracted files remain. Backup temp files are created, closed and
-  reopened by path (TOCTOU for temp-directory attackers), and hard-link targets
-  are still overwritten through the link. Overwriting a pre-existing file
-  requires `fs.list_dir` permission on the destination and existing parent
-  directories; listing failure returns `ERR_IO`. Non-existing non-ASCII
-  duplicate targets are caught only at the exclusive-create recheck/rollback.
-  The `Result<bool, int>` API reports a rollback, restore or backup-cleanup
-  failure only as `ERR_IO` (it cannot identify the failed path or return the
-  leftover backup path), and recovery runs only for handled extraction errors,
-  not process termination or power loss. Extract untrusted archives into a
-  fresh destination with `overwrite=false`.
+  `backup_<n>.tmp` files in the known destination-local
+  `nrqba_archive_backup/` directory, and backup-cleanup failure after a
+  successful extraction returns `ERR_IO` while the extracted files remain.
+  Backups require read access to the target and create/write access inside the
+  destination root (the system temp directory is no longer used). Restore
+  still reads the backup through a secure path-based copy, so another actor
+  with write access to the destination could change backup bytes before
+  restore; hard-link targets are still overwritten through the link.
+  Overwriting a pre-existing file requires `fs.list_dir` permission on the
+  destination and existing parent directories; listing failure returns
+  `ERR_IO`. Non-existing non-ASCII duplicate targets are caught only at the
+  exclusive-create recheck/rollback. The `Result<bool, int>` API reports a
+  rollback, restore or backup-cleanup failure only as `ERR_IO` (it cannot
+  identify the failed path or return the leftover backup path), and recovery
+  runs only for handled extraction errors, not process termination or power
+  loss. Extract untrusted archives into a fresh destination with
+  `overwrite=false`.
 - Filesystem metadata restoration is limited to archive metadata reporting.
   Extracted files do not receive archived permissions, ownership or timestamps.
 - Long entry paths are subject to the host operating system's path length
@@ -425,8 +435,10 @@ int function main() {
 - `std_archive_overwrite_rollback`: on case-insensitive filesystems, non-ASCII
   case aliases of pre-existing targets are rejected under `overwrite=true`
   without modifying the original, distinct Unicode paths still overwrite
-  correctly, and a multi-entry failure after an overwrite restores the original
-  large file and removes new output.
+  correctly, a multi-entry failure after an overwrite restores the original
+  large file and removes new output, the destination-local backup directory is
+  removed on success and rollback, and archive entries using the reserved
+  `nrqba_archive_backup` name are rejected with `ERR_UNSAFE_PATH`.
 - `std_fs_secure_open` (`1.098-psi`): exclusive/create/truncate secure opens,
   reparse-point ancestor and target rejection, secure directory creation and
   removal, and cleanup.
