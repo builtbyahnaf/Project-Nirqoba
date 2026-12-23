@@ -466,55 +466,6 @@ class TypeChecker::ComptimeEvaluator {
         // surprising numeric meaning.
         return fail("arithmetic on 'char' is not supported at compile time");
       }
-      long long result = 0;
-      switch (op) {
-        case BinaryOp::Add: result = lhs + rhs; break;
-        case BinaryOp::Subtract: result = lhs - rhs; break;
-        case BinaryOp::Multiply: result = lhs * rhs; break;
-        case BinaryOp::Divide:
-          if (rhs == 0) return fail("division by zero in compile-time expression");
-          if (lhs == std::numeric_limits<long long>::min() && rhs == -1)
-            return fail("overflow in compile-time division");
-          result = lhs / rhs;
-          break;
-        case BinaryOp::Remainder:
-          if (rhs == 0)
-            return fail("remainder by zero in compile-time expression");
-          if (lhs == std::numeric_limits<long long>::min() && rhs == -1)
-            result = 0;
-          else
-            result = lhs % rhs;
-          break;
-        case BinaryOp::BitwiseAnd: result = lhs & rhs; break;
-        case BinaryOp::BitwiseOr: result = lhs | rhs; break;
-        case BinaryOp::BitwiseXor: result = lhs ^ rhs; break;
-        case BinaryOp::ShiftLeft:
-          if (rhs < 0 || rhs >= 63)
-            return fail("shift amount is out of range at compile time");
-          result = lhs << rhs;
-          break;
-        case BinaryOp::ShiftRight:
-          if (rhs < 0 || rhs >= 63)
-            return fail("shift amount is out of range at compile time");
-          result = lhs >> rhs;
-          break;
-        case BinaryOp::Exponentiate: {
-          if (rhs < 0)
-            return fail("negative exponent is not an integer compile-time result");
-          result = 1;
-          long long base = lhs;
-          long long exp = rhs;
-          while (exp > 0) {
-            if (!charge_step()) return false;
-            if (exp & 1) result *= base;
-            exp >>= 1;
-            if (exp > 0) base *= base;
-          }
-          break;
-        }
-        default:
-          return fail("operator is not supported on integers at compile time");
-      }
       const Type result_type =
           left.constant.kind == FoldedConstant::Kind::Char &&
                   right.constant.kind == FoldedConstant::Kind::Char
@@ -523,7 +474,80 @@ class TypeChecker::ComptimeEvaluator {
                                         : (expected.is_integer()
                                                ? expected
                                                : Type::int_type()));
-      out = make_int(result, result_type);
+      const int width =
+          result_type.is_integer() && !result_type.is_enum()
+              ? result_type.bit_width()
+              : 64;
+      const bool unsigned_result = result_type.is_unsigned_integer();
+      const uint64_t mask = int_width_mask(width);
+      const uint64_t ul = static_cast<uint64_t>(lhs);
+      const uint64_t ur = static_cast<uint64_t>(rhs);
+      uint64_t result_bits = 0;
+      switch (op) {
+        case BinaryOp::Add: result_bits = ul + ur; break;
+        case BinaryOp::Subtract: result_bits = ul - ur; break;
+        case BinaryOp::Multiply: result_bits = ul * ur; break;
+        case BinaryOp::Divide:
+        case BinaryOp::Remainder: {
+          if (unsigned_result) {
+            const uint64_t dl = ul & mask;
+            const uint64_t dr = ur & mask;
+            if (dr == 0)
+              return fail(op == BinaryOp::Divide
+                              ? "division by zero in compile-time expression"
+                              : "remainder by zero in compile-time expression");
+            result_bits = op == BinaryOp::Divide ? dl / dr : dl % dr;
+          } else {
+            if (rhs == 0)
+              return fail(op == BinaryOp::Divide
+                              ? "division by zero in compile-time expression"
+                              : "remainder by zero in compile-time expression");
+            const long long min_value =
+                width >= 64 ? std::numeric_limits<long long>::min()
+                            : -(1LL << (width - 1));
+            if (lhs == min_value && rhs == -1) {
+              if (op == BinaryOp::Divide)
+                return fail("overflow in compile-time division");
+              result_bits = 0;
+            } else {
+              result_bits = static_cast<uint64_t>(
+                  op == BinaryOp::Divide ? lhs / rhs : lhs % rhs);
+            }
+          }
+          break;
+        }
+        case BinaryOp::BitwiseAnd: result_bits = ul & ur; break;
+        case BinaryOp::BitwiseOr: result_bits = ul | ur; break;
+        case BinaryOp::BitwiseXor: result_bits = ul ^ ur; break;
+        case BinaryOp::ShiftLeft:
+          if (rhs < 0 || rhs >= 63)
+            return fail("shift amount is out of range at compile time");
+          result_bits = ul << static_cast<unsigned>(rhs);
+          break;
+        case BinaryOp::ShiftRight:
+          if (rhs < 0 || rhs >= 63)
+            return fail("shift amount is out of range at compile time");
+          result_bits = lhs >> static_cast<unsigned>(rhs);
+          break;
+        case BinaryOp::Exponentiate: {
+          if (!right.type.is_unsigned_integer() && rhs < 0)
+            return fail("negative exponent is not an integer compile-time result");
+          uint64_t base = ul;
+          uint64_t exp = ur;
+          uint64_t acc = 1;
+          while (exp > 0) {
+            if (!charge_step()) return false;
+            if ((exp & 1) != 0) acc *= base;
+            exp >>= 1;
+            if (exp > 0) base *= base;
+          }
+          result_bits = acc;
+          break;
+        }
+        default:
+          return fail("operator is not supported on integers at compile time");
+      }
+      out = make_int(static_cast<long long>(result_bits), result_type);
       return true;
     }
 
