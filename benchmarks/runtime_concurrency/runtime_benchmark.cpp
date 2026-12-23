@@ -180,6 +180,72 @@ void bench_condvar_pingpong() {
          sink.load(std::memory_order_relaxed) + local);
 }
 
+void bench_condvar_notify_variants() {
+  // Notification cost with no waiters, plus a single-waiter ping-pong that
+  // uses notify_one instead of notify_all.
+  constexpr int64_t kOps = 200000;
+  void* condvar = nrq_condvar_create();
+  uint64_t sink = 0;
+  auto start = Clock::now();
+  for (int64_t i = 0; i < kOps; ++i) {
+    nrq_condvar_notify_one(condvar);
+    sink += static_cast<uint64_t>(i);
+  }
+  double notify_one_ns = elapsed_ns(start) / static_cast<double>(kOps);
+  record("condvar.notify_one_no_waiters", notify_one_ns, sink);
+
+  sink = 0;
+  start = Clock::now();
+  for (int64_t i = 0; i < kOps; ++i) {
+    nrq_condvar_notify_all(condvar);
+    sink += static_cast<uint64_t>(i);
+  }
+  double notify_all_ns = elapsed_ns(start) / static_cast<double>(kOps);
+  nrq_condvar_destroy(condvar);
+  record("condvar.notify_all_no_waiters", notify_all_ns, sink);
+
+  constexpr int64_t kRounds = 10000;
+  void* mutex = nrq_mutex_create();
+  void* ping = nrq_condvar_create();
+  int turn = 0;
+  std::atomic<bool> ready{false};
+  std::atomic<uint64_t> worker_sink{0};
+  std::thread worker([&] {
+    ready.store(true, std::memory_order_release);
+    uint64_t local = 0;
+    for (int64_t i = 0; i < kRounds; ++i) {
+      nrq_mutex_lock(mutex);
+      while (turn == 0) {
+        nrq_condvar_wait(ping, mutex);
+      }
+      turn = 0;
+      nrq_condvar_notify_one(ping);
+      nrq_mutex_unlock(mutex);
+      local += 1;
+    }
+    worker_sink.fetch_add(local, std::memory_order_relaxed);
+  });
+  wait_ready(ready);
+  start = Clock::now();
+  uint64_t local = 0;
+  for (int64_t i = 0; i < kRounds; ++i) {
+    nrq_mutex_lock(mutex);
+    turn = 1;
+    nrq_condvar_notify_one(ping);
+    while (turn != 0) {
+      nrq_condvar_wait(ping, mutex);
+    }
+    nrq_mutex_unlock(mutex);
+    local += 1;
+  }
+  worker.join();
+  double pingpong_ns = elapsed_ns(start) / static_cast<double>(kRounds);
+  nrq_condvar_destroy(ping);
+  nrq_mutex_destroy(mutex);
+  record("condvar.notify_one_pingpong_round_trip", pingpong_ns,
+         worker_sink.load(std::memory_order_relaxed) + local);
+}
+
 void bench_semaphore() {
   constexpr int64_t kOps = 1000000;
   void* sem = nrq_sem_create(1);
@@ -390,6 +456,7 @@ int main() {
   bench_mutex_contended();
   bench_rwlock_uncontended();
   bench_condvar_pingpong();
+  bench_condvar_notify_variants();
   bench_semaphore();
   bench_barrier();
   bench_once();

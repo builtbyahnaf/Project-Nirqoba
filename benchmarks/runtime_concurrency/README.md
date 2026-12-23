@@ -20,7 +20,7 @@ per round trip, or per rendezvous as named:
 | --- | --- |
 | Mutex | `mutex.create_destroy`, `mutex.lock_unlock`, `mutex.contended_two_threads` |
 | RW lock | `rwlock.read_lock_unlock`, `rwlock.write_lock_unlock` |
-| Condition variable | `condvar.pingpong_round_trip` |
+| Condition variable | `condvar.pingpong_round_trip`, `condvar.notify_one_no_waiters`, `condvar.notify_all_no_waiters`, `condvar.notify_one_pingpong_round_trip` |
 | Semaphore | `semaphore.acquire_release`, `semaphore.pingpong_round_trip` |
 | Barrier | `barrier.two_threads_rendezvous` |
 | Once | `once.enter_finish_destroy` |
@@ -31,21 +31,40 @@ per round trip, or per rendezvous as named:
 
 Single-threaded metrics are loops in the calling thread. Contended mutex and
 two-thread ping-pong metrics run the other thread while the calling thread
-times its own half of the work, so each round trip includes both wakeups.
+times its own half of the work, so each round trip includes both wakeups. The
+three notify metrics cover notification cost with no waiters and a single
+waiter ping-pong using `notify_one`; they extend the original 18 metrics to 21
+without renaming any existing metric.
 
 ## Method
 
 - `run_benchmark.py` compiles `runtime_benchmark.cpp` once against a baseline
-  `nirqoba_runtime.lib` and once against the candidate library, using the same
+  runtime library and once against the candidate library, using the same
   compiler and flags: MSVC `cl /std:c++20 /O2 /MD /EHsc /DNDEBUG
   /DNRQ_RUNTIME_DEBUG_ENABLED=0`, linked with the runtime's standard Windows
-  system libraries.
-- Each session runs both prebuilt binaries back-to-back in alternating order
-  (A then B, or B then A) over 8 sessions, recording one sample per metric per
-  side. The report gives each side's median and full range, the ratio of
-  medians (`B/A`), and the number of sessions each side was faster in.
-- Run on an otherwise idle host; the benchmark itself is not run in parallel
-  with builds or test suites.
+  system libraries; Linux uses `$CXX -std=c++20 -O2 -DNDEBUG
+  -DNRQ_RUNTIME_DEBUG_ENABLED=0 -pthread` with the same benchmark source.
+- One discarded warmup session per side (configurable with `--warmup`) runs
+  before the timed sessions. Each timed session runs both prebuilt binaries
+  back-to-back in alternating order (A then B, or B then A) and records one
+  sample per metric per side plus the full raw per-session data.
+- The runner validates the exact 21-metric set, finite positive values, and a
+  checksum identical across warmup and timed sessions; `--expect-checksum` can
+  pin a known-good checksum. The report gives each side's median, IQR, MAD,
+  standard deviation and range, paired deltas, paired ratio spread, the ratio
+  of medians (`B/A`), and A/B/tie session counts.
+- Linux pinning defaults to two CPUs on distinct physical cores when topology
+  is discoverable (`--cpus` overrides, `--no-pin` disables). Windows affinity is
+  best-effort via `SetProcessAffinityMask`.
+- Host OS/kernel/CPU/RAM/load average, git state, compiler/version/flags,
+  library SHA-256 digests and optional `--baseline-config`/`--candidate-config`
+  labels are recorded. Differing config labels are rejected. The report lists
+  caveats (busy host, unpinned, identical libraries, unpinned checksum) so a
+  noisy run is not presented as a confirmed speedup or regression.
+- Run on an otherwise idle/dedicated host; the benchmark itself is not run in
+  parallel with builds or test suites. Treat a result as evidence only when
+  repeated alternating sessions agree: inspect dispersion, paired deltas and
+  win counts instead of a single median ratio.
 
 ## Result (`9cdce858` baseline vs `263691c9`)
 
@@ -115,11 +134,19 @@ python benchmarks\runtime_concurrency\run_benchmark.py `
 
 Options: `--candidate-lib` defaults to
 `build/msvc-dev/lib/nirqoba_runtime.lib`; `--work-dir` defaults to
-`benchmarks/runtime_concurrency/build` (git-ignored); use `--sessions N` for a
-shorter smoke run (`--sessions 2` was used while developing the runner).
+`benchmarks/runtime_concurrency/build` (git-ignored); `--warmup N` sets
+discarded warmup sessions (default 1); `--cpus 0,2` pins explicitly (Linux
+default auto-selects distinct physical cores), `--no-pin` disables pinning;
+`--baseline-config`/`--candidate-config` label and must match when both are
+given; `--expect-checksum N` pins the expected work checksum; `--timeout S`
+sets the per-binary timeout; use `--sessions N` for a shorter smoke run
+(`--sessions 2` was used while developing the runner).
 
 ## Platform limits
 
-The recorded result is Windows x64 only. The runner has a best-effort Linux
-branch (compiles with `$CXX`, default `c++`, `-std=c++20 -O2 -pthread`), but it
-was not run on Linux for `1.093-psi`; no Linux numbers are claimed.
+The recorded result below is Windows x64 only and predates the three
+`condvar.notify_*` metrics (it used the original 18-metric harness). The runner
+has a Linux branch (compiles with `$CXX`, default `c++`, `-std=c++20 -O2
+-DNDEBUG -DNRQ_RUNTIME_DEBUG_ENABLED=0 -pthread`); it has been smoke-checked on
+Linux for compilation/output/metric validation, but no Linux paired A/B
+performance numbers are claimed here.
