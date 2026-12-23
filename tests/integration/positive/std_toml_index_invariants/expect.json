@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "cwd": ".",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntoml_index_ok\n"
+}

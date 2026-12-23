@@ -1,0 +1,105 @@
+import list;
+import string;
+import tomlsupport;
+
+// Covers the TOML document key index: insertion past the initial slot count
+// (growth and rebuild), duplicate rejection, removal followed by re-insertion
+// of the same node, replacement through table_set, key isolation between
+// sibling tables, and lookups after many removals.
+int function main() {
+    var tomlsupport.TomlDocument doc = tomlsupport.TomlDocument.create();
+    let int32 root = doc.root();
+
+    var list.List<int32> handles = list.list_new<int32>(200);
+    var int i = 0;
+    while (i < 200) {
+        let int32 node = doc.make_integer(i as int64);
+        let bool inserted = doc.insert_key(root, "k" + string.from_int(i), node);
+        if (!inserted) {
+            print(false);
+        }
+        list.list_push<int32>(&handles, node);
+        i = i + 1;
+    }
+
+    var bool all_found = true;
+    i = 0;
+    while (i < 200) {
+        let int32 found = doc.find_key(root, "k" + string.from_int(i));
+        if (found != list.list_get<int32>(&handles, i)) {
+            all_found = false;
+        }
+        i = i + 1;
+    }
+    print(all_found);
+    print(doc.find_key(root, "absent") == tomlsupport.TOML_NONE);
+    print(doc.has_key(root, "k199"));
+    print(doc.has_key(root, "absent") == false);
+
+    let int32 h5 = list.list_get<int32>(&handles, 5);
+    print(doc.table_remove(root, "k5"));
+    print(doc.find_key(root, "k5") == tomlsupport.TOML_NONE);
+    print(doc.is_integer(h5));
+    print(doc.insert_key(root, "k5", h5));
+    print(doc.find_key(root, "k5") == h5);
+    let int32 dup = doc.make_integer(999 as int64);
+    print(doc.insert_key(root, "k5", dup) == false);
+
+    let int32 h10 = list.list_get<int32>(&handles, 10);
+    let int32 replacement = doc.make_integer(1000 as int64);
+    print(doc.table_set(root, "k10", replacement));
+    print(doc.find_key(root, "k10") == replacement);
+    print(doc.find_key(root, "k10") != h10);
+    let int32 replacement2 = doc.make_integer(1001 as int64);
+    print(doc.table_set(root, "k10", replacement2));
+    print(doc.find_key(root, "k10") == replacement2);
+
+    let int32 extra = doc.make_string("extra");
+    print(doc.table_set(root, "extra", extra));
+    print(doc.find_key(root, "extra") == extra);
+
+    let int32 sub = doc.make_table();
+    let int32 inner_root = doc.make_integer(1 as int64);
+    let int32 inner_sub = doc.make_integer(2 as int64);
+    print(doc.insert_key(root, "sub", sub));
+    print(doc.insert_key(root, "inner", inner_root));
+    print(doc.insert_key(sub, "inner", inner_sub));
+    print(doc.find_key(root, "inner") == inner_root);
+    print(doc.find_key(sub, "inner") == inner_sub);
+    print(doc.find_key(sub, "k1") == tomlsupport.TOML_NONE);
+
+    i = 0;
+    while (i < 200) {
+        if (i % 2 == 0) {
+            let bool removed = doc.table_remove(root, "k" + string.from_int(i));
+            if (!removed) {
+                all_found = false;
+            }
+        }
+        i = i + 1;
+    }
+    print(all_found);
+    var bool removed_ok = true;
+    i = 0;
+    while (i < 200) {
+        let int32 found = doc.find_key(root, "k" + string.from_int(i));
+        if (i % 2 == 0) {
+            if (found != tomlsupport.TOML_NONE) {
+                removed_ok = false;
+            }
+        } else if (i == 5) {
+            if (found != h5) {
+                removed_ok = false;
+            }
+        } else if (found != list.list_get<int32>(&handles, i)) {
+            removed_ok = false;
+        }
+        i = i + 1;
+    }
+    print(removed_ok);
+    print(doc.len(root) == (103 as int32));
+    print(doc.table_set(root, "k0", dup));
+    print(doc.find_key(root, "k0") == dup);
+    print("toml_index_ok");
+    return 0;
+}
