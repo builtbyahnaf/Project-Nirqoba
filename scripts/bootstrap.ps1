@@ -263,13 +263,16 @@ if (-not $SkipToolchain) {
     if (Test-Path $lldLink) { Write-Ok "lld-link at $lldLink" }
     else { Write-Host '  note: lld-link.exe not found; the driver falls back to MSVC link.exe.' -ForegroundColor Yellow }
 
-    # --pgo-generate links LLVM's profile runtime, which this SDK does not ship
-    # (compiler-rt is a separate package). Report it instead of failing: only
-    # instrumented builds need it, and the driver explains NRQ5003 on its own.
+    # --pgo-generate links LLVM's profile runtime. The SDK does not ship
+    # compiler-rt, so CMake builds the matching runtime from the vendored
+    # compiler-rt sources for Windows and Linux; the driver prefers that
+    # archive and still accepts an explicit toolchain copy or override.
+    $builtProfile = Join-Path $RepoRoot 'build/msvc-dev/lib/clang_rt.profile-x86_64.lib'
     $profileGlob = Join-Path $RepoRoot 'toolchain/*/lib/clang/*/lib/windows/clang_rt.profile-x86_64.lib'
-    $profileRuntime = Get-ChildItem -Path $profileGlob -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    $profileRuntime = if (Test-Path $builtProfile) { Get-Item $builtProfile }
+                      else { Get-ChildItem -Path $profileGlob -File -ErrorAction SilentlyContinue | Select-Object -First 1 }
     if ($null -eq $profileRuntime) {
-        Write-Host '  note: clang_rt.profile-x86_64.lib (compiler-rt) is absent; --pgo-generate is unavailable and the pgo round-trip tests report as skipped.' -ForegroundColor Yellow
+        Write-Host '  note: clang_rt.profile-x86_64.lib is built from vendored compiler-rt by scripts/build.ps1; no prebuilt archive was found yet.' -ForegroundColor Yellow
     }
     else { Write-Ok "PGO profile runtime at $($profileRuntime.FullName)" }
 }

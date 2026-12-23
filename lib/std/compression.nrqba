@@ -1399,6 +1399,7 @@ public result.Result<bool, int> function gzip_compress_file_with_buffer(
                 case Result.Ok(fs.File destination_file): {
                     var fs.File writer = destination_file;
                     var bool eof = false;
+                    var bool wrote_member = false;
                     var int error_code = 0;
                     while (!eof && error_code == 0) {
                         var int chunk_error = 0;
@@ -1411,6 +1412,23 @@ public result.Result<bool, int> function gzip_compress_file_with_buffer(
                             error_code = chunk_error;
                         } else if (accepted == 0) {
                             eof = true;
+                        } else {
+                            wrote_member = true;
+                        }
+                    }
+                    if (error_code == 0 && !wrote_member) {
+                        // An empty source still needs one complete GZIP member
+                        // (header, empty DEFLATE block, trailer); otherwise the
+                        // destination is a 0-byte file that is not a GZIP stream.
+                        var list.List<uint8> empty_chunk = list_new<uint8>(1);
+                        let result.Result<list.List<uint8>, int> empty_member =
+                            gzip_compress(&empty_chunk);
+                        switch (empty_member) {
+                            case Result.Ok(list.List<uint8> empty_bytes): {
+                                var list.List<uint8> member = empty_bytes;
+                                error_code = gzip_write_all(&writer, &member);
+                            }
+                            case Result.Err(int code): { error_code = code; }
                         }
                     }
                     let result.Result<bool, int> closed_writer = writer.close();
@@ -1469,10 +1487,19 @@ public result.Result<bool, int> function gzip_decompress_file_with_limit(
             switch (unpacked) {
                 case Result.Ok(list.List<uint8> output_data): {
                     var list.List<uint8> output = output_data;
+                    let int expected = list_len<uint8>(&output);
                     let result.Result<int, int> wrote =
                         write_bytes(destination_path, &output);
                     switch (wrote) {
-                        case Result.Ok(int count): { return result.ok(true); }
+                        case Result.Ok(int count): {
+                            // The destination is observable only through the write
+                            // helper's completion contract. A short write must not
+                            // be reported as a successful decompression.
+                            if (count != expected) {
+                                return result.err(ERR_IO);
+                            }
+                            return result.ok(true);
+                        }
                         case Result.Err(int code): { return result.err(ERR_IO); }
                     }
                 }

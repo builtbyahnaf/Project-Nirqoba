@@ -249,13 +249,23 @@ created:
    also verify the checksum computed during parse.
 
 Only after preflight succeeds does extraction create the destination root
-(if missing), create parent directories, and write files. Since `1.097-psi`, a
-newly created target file is recorded for rollback before it is written (and
-after the collision recheck), so a create failure or partial write of a new
-entry is also removed. If a later directory or file write fails, newly created
-files and directories are removed in reverse order. Files that already existed
-and were replaced under `overwrite` cannot be restored; this is a documented
-rollback limitation.
+(if missing), create parent directories, and write files. Since `1.098-psi`,
+every created directory and file target is opened through the secure filesystem
+layer (`fs.open_secure()`): the runtime pins the destination root and every
+strict ancestor directory with `FILE_FLAG_OPEN_REPARSE_POINT` handles without
+delete sharing, validates each opened directory is not a reparse point, and
+opens the final target with `FILE_FLAG_OPEN_REPARSE_POINT` plus a post-open
+attribute check. New file targets use exclusive creation (`CREATE_NEW`), so a
+concurrent replace or reparse-point swap cannot redirect the write; an ancestor
+or target reparse point fails with Win32 error `1921`
+(`ERROR_CANT_RESOLVE_FILENAME`) mapped to `ERR_UNSAFE_PATH`. There is no
+check-then-open window on the validated path components once the secure open
+begins. A newly created target file is recorded for rollback only after the
+exclusive open succeeds, so a create failure or partial write of a new entry is
+removed. If a later directory or file write fails, newly created files and
+directories are removed in reverse order. Files that already existed and were
+replaced under `overwrite` cannot be restored, and rollback removal errors are
+not reported; these are documented rollback limitations.
 
 ### Security protections
 
@@ -268,8 +278,9 @@ rollback limitation.
 - Archive symlinks/hard links/special entries are refused, even when a valid
   entry precedes them.
 - Directory reparse points (junctions and symlinks) in the destination or in an
-  existing path prefix are detected through filesystem attributes and refused
-  before writing.
+  existing path prefix are detected through filesystem attributes during
+  preflight and again by the handle-anchored secure traversal when the target is
+  created or opened; either check refuses them with `ERR_UNSAFE_PATH`.
 - Decompression bombs are bounded by entry count, per-entry size, total size and
   expanded/stored ratio limits.
 - Entry boundaries and sizes are checked against the archive byte length, and
@@ -287,10 +298,16 @@ rollback limitation.
   preflight-before-any-write guarantee without caching decoded payloads in
   memory. Stored payloads are verified in place during preflight and copied
   only when written.
-- Extraction uses separate check-then-open filesystem calls. A concurrent
-  attacker who can modify the destination between preflight and write can race
-  the checks; use a private destination directory when extracting untrusted
-  content.
+- Secure extraction relies on Windows handle-anchored traversal (`1.098-psi`);
+  the path-component validation and exclusive target open no longer use
+  separate check-then-open calls. This behaviour was validated on Windows x64
+  only; other platforms treat `open_secure()` as a hint and were not built or
+  tested for this release. Secure traversal costs measurable extraction time
+  (see `docs/VERSION_LOG_v2.md`).
+- With `overwrite=true`, entries whose names fold together only under non-ASCII
+  Windows case rules can still resolve to the same pre-existing target, and
+  rollback cannot restore a replaced file or report removal errors. Extract
+  untrusted archives into a fresh destination with `overwrite=false`.
 - Filesystem metadata restoration is limited to archive metadata reporting.
   Extracted files do not receive archived permissions, ownership or timestamps.
 - Long entry paths are subject to the host operating system's path length
@@ -359,6 +376,12 @@ int function main() {
 - `std_archive_adversarial` (`1.097-psi`): exact compression-ratio boundary
   (floor/remainder), Unicode case-collision rollback, partial/corrupt entry
   rollback, and cleanup of all created paths.
+- `std_archive_preflight` (`1.098-psi`): extraction preflight failures leave no
+  output, empty and Unicode entries round-trip, overwrite and collision policy,
+  and reparse-point/unsafe-target rejection through the secure extraction path.
+- `std_fs_secure_open` (`1.098-psi`): exclusive/create/truncate secure opens,
+  reparse-point ancestor and target rejection, secure directory creation and
+  removal, and cleanup.
 - `std_archive_cleanup` memory-model test: repeated writer, reader and metadata
   cycles return live owned text to zero.
 - `tests/tools/generate_archive_fixtures.py` regenerates the deterministic

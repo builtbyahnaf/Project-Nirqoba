@@ -3638,6 +3638,40 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
         destination_is_live =
             base_type.is_array() || base_type.is_dynamic_array() ||
             base_type.is_array_view();
+      } else if (assignment.target().kind() == Expr::Kind::Unary &&
+                 static_cast<const UnaryExpr&>(assignment.target()).op() ==
+                     UnaryOp::Dereference) {
+        // A dereferenced aggregate is live only once an earlier whole-value
+        // store registered its field teardown against the pointer binding. The
+        // lvalue is a zero-index GEP over the loaded pointer, so trace back to
+        // the slot the pointer was loaded from, mirroring the tracking in the
+        // AggregatePack cleanup below. A repeated `*p = Struct{...}` then
+        // releases the previous pointee's fields instead of overwriting them.
+        tir::Value pointer;
+        if (const tir::Op* gep_op = defining_operation(function, slot);
+            gep_op != nullptr && gep_op->kind == tir::OpKind::GetElementPtr &&
+            gep_op->lhs.is_valid())
+          pointer = gep_op->lhs;
+        if (pointer.is_valid()) {
+          tir::Value owner = pointer;
+          if (const tir::Op* load_op = defining_operation(function, pointer);
+              load_op != nullptr && load_op->kind == tir::OpKind::Load &&
+              load_op->lhs.is_valid())
+            owner = load_op->lhs;
+          for (const auto& scope : deferred_expressions_) {
+            for (const auto& pending : scope) {
+              if (pending.active && pending.automatic &&
+                  pending.owner_slot.is_valid() &&
+                  pending.owner_slot.id == owner.id &&
+                  pending.deref_owner_slot_for_field_destroy &&
+                  pending.callee == "aggregate.field_destroy") {
+                destination_is_live = true;
+                break;
+              }
+            }
+            if (destination_is_live) break;
+          }
+        }
       }
       if (destination_is_live && needs_overwrite_release(slot.type)) {
         const bool same_member_path =
@@ -9880,8 +9914,11 @@ tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& fun
     const auto& idx_expr = static_cast<const IndexExpr&>(target);
     tir::Value base_ptr;
     tir::Value owned_array_value;
-    if (idx_expr.base().type().is_owned_array() ||
-        idx_expr.base().type().is_array_view()) {
+    const bool descriptor_backed =
+        idx_expr.base().type().is_owned_array() ||
+        idx_expr.base().type().is_array_view() ||
+        idx_expr.base().type().is_dynamic_array();
+    if (descriptor_backed) {
       owned_array_value = lower_expression(idx_expr.base(), function);
       base_ptr = function.allocate_value(
           Type::pointer_type(idx_expr.base().type().element_type()));
@@ -9900,8 +9937,7 @@ tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& fun
     }
     if (!base_ptr.is_valid()) return tir::Value{};
     tir::Value idx_val = lower_expression(idx_expr.index(), function);
-    if (idx_expr.base().type().is_owned_array() ||
-        idx_expr.base().type().is_array_view()) {
+    if (descriptor_backed) {
       tir::Value length = function.allocate_value(Type::u64_type());
       tir::Op length_extract;
       length_extract.kind = tir::OpKind::AggregateExtract;

@@ -1,0 +1,29 @@
+// Storing a live dynamic_array into an aggregate field moves it into the field,
+// and a later store releases the field's previous buffer before taking the new
+// one. Without the move the local and the aggregate both free the same buffer;
+// without the overwrite release the previous buffer leaks.
+struct Box {
+    dynamic_array<int> items;
+}
+
+int function main() {
+    {
+        var b = Box { items: memory.dynamic_array<int>() };
+        var first = memory.dynamic_array<int>();
+        memory.array_append(first, 7);
+        b.items = first;
+        print(memory.array_live_count());
+        print(b.items.length);
+        print(b.items[0]);
+
+        var second = memory.dynamic_array<int>();
+        memory.array_append(second, 8);
+        memory.array_append(second, 9);
+        b.items = second;
+        print(memory.array_live_count());
+        print(b.items.length);
+        print(b.items[1]);
+    }
+    print(memory.array_live_count());
+    return 0;
+}

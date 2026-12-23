@@ -1,0 +1,24 @@
+// Reassigning an aggregate literal through a dereferenced pointer replaces the
+// value the storage holds. The managed fields of the previous pointee are
+// released before the new literal lands, leaving one live array before and
+// after the second store and none once the frame ends.
+struct Box {
+    dynamic_array<int> items;
+}
+
+int function main() {
+    {
+        var ptr Box p = memory.allocate<Box>(24);
+        var first = memory.dynamic_array<int>();
+        memory.array_append(first, 1);
+        *p = Box { items: first };
+        print(memory.array_live_count());
+        var second = memory.dynamic_array<int>();
+        memory.array_append(second, 2);
+        *p = Box { items: second };
+        print(memory.array_live_count());
+        print((*p).items[0]);
+    }
+    print(memory.array_live_count());
+    return 0;
+}

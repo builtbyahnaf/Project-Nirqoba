@@ -5,39 +5,49 @@ current checkout. It was created in V2 Micro-Phase 6 (`1.014-beta`) to record
 the exact portability and validation gaps instead of claiming platform support
 that has not been implemented or tested.
 
-## Compiler and stdlib follow-ups (`1.097-psi`)
+## Compiler and stdlib follow-ups (`1.098-psi`)
 
-**Status:** `1.097-psi` hardened the compiler and platform-neutral stdlib
-foundations on Windows x64 (see `docs/VERSION_LOG_v2.md`): comptime integer
-and float-cast folding, pattern literal/range representability, the `uint64`
-cast literal exemption, TOML builder/depth invariants and key index, JSON/TOML
-builder tree invariants, strict DEFLATE trailing-data rejection, exact archive
-compression-ratio checks, archive extraction collision/rollback recording, and
-the Windows >4 GiB text-read truncation. No runtime, concurrency, networking,
-process or language-feature work was performed in this milestone (the parallel
-`1.095-psi` branch owns runtime lifecycle/performance). Remaining items:
+**Status:** `1.098-psi` closed the verified correctness and security gaps
+carried from `1.097-psi` on Windows x64 (see `docs/VERSION_LOG_v2.md`):
+speculative parser state/diagnostic restoration, TIR `dynamic_array` indexed
+lvalue and dereferenced aggregate overwrite release, secure handle-anchored
+archive extraction and filesystem traversal, the GZIP file-helper write-count
+check and empty-member fix, an automated genuine >4 GiB sparse read probe, and a
+vendored compiler-rt Windows PGO profile runtime. No runtime/concurrency,
+networking, process or language-feature work was performed in this milestone.
+Remaining confirmed items (details, severity and repro notes in
+`docs/KNOWN_DEFECTS.md`):
 
-- **Unconfirmed parser lead:** backtracking resets `position_` in
-  `Parser.cpp` (around 4862, 4937, 5001) without restoring `delimiter_depth_`;
-  needs a concrete failing repro before a fix.
-- **Unverified TIR ownership leads:** overwrite-release excluding
-  `owned_array` but not `dynamic_array` (`TIR/Builder.cpp` around 3614-3665)
-  and rvalue index base release via `denotes_existing_storage` (around 7932+);
-  no failing lifetime repro yet.
-- **Archive extraction TOCTOU:** check-then-open between preflight and write
-  remains; use a private destination directory for untrusted archives.
-- **Large-file text read not tested:** the Windows >4 GiB truncation fix has
-  no automated >4 GiB fixture; add one where disk/time allows.
-- **PGO fixtures skipped:** `pgo/profile_consumption_branch` and
-  `pgo/profile_consumption_loop` skip on Windows due to missing
-  `clang_rt.profile-x86_64.lib`.
+- **TIR dereference/temporary leaks:** repeated `*p = make_box(1)` from a call
+  result, owned-pointer temporaries with managed fields, and direct
+  `owned_array<string_owned>` element teardown do not release all managed
+  fields. They leak only (no invalid free observed in probes).
+- **Same-path GZIP compression:** `gzip_compress_file(path, path)` truncates
+  the source and writes an empty-member archive; use distinct paths.
+- **`read_owned_text` OOM contract:** returns `nullptr` on allocation failure
+  for a non-empty file; OOM semantics need a language/runtime decision.
+- **Full >4 GiB text destination allocation unexecuted:** the sparse Windows
+  probe streams a genuine `4,294,975,488`-byte file through the shared
+  `read_file_chunks` loop with a 1 MiB scratch buffer, but the real
+  `read_text`/`read_owned_text` 4 GiB destination allocation was not run on this
+  host (~15.7 GB RAM, ~1.7 GB free). Run it on a host with sufficient free
+  memory.
+- **Archive residual limits:** non-ASCII case-folding collisions under
+  `overwrite=true` can overwrite the same pre-existing target, and rollback
+  cannot restore replaced files or report removal errors; extract untrusted
+  archives into a fresh destination with `overwrite=false`.
+- **Archive secure-open extraction cost:** paired sessions show extraction
+  about 1.57x slower for ZIP/TAR and 2.81x for directory ZIP because every
+  target and ancestor is validated through pinned handles. This is the measured
+  cost of the security requirement and is retained; no optimization was
+  attempted. See `docs/VERSION_LOG_v2.md` for all benchmark numbers.
 - **Performance follow-ups measured or identified:** CRC-32 table variants were
-  slower or neutral and reverted; JSON `object_set` O(k^2), `parse_number`
-  allocations and SHA-256 32-bit-in-`uint64` words remain unoptimized.
-  Host-dependent benchmark noise was handled with paired sessions; no
-  universal speedup is claimed.
+  slower or neutral and reverted in `1.097-psi`; JSON `object_set` O(k^2),
+  `parse_number` allocations and SHA-256 32-bit-in-`uint64` words remain
+  unoptimized.
 - **Linux/macOS unvalidated:** Windows x64 only; Linux build/tests and macOS
-  remain unsupported/unvalidated for this milestone.
+  remain unsupported/unvalidated for this milestone. Secure-open is a hint on
+  other platforms, which were not built or tested.
 
 ## Runtime and concurrency follow-ups (`1.095-psi`)
 

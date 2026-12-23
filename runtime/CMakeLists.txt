@@ -309,7 +309,7 @@ set_target_properties(nirqoba_font PROPERTIES
 # runtime from the vendored compiler-rt sources so --pgo-generate and
 # --pgo-use always agree on the raw profile format.
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Windows")
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)")
     set(NIRQOBA_PGO_PROFILE_ARCH "aarch64")
   else()
@@ -317,7 +317,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endif()
   set(NIRQOBA_PGO_PROFILE_ROOT
     "${CMAKE_CURRENT_SOURCE_DIR}/third_party/compiler-rt")
-  add_library(nirqoba_pgo_profile_runtime STATIC
+  set(NIRQOBA_PGO_PROFILE_COMMON_SOURCES
     "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfiling.c"
     "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingInternal.c"
     "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingBuffer.c"
@@ -326,25 +326,56 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingNameVar.c"
     "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingVersionVar.c"
     "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingWriter.c"
-    "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingPlatformLinux.c"
     "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingFile.c"
     "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingRuntime.cpp"
     "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingUtil.c"
     "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingValue.c"
   )
-  set_property(TARGET nirqoba_pgo_profile_runtime
-    PROPERTY POSITION_INDEPENDENT_CODE ON)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set(NIRQOBA_PGO_PROFILE_PLATFORM_SOURCES
+      "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingPlatformLinux.c")
+    set(NIRQOBA_PGO_PROFILE_DEFINITIONS
+      COMPILER_RT_HAS_ATOMICS=1
+      COMPILER_RT_HAS_FCNTL_LCK=1
+      COMPILER_RT_HAS_FLOCK=1
+      COMPILER_RT_HAS_UNAME=1
+    )
+  else()
+    # Windows uses section-boundary sentinels and an mmap/flock shim rather
+    # than the ELF linker-defined start/stop symbols.
+    set(NIRQOBA_PGO_PROFILE_PLATFORM_SOURCES
+      "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/InstrProfilingPlatformWindows.c"
+      "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile/WindowsMMap.c"
+    )
+    set(NIRQOBA_PGO_PROFILE_DEFINITIONS
+      COMPILER_RT_HAS_ATOMICS=1
+      _CRT_SECURE_NO_WARNINGS=1
+    )
+  endif()
+  add_library(nirqoba_pgo_profile_runtime STATIC
+    ${NIRQOBA_PGO_PROFILE_COMMON_SOURCES}
+    ${NIRQOBA_PGO_PROFILE_PLATFORM_SOURCES}
+  )
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    set_property(TARGET nirqoba_pgo_profile_runtime
+      PROPERTY POSITION_INDEPENDENT_CODE ON)
+  endif()
+  if(MSVC)
+    # compiler-rt's profile runtime is built against the static CRT so the
+    # archive does not depend on a particular UCRT import library.
+    set_property(TARGET nirqoba_pgo_profile_runtime
+      PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+  endif()
   target_compile_definitions(nirqoba_pgo_profile_runtime PRIVATE
-    COMPILER_RT_HAS_ATOMICS=1
-    COMPILER_RT_HAS_FCNTL_LCK=1
-    COMPILER_RT_HAS_FLOCK=1
-    COMPILER_RT_HAS_UNAME=1
+    ${NIRQOBA_PGO_PROFILE_DEFINITIONS}
   )
   target_include_directories(nirqoba_pgo_profile_runtime PRIVATE
     "${NIRQOBA_PGO_PROFILE_ROOT}/lib/profile"
     "${NIRQOBA_PGO_PROFILE_ROOT}/include"
   )
-  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  if(MSVC)
+    target_compile_options(nirqoba_pgo_profile_runtime PRIVATE /w)
+  elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(nirqoba_pgo_profile_runtime PRIVATE -w)
   endif()
   set_target_properties(nirqoba_pgo_profile_runtime PROPERTIES

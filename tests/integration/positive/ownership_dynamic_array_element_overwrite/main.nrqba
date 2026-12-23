@@ -1,0 +1,27 @@
+// Indexed assignment through a dynamic array lvalue must address an element of
+// the buffer, not a header word of the descriptor. Updating an int element keeps
+// the descriptor intact, and replacing an owned-string element releases the
+// element the slot held before the new one is stored.
+int function main() {
+    var dynamic_array<int> numbers = memory.dynamic_array<int>();
+    memory.array_append(numbers, 3);
+    memory.array_append(numbers, 4);
+    numbers[0] = 9;
+    print(numbers.length);
+    print(numbers[0]);
+    print(numbers[1]);
+
+    {
+        var texts = memory.dynamic_array<string_owned>();
+        var first = "alpha" + "-x";
+        memory.array_append(texts, first);
+        print(file.text_live_count());
+        texts[0] = "gamma" + "-z";
+        print(file.text_live_count());
+        print(texts[0].length);
+        print(texts.length);
+    }
+    print(file.text_live_count());
+    print(memory.array_live_count());
+    return 0;
+}

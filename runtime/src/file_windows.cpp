@@ -71,29 +71,6 @@ std::shared_ptr<FileResource> find_file_resource(void* token) {
     return slot.resource;
 }
 
-// Reads a regular file to EOF into `out`. The reported size is only a
-// reservation hint; a failed ReadFile rejects the read so callers never
-// publish a silent partial string.
-bool read_all_handle(HANDLE h, std::string& out) {
-    out.clear();
-    try {
-        LARGE_INTEGER size{};
-        if (GetFileSizeEx(h, &size) && size.QuadPart > 0) {
-            out.reserve(static_cast<size_t>(size.QuadPart));
-        }
-        char buffer[8192];
-        for (;;) {
-            DWORD got = 0;
-            if (!ReadFile(h, buffer, sizeof(buffer), &got, nullptr)) {
-                return false;
-            }
-            if (got == 0) return true;
-            out.append(buffer, static_cast<size_t>(got));
-        }
-    } catch (...) {
-        return false;
-    }
-}
 }
 
 namespace nirq::runtime {
@@ -119,6 +96,94 @@ void release_file_resources(bool wait) noexcept {
 }
 
 }  // namespace nirq::runtime
+
+namespace {
+
+// Reads `bytes_to_read` through the same bounded ReadFile loop used by the
+// text readers. `buffer_for(offset, request)` supplies where the next chunk
+// lands; the inflight probe reuses one fixed buffer instead of allocating the
+// whole file. Returns true only when every requested byte was observed.
+template <typename BufferFor, typename OnChunk>
+bool read_file_chunks(HANDLE handle,
+                      size_t bytes_to_read,
+                      size_t chunk_limit,
+                      BufferFor&& buffer_for,
+                      OnChunk&& on_chunk,
+                      size_t* out_total,
+                      DWORD* out_error = nullptr) {
+    if (out_total != nullptr) *out_total = 0;
+    if (out_error != nullptr) *out_error = ERROR_SUCCESS;
+    if (chunk_limit == 0) {
+        if (bytes_to_read == 0) return true;
+        if (out_error != nullptr) *out_error = ERROR_READ_FAULT;
+        return false;
+    }
+    size_t total = 0;
+    while (total < bytes_to_read) {
+        const size_t remaining = bytes_to_read - total;
+        const size_t bounded = std::min<size_t>(remaining, chunk_limit);
+        const DWORD request = static_cast<DWORD>(
+            std::min<size_t>(bounded, 0x7fffffffu));
+        if (request == 0) break;
+        char* buffer = buffer_for(total, request);
+        if (buffer == nullptr) {
+            if (out_error != nullptr) *out_error = ERROR_NOT_ENOUGH_MEMORY;
+            break;
+        }
+        DWORD chunk = 0;
+        if (!ReadFile(handle, buffer, request, &chunk, nullptr)) {
+            if (out_error != nullptr) *out_error = GetLastError();
+            break;
+        }
+        if (chunk == 0) {
+            // No bytes and no ReadFile failure means an unexpected short read:
+            // the file was smaller than its reported size or changed underneath.
+            if (out_error != nullptr) *out_error = ERROR_READ_FAULT;
+            break;
+        }
+        on_chunk(buffer, total, chunk);
+        total += chunk;
+    }
+    if (out_total != nullptr) *out_total = total;
+    if (total != bytes_to_read && out_error != nullptr &&
+        *out_error == ERROR_SUCCESS) {
+        *out_error = ERROR_READ_FAULT;
+    }
+    return total == bytes_to_read;
+}
+
+// Reads a regular file to EOF into `out` through the shared bounded ReadFile
+// loop. The reported size is only a reservation hint; a short block marks EOF
+// on a regular file, while a real ReadFile failure rejects the read so callers
+// never publish a silent partial string.
+bool read_all_handle(HANDLE h, std::string& out) {
+    out.clear();
+    constexpr size_t kBlock = 64 * 1024;
+    try {
+        LARGE_INTEGER size{};
+        if (GetFileSizeEx(h, &size) && size.QuadPart > 0) {
+            out.reserve(static_cast<size_t>(size.QuadPart));
+        }
+        char buffer[kBlock];
+        for (;;) {
+            size_t got = 0;
+            DWORD error = ERROR_SUCCESS;
+            const bool full_block = read_file_chunks(
+                h, kBlock, kBlock,
+                [&](size_t, size_t) { return buffer; },
+                [](char*, size_t, DWORD) {}, &got, &error);
+            if (!full_block && !(error == ERROR_READ_FAULT && got < kBlock)) {
+                return false;
+            }
+            if (got > 0) out.append(buffer, got);
+            if (got < kBlock) return true;
+        }
+    } catch (...) {
+        return false;
+    }
+}
+
+}  // namespace
 
 extern "C" {
 
@@ -192,6 +257,95 @@ char* read_owned_text(const char* path) {
 
 char* nrq_file_read_text_owned(const char* path) {
     return read_owned_text(path);
+}
+
+// Windows-only probe for the >4 GiB text-read regression. It streams the file
+// through the same read_file_chunks loop as nrq_file_read_text/read_owned_text
+// but reuses a fixed 1 MiB scratch buffer, so exercising a 4 GiB logical sparse
+// file does not commit a 4 GiB allocation. On success returns 0 and reports the
+// bytes read, the non-zero byte count/XOR and the first/last non-zero offsets;
+// read/open failures return the corresponding Win32 error code.
+int32_t nrq_file_validate_large_text_windows(
+    const char* path,
+    int64_t* out_size,
+    int64_t* out_nonzero,
+    int64_t* out_checksum,
+    int64_t* out_first_nonzero,
+    int64_t* out_last_nonzero
+) {
+    if (out_size) *out_size = 0;
+    if (out_nonzero) *out_nonzero = 0;
+    if (out_checksum) *out_checksum = 0;
+    if (out_first_nonzero) *out_first_nonzero = -1;
+    if (out_last_nonzero) *out_last_nonzero = -1;
+    if (!path || path[0] == '\0' || !out_size || !out_nonzero ||
+        !out_checksum || !out_first_nonzero || !out_last_nonzero) {
+        return ERROR_INVALID_PARAMETER;
+    }
+
+    const std::wstring wide_path = utf8_path_to_wide(path);
+    if (wide_path.empty()) return ERROR_INVALID_PARAMETER;
+    HANDLE h = CreateFileW(wide_path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL,
+                           nullptr);
+    if (h == INVALID_HANDLE_VALUE) return static_cast<int32_t>(GetLastError());
+
+    LARGE_INTEGER file_size;
+    if (!GetFileSizeEx(h, &file_size)) {
+        const DWORD error = GetLastError();
+        CloseHandle(h);
+        return static_cast<int32_t>(error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE);
+    }
+    if (file_size.QuadPart < 0 ||
+        static_cast<uint64_t>(file_size.QuadPart) >
+            static_cast<uint64_t>(static_cast<size_t>(-1))) {
+        CloseHandle(h);
+        return ERROR_FILE_INVALID;
+    }
+
+    const size_t bytes_to_read = static_cast<size_t>(file_size.QuadPart);
+    constexpr size_t kProbeChunk = 1024 * 1024;
+    std::vector<char> scratch;
+    try {
+        scratch.resize(kProbeChunk);
+    } catch (...) {
+        CloseHandle(h);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    int64_t nonzero = 0;
+    uint64_t checksum = 0;
+    int64_t first_nonzero = -1;
+    int64_t last_nonzero = -1;
+    size_t total_read = 0;
+    DWORD read_error = ERROR_SUCCESS;
+    const bool complete = read_file_chunks(
+        h, bytes_to_read, kProbeChunk,
+        [&](size_t, size_t request) -> char* {
+            return request <= scratch.size() ? scratch.data() : nullptr;
+        },
+        [&](char* data, size_t offset, DWORD count) {
+            for (DWORD index = 0; index < count; ++index) {
+                const uint8_t value = static_cast<uint8_t>(data[index]);
+                if (value == 0) continue;
+                ++nonzero;
+                checksum ^= static_cast<uint64_t>(value);
+                const int64_t position =
+                    static_cast<int64_t>(offset + static_cast<size_t>(index));
+                if (first_nonzero < 0) first_nonzero = position;
+                last_nonzero = position;
+            }
+        },
+        &total_read, &read_error);
+    CloseHandle(h);
+
+    *out_size = static_cast<int64_t>(total_read);
+    *out_nonzero = nonzero;
+    *out_checksum = static_cast<int64_t>(checksum);
+    *out_first_nonzero = first_nonzero;
+    *out_last_nonzero = last_nonzero;
+    return complete ? 0 : static_cast<int32_t>(read_error);
 }
 
 char* nrq_owned_text_allocate(int64_t bytes) {

@@ -118,9 +118,19 @@ ISIZE for every member, and rejects trailing garbage.
 `gzip_compress_file_with_buffer` reads bounded chunks and writes one GZIP member
 per chunk into the destination file. Peak memory is bounded by one chunk plus
 its compressed member. The result is a standard concatenated GZIP stream that
-this module and common GZIP tools read. `gzip_decompress_file` reads the
-compressed file into memory and writes the expanded output in one call; it is
-not a streaming decompressor.
+this module and common GZIP tools read. An empty source produces one complete
+empty GZIP member rather than a 0-byte file (`1.098-psi`). `gzip_decompress_file`
+reads the compressed file into memory and writes the expanded output in one
+call; it is not a streaming decompressor.
+
+Since `1.098-psi`, `gzip_decompress_file_with_limit` requires the count returned
+by `fs.write_bytes` to equal the expanded output length and returns `ERR_IO` on
+a mismatch. The runtime contract makes that check meaningful: `write_bytes`
+returns `Ok(input_len)` only after the runtime reports that every byte was
+written and the handle closed successfully, so a short write or close failure
+surfaces as an error rather than `Ok(count)`. Destination contents are still
+replaced only after a successful expansion; failures preserve the prior
+destination when the file could not be opened or written.
 
 ### Error codes
 
@@ -153,6 +163,10 @@ not a streaming decompressor.
 - `gzip_compress_file_with_buffer` is bounded in memory, but
   `gzip_decompress_file` loads the compressed input and expanded output into
   memory. Use `gzip_decompress_with_limit` when decompressing untrusted data.
+- `gzip_compress_file(source, destination)` with the same path for both
+  arguments opens the source and then truncates the destination, destroying the
+  source contents; this is a known unfixed defect in `docs/KNOWN_DEFECTS.md`.
+  Always use a distinct destination path.
 - No encryption, digital signature, password handling or authentication is
   provided.
 - The encoder is a portable baseline. It does not claim a specific compression
@@ -180,6 +194,10 @@ implementation.
   data)
 - `tests/integration/positive/std_compression_stream` (Python `gzip.decompress`
   verification of streaming output)
+- `tests/integration/positive/std_compression_gzip_file` (`1.098-psi`): file
+  helper round trips, empty payload/source, exact/below/zero/negative output
+  limits, destination preservation on failure, malformed/missing input, write
+  failures and cleanup.
 - `tests/memory_model/std_compression_cleanup` (repeated deflate, inflate, GZIP
   compress and decompress cycles; live owned text must return to zero)
 - `benchmarks/archive_compression/` records reproducible throughput, compressed

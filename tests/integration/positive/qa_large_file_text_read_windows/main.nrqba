@@ -1,0 +1,163 @@
+// Windows regression probe for text reads above 4 GiB.
+//
+// Creates a sparse file with markers at the 2 GiB and 4 GiB boundaries and at
+// the tail, then streams it through the runtime's bounded chunk-read loop. The
+// runtime seam shares read_file_chunks with nrq_file_read_text and
+// read_owned_text and uses a fixed 1 MiB scratch buffer, so no 4 GiB allocation
+// is required to prove the full logical file was read and cleaned up.
+
+import fs;
+
+extern "C" __stdcall ptr byte function CreateFileA(
+    ptr byte name,
+    uint32 access,
+    uint32 share,
+    ptr void security,
+    uint32 creation,
+    uint32 flags,
+    ptr void template_file
+);
+extern "C" __stdcall int32 function DeviceIoControl(
+    ptr byte handle,
+    uint32 code,
+    ptr void in_buffer,
+    uint32 in_length,
+    ptr void out_buffer,
+    uint32 out_length,
+    ptr uint32 bytes_returned,
+    ptr void overlapped
+);
+extern "C" __stdcall int32 function SetFilePointerEx(
+    ptr byte handle,
+    int64 distance,
+    ptr int64 new_position,
+    uint32 method
+);
+extern "C" __stdcall int32 function WriteFile(
+    ptr byte handle,
+    ptr byte buffer,
+    uint32 length,
+    ptr uint32 written,
+    ptr void overlapped
+);
+extern "C" __stdcall int32 function SetEndOfFile(ptr byte handle);
+extern "C" __stdcall int32 function CloseHandle(ptr byte handle);
+
+extern "C" __cdecl int32 function nrq_file_validate_large_text_windows(
+    ptr byte path,
+    ptr int64 out_size,
+    ptr int64 out_nonzero,
+    ptr int64 out_checksum,
+    ptr int64 out_first_nonzero,
+    ptr int64 out_last_nonzero
+);
+
+int32 function write_marker(borrow ptr byte handle, int64 offset, string marker) {
+    var int64 position = 0 as int64;
+    if (SetFilePointerEx(handle, offset, &position, 0 as uint32) == (0 as int32)) {
+        return 0 as int32;
+    }
+    var uint32 written = 0 as uint32;
+    if (WriteFile(handle, marker, marker.length as uint32, &written, nullptr) ==
+        (0 as int32)) {
+        return 0 as int32;
+    }
+    if (written != (marker.length as uint32)) {
+        return 0 as int32;
+    }
+    return 1 as int32;
+}
+
+int function main() {
+    let string probe_name = "qa_large_file_text_probe.tmp";
+    if (fs.exists(probe_name)) {
+        fs.remove_file(probe_name);
+    }
+
+    // 4 GiB + 8 KiB. The markers are 4, 8, 8 and 4 bytes long; their combined
+    // byte count is 24 and XOR is 30.
+    let int64 file_size = 4294975488 as int64;
+    let int64 boundary_2g = 2147483644 as int64;
+    let int64 boundary_4g = 4294967292 as int64;
+    let int64 tail_offset = file_size - (4 as int64);
+
+    // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE so the probe can
+    // open the file while this handle keeps it alive for delete-on-close.
+    var ptr byte handle = CreateFileA(
+        probe_name,
+        0xC0000000 as uint32,
+        7 as uint32,
+        nullptr,
+        2 as uint32,
+        0x04000080 as uint32,
+        nullptr
+    );
+    var int32 ok = 1 as int32;
+    var uint32 fsctl_returned = 0 as uint32;
+    if (DeviceIoControl(handle, 0x000900C4 as uint32, nullptr, 0 as uint32,
+                        nullptr, 0 as uint32, &fsctl_returned, nullptr) ==
+        (0 as int32)) {
+        ok = 0 as int32;
+    }
+    if (ok != (0 as int32) && write_marker(handle, 0 as int64, "HEAD") == (0 as int32)) {
+        ok = 0 as int32;
+    }
+    if (ok != (0 as int32) && write_marker(handle, boundary_2g, "BOUND2GB") == (0 as int32)) {
+        ok = 0 as int32;
+    }
+    if (ok != (0 as int32) && write_marker(handle, boundary_4g, "BOUND4GB") == (0 as int32)) {
+        ok = 0 as int32;
+    }
+    if (ok != (0 as int32) && write_marker(handle, tail_offset, "TAIL") == (0 as int32)) {
+        ok = 0 as int32;
+    }
+    if (ok != (0 as int32) && SetEndOfFile(handle) == (0 as int32)) {
+        ok = 0 as int32;
+    }
+    // Keep the handle open while the probe reads; FILE_FLAG_DELETE_ON_CLOSE
+    // removes the sparse file when this final handle closes.
+    print(ok != (0 as int32));
+    print(fs.exists(probe_name));
+
+    var int64 actual_size = 0 as int64;
+    var int64 actual_nonzero = 0 as int64;
+    var int64 actual_checksum = 0 as int64;
+    var int64 actual_first = 0 as int64;
+    var int64 actual_last = 0 as int64;
+    let int32 probe_status = nrq_file_validate_large_text_windows(
+        probe_name,
+        &actual_size,
+        &actual_nonzero,
+        &actual_checksum,
+        &actual_first,
+        &actual_last
+    );
+    print(probe_status == (0 as int32) && actual_size == file_size);
+    print(actual_nonzero == (24 as int64));
+    print(actual_checksum == (30 as int64));
+    print(actual_first == (0 as int64));
+    print(actual_last == file_size - (1 as int64));
+    print(CloseHandle(handle) != (0 as int32) && !fs.exists(probe_name));
+
+    var int64 missing_size = 7 as int64;
+    var int64 missing_nonzero = 7 as int64;
+    var int64 missing_checksum = 7 as int64;
+    var int64 missing_first = 7 as int64;
+    var int64 missing_last = 7 as int64;
+    let int32 missing_status = nrq_file_validate_large_text_windows(
+        "qa_large_file_absent.tmp",
+        &missing_size,
+        &missing_nonzero,
+        &missing_checksum,
+        &missing_first,
+        &missing_last
+    );
+    print(missing_status != (0 as int32) &&
+          missing_size == (0 as int64) &&
+          missing_nonzero == (0 as int64) &&
+          missing_checksum == (0 as int64) &&
+          missing_first == (0 - (1 as int64)) &&
+          missing_last == (0 - (1 as int64)));
+    print("qa_large_file_ok");
+    return 0;
+}

@@ -12,6 +12,211 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.098-psi
+
+### Summary of Changes (since `1.097-psi`)
+
+Release label `1.097-psi` -> `1.098-psi`. This is the fifth stabilization
+milestone toward
+`1.1-stable`; it adds no language features and expands the public standard
+library only by the `fs.open_secure()` mode constant. Starting from `6260f367`,
+the work closes the verified correctness and security gaps left by the
+`1.097-psi` audit, adds targeted regression and adversarial fixtures, vendors
+the Windows compiler-rt profile runtime so the PGO fixtures run without skips,
+and records the remaining audit findings in `docs/KNOWN_DEFECTS.md` and
+`TODO.md`. Only Windows x64 was built, tested and benchmarked for this release;
+Linux and macOS were not built or tested, and no Linux/POSIX or macOS file was
+modified. Out-of-scope areas (networking/TLS, process/child I/O, threads/
+synchronization/futures/cancellation/schedulers/channels/async sync, unrelated
+language features and broad refactors) were not changed.
+
+### Findings and fixes
+
+- **Parser speculative backtracking (`compiler/include/nirqoba/Frontend/Parser.h`,
+  `compiler/lib/Frontend/Parser.cpp`):** the match-statement, match-arm and
+  switch-arm fallback paths restored only `position_` after a failed
+  speculative `parse_pattern()`. A parenthesized expression label such as
+  `(-TWO)` consumed `(` without its `)`, leaving `delimiter_depth_` permanently
+  off by one; the abandoned pattern attempt also leaked speculative diagnostics
+  and could leave a `>>` token split in place. Some baseline repros produced
+  spurious `NRQ2002` tuple-pattern diagnostics, and the conditional following a
+  `match` misread `ok_value()?` as a ternary branch. Added a shared
+  `SpeculativeCheckpoint` that saves and restores `position_`,
+  `delimiter_depth_` and `parse_depth_reported_`, buffers diagnostics and `>>`
+  token splits during speculative parsing, and commits or discards them with
+  the attempt. All three fallback sites now use
+  `parse_pattern_or_expression_label()`, including switch-arm colon
+  reservation. Fixtures: `parser_label_backtrack_conditional` and the negative
+  recovery fixtures `parser_label_backtrack_match_recovery` and
+  `parser_label_backtrack_switch_recovery`.
+- **TIR ownership and lifetime leads (`compiler/lib/TIR/Builder.cpp`,
+  `compiler/lib/Sema/TypeChecker.cpp`):** both original `1.097-psi` leads were
+  re-tested against the baseline compiler before changing code. The
+  "`needs_overwrite_release` omits `dynamic_array`" lead was **disproven as
+  stated**: `contains_owned_resource_tir` already includes `dynamic_array`,
+  and baseline fixtures covering direct, nested, dereferenced-member and
+  string-field overwrites all released the old buffer (`1\n1`). The
+  rvalue-index release lead did not reproduce a failing lifetime case and was
+  left unchanged rather than speculatively edited. The investigation did
+  confirm two adjacent `Builder.cpp` defects and one `TypeChecker.cpp` defect:
+  `resolve_lvalue_ptr` handled `owned_array` and `array_view` as
+  descriptor-backed indexed lvalues but omitted `dynamic_array`, so `a[0] = v`
+  wrote into the dynamic-array header instead of its buffer; a repeated
+  aggregate-literal store through a dereferenced pointer (`*p = Box { ... }`)
+  did not mark the destination live, so the previous pointee's managed fields
+  were overwritten without release; and storing a live `dynamic_array` into a
+  non-indexed aggregate member copied the descriptor into the owning field
+  while the source still freed the same buffer. The fixes route
+  `dynamic_array` indexing through the buffer/length descriptor path, trace a
+  dereferenced destination back to a recorded `aggregate.field_destroy`
+  teardown, and treat the `dynamic_array` member destination as an owning slot
+  that moves its source. Fixtures: `ownership_dynamic_array_element_overwrite`,
+  `ownership_deref_aggregate_overwrite` and
+  `ownership_dynamic_array_member_overwrite` (the baseline member fixture
+  aborted with `memory.deallocate received an invalid or already freed
+  pointer`). A call-returned aggregate dereference overwrite
+  (`*p = make_box(1)`) still leaks and is recorded as a confirmed unresolved
+  finding in `docs/KNOWN_DEFECTS.md`.
+- **Archive extraction and secure filesystem opens (`lib/std/fs.nrqba`,
+  `runtime/include/nirqoba/runtime/fs_ops.h`, `runtime/src/fs.cpp`,
+  `lib/std/archive.nrqba`):** added `fs.open_secure() = 64`. On Windows the
+  runtime resolves and validates absolute paths (rejecting `\\?\` and `\\.\`),
+  pins the root and every strict ancestor directory with
+  `FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT` handles and no
+  delete sharing, rejects reparse points in ancestors or the target with Win32
+  error `1921` (`ERROR_CANT_RESOLVE_FILENAME`), and opens the final target with
+  `FILE_FLAG_OPEN_REPARSE_POINT` plus a post-open attribute check. Secure opens
+  use `CREATE_NEW` for exclusive creation, `OPEN_ALWAYS` for create, and
+  `OPEN_EXISTING` otherwise; truncation happens only after the handle is
+  validated, so there is no check-then-open window on the validated path
+  components. `create_dir`, `create_dir_all`, `remove_file`, `remove_dir` and
+  `remove_dir_all` use the same pinned traversal, and removing a reparse-point
+  leaf removes the link without descending into its target. Archive extraction
+  now opens every target through `open_secure()`, maps `80`/`183` to
+  `ERR_EXISTS`, `1921` to `ERR_UNSAFE_PATH`, and other failures to `ERR_IO`,
+  records a created file only after the exclusive open succeeds, and rolls back
+  created files and directories in reverse order. Fixtures:
+  `std_archive_preflight`, `std_fs_secure_open`, plus the existing
+  `std_archive_reparse`, `std_archive_adversarial`, `std_archive_roundtrip` and
+  `std_fs_api` fixtures, all passing. Residual non-ASCII-fold overwrite and
+  rollback limitations are recorded in `docs/KNOWN_DEFECTS.md`.
+- **Compression (`lib/std/compression.nrqba`):**
+  `gzip_decompress_file_with_limit` now checks that the count returned by
+  `write_bytes` equals the expanded output length and returns `ERR_IO` on a
+  mismatch instead of reporting success. The runtime contract makes the check
+  meaningful: `fs.write_bytes` returns `Ok(input_len)` only after
+  `nrq_fs_write_bytes` reports that all bytes were written and the handle
+  closed successfully; a short write or close failure is an error. An empty
+  source passed to `gzip_compress_file_with_buffer` previously produced a
+  0-byte destination; it now writes one complete empty GZIP member (header,
+  empty DEFLATE block and trailer). Fixture: `std_compression_gzip_file` (25
+  checked outcomes covering round trips, empty input, exact/below/zero/negative
+  limits, destination preservation on failure, malformed/missing inputs and
+  cleanup). Same-path `gzip_compress_file(path, path)` still truncates the
+  source and is recorded in `docs/KNOWN_DEFECTS.md`.
+- **Large-file Windows text-read validation
+  (`runtime/src/file_windows.cpp`):** extracted the bounded `read_file_chunks`
+  loop shared by `nrq_file_read_text` and `read_owned_text`, capping each
+  request at `0x7fffffff` and reporting `ERROR_READ_FAULT` on a zero or short
+  read. Added the Windows-only probe `nrq_file_validate_large_text_windows`,
+  which streams through that shared loop with a fixed 1 MiB scratch buffer.
+  Fixture `qa_large_file_text_read_windows` creates a genuine sparse file of
+  `4,294,975,488` bytes (`4 GiB + 8 KiB`) with markers at `0`, `2,147,483,644`,
+  `4,294,967,292` and the tail, proving the full logical file is read (24
+  non-zero bytes, XOR 30, first offset 0, last offset `file_size - 1`) and
+  cleaned up. The probe does not allocate the 4 GiB destination, so the actual
+  `read_text`/`read_owned_text` destination-allocation path above 4 GiB remains
+  unexecuted on this host (~15.7 GB RAM, ~1.7 GB free); the limitation is
+  recorded in `docs/KNOWN_DEFECTS.md`.
+- **PGO profile runtime (`runtime/CMakeLists.txt`,
+  `compiler/lib/Driver/CompilationPipeline.cpp`, `scripts/bootstrap.ps1`,
+  `runtime/third_party/compiler-rt/lib/profile/`):** added vendored upstream
+  LLVM `release/23.x` Windows compiler-rt profile sources
+  (`InstrProfilingPlatformWindows.c`, `WindowsMMap.c`, `WindowsMMap.h`) and
+  built `nirqoba_pgo_profile_runtime` as
+  `build/<config>/lib/clang_rt.profile-x86_64.lib` with
+  `COMPILER_RT_HAS_ATOMICS=1` and the static CRT (`MultiThreaded`). The driver
+  resolves the runtime from `NIRQOBA_PROFILE_RUNTIME` if set, then the archive
+  bundled next to the compiler (`../lib`, `../../runtime`, executable
+  directory), then the packaged toolchain. `scripts/bootstrap.ps1` reports the
+  built archive first. The temporary toolchain copy used during development was
+  removed; `pgo/profile_consumption_branch` and
+  `pgo/profile_consumption_loop` pass with no skips.
+- **Regression and adversarial fixtures:** added
+  `parser_label_backtrack_conditional` (positive),
+  `parser_label_backtrack_match_recovery` and
+  `parser_label_backtrack_switch_recovery` (negative),
+  `ownership_dynamic_array_element_overwrite`,
+  `ownership_deref_aggregate_overwrite`,
+  `ownership_dynamic_array_member_overwrite`,
+  `std_archive_preflight`, `std_fs_secure_open`,
+  `std_compression_gzip_file` and `qa_large_file_text_read_windows`; the
+  existing PGO round-trip fixtures now run without skipping.
+
+### Documentation
+
+`docs/archive.md`, `docs/compression.md`, `docs/system-programming.md`,
+`docs/compiler/cli.md`, `docs/architecture/01-frontend.md`,
+`docs/memory-model/cdmm.md`, `docs/KNOWN_DEFECTS.md`, `TODO.md`,
+`docs/readiness.md`, `README.md` and this file are updated for `1.098-psi`.
+
+### Performance evidence
+
+Seven interleaved paired sessions compared the clean `6260f367` baseline
+worktree (`1.097-psi`) with the `1.098-psi` tree on Windows x64
+`RelWithDebInfo`, each using its own compiler, runtime and standard library via
+`benchmarks/archive_compression/run_benchmark.py`; order alternated each
+session and medians are reported. The material repeatable delta is archive
+extraction, which is consistently slower because every extracted target and
+parent directory now goes through handle-anchored secure traversal:
+
+- `zip_extract_us`: 8981 -> 14134 median (1.574x, 0/7 sessions faster);
+  `tar_extract_us`: 14703 -> 23171 (1.576x, 0/7);
+  `zip_directory_extract_us`: 7887 -> 22155 (2.809x, 0/7).
+- Creation and parsing stayed near baseline or within noise:
+  `zip_directory_create_us` 468 -> 481 (1.028x, 3/7 faster),
+  `zip_create_us` 2711 -> 2890 (1.066x, 2/7), `zip_parse_us` 3753 -> 3245
+  (0.865x, 5/7), `tar_create_us` 5248 -> 5096 (0.971x, 3/7),
+  `tar_parse_us` 11297 -> 10995 (0.973x, 5/7).
+- Compression metrics were mostly noisy on the shared host: `deflate_us`
+  3973 -> 4711 (1.186x, 2/7, including one baseline and one new outlier),
+  `gzip_us` 3903 -> 4378 (1.122x, 2/7), while `inflate_us` 1.014x,
+  `crc_us` 0.990x, `gunzip_us` 1.014x, `small_deflate_us` 1.002x and
+  `small_gzip_us` 0.990x were flat; `gzip_file_4k_us` 35158 -> 31662
+  (0.901x, 5/7), `gzip_file_64k_us` 3595 -> 3516 (0.978x, 5/7) and
+  `gunzip_file_us` 2656 -> 2506 (0.944x, 3/7).
+- Import compile medians: unqualified 31.479 ms -> 32.908 ms (1.045x, 4/7
+  faster), qualified 32.318 ms -> 32.990 ms (1.021x, 3/7), within noise.
+  Compressed and archive output sizes were identical in all sessions.
+
+The archive extraction cost is the measured price of the security requirement
+(no check-then-open on validated path components) and is retained rather than
+reverted; no universal speedup is claimed, and absolute cross-run timings were
+not compared.
+
+### Validation
+
+- Build: `powershell -ExecutionPolicy Bypass -File scripts\build.ps1
+  -Configuration RelWithDebInfo` succeeded; `nirqoba --version` reports
+  `1.098-psi`; runtime parity reported `452` invariant checks in both
+  configurations.
+- Unit tests: `build\msvc-dev\tests\nirqoba_unit_tests.exe` -> `965` ran,
+  `965` passed, 0 failed.
+- Integration and memory-model tests: `python tests\run_tests.py --compiler
+  build\msvc-dev\bin\nirqoba.exe --configuration RelWithDebInfo` ->
+  `Total: 1509 | Passed: 1509 | Failed: 0 | Skipped: 0`.
+- Stress: `python tests\stress\run_linux_stress.py --binary
+  build\msvc-dev\tests\nirqoba_unit_tests.exe --repeat 3 --timeout 300` ->
+  3/3 PASS, 2895 test passes, 0 failures, 0 timeouts.
+- Targeted fixtures: parser backtracking 3/3, ownership 3/3, archive/fs 6/6,
+  gzip file helper 1/1, large-file Windows probe 1/1 and PGO round trips 2/2
+  (no skips); all are included in the full integration count above.
+- Not validated: actual 4 GiB destination allocation in
+  `read_text`/`read_owned_text`, Linux/macOS builds and tests, and any
+  out-of-scope networking/process/concurrency areas.
+
+---
+
 ## Version 1.097-psi
 
 ### Summary of Changes (since `1.093-psi`)

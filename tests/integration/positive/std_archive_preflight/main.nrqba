@@ -1,0 +1,266 @@
+import archive;
+import fs;
+import list;
+import result;
+import string;
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function ok_bool(result.Result<bool, int> outcome) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return value; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function failed_with(result.Result<bool, int> outcome, int wanted) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return false; }
+        case Result.Err(int code): { return code == wanted; }
+    }
+    return false;
+}
+
+bool function text_equals(string path, string expected) {
+    let result.Result<string_owned, int> loaded = fs.read_text(path);
+    switch (loaded) {
+        case Result.Ok(string_owned text): { return text == expected; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function find_bytes(
+    borrow ptr list.List<uint8> data,
+    borrow ptr list.List<uint8> needle,
+    int start
+) {
+    let int count = list.list_len<uint8>(data);
+    let int needle_len = list.list_len<uint8>(needle);
+    if (needle_len == 0 || count < needle_len) {
+        return -1;
+    }
+    var int i = start;
+    while (i <= count - needle_len) {
+        var bool matched = true;
+        var int j = 0;
+        while (j < needle_len) {
+            if ((*data).items[i + j] != (*needle).items[j]) {
+                matched = false;
+                break;
+            }
+            j = j + 1;
+        }
+        if (matched) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+int function replace_all_equal_length(
+    borrow mut ptr list.List<uint8> data,
+    borrow ptr list.List<uint8> from,
+    borrow ptr list.List<uint8> to
+) {
+    let int from_len = list.list_len<uint8>(from);
+    var int replacements = 0;
+    var int pos = find_bytes(data, from, 0);
+    while (pos >= 0 && from_len > 0) {
+        var int j = 0;
+        while (j < from_len) {
+            let uint8 value = list.list_get<uint8>(to, j);
+            list.list_set<uint8>(data, pos + j, value);
+            j = j + 1;
+        }
+        replacements = replacements + 1;
+        pos = find_bytes(data, from, pos + from_len);
+    }
+    return replacements;
+}
+
+string_owned function long_component_name() {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < 300) {
+        string_builder.append(sb, "a");
+        i = i + 1;
+    }
+    string_builder.append(sb, ".bin");
+    return string_builder.build(sb);
+}
+
+void function print_false_lines(int count) {
+    var int i = 0;
+    while (i < count) {
+        print(false);
+        i = i + 1;
+    }
+}
+
+void function cleanup_top() {
+    fs.remove_dir_all("std_arch_preflight_target");
+    fs.remove_dir_all("std_arch_preflight_conflicts");
+    fs.remove_dir_all("std_arch_preflight_conflicts_two");
+    fs.remove_dir_all("std_arch_preflight_case");
+    fs.remove_dir_all("std_arch_preflight_long_existing");
+    fs.remove_dir_all("std_arch_preflight_long_new");
+}
+
+// A pre-existing target must be untouched when overwrite is off, and the
+// exclusive create used for new files must not silently replace it.
+void function check_pre_existing_target() {
+    let string dest = "std_arch_preflight_target";
+    print(fs.create_dir_all(dest).is_ok());
+    print(fs.write_text(dest + "/payload.txt", "original").is_ok());
+
+    var list.List<uint8> replacement = bytes_of("replacement");
+    var list.List<uint8> fresh = bytes_of("created");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(writer.add_file_with_options("payload.txt", &replacement, 0, archive.METHOD_STORED)));
+    print(ok_bool(writer.add_file_with_options("new.txt", &fresh, 0, archive.METHOD_STORED)));
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            print(failed_with(
+                archive.extract_archive_bytes(&data, dest, archive.default_extract_options()),
+                archive.ERR_EXISTS));
+            print(text_equals(dest + "/payload.txt", "original"));
+            print(fs.exists(dest + "/new.txt") == false);
+
+            var archive.ExtractOptions overwrite = archive.default_extract_options();
+            overwrite.overwrite = true;
+            print(ok_bool(archive.extract_archive_bytes(&data, dest, overwrite)));
+            print(text_equals(dest + "/payload.txt", "replacement"));
+            print(text_equals(dest + "/new.txt", "created"));
+        }
+        case Result.Err(int code): { print_false_lines(6); }
+    }
+}
+
+// File entries cannot replace existing directories, and directory entries
+// cannot replace existing files; preflight must reject both before writing.
+void function check_directory_file_conflicts() {
+    let string dir_dest = "std_arch_preflight_conflicts";
+    print(fs.create_dir_all(dir_dest + "/slot").is_ok());
+    var list.List<uint8> payload = bytes_of("data");
+    var archive.ArchiveWriter file_writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(file_writer.add_file_with_options("slot", &payload, 0, archive.METHOD_STORED)));
+    print(ok_bool(file_writer.add_file_with_options("other.txt", &payload, 0, archive.METHOD_STORED)));
+    let file_produced = file_writer.to_bytes();
+    switch (file_produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            print(failed_with(
+                archive.extract_archive_bytes(&data, dir_dest, archive.default_extract_options()),
+                archive.ERR_EXISTS));
+            print(fs.is_dir(dir_dest + "/slot"));
+            print(fs.exists(dir_dest + "/other.txt") == false);
+        }
+        case Result.Err(int code): { print_false_lines(3); }
+    }
+
+    let string file_dest = "std_arch_preflight_conflicts_two";
+    print(fs.create_dir_all(file_dest).is_ok());
+    print(fs.write_text(file_dest + "/slot", "blocking").is_ok());
+    var archive.ArchiveWriter dir_writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(dir_writer.add_directory("slot")));
+    print(ok_bool(dir_writer.add_file_with_options("other.txt", &payload, 0, archive.METHOD_STORED)));
+    let dir_produced = dir_writer.to_bytes();
+    switch (dir_produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            print(failed_with(
+                archive.extract_archive_bytes(&data, file_dest, archive.default_extract_options()),
+                archive.ERR_EXISTS));
+            print(text_equals(file_dest + "/slot", "blocking"));
+            print(fs.exists(file_dest + "/other.txt") == false);
+        }
+        case Result.Err(int code): { print_false_lines(3); }
+    }
+}
+
+// The writer rejects folded duplicates, so mutate a second stored entry's name
+// in both ZIP headers to create an ASCII case collision on disk. Preflight must
+// reject the archive before creating the destination.
+void function check_case_collision() {
+    let string dest = "std_arch_preflight_case";
+    var list.List<uint8> first = bytes_of("first");
+    var list.List<uint8> second = bytes_of("second");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(writer.add_file_with_options("Alpha.txt", &first, 0, archive.METHOD_STORED)));
+    print(ok_bool(writer.add_file_with_options("Bravo.txt", &second, 0, archive.METHOD_STORED)));
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            var list.List<uint8> from = bytes_of("Bravo.txt");
+            var list.List<uint8> to = bytes_of("ALPHA.TXT");
+            let int replaced = replace_all_equal_length(&data, &from, &to);
+            print(replaced >= 2);
+            print(failed_with(
+                archive.extract_archive_bytes(&data, dest, archive.default_extract_options()),
+                archive.ERR_MALFORMED));
+            print(fs.exists(dest) == false);
+        }
+        case Result.Err(int code): { print_false_lines(3); }
+    }
+}
+
+// A component longer than the filesystem limit makes the secure create fail
+// after an earlier file was written. Rollback must remove only the file this
+// extraction created and must preserve pre-existing entries; when this
+// extraction created the destination itself, that directory must be removed.
+void function check_long_component_cleanup() {
+    let string existing = "std_arch_preflight_long_existing";
+    let string fresh = "std_arch_preflight_long_new";
+    print(fs.create_dir_all(existing).is_ok());
+    print(fs.write_text(existing + "/keep.txt", "keep").is_ok());
+
+    let string_owned long_name = long_component_name();
+    var list.List<uint8> short_payload = bytes_of("new");
+    var list.List<uint8> long_payload = bytes_of("bad");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    print(ok_bool(writer.add_file_with_options("created.txt", &short_payload, 0, archive.METHOD_STORED)));
+    print(ok_bool(writer.add_file_with_options(long_name, &long_payload, 0, archive.METHOD_STORED)));
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            print(failed_with(
+                archive.extract_archive_bytes(&data, existing, archive.default_extract_options()),
+                archive.ERR_IO));
+            print(fs.exists(existing + "/created.txt") == false);
+            print(text_equals(existing + "/keep.txt", "keep"));
+            print(fs.is_dir(existing));
+
+            print(failed_with(
+                archive.extract_archive_bytes(&data, fresh, archive.default_extract_options()),
+                archive.ERR_IO));
+            print(fs.exists(fresh) == false);
+        }
+        case Result.Err(int code): { print_false_lines(6); }
+    }
+}
+
+int function main() {
+    cleanup_top();
+    check_pre_existing_target();
+    check_directory_file_conflicts();
+    check_case_collision();
+    check_long_component_cleanup();
+    cleanup_top();
+    print("archive_preflight_ok");
+    return 0;
+}

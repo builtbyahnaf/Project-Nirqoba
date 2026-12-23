@@ -1,0 +1,10 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "expected ':' after the 'case' pattern"
+  ],
+  "expect_stderr_not_contains": [
+    "close tuple pattern"
+  ]
+}

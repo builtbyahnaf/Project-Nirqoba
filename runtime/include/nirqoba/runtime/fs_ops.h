@@ -117,12 +117,15 @@ int32_t nrq_fs_create_temp_file(const char* prefix, const char* suffix,
 int32_t nrq_fs_create_temp_dir(const char* prefix, void** out_path);
 
 // Streaming file handles. Open mode is a bit mask:
-//   1 READ, 2 WRITE, 4 APPEND, 8 CREATE, 16 TRUNCATE, 32 EXCLUSIVE.
+//   1 READ, 2 WRITE, 4 APPEND, 8 CREATE, 16 TRUNCATE, 32 EXCLUSIVE,
+//   64 SECURE.
 // At least READ, WRITE or APPEND is required. EXCLUSIVE requires CREATE and
 // fails with ERROR_FILE_EXISTS when the path already exists. CREATE without
 // TRUNCATE opens an existing file without discarding its contents; TRUNCATE
 // requires WRITE or APPEND. APPEND positions writes at the current end of file
-// even after a seek. Returns 0 or a Win32 error code.
+// even after a seek. SECURE anchors the open to validated non-reparse ancestor
+// directories and rejects a reparse-point target; platforms without that model
+// ignore the bit. Returns 0 or a Win32 error code.
 int32_t nrq_fs_open(const char* path, int32_t mode, void** out_file);
 
 // Reads up to min(max_bytes, 2^31-1) bytes from the current position into a
