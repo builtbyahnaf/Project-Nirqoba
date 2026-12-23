@@ -8,11 +8,13 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <set>
 #include <string>
 #include <thread>
@@ -278,6 +280,52 @@ TEST(IoTest, PrintHelpersFollowCurrentStdoutHandleAndPublishOneLine) {
   const vector<uint8_t> second_bytes = read_all(second.path);
   ASSERT_TRUE(string(first_bytes.begin(), first_bytes.end()) == expected_first);
   ASSERT_TRUE(string(second_bytes.begin(), second_bytes.end()) == "second\n");
+}
+
+TEST(IoTest, PrintHelpersRejectInvalidUnicodeAndClampExtremeFloats) {
+#if defined(_WIN32)
+  HANDLE saved_out = GetStdHandle(STD_OUTPUT_HANDLE);
+  TemporaryFile out(L"print-validation.bin");
+  ASSERT_TRUE(out.handle != INVALID_HANDLE_VALUE);
+  ASSERT_TRUE(SetStdHandle(STD_OUTPUT_HANDLE, out.handle));
+#else
+  const int saved_out = ::dup(STDOUT_FILENO);
+  TemporaryFile out("print-validation.bin");
+  ASSERT_TRUE(out.fd >= 0);
+  ASSERT_EQ(::dup2(out.fd, STDOUT_FILENO), STDOUT_FILENO);
+#endif
+  ASSERT_EQ(nrq_print_char(0x10FFFF), int32_t{0});
+  ASSERT_EQ(nrq_print_f64(std::numeric_limits<double>::max()), int32_t{0});
+  ASSERT_EQ(nrq_print_f64(-std::numeric_limits<double>::max()), int32_t{0});
+  ASSERT_EQ(
+      nrq_print_f64(std::numeric_limits<double>::infinity()), int32_t{0});
+  ASSERT_EQ(
+      nrq_print_f64(-std::numeric_limits<double>::infinity()), int32_t{0});
+  ASSERT_EQ(nrq_print_f64(std::numeric_limits<double>::quiet_NaN()),
+            int32_t{0});
+  ASSERT_EQ(nrq_print_f64(std::numeric_limits<double>::denorm_min()),
+            int32_t{0});
+  const int32_t surrogate_low = nrq_print_char(0xD800);
+  const int32_t surrogate_high = nrq_print_char(0xDFFF);
+  const int32_t out_of_range = nrq_print_char(0x110000);
+#if defined(_WIN32)
+  SetStdHandle(STD_OUTPUT_HANDLE, saved_out);
+  CloseHandle(out.release_handle());
+#else
+  ASSERT_EQ(::dup2(saved_out, STDOUT_FILENO), STDOUT_FILENO);
+  ::close(saved_out);
+#endif
+  ASSERT_EQ(surrogate_low, static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(surrogate_high, static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(out_of_range, static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+
+  const vector<uint8_t> bytes = read_all(out.path);
+  ASSERT_TRUE(!bytes.empty());
+  ASSERT_EQ(bytes.back(), static_cast<uint8_t>('\n'));
+  const size_t lines =
+      static_cast<size_t>(std::count(bytes.begin(), bytes.end(), '\n'));
+  ASSERT_EQ(lines, static_cast<size_t>(7));
+  ASSERT_TRUE(bytes.size() < 512);
 }
 
 TEST(IoTest, ConcurrentPrintAndRawWritesDoNotInterleave) {
