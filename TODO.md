@@ -5,6 +5,46 @@ current checkout. It was created in V2 Micro-Phase 6 (`1.014-beta`) to record
 the exact portability and validation gaps instead of claiming platform support
 that has not been implemented or tested.
 
+## Runtime and concurrency follow-ups (`1.093-psi`)
+
+**Status:** `1.093-psi` fixed the confirmed runtime/concurrency findings
+recorded in `docs/VERSION_LOG_v2.md`: destroy races and use-after-free in sync
+primitives, futures and cancellation; lost wakeups and shutdown deadlocks;
+scheduler/timer/channel/async-sync races and residue; thread spawn/shutdown
+races; I/O stream serialization and `nrq_read_line` error reporting; plus the
+hot-path overhead introduced by the new debug seams and waiter tracking. No
+language features or public API expansion were added. The following items
+remain open or deferred:
+
+- **Condvar ping-pong cost:** `condvar.wait`/`notify` uses a per-waiter wake
+  path so `notify_one` selects one waiter. This is consistently slower than
+  the `1.091-psi` baseline in the 8-session paired benchmark (median ratios
+  1.195, 1.253 and 1.078; fewer session wins in all three runs). A lower-cost
+  waiter wake design is deferred to `1.095-psi`.
+- **No Linux validation for `1.093-psi`:** source inspection is not parity.
+  `runtime/src/io_linux.cpp` was updated to mirror the Windows print-path
+  changes but was not compiled or tested. Linux configure, build, unit,
+  integration, memory-model, stress and runtime-concurrency benchmark runs
+  remain required as listed in [`TODO_FOR_LINUX.md`](TODO_FOR_LINUX.md).
+  macOS is unsupported and unvalidated.
+- **LNX-01 (Linux process launch race):** `runtime/src/process_linux.cpp`
+  still validates an executable with `stat()`/`access(X_OK)` before
+  `execve()`; confirmed by source inspection, not fixed in `1.093-psi`.
+- **Async sync cancellation limits:** rollback after a cancelled await covers
+  only direct awaited `mutex.lock`/`semaphore.acquire` calls with a simple
+  cloneable resource expression. Cancelled async waiters are pruned lazily on
+  the next public operation on that resource, not eagerly at cancellation
+  time.
+- **PGO fixtures skipped:** `pgo/profile_consumption_branch` and
+  `pgo/profile_consumption_loop` skip on Windows because the pinned LLVM
+  toolchain lacks `clang_rt.profile-x86_64.lib`; they were not counted as
+  passes.
+- **Benchmark noise:** the `benchmarks/runtime_concurrency/` 8-session run
+  showed wide per-session ranges on the shared desktop host; deltas without
+  aligned session wins (e.g. mutex contended, once, thread spawn/join) were
+  not treated as confirmed regressions. The benchmark runner's Linux branch
+  was not run.
+
 ## Audit and hardening follow-ups (`1.091-psi`)
 
 **Status:** `1.091-psi` fixed the confirmed frontend/diagnostic, Sema/TIR

@@ -6,14 +6,19 @@ it, what was tried and rejected, what remains unknown, and what the current
 mitigation is. An entry leaves this file only when a fix is verified by the gate
 the entry itself states.
 
-> Note for `1.091-psi`: `KD-001` and `KD-002` remain resolved and
-> gate-verified in `0.957-beta`. The deferred platform defect carried from
-> `1.089-psi` is still `LNX-01` (Linux executable lookup/exec race), documented
-> in `TODO_FOR_LINUX.md`; it is not listed as fixed. Linux/macOS parity remains
+> Note for `1.093-psi`: `KD-001` and `KD-002` remain resolved and
+> gate-verified in `0.957-beta`. `1.093-psi` fixed the confirmed
+> runtime/concurrency defects (destroy races, shutdown waits, scheduler/timer,
+> channel, async-sync, thread-registration and I/O serialization issues)
+> recorded in `docs/VERSION_LOG_v2.md`; no new unresolved correctness defect is
+> added to this file. The deferred platform defect carried from `1.089-psi` is
+> still `LNX-01` (Linux executable lookup/exec race), documented in
+> `TODO_FOR_LINUX.md`; it is not listed as fixed. Linux/macOS parity remains
 > unvalidated on this Windows x64 host. The source-only borrow-flow candidates
 > SC-02 (flow-insensitive alias collection) and SC-03 (backward-branch loop
-> spans) remain without a concrete failing repro; the previously source-only
-> SC-01 borrow invalidation candidate was promoted and fixed in `1.091-psi`.
+> spans) remain without a concrete failing repro; SC-01 was promoted and fixed
+> in `1.091-psi`. A performance follow-up (condvar ping-pong cost of
+> per-waiter wake) is tracked in `TODO.md`, not as a correctness defect.
 
 ---
 

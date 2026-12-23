@@ -12,6 +12,177 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.093-psi
+
+### Summary of Changes (since `1.091-psi`)
+
+Release label `1.091-psi` -> `1.093-psi`. This is the third stabilization
+milestone toward `1.1-stable`; it adds no language features and does not expand
+the public runtime API (only comments in public headers and debug-only test
+seams compiled into `nirqoba_runtime_debug`). The work hardens the
+runtime/concurrency infrastructure against destroy races, use-after-free,
+lost wakeups, deadlocks during shutdown, scheduler races, resource residue and
+avoidable hot-path overhead. Only Windows x64 was built, tested and benchmarked
+for this release; no Linux or macOS build, test, stress or benchmark run was
+performed. `runtime/src/io_linux.cpp` was updated to mirror the Windows print
+changes, but that file was not compiled or tested on Linux. `LNX-01` and
+`PLAT-01` remain deferred.
+
+### Findings and fixes
+
+- **Synchronization (`20d8f2d3`, `bf05423a`, `f22f0045`, `4abb1cea`,
+  `aa83853c`, `9cdd6207`, `4588f71b`):** negative semaphore timeouts now wait
+  without a deadline instead of returning immediately; `rwlock.try_write` no
+  longer barges ahead of queued writers; condition variables give each waiter
+  its own wake path so `notify_one` wakes exactly one waiter, timed waits honor
+  the deadline when a notification races it and forward the late notification,
+  and waiters reuse a per-thread waiter node; drained sync registries clear
+  their generations and barrier/once waits are tracked; semaphore destroy
+  rejects a blocked acquirer; mutex and rwlock destroy reject parked or waking
+  acquirers; read-only getters and notifiers (`future.is_ready`/`status`/
+  `error`, `cancel.is_cancelled`, `condvar.notify`, `barrier.parties`,
+  `once.is_done`, `mutex.unlock`) report a concurrent destroy instead of
+  returning stale state or notifying a destroyed object.
+- **Futures and cancellation (`8eb9d997`, `12f08a6a`, `59241a6c`, `bf99ffbc`,
+  `2dec18ae`, `9cdd6207`):** explicit destroy and runtime shutdown wait for
+  in-flight future continuations and cancellation callbacks on other threads
+  before returning, while preserving self-destruction and self-shutdown
+  non-deadlock behavior; cancellation token destroy rejects a blocked
+  `cancel.wait` caller; operations racing destroy report it.
+- **Threads (`8dc09062`, `aaec3710`, `e24e7ae8`):** spawn registers the handle
+  and publishes it in the live count before the entry can start; shutdown wakes
+  threads parked in sync waits before joining instead of hanging in join; the
+  registry lock is held across OS thread construction, rolling back on a
+  construction throw, so shutdown cannot return while an OS thread starts
+  afterwards.
+- **Scheduler, channels and async sync (`22d3a4d4`, `8f74ee27`, `59a33e69`,
+  `f6d9aa6e`, `6098f7f1`, `e5867edc`, `b27861dc`, `1aa1cc9f`, `6b36da44`,
+  `c9f8a6bf`, `f2a9106f`, `45953d2a`, `c1581a9c`):** `wait_all`/`wait_any`
+  drop handles released before resolution and wake a waiter that releases every
+  handle; terminal task release happens outside the task mutex; the timer
+  reactor stays alive through worker drain; cancelled timers leave the wheel
+  immediately; pending tokens and pending group members awaited by draining
+  workers are cancelled at shutdown; spawns racing shutdown are rejected and
+  late enqueues drained; timer arming re-validates generation and stopping
+  flags under the timer lock and rolls back accounting on rejection; task group
+  destroy waits for active `group.wait` callers; priority changes hold the
+  pool `wait_mutex` across capture and lane move; channel delivery/rendezvous
+  publishes slot and terminal state in one atomic commit and prunes cancelled
+  waiters; async mutex/semaphore immediate acquisitions roll back on a
+  cancelled token and prune cancelled waiters from their queues.
+- **I/O (`e552304f`, `1bf65b9a`):** print helpers, input prompts and raw stdout
+  writes share a per-stream lock and write payload plus newline as one unit;
+  print helpers resolve the Windows stdout handle per call so `SetStdHandle`
+  redirection applies, use chunked complete writes and reject null with a
+  positive length; `nrq_read_line` returns read errors instead of treating them
+  as EOF while preserving POSIX EOF and Windows broken-pipe/handle-EOF short
+  reads. The POSIX mirror in `io_linux.cpp` was not compiled or tested.
+- **Test harness and atomic contracts (`30703433`, `90655b53`):** a subprocess
+  `EXPECT_FATAL` helper re-runs only the calling test and requires fatal exit
+  code `70`, enabling death tests for runtime contract violations; atomic tests
+  cover invalid widths, null/misaligned addresses, orderings that store/load
+  incorrectly, unknown ordering numbers, consume fences and compare-exchange
+  failure ordering rules.
+- **Performance (`263691c9`):** production empty debug-hook functions are
+  inline, notifications are skipped when no waiters can observe them,
+  destroy/finish paths skip waiting when nothing is in flight, and condvar
+  waiters reuse a per-thread node. Regression and stress coverage added in
+  `9476dfc1`, `8091ae9a`, `2ed0e9bd`, `6c5eaea6`; benchmark tooling in
+  `b852377e`, results and method in `6b7542bd`.
+
+### Performance measurements
+
+All measurements were taken on the same Windows x64 host (Windows
+11 `10.0.26300`, Intel64 Family 6 Model 154, 12 logical CPUs, MSVC
+`14.51.36231`, LLVM/MLIR `23.1.4`, Windows SDK `10.0.26100.0`) with
+`RelWithDebInfo` runtime libraries. The new benchmark is
+`benchmarks/runtime_concurrency/` (public C ABI, 18 metrics, paired A/B
+alternation over 8 sessions, checksum required equal across sessions). Baseline
+is a clean worktree at `9cdce858`; candidate is `263691c9`. Full data,
+per-session samples, library SHA-256 digests and the detailed method are in
+`benchmarks/runtime_concurrency/README.md` and `results.json`.
+
+| Metric (ns/op) | Baseline median | Candidate median | B/A |
+| --- | ---: | ---: | ---: |
+| `atomic.compare_exchange_seq_cst` | 8.23 | 8.52 | 1.036 |
+| `atomic.fetch_add_relaxed` | 6.03 | 6.09 | 1.010 |
+| `atomic.load_store_relaxed` | 3.49 | 3.54 | 1.014 |
+| `atomic.release_acquire_pair` | 3.56 | 3.46 | 0.972 |
+| `barrier.two_threads_rendezvous` | 711.64 | 708.87 | 0.996 |
+| `cancel.create_cancel_destroy` | 234.41 | 249.07 | 1.063 |
+| `condvar.pingpong_round_trip` | 2510.29 | 2706.15 | 1.078 |
+| `future.create_complete_destroy` | 233.83 | 236.01 | 1.009 |
+| `future.create_then_complete_destroy` | 214.53 | 219.01 | 1.021 |
+| `mutex.contended_two_threads` | 214.75 | 238.27 | 1.110 |
+| `mutex.create_destroy` | 92.63 | 94.29 | 1.018 |
+| `mutex.lock_unlock` | 122.87 | 124.79 | 1.016 |
+| `once.enter_finish_destroy` | 185.82 | 203.72 | 1.096 |
+| `rwlock.read_lock_unlock` | 77.29 | 80.49 | 1.041 |
+| `rwlock.write_lock_unlock` | 74.28 | 74.63 | 1.005 |
+| `semaphore.acquire_release` | 115.49 | 110.95 | 0.961 |
+| `semaphore.pingpong_round_trip` | 939.93 | 951.58 | 1.012 |
+| `thread.spawn_join` | 74085.75 | 76513.55 | 1.033 |
+
+Session ranges on this shared desktop host are wide (tens of percent) and win
+counts are split on several metrics whose median ratios look large (mutex
+contended, once, thread spawn/join), so those deltas are treated as noise, not
+confirmed regressions. `condvar.pingpong_round_trip` was slower than baseline
+in all three 8-session runs taken during `1.093-psi` (median ratios 1.195,
+1.253 and 1.078; 0/8, 0/8 and 1/7 session wins); the cost is the per-waiter
+wake needed to make `notify_one` select a single waiter and is noted as a
+follow-up. Two earlier runs before the hot-path commit showed larger
+regressions in cancellation (1.099x), future create/complete (1.060x) and
+continuation futures (1.172x), which the optimization reduced to the
+single-digit deltas in the table. No universal performance claim is made and
+no Linux benchmark was run.
+
+### Validation performed
+
+Validation used the Windows x64 `RelWithDebInfo` build (`windows-msvc-dev`):
+
+- **Build and parity:** full build succeeded;
+  `check-runtime-parity: 452 invariant checks, present in both configurations`;
+  `nirqoba --version` reports `Nirqoba version 1.093-psi`.
+- **Unit tests:** `./build/msvc-dev/tests/nirqoba_unit_tests.exe` ran **971**
+  tests, `971` passed (up from `902` in `1.091-psi`).
+- **Integration and memory-model suite:**
+  `python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe
+  --configuration RelWithDebInfo`: `1490` total, `1488` passed,
+  `0` failed, `2` skipped. The skips are
+  `pgo/profile_consumption_branch` and `pgo/profile_consumption_loop` because
+  the pinned LLVM toolchain lacks `clang_rt.profile-x86_64.lib`.
+- **Repeated stress runs:** the four new stress tests (scheduler repeated
+  shutdown with timers/pending tokens, thread repeated spawn/join, future
+  settle races, cancel/wait/callback races) each passed 6 consecutive runs
+  (`0` failures) plus the full-suite run. Targeted filtered runs during the
+  work passed `SyncTest.` `43/43`, `FutureTest.` `14/14` and `CancelTest.`
+  `14/14` at the times they were run.
+- **Benchmarks:** the 2-session smoke run and three 8-session paired runs
+  completed with matching checksums; final numbers are in the table above.
+
+### Deferred items and platform gaps
+
+- **Condvar ping-pong cost:** the per-waiter wake keeps `condvar` slower than
+  `9cdce858` (consistently fewer session wins across three 8-session runs).
+  A lower-overhead waiter wake design is deferred to `1.095-psi`.
+- **Linux/macOS validation (PLAT-01):** only Windows x64 was built, tested and
+  benchmarked. No Linux configure, build, unit, integration, memory-model,
+  stress or benchmark run was performed; the `io_linux.cpp` mirror is
+  uncompiled/unverified; macOS remains unsupported and unvalidated.
+- **LNX-01:** the Linux `PATH` lookup/`execve` race in
+  `runtime/src/process_linux.cpp` remains unfixed; see
+  [`TODO_FOR_LINUX.md`](../TODO_FOR_LINUX.md).
+- **Async sync scope limits:** rollback of a cancelled immediate acquisition
+  applies only to direct awaited `mutex.lock`/`semaphore.acquire` calls with a
+  simple cloneable resource expression; cancelled waiters are pruned lazily on
+  the next public operation, not eagerly at cancellation time.
+- **PGO fixture skips:** the two PGO fixtures remain skipped because the pinned
+  Windows LLVM SDK has no profile runtime; they were not counted as passes.
+- **Out of scope:** no language features, public API expansion, Linux/macOS
+  implementation or platform parity claim were added.
+
+---
+
 ## Version 1.091-psi
 
 ### Summary of Changes (since `1.089-psi`)

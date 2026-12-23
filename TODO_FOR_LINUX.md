@@ -2,12 +2,24 @@
 
 ## Status
 
-The `1.091-psi` audit and fixes were performed on Windows x64. No Linux
-configure, build, unit test, integration test, stress test, or benchmark was
-executed for this release. Linux source was inspected in `1.089-psi`, but
-inspection is not evidence of Linux parity. For reference, the Windows x64
-results for `1.091-psi` were build parity `440`, unit `902/902`, and
-integration/memory-model `1,488/1,490` (`0` failed, `2` PGO skips).
+The `1.093-psi` runtime/concurrency fixes and validation were performed on
+Windows x64. No Linux configure, build, unit test, integration test, stress
+test, or benchmark was executed for this release. Linux source was inspected,
+but inspection is not evidence of Linux parity. For reference, the Windows x64
+results for `1.093-psi` were build parity `452`, unit `971/971`, and
+integration/memory-model `1,488/1,490`
+(`0` failed, `2` PGO skips).
+
+New Linux-relevant source changes in `1.093-psi` that need a real Linux build
+and test run: `runtime/src/io_linux.cpp` mirrors the Windows print-helper
+serialization, chunked writes, null-length guard and per-stream lock changes
+(not compiled or tested on Linux); shared runtime sources
+(`runtime/src/sync.cpp`, `future.cpp`, `cancel.cpp`, `scheduler.cpp`,
+`channel.cpp`, `async_sync.cpp`, `thread.cpp`, `io_windows.cpp` shared logic)
+contain the concurrency fixes and must be exercised by the Linux unit,
+integration, stress and runtime-concurrency benchmark runs. The new
+`benchmarks/runtime_concurrency/run_benchmark.py` has a best-effort Linux
+branch using `$CXX` (default `c++`) that has also not been run.
 
 ## Required Linux validation
 
@@ -34,8 +46,8 @@ runtime changes below.
 - **Issue:** A bare command is resolved with `stat()`/`access(X_OK)` and later
   executed with `execve()`. An actor able to modify a `PATH` directory can swap
   the candidate between validation and execution.
-- **Status:** Confirmed by source inspection; **not fixed** in `1.089-psi` or
-  `1.091-psi`.
+- **Status:** Confirmed by source inspection; **not fixed** in `1.089-psi`,
+  `1.091-psi` or `1.093-psi`.
 - **Why deferred:** The fix needs an opened-file or `execveat`/`fexecve`
   strategy and a deterministic Linux race regression test. It could not be
   compiled or validated on the Windows-only audit host, and no Linux runtime was

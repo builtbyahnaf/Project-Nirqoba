@@ -389,6 +389,12 @@ reclaims skipped handles.
   atomic pointer type, no 16-byte operation, and `consume` is strengthened to
   `acquire`. Lock-freedom is reported per width by the platform, never assumed
   for wider or unaligned storage.
+- **Runtime C ABI benchmark:** `benchmarks/runtime_concurrency/` provides a
+  paired A/B benchmark of the synchronization, atomic, future, cancellation
+  and thread primitives through the public C ABI, with a runner
+  (`run_benchmark.py`) that alternates two prebuilt binaries and verifies
+  checksums. The `1.093-psi` baseline/current comparison is in its README and
+  `results.json`; the per-waiter condvar wake cost is noted there.
 - **Benchmark observations:** `benchmarks/concurrency/` provides a local-only
   loopback TCP and task benchmark runner (`run_benchmark.py`). Phase 17
   measured three runs on the 4-CPU native Linux host; medians with observed
@@ -404,9 +410,11 @@ reclaims skipped handles.
   for direct awaited calls with a simple cloneable `Name`/`MemberAccess`
   resource. Aliased named task handles and complex non-name resource
   expressions are not rolled back.
-- **Suspended-coroutine waiter list:** a cancelled suspended coroutine can
-  leave a stale entry on the awaited token's waiter list. The entry is
-  reference-safe and non-leaking; optional cleanup remains.
+- **Suspended-coroutine waiter list:** cancellation does not immediately
+  remove a suspended waiter from the awaited token's queue. The dead entry
+  stays reference-safe and is pruned lazily on the next public operation on
+  that token (or async mutex/semaphore); no eager removal is performed at
+  cancellation time.
 
 ## Tests
 

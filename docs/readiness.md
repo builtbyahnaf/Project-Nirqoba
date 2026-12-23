@@ -1,21 +1,25 @@
 # Language Readiness Audit and Benchmark
 
-> **Release Status (`1.091-psi`, 2026-12-23):** Nirqoba is in the second audit
-> and hardening milestone toward `1.1-stable`, following the audited
-> `1.0-stable` release cut on 2026-12-12 and `1.089-psi`.
+> **Release Status (`1.093-psi`, 2026-12-23):** Nirqoba is in the third
+> stabilization milestone toward `1.1-stable`, following the audited
+> `1.0-stable` release cut on 2026-12-12, `1.089-psi` and `1.091-psi`.
 >
-> - **Verification Gates (Windows x64):** **902 / 902** C++ unit tests passing;
->   **1,488 / 1,490** end-to-end integration and memory-model tests passing
->   (0 failed, 2 PGO skips); runtime parity **440** checks present in both build
->   configurations. The PGO skips are `pgo/profile_consumption_branch` and
+> - **Verification Gates (Windows x64):** **971 / 971** C++ unit tests passing;
+>   **1,488 / 1,490** end-to-end integration and
+>   memory-model tests passing (0 failed, 2 PGO skips); runtime parity
+>   **452** checks present in both build configurations. The PGO skips are
+>   `pgo/profile_consumption_branch` and
 >   `pgo/profile_consumption_loop` because the pinned LLVM toolchain has no
 >   `clang_rt.profile-x86_64.lib`.
-> - **Current Release (`1.091-psi`):** Audit and hardening only, with no new
->   language features: frontend literal and separator validation, depth limits
->   with clean diagnostics, per-field Drop and uninit liveness, path-aware
->   borrow invalidation, stored-view ownership, URL/list/archive hardening,
->   expanded lifecycle fixtures and benchmarks. Linux was not built, tested or
->   benchmarked for this release; LNX-01 remains deferred. See
+> - **Current Release (`1.093-psi`):** Runtime/concurrency hardening only, with
+>   no new language features or public API expansion: synchronization destroy
+>   races and lost wakeups, in-flight future continuation and cancellation
+>   callback waits, scheduler timer/shutdown/priority/group races, channel
+>   rendezvous and async-sync cancellation rollback, thread registration and
+>   construction windows, I/O stream serialization and `nrq_read_line` error
+>   reporting, subprocess fatal test harness, repeated stress tests and a paired
+>   C ABI runtime benchmark. Linux was not built, tested or benchmarked for this
+>   release; LNX-01 remains deferred. See
 >   [`VERSION_LOG_v2.md`](VERSION_LOG_v2.md) and `TODO.md`.
 > - **Historical `1.0-stable` Gates (2026-12-12):** **704 / 704** C++ unit
 >   tests passing; **1,102 / 1,102** end-to-end integration and memory-model
@@ -34,7 +38,7 @@
 > historical record of early bring-up.
 
 **Release date:** 2026-12-23
-**Current Compiler:** Nirqoba `1.091-psi` (audit and hardening milestone), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
+**Current Compiler:** Nirqoba `1.093-psi` (runtime/concurrency stabilization milestone), LLVM/MLIR 23.1.4, `x86_64-pc-windows-msvc`
 **Historical Audit Compiler:** Nirqoba `0.266-beta` -> `0.571-beta` (MMM Phase 5)
 **Build:** RelWithDebInfo (`build/msvc-dev`)
 **Host:** Windows x64, Intel Family 6 Model 154, 8+ logical cores
