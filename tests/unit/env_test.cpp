@@ -7,9 +7,12 @@
 #include <unistd.h>
 #endif
 
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "nirqoba/runtime/env.h"
 
@@ -125,3 +128,51 @@ TEST(EnvRuntimeTest, EnumerationIncludesSetVariablesInSortedOrder) {
 
   ASSERT_EQ(nrq_env_remove(name.c_str()), int32_t{0});
 }
+
+#if !defined(_WIN32)
+TEST(EnvRuntimeTest, ConcurrentEnvironmentOperationsRemainConsistent) {
+  constexpr int kThreads = 4;
+  constexpr int kIterations = 100;
+  std::atomic<int> failures{0};
+  std::vector<std::thread> workers;
+  for (int thread_index = 0; thread_index < kThreads; ++thread_index) {
+    workers.emplace_back([thread_index, &failures] {
+      for (int iteration = 0; iteration < kIterations; ++iteration) {
+        const string name = "NRQ_UNIT_ENV_CONC_" +
+                            std::to_string(thread_index) + "_" +
+                            std::to_string(iteration);
+        const string value = name + "_value";
+        if (nrq_env_set(name.c_str(), value.c_str()) != 0) {
+          ++failures;
+          continue;
+        }
+        void* raw = nullptr;
+        if (nrq_env_read(name.c_str(), &raw) != 0 || raw == nullptr) {
+          ++failures;
+          if (raw != nullptr) nrq_env_free(raw);
+          continue;
+        }
+        const string observed(nrq_env_cstr_view(raw));
+        nrq_env_free(raw);
+        if (observed != value) ++failures;
+
+        if (iteration % 10 == 0) {
+          void* list = nrq_env_list_open();
+          if (list == nullptr) ++failures;
+          else nrq_env_list_free(list);
+        }
+
+        if (nrq_env_remove(name.c_str()) != 0) ++failures;
+        raw = nullptr;
+        const int32_t after_remove = nrq_env_read(name.c_str(), &raw);
+        if (after_remove != static_cast<int32_t>(ERROR_ENVVAR_NOT_FOUND)) {
+          ++failures;
+        }
+        if (raw != nullptr) nrq_env_free(raw);
+      }
+    });
+  }
+  for (std::thread& worker : workers) worker.join();
+  ASSERT_EQ(failures.load(), 0);
+}
+#endif
