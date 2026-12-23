@@ -4,6 +4,7 @@
 #include <windows.h>
 #else
 #include "win32_errors_linux.h"
+#include <csignal>
 #include <unistd.h>
 #if defined(__linux__)
 #include <fcntl.h>
@@ -1438,5 +1439,49 @@ TEST(ProcessRuntimeTest, LinuxRelativePathEntriesUseChildWorkingDirectory) {
   ASSERT_EQ(nrq_process_wait(explicit_process), int32_t{0});
   ASSERT_EQ(query_status(explicit_process).code, int64_t{32});
   nrq_process_free(explicit_process);
+}
+
+TEST(ProcessRuntimeTest, LinuxWriteStdinPreservesAlreadyPendingSigpipe) {
+  void* command = create_shell_command();
+  // Close the child's stdin, announce readiness on stderr, then stay alive so
+  // the parent can deterministically write to the now-broken pipe.
+  add_shell_script(command, "exec 0<&-; printf ready >&2; sleep 5");
+  set_stdio(command, 0, 1);
+  set_stdio(command, 1, 2);
+  set_stdio(command, 2, 1);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+
+  string announced;
+  for (int attempt = 0; attempt < 5000; ++attempt) {
+    announced = read_process_text(process, true);
+    if (announced.find("ready") != string::npos) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_TRUE(announced.find("ready") != string::npos);
+
+  sigset_t blocked;
+  sigset_t previous;
+  sigset_t pending;
+  sigemptyset(&blocked);
+  sigaddset(&blocked, SIGPIPE);
+  ASSERT_EQ(::pthread_sigmask(SIG_BLOCK, &blocked, &previous), 0);
+  ASSERT_EQ(::raise(SIGPIPE), 0);
+  sigemptyset(&pending);
+  ASSERT_EQ(::sigpending(&pending), 0);
+  ASSERT_EQ(sigismember(&pending, SIGPIPE), 1);
+
+  // The failed pipe write must consume only the SIGPIPE it raises itself, not
+  // the signal that was already pending before the call.
+  ASSERT_EQ(nrq_process_write_stdin(process, "x", 1),
+            static_cast<int32_t>(ERROR_BROKEN_PIPE));
+  sigemptyset(&pending);
+  ASSERT_EQ(::sigpending(&pending), 0);
+  ASSERT_EQ(sigismember(&pending, SIGPIPE), 1);
+
+  struct timespec zero = {0, 0};
+  ASSERT_EQ(::sigtimedwait(&blocked, nullptr, &zero), SIGPIPE);
+  ASSERT_EQ(::pthread_sigmask(SIG_SETMASK, &previous, nullptr), 0);
+  nrq_process_free(process);
 }
 #endif
