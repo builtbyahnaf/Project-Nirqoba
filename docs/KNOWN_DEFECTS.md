@@ -6,6 +6,18 @@ it, what was tried and rejected, what remains unknown, and what the current
 mitigation is. An entry leaves this file only when a fix is verified by the gate
 the entry itself states.
 
+> Note for `1.095-psi`: `KD-001` and `KD-002` remain resolved and
+> gate-verified in `0.957-beta`. `1.095-psi` fixed the confirmed findings from
+> `docs/audits/1.095-psi-security-audit.md` on Linux (process resolution/LNX-01,
+> stream caps, SIGPIPE-safe file writes, env serialization, EOF/error file
+> reads, pending-SIGPIPE preservation, condvar publication-time classification,
+> print validation) and mirrored the portable source fixes on Windows (not
+> compiled or tested on this Linux host). The remaining open correctness risk
+> is `KD-003` (blocking DNS outside deadlines, F-09), deferred to
+> `1.098-psi`; `F-11` token-generation wrap remains informational. Linux x86_64
+> native validation was performed for `1.095-psi`; Windows x64 and macOS were
+> not validated on this host. `LNX-01` is fixed on Linux and no longer deferred.
+
 > Note for `1.093-psi`: `KD-001` and `KD-002` remain resolved and
 > gate-verified in `0.957-beta`. `1.093-psi` fixed the confirmed
 > runtime/concurrency defects (destroy races, shutdown waits, scheduler/timer,
@@ -19,6 +31,31 @@ the entry itself states.
 > spans) remain without a concrete failing repro; SC-01 was promoted and fixed
 > in `1.091-psi`. A performance follow-up (condvar ping-pong cost of
 > per-waiter wake) is tracked in `TODO.md`, not as a correctness defect.
+
+---
+
+## KD-003: Blocking DNS resolution runs outside operation deadlines
+
+**Status:** open; confirmed by source inspection in the `1.095-psi` security
+audit (finding F-09); deferred to `1.098-psi`.
+**Affects:** `runtime/src/tls_openssl.cpp`, `runtime/src/net_linux.cpp`,
+`runtime/src/socket_windows.cpp`.
+
+### Symptom and root cause
+
+Connect/HTTP/TLS paths call blocking `getaddrinfo` on Linux/POSIX and
+`GetAddrInfoW` on Windows before entering the deadline-aware socket wait. A
+slow or unreachable resolver can therefore hold a network operation well past
+its requested deadline. No async resolver or deadline-enforced cancellation of
+the lookup was implemented in `1.095-psi`; the practical timeout impact was
+not measured.
+
+### Mitigation and next step
+
+Callers must treat hostname resolution as outside socket/connect timeout
+control and use numeric addresses or an external resolver/timeout policy when
+a hard bound is required. The fix and its regression coverage belong to
+`1.098-psi`; see `docs/audits/1.095-psi-security-audit.md`.
 
 ---
 
