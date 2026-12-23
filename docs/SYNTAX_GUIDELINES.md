@@ -2186,8 +2186,17 @@ List<T> function list_new<T>(int capacity) {
     if (room < 1) {
         room = 1;
     }
+    let int element_size = sizeof(T);
+    if (element_size <= 0 ||
+        room > (2147483647 as int) / element_size) {
+        return List<T> { items: nullptr, len: 0, cap: 0 };
+    }
+    var ptr T allocated = memory.allocate<T>(element_size * room);
+    if (allocated == nullptr) {
+        return List<T> { items: nullptr, len: 0, cap: 0 };
+    }
     return List<T> {
-        items: memory.allocate<T>(sizeof(T) * room),
+        items: allocated,
         len: 0,
         cap: room
     };
@@ -2196,13 +2205,27 @@ List<T> function list_new<T>(int capacity) {
 // Grow the backing block and transfer the live elements into the new storage.
 // Moving each live element into `block[index]` transfers ownership without
 // running its destructor; re-pointing `(*list).items = block` then frees only
-// the previous backing block.
+// the previous backing block. A growth that would overflow the capacity or
+// byte size, or whose allocation fails, leaves the list unchanged and reports
+// false.
 bool function list_grow<T>(borrow mut ptr List<T> list) {
-    var int bigger = (*list).cap * 2;
+    let int old_cap = (*list).cap;
+    if (old_cap < 0 || old_cap > (2147483647 as int) / 2) {
+        return false;
+    }
+    var int bigger = old_cap * 2;
     if (bigger < 2) {
         bigger = 2;
     }
-    var ptr T block = memory.allocate<T>(sizeof(T) * bigger);
+    let int element_size = sizeof(T);
+    if (element_size <= 0 ||
+        bigger > (2147483647 as int) / element_size) {
+        return false;
+    }
+    var ptr T block = memory.allocate<T>(element_size * bigger);
+    if (block == nullptr) {
+        return false;
+    }
     var int index = 0;
     while (index < (*list).len) {
         block[index] = (*list).items[index];
