@@ -14,6 +14,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -126,10 +127,11 @@ const char* nrq_file_read_text(const char* path) {
     }
     buffer[bytes_to_read] = '\0';
 
-    DWORD total_read = 0;
+    size_t total_read = 0;
     while (total_read < bytes_to_read) {
         DWORD chunk = 0;
-        DWORD to_read = static_cast<DWORD>(bytes_to_read - total_read);
+        const DWORD to_read = static_cast<DWORD>(
+            std::min<size_t>(bytes_to_read - total_read, 0x7fffffffu));
         if (!ReadFile(h, buffer + total_read, to_read, &chunk, nullptr) || chunk == 0) {
             break;
         }
@@ -186,10 +188,11 @@ char* read_owned_text(const char* path) {
     live_owned_texts.fetch_add(1, std::memory_order_relaxed);
     buffer[bytes_to_read] = '\0';
 
-    DWORD total_read = 0;
+    size_t total_read = 0;
     while (total_read < bytes_to_read) {
         DWORD chunk = 0;
-        const DWORD to_read = static_cast<DWORD>(bytes_to_read - total_read);
+        const DWORD to_read = static_cast<DWORD>(
+            std::min<size_t>(bytes_to_read - total_read, 0x7fffffffu));
         if (!ReadFile(h, buffer + total_read, to_read, &chunk, nullptr) || chunk == 0) {
             break;
         }
