@@ -463,16 +463,33 @@ def run_pgo_roundtrip(case_dir, source_file, compiler_exe, temp_dir, spec):
          "--out-dir", str(pgo_dir), "--pgo-generate"] + extra_args
     )
     if code != 0:
-        # --pgo-generate links LLVM's profile runtime, which the pinned
-        # LLVM/MLIR SDK does not ship (compiler-rt is a separate package).
-        # A toolchain without it cannot run this case at all, so it is
-        # skipped with the reason instead of reported as a compiler
-        # failure; every other failure of the same build still fails.
+        # --pgo-generate links LLVM's profile runtime. Linux builds normally
+        # produce it from the vendored compiler-rt (nirqoba_pgo_profile_runtime)
+        # as <build>/lib/libclang_rt.profile-<arch>.a; the pinned Windows LLVM
+        # SDK does not ship compiler-rt. A toolchain without a matching runtime
+        # cannot run this case at all, so it is skipped with the reason instead
+        # of reported as a compiler failure; every other failure of the same
+        # build still fails.
         if "clang_rt.profile" in err:
+            if sys.platform == "win32":
+                detail = (
+                    "clang_rt.profile-x86_64.lib; install compiler-rt into "
+                    "toolchain/<name>/lib/clang/<version>/lib/windows/ to run it"
+                )
+            else:
+                machine = getattr(os, "uname", lambda: None)()
+                arch = "aarch64" if machine and machine.machine().lower() in (
+                    "aarch64", "arm64") else "x86_64"
+                detail = (
+                    f"clang_rt.profile-{arch}.a; build the "
+                    "nirqoba_pgo_profile_runtime target (vendored compiler-rt) "
+                    "so <build>/lib/libclang_rt.profile-"
+                    f"{arch}.a sits next to bin/nirqoba, or install a "
+                    "compiler-rt runtime matching LLVM 23's raw-profile format"
+                )
             return None, (
-                "skipped: this toolchain has no PGO profile runtime "
-                "(clang_rt.profile-x86_64.lib); install compiler-rt into "
-                "toolchain/<name>/lib/clang/<version>/lib/windows/ to run it")
+                f"skipped: this toolchain has no PGO profile runtime ({detail})"
+            )
         return False, f"Instrumented build failed with exit {code}.\nStderr: {err}\nStdout: {out}"
 
     executable = pgo_dir / f"{source_file.stem}{platform_exe_suffix()}"
