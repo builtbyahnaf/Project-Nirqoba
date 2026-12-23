@@ -14,4 +14,10 @@ extern "C" {
 int32_t nrq_task_try_rendezvous(void* send_handle, int64_t value,
                                 void* recv_handle, void* out, int64_t out_size);
 
+// Internal terminal-token observer for queued async mutex/semaphore waiters.
+// Called from terminal publication while a temporary task reference is held.
+// Removes a queued waiter immediately and consumes the queue's resolver
+// reference when the token was still registered there.
+void nrq_async_sync_token_terminal(void* token);
+
 }

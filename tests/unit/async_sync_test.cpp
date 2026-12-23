@@ -19,6 +19,9 @@ void nrq_debug_set_async_sync_acquire_hook(
     void (*hook)(void* token, void* resource, int64_t kind));
 int64_t nrq_debug_amutex_waiter_count(nrq_amutex* mutex);
 int64_t nrq_debug_asem_waiter_count(nrq_asem* semaphore);
+int64_t nrq_debug_amutex_raw_waiter_count(nrq_amutex* mutex);
+int64_t nrq_debug_asem_raw_waiter_count(nrq_asem* semaphore);
+int64_t nrq_debug_async_sync_token_count(void);
 }
 
 namespace {
@@ -363,6 +366,48 @@ TEST(AsyncSyncTest, CancelledWaitersArePrunedFromAsyncSyncQueues) {
   for (void* waiter : parked) nrq_task_cancel(waiter);
   EXPECT_EQ(nrq_asem_count(semaphore), int64_t{0});
   EXPECT_EQ(nrq_debug_asem_waiter_count(semaphore), int64_t{0});
+  nrq_asem_release(semaphore);
+  EXPECT_EQ(nrq_asem_count(semaphore), int64_t{1});
+  for (void* waiter : parked) nrq_task_release(waiter);
+  nrq_task_release(first);
+  nrq_asem_destroy(semaphore);
+
+  shutdown();
+#endif
+}
+
+TEST(AsyncSyncTest, CancelledWaitersAreRemovedEagerly) {
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  nrq_amutex* mutex = nrq_amutex_create();
+  void* holder = nrq_amutex_lock(mutex);
+  EXPECT_TRUE(token_done(holder));
+  std::vector<void*> waiters;
+  for (int i = 0; i < 64; ++i) waiters.push_back(nrq_amutex_lock(mutex));
+  EXPECT_EQ(nrq_debug_amutex_raw_waiter_count(mutex), int64_t{64});
+  EXPECT_EQ(nrq_debug_async_sync_token_count(), int64_t{64});
+  for (void* waiter : waiters) nrq_task_cancel(waiter);
+  // Cancellation itself removes every waiter and releases the queue's
+  // resolver reference, with no intervening public queue operation.
+  EXPECT_EQ(nrq_debug_amutex_raw_waiter_count(mutex), int64_t{0});
+  EXPECT_EQ(nrq_debug_async_sync_token_count(), int64_t{0});
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 1);
+  nrq_amutex_unlock(mutex);
+  EXPECT_EQ(nrq_amutex_is_locked(mutex), 0);
+  for (void* waiter : waiters) nrq_task_release(waiter);
+  nrq_task_release(holder);
+  nrq_amutex_release(mutex);
+
+  nrq_asem* semaphore = nrq_asem_create(1);
+  void* first = nrq_asem_acquire(semaphore);
+  EXPECT_TRUE(token_done(first));
+  std::vector<void*> parked;
+  for (int i = 0; i < 64; ++i) parked.push_back(nrq_asem_acquire(semaphore));
+  EXPECT_EQ(nrq_debug_asem_raw_waiter_count(semaphore), int64_t{64});
+  EXPECT_EQ(nrq_debug_async_sync_token_count(), int64_t{64});
+  for (void* waiter : parked) nrq_task_cancel(waiter);
+  EXPECT_EQ(nrq_debug_asem_raw_waiter_count(semaphore), int64_t{0});
+  EXPECT_EQ(nrq_debug_async_sync_token_count(), int64_t{0});
+  EXPECT_EQ(nrq_asem_count(semaphore), int64_t{0});
   nrq_asem_release(semaphore);
   EXPECT_EQ(nrq_asem_count(semaphore), int64_t{1});
   for (void* waiter : parked) nrq_task_release(waiter);

@@ -13,6 +13,7 @@
 #include "nirqoba/runtime/fatal.h"
 
 #include "runtime_shutdown.h"
+#include "scheduler_internal.h"
 
 #include <algorithm>
 #include <atomic>
@@ -859,6 +860,10 @@ void publish_finished(FinishedTask& finished) {
     if (finished.frame_drop) finished.frame_drop(finished.frame);
     std::free(finished.frame);
   }
+  // Let queue-based subsystems prune a terminal pending token while the
+  // publication's temporary task reference still keeps it alive. The observer
+  // removes the waiter from its queue and consumes the resolver reference.
+  nrq_async_sync_token_terminal(static_cast<void*>(task));
   task->done_cv.notify_all();
 
   // If this task failed, immediately initiate cancellation across its parent
