@@ -24,6 +24,42 @@ struct nrq_asem {
   int64_t permits = 0;
 };
 
+namespace {
+
+// Drops queued waiters whose tokens already terminated, consuming the queue's
+// resolver reference. Cancelled waiters behind a live head of line otherwise
+// accumulate for as long as the holder keeps the resource.
+void prune_cancelled_waiters_locked(std::deque<void*>& waiters) {
+  for (auto it = waiters.begin(); it != waiters.end();) {
+    if (nrq_task_status(*it) == NRQ_TASK_STATUS_ACTIVE) {
+      ++it;
+      continue;
+    }
+    void* waiter = *it;
+    it = waiters.erase(it);
+    nrq_task_try_resolve(waiter, 0);
+  }
+}
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+// Test seam: runs after an immediate acquisition takes the resource and
+// before the acquiring token is resolved, so a test can cancel that token in
+// the window a shutdown or scope cancellation would.
+void (*debug_acquire_hook)(void* token, void* resource, int64_t kind) = nullptr;
+
+void run_acquire_hook(void* token, void* resource, int64_t kind) {
+  if (debug_acquire_hook != nullptr) {
+    auto hook = debug_acquire_hook;
+    debug_acquire_hook = nullptr;
+    hook(token, resource, kind);
+  }
+}
+#else
+void run_acquire_hook(void*, void*, int64_t) {}
+#endif
+
+}  // namespace
+
 extern "C" {
 
 nrq_amutex* nrq_amutex_create(void) { return new nrq_amutex(); }
@@ -34,6 +70,7 @@ void* nrq_amutex_lock(nrq_amutex* mutex) {
   bool acquired = false;
   {
     std::lock_guard<std::mutex> lock(mutex->mutex);
+    prune_cancelled_waiters_locked(mutex->waiters);
     if (!mutex->locked) {
       mutex->locked = true;
       acquired = true;
@@ -41,13 +78,20 @@ void* nrq_amutex_lock(nrq_amutex* mutex) {
       mutex->waiters.push_back(token);
     }
   }
-  if (acquired) nrq_task_resolve(token, 1);
+  if (acquired) {
+    run_acquire_hook(token, mutex, 0);
+    // The acquiring token can be cancelled between taking the lock and being
+    // woken (a scope or shutdown cancellation racing this call). In that case
+    // the lock has no owner left to unlock it, so hand it back immediately.
+    if (nrq_task_try_resolve(token, 1) == 0) nrq_amutex_unlock(mutex);
+  }
   return token;
 }
 
 int32_t nrq_amutex_try_lock(nrq_amutex* mutex) {
   if (mutex == nullptr) return 0;
   std::lock_guard<std::mutex> lock(mutex->mutex);
+  prune_cancelled_waiters_locked(mutex->waiters);
   if (mutex->locked) return 0;
   mutex->locked = true;
   return 1;
@@ -59,6 +103,7 @@ void nrq_amutex_unlock(nrq_amutex* mutex) {
     void* next = nullptr;
     {
       std::lock_guard<std::mutex> lock(mutex->mutex);
+      prune_cancelled_waiters_locked(mutex->waiters);
       if (!mutex->locked) return;
       if (mutex->waiters.empty()) {
         mutex->locked = false;
@@ -78,6 +123,7 @@ void nrq_amutex_unlock(nrq_amutex* mutex) {
 int32_t nrq_amutex_is_locked(nrq_amutex* mutex) {
   if (mutex == nullptr) return 0;
   std::lock_guard<std::mutex> lock(mutex->mutex);
+  prune_cancelled_waiters_locked(mutex->waiters);
   return mutex->locked ? 1 : 0;
 }
 
@@ -105,6 +151,7 @@ void* nrq_asem_acquire(nrq_asem* semaphore) {
   bool acquired = false;
   {
     std::lock_guard<std::mutex> lock(semaphore->mutex);
+    prune_cancelled_waiters_locked(semaphore->waiters);
     if (semaphore->permits > 0) {
       --semaphore->permits;
       acquired = true;
@@ -112,13 +159,19 @@ void* nrq_asem_acquire(nrq_asem* semaphore) {
       semaphore->waiters.push_back(token);
     }
   }
-  if (acquired) nrq_task_resolve(token, 1);
+  if (acquired) {
+    run_acquire_hook(token, semaphore, 1);
+    // As with the mutex, a cancelled acquiring token must not swallow a permit:
+    // return it to the count or to the next live waiter.
+    if (nrq_task_try_resolve(token, 1) == 0) nrq_asem_release(semaphore);
+  }
   return token;
 }
 
 int32_t nrq_asem_try_acquire(nrq_asem* semaphore) {
   if (semaphore == nullptr) return 0;
   std::lock_guard<std::mutex> lock(semaphore->mutex);
+  prune_cancelled_waiters_locked(semaphore->waiters);
   if (semaphore->permits <= 0) return 0;
   --semaphore->permits;
   return 1;
@@ -130,6 +183,7 @@ void nrq_asem_release(nrq_asem* semaphore) {
     void* next = nullptr;
     {
       std::lock_guard<std::mutex> lock(semaphore->mutex);
+      prune_cancelled_waiters_locked(semaphore->waiters);
       if (semaphore->waiters.empty()) {
         ++semaphore->permits;
         return;
@@ -147,6 +201,7 @@ void nrq_asem_release(nrq_asem* semaphore) {
 int64_t nrq_asem_count(nrq_asem* semaphore) {
   if (semaphore == nullptr) return 0;
   std::lock_guard<std::mutex> lock(semaphore->mutex);
+  prune_cancelled_waiters_locked(semaphore->waiters);
   return semaphore->permits;
 }
 
@@ -174,5 +229,26 @@ void nrq_task_rollback_handoff(void* token, void* resource, int64_t kind) {
     nrq_asem_release(static_cast<nrq_asem*>(resource));
   }
 }
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+void nrq_debug_set_async_sync_acquire_hook(
+    void (*hook)(void* token, void* resource, int64_t kind)) {
+  debug_acquire_hook = hook;
+}
+
+int64_t nrq_debug_amutex_waiter_count(nrq_amutex* mutex) {
+  if (mutex == nullptr) return 0;
+  std::lock_guard<std::mutex> lock(mutex->mutex);
+  prune_cancelled_waiters_locked(mutex->waiters);
+  return static_cast<int64_t>(mutex->waiters.size());
+}
+
+int64_t nrq_debug_asem_waiter_count(nrq_asem* semaphore) {
+  if (semaphore == nullptr) return 0;
+  std::lock_guard<std::mutex> lock(semaphore->mutex);
+  prune_cancelled_waiters_locked(semaphore->waiters);
+  return static_cast<int64_t>(semaphore->waiters.size());
+}
+#endif
 
 }  // extern "C"

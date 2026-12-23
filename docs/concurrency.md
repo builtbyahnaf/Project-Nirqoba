@@ -239,6 +239,13 @@ both.
   anywhere in the queue (not only at the head), consuming their resolver
   reference, so cancelled senders/receivers and stream-ready waiters do not
   accumulate behind a live head of line.
+- **Async mutex and semaphore hand-off.** An immediate acquisition (`lock` or
+  `acquire` when the resource is free) resolves its token non-blockingly; if
+  the token was cancelled before that resolution, the lock is released or the
+  permit returned to the count/next live waiter, so a cancellation racing an
+  immediate acquisition cannot strand the resource. Both primitives prune
+  cancelled waiters anywhere in their queue on public operations, consuming the
+  queue's resolver reference.
 - **Task groups (`group.*`).** `group.create`, `group.add(group, task)`,
   `group.wait`, `group.cancel`, `group.count`, `group.destroy`. A group is a
   join point over a dynamic set of tasks: it keeps each added active task
