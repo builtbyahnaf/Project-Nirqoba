@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <dirent.h>
@@ -74,22 +75,57 @@ std::shared_ptr<FileResource> find_file_resource(void* token) {
     return slot.resource;
 }
 
+// Writes every byte to `fd` while blocking SIGPIPE for this thread, so a file
+// API writing to a closed FIFO/socket reports EPIPE instead of terminating the
+// process. A SIGPIPE that was already pending before the write belongs to
+// another part of the program and is preserved.
 bool write_all_fd(int fd, const void* data, size_t len, int32_t& error) {
+    sigset_t blocked;
+    sigset_t pending_before;
+    sigset_t previous;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGPIPE);
+    sigemptyset(&pending_before);
+    const bool has_pending_before =
+        (::sigpending(&pending_before) == 0 &&
+         sigismember(&pending_before, SIGPIPE) == 1);
+    const bool masked =
+        (::pthread_sigmask(SIG_BLOCK, &blocked, &previous) == 0);
+
     const auto* bytes = static_cast<const uint8_t*>(data);
     size_t total = 0;
+    bool ok = true;
+    bool saw_epipe = false;
+    error = 0;
     while (total < len) {
-        const ssize_t written =
-            ::write(fd, bytes + total, len - total);
+        const ssize_t written = ::write(fd, bytes + total, len - total);
         if (written > 0) {
             total += static_cast<size_t>(written);
             continue;
         }
         if (written < 0 && errno == EINTR) continue;
-        if (written == 0) error = ERROR_WRITE_FAULT;
-        else error = win32_from_last_errno();
-        return false;
+        int err = errno;
+        if (written == 0) {
+            error = ERROR_WRITE_FAULT;
+        } else {
+            if (err == EPIPE) saw_epipe = true;
+            error = win32_from_errno(err);
+        }
+        ok = false;
+        break;
     }
-    return true;
+    if (masked) {
+        if (saw_epipe && !has_pending_before) {
+            // Consume only the SIGPIPE raised by our failed write before
+            // unblocking.
+            struct timespec zero = {0, 0};
+            while (::sigtimedwait(&blocked, nullptr, &zero) < 0 &&
+                   errno == EINTR) {
+            }
+        }
+        ::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    }
+    return ok;
 }
 
 int32_t open_error(int error) {
