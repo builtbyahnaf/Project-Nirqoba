@@ -18,6 +18,8 @@ extern "C" int64_t nrq_debug_condvar_waiter_count(void* handle);
 extern "C" void nrq_debug_set_sync_lookup_hook(void (*hook)(void));
 extern "C" void nrq_debug_set_sync_after_unlock_hook(void (*hook)(void));
 extern "C" void nrq_debug_set_sync_notify_hook(void (*hook)(void));
+extern "C" uint32_t nrq_debug_sync_get_generation(void);
+extern "C" void nrq_debug_sync_set_generation(uint32_t generation);
 #endif
 
 namespace {
@@ -166,6 +168,72 @@ TEST(SyncTest, DestroyedSlotIsReusedWithANewGeneration) {
   nrq_mutex_lock(second);
   nrq_mutex_unlock(second);
   nrq_mutex_destroy(second);
+}
+
+TEST(SyncTest, WrongResourceTypeTokenIsRejected) {
+  EXPECT_FATAL({
+    void* rwlock = nrq_rwlock_create();
+    ASSERT_NE(rwlock, nullptr);
+    // A read/write lock token carries a different type tag and must not be
+    // accepted by the mutex API even though it names a live registry slot.
+    nrq_mutex_lock(rwlock);
+  });
+}
+
+TEST(SyncTest, StaleTokenAfterSlotReuseIsRejected) {
+  EXPECT_FATAL({
+    void* first = nrq_mutex_create();
+    ASSERT_NE(first, nullptr);
+    nrq_mutex_destroy(first);
+    void* second = nrq_mutex_create();
+    ASSERT_NE(second, nullptr);
+    // The slot is reused with a fresh generation; the old token is stale.
+    nrq_mutex_lock(first);
+  });
+}
+
+TEST(SyncTest, ForgedOutOfRangeSlotTokenIsRejected) {
+  EXPECT_FATAL({
+    void* mutex = nrq_mutex_create();
+    ASSERT_NE(mutex, nullptr);
+    const uintptr_t raw = reinterpret_cast<uintptr_t>(mutex);
+    const uintptr_t forged = (raw & ~uintptr_t{0x1fffffffu}) | uintptr_t{0x1fffffffu};
+    nrq_mutex_lock(reinterpret_cast<void*>(forged));
+  });
+}
+
+TEST(SyncTest, ForgedMismatchedGenerationTokenIsRejected) {
+  EXPECT_FATAL({
+    void* mutex = nrq_mutex_create();
+    ASSERT_NE(mutex, nullptr);
+    const uintptr_t raw = reinterpret_cast<uintptr_t>(mutex);
+    uint32_t generation = static_cast<uint32_t>(raw >> 32) ^ 1u;
+    if (generation == 0) generation = 2;
+    const uintptr_t forged =
+        (raw & 0xffffffffu) | (static_cast<uintptr_t>(generation) << 32);
+    nrq_mutex_lock(reinterpret_cast<void*>(forged));
+  });
+}
+
+TEST(SyncTest, GenerationExhaustionRefusesCreationInsteadOfWrapping) {
+  struct RestoreGeneration {
+    uint32_t saved;
+    explicit RestoreGeneration(uint32_t value) : saved(value) {}
+    ~RestoreGeneration() { nrq_debug_sync_set_generation(saved); }
+  } restore(nrq_debug_sync_get_generation());
+  nrq_debug_sync_set_generation(UINT32_MAX);
+  void* last = nrq_mutex_create();
+  ASSERT_NE(last, nullptr);
+  // The counter wrapped internally, but creation must refuse rather than
+  // handing out a reused generation.
+  ASSERT_EQ(nrq_mutex_create(), static_cast<void*>(nullptr));
+  ASSERT_EQ(nrq_rwlock_create(), static_cast<void*>(nullptr));
+  nrq_mutex_destroy(last);
+  nrq_debug_sync_set_generation(restore.saved);
+  void* fresh = nrq_mutex_create();
+  ASSERT_NE(fresh, nullptr);
+  ASSERT_NE(fresh, last);
+  nrq_mutex_destroy(fresh);
 }
 
 TEST(SyncTest, RwLockAllowsSharedReadersAndExclusiveWriter) {

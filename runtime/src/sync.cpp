@@ -30,6 +30,21 @@ using Clock = std::chrono::steady_clock;
 std::mutex registry_mutex;
 uint32_t next_generation = 1;
 
+// Token layout (64-bit handle):
+//   bits  0..28: slot index within the resource type's registry
+//   bits 29..31: resource type tag (see kTag* below)
+//   bits 32..63: process-unique nonzero generation
+// A zero generation or a mismatched type tag is rejected before any registry
+// lookup, so handles from one primitive cannot accidentally name another.
+constexpr uint32_t kMaxSyncSlots = 1u << 29;
+constexpr uint32_t kSlotMask = kMaxSyncSlots - 1u;
+constexpr uint32_t kTagMutex = 1;
+constexpr uint32_t kTagRWLock = 2;
+constexpr uint32_t kTagCondvar = 3;
+constexpr uint32_t kTagSemaphore = 4;
+constexpr uint32_t kTagBarrier = 5;
+constexpr uint32_t kTagOnce = 6;
+
 #if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
 // Test seam: runs after a lookup has taken its reference and released the
 // registry lock, so a test can retire the resource before the caller takes its
@@ -63,43 +78,54 @@ inline void run_after_unlock_hook() {}
 inline void run_notify_hook() {}
 #endif
 
-bool decode_token(void* handle, uint32_t& index, uint32_t& generation) {
+bool decode_token(void* handle, uint32_t expected_tag, uint32_t& index,
+                  uint32_t& generation) {
   const uintptr_t raw = reinterpret_cast<uintptr_t>(handle);
-  const uint32_t encoded_index = static_cast<uint32_t>(raw & 0xffffffffu);
   generation = static_cast<uint32_t>(raw >> 32);
-  if (encoded_index == 0 || generation == 0) return false;
-  index = encoded_index - 1;
+  if (generation == 0) return false;
+  const uint32_t low = static_cast<uint32_t>(raw & 0xffffffffu);
+  const uint32_t tag = (low >> 29) & 0x7u;
+  if (tag != expected_tag) return false;
+  index = low & kSlotMask;
   return true;
 }
 
-// One token registry per resource type. The token layout matches the original
-// mutex registry: low 32 bits are the slot index plus one, high 32 bits are a
-// process-unique generation handed out under registry_mutex.
-template <typename Resource>
+// One token registry per resource type. Generations come from one process-wide
+// counter under registry_mutex and are never reused: if the counter would wrap
+// past UINT32_MAX, creation fails with nullptr instead of reissuing an old
+// generation.
+template <typename Resource, uint32_t Tag>
 struct Registry {
   std::vector<std::shared_ptr<Resource>> slots;
   std::vector<uint32_t> generations;
 
   void* insert(std::shared_ptr<Resource> resource) {
     std::lock_guard<std::mutex> lock(registry_mutex);
+    if (next_generation == 0) return nullptr;
     size_t index = 0;
     while (index < slots.size() && slots[index]) ++index;
+    if (index >= kMaxSyncSlots) return nullptr;
     if (index == slots.size()) {
-      slots.emplace_back();
       generations.push_back(0);
+      try {
+        slots.emplace_back();
+      } catch (...) {
+        generations.pop_back();
+        throw;
+      }
     }
-    if (next_generation == 0) next_generation = 1;
     generations[index] = next_generation++;
     slots[index] = std::move(resource);
-    const uint64_t raw = (static_cast<uint64_t>(generations[index]) << 32) |
-                         (static_cast<uint64_t>(index) + 1);
+    const uint64_t low = (static_cast<uint64_t>(Tag) << 29) |
+                         static_cast<uint64_t>(index);
+    const uint64_t raw = (static_cast<uint64_t>(generations[index]) << 32) | low;
     return reinterpret_cast<void*>(static_cast<uintptr_t>(raw));
   }
 
   std::shared_ptr<Resource> find(void* handle) {
     uint32_t index = 0;
     uint32_t generation = 0;
-    if (!decode_token(handle, index, generation)) return nullptr;
+    if (!decode_token(handle, Tag, index, generation)) return nullptr;
     std::shared_ptr<Resource> resource;
     {
       std::lock_guard<std::mutex> lock(registry_mutex);
@@ -117,7 +143,7 @@ struct Registry {
   std::shared_ptr<Resource> take(void* handle) {
     uint32_t index = 0;
     uint32_t generation = 0;
-    if (!decode_token(handle, index, generation)) return nullptr;
+    if (!decode_token(handle, Tag, index, generation)) return nullptr;
     std::lock_guard<std::mutex> lock(registry_mutex);
     if (index >= slots.size() || generations[index] != generation) return nullptr;
     return std::exchange(slots[index], nullptr);
@@ -169,7 +195,7 @@ struct MutexResource {
   bool closing = false;
 };
 
-Registry<MutexResource> mutexes;
+Registry<MutexResource, kTagMutex> mutexes;
 
 std::shared_ptr<MutexResource> find_mutex(void* handle) {
   auto resource = mutexes.find(handle);
@@ -282,7 +308,7 @@ struct RWLockResource {
   }
 };
 
-Registry<RWLockResource> rwlocks;
+Registry<RWLockResource, kTagRWLock> rwlocks;
 
 std::shared_ptr<RWLockResource> find_rwlock(void* handle) {
   auto resource = rwlocks.find(handle);
@@ -456,7 +482,7 @@ struct CondvarResource {
   bool closing = false;
 };
 
-Registry<CondvarResource> condvars;
+Registry<CondvarResource, kTagCondvar> condvars;
 
 std::shared_ptr<CondvarResource> find_condvar(void* handle) {
   auto resource = condvars.find(handle);
@@ -554,7 +580,7 @@ struct SemaphoreResource {
   bool closing = false;
 };
 
-Registry<SemaphoreResource> semaphores;
+Registry<SemaphoreResource, kTagSemaphore> semaphores;
 
 std::shared_ptr<SemaphoreResource> find_semaphore(void* handle) {
   auto resource = semaphores.find(handle);
@@ -598,7 +624,7 @@ struct BarrierResource {
   bool closing = false;
 };
 
-Registry<BarrierResource> barriers;
+Registry<BarrierResource, kTagBarrier> barriers;
 
 std::shared_ptr<BarrierResource> find_barrier(void* handle) {
   auto resource = barriers.find(handle);
@@ -619,7 +645,7 @@ struct OnceResource {
   bool closing = false;
 };
 
-Registry<OnceResource> once_flags;
+Registry<OnceResource, kTagOnce> once_flags;
 
 std::shared_ptr<OnceResource> find_once(void* handle) {
   auto resource = once_flags.find(handle);
@@ -1090,6 +1116,16 @@ void nrq_debug_set_sync_after_unlock_hook(void (*hook)(void)) {
 
 void nrq_debug_set_sync_notify_hook(void (*hook)(void)) {
   debug_notify_hook.store(hook, std::memory_order_release);
+}
+
+uint32_t nrq_debug_sync_get_generation(void) {
+  std::lock_guard<std::mutex> lock(registry_mutex);
+  return next_generation;
+}
+
+void nrq_debug_sync_set_generation(uint32_t generation) {
+  std::lock_guard<std::mutex> lock(registry_mutex);
+  next_generation = generation;
 }
 #endif
 

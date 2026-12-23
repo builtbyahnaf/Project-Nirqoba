@@ -11,6 +11,14 @@
 // a held read/write lock, a condvar with waiters, a barrier with waiters) is a
 // fatal error rather than a silent use-after-free. Shutdown releases every
 // registered resource deterministically.
+//
+// Token layout: bits 0..28 are the slot index, bits 29..31 are the resource
+// type tag (1 mutex, 2 rwlock, 3 condvar, 4 semaphore, 5 barrier, 6 once), and
+// bits 32..63 are a nonzero process-wide generation. Lookups validate the type
+// tag, slot bounds and generation before touching a slot, so a token for one
+// primitive type cannot be used with another and stale tokens are diagnosed.
+// Generations are never reused: if the 32-bit generation counter would wrap
+// past UINT32_MAX, create returns null instead of reissuing old generations.
 #pragma once
 
 #include <stdint.h>
