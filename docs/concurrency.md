@@ -229,6 +229,16 @@ both.
   behind. Tasks and resumptions created in the retiring run carry a scheduler
   generation and cannot enqueue into a later restart; a spawn after shutdown
   completes starts a fresh scheduler generation normally.
+- **Channel delivery and rendezvous.** A direct hand-off writes the receiver's
+  slot and marks both the sender and receiver terminal in one atomic commit:
+  cancellation of either side cannot slip between the slot write and terminal
+  publication, so a send never completes without a live receiver and a
+  cancelled receiver never sees a partially delivered value. A failed commit
+  consumes neither resolver reference; the still-pending side stays queued and
+  a terminal side is pruned. Queue operations also prune cancelled waiters
+  anywhere in the queue (not only at the head), consuming their resolver
+  reference, so cancelled senders/receivers and stream-ready waiters do not
+  accumulate behind a live head of line.
 - **Task groups (`group.*`).** `group.create`, `group.add(group, task)`,
   `group.wait`, `group.cancel`, `group.count`, `group.destroy`. A group is a
   join point over a dynamic set of tasks: it keeps each added active task

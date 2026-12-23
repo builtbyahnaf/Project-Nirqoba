@@ -17,6 +17,7 @@
 #include <mutex>
 
 #include "nirqoba/runtime/scheduler.h"
+#include "scheduler_internal.h"
 
 namespace {
 
@@ -76,19 +77,6 @@ bool deliver_to_receiver(const RecvWait& waiter, int64_t value) {
 // Delivers `value` to the first live receiver, dropping entries whose tokens
 // were cancelled. Answers false when no live receiver is queued, in which case
 // the caller still owns the message.
-// Drops cancelled receivers from the front of the queue so a rendezvous can
-// check for a live peer without committing the sender. The cancelled waiter's
-// queued token reference is consumed here; its value slot is never written.
-bool has_live_receiver_locked(nrq_channel& channel) {
-  while (!channel.receivers.empty()) {
-    const RecvWait waiter = channel.receivers.front();
-    if (nrq_task_status(waiter.token) == NRQ_TASK_STATUS_ACTIVE) return true;
-    channel.receivers.pop_front();
-    nrq_task_try_resolve(waiter.token, 0);
-  }
-  return false;
-}
-
 bool deliver_to_first_receiver_locked(nrq_channel& channel, int64_t value) {
   while (!channel.receivers.empty()) {
     const RecvWait waiter = channel.receivers.front();
@@ -112,10 +100,35 @@ bool deliver_to_first_receiver_locked(nrq_channel& channel, int64_t value) {
   return false;
 }
 
+// Drops every queued waiter whose token already terminated, consuming the
+// queue's resolver reference. Cancelled waiters therefore do not accumulate
+// behind a live head of line until some later operation happens to reach them.
+void prune_cancelled_locked(nrq_channel& channel) {
+  for (auto it = channel.receivers.begin(); it != channel.receivers.end();) {
+    if (nrq_task_status(it->token) == NRQ_TASK_STATUS_ACTIVE) {
+      ++it;
+      continue;
+    }
+    const RecvWait waiter = *it;
+    it = channel.receivers.erase(it);
+    nrq_task_try_resolve(waiter.token, 0);
+  }
+  for (auto it = channel.senders.begin(); it != channel.senders.end();) {
+    if (nrq_task_status(it->token) == NRQ_TASK_STATUS_ACTIVE) {
+      ++it;
+      continue;
+    }
+    const SendWait waiter = *it;
+    it = channel.senders.erase(it);
+    nrq_task_try_resolve(waiter.token, 0);
+  }
+}
+
 // Advances the queue until nothing more can be satisfied. Called with the lock
 // held after every state change. Each step is one message movement, so the loop
 // drains a buffer into waiting receivers and then lets parked senders refill it.
 void wake_waiters(nrq_channel& channel) {
+  prune_cancelled_locked(channel);
   for (;;) {
     bool progress = false;
 
@@ -157,20 +170,48 @@ void wake_waiters(nrq_channel& channel) {
         }
         progress = true;
       } else if (channel.capacity == 0 && !channel.receivers.empty()) {
-        // Rendezvous: the value goes straight from the sender to the first live
-        // receiver, so neither side needs a buffer slot to hold it in between.
-        // Do not commit a sender whose queued receivers are all cancelled: an
-        // unbuffered send must stay parked until a receiver actually exists.
-        if (!has_live_receiver_locked(channel)) break;
-        channel.senders.pop_front();
-        if (nrq_task_try_resolve(sender.token, 1) != 0) {
-          if (!deliver_to_first_receiver_locked(channel, sender.value)) {
-            // A receiver cancelled between the liveness check and the hand-off.
-            // Never push into the buffer of a capacity-0 channel; the value is
-            // dropped instead of violating the rendezvous capacity contract.
+        // Rendezvous: commit the sender and receiver together so cancellation
+        // of either side can never lose the value or complete a send without a
+        // live receiver. On failure a still-pending sender stays parked with
+        // its resolver reference intact; terminal entries are pruned.
+        const RecvWait receiver = channel.receivers.front();
+        const int32_t committed = nrq_task_try_rendezvous(
+            sender.token, sender.value, receiver.token, receiver.out,
+            receiver.out_size);
+        if (committed != 0) {
+          channel.senders.pop_front();
+          channel.receivers.pop_front();
+          if (receiver.present_flag != nullptr) {
+            // Every ready parked on a stream's hand-off slot is satisfied by
+            // the same value; only the first one wrote it.
+            *receiver.present_flag = true;
+            for (auto it = channel.receivers.begin();
+                 it != channel.receivers.end();) {
+              if (it->present_flag != nullptr) {
+                nrq_task_try_resolve(it->token, 1);
+                it = channel.receivers.erase(it);
+              } else {
+                ++it;
+              }
+            }
           }
+          progress = true;
+        } else {
+          if (nrq_task_status(sender.token) != NRQ_TASK_STATUS_ACTIVE) {
+            channel.senders.pop_front();
+            nrq_task_try_resolve(sender.token, 0);
+            progress = true;
+          }
+          if (!channel.receivers.empty() &&
+              nrq_task_status(channel.receivers.front().token) !=
+                  NRQ_TASK_STATUS_ACTIVE) {
+            const RecvWait dead = channel.receivers.front();
+            channel.receivers.pop_front();
+            nrq_task_try_resolve(dead.token, 0);
+            progress = true;
+          }
+          if (!progress) break;
         }
-        progress = true;
       }
     }
 
@@ -240,6 +281,7 @@ void* nrq_channel_receive(nrq_channel* channel, void* out, int64_t out_size) {
 int32_t nrq_channel_try_send(nrq_channel* channel, int64_t value) {
   if (channel == nullptr) return 0;
   std::lock_guard<std::mutex> lock(channel->mutex);
+  prune_cancelled_locked(*channel);
   if (channel->closed) return 0;
   if (deliver_to_first_receiver_locked(*channel, value)) {
     wake_waiters(*channel);
@@ -256,6 +298,7 @@ int32_t nrq_channel_try_send(nrq_channel* channel, int64_t value) {
 int32_t nrq_channel_try_receive(nrq_channel* channel, void* out, int64_t out_size) {
   if (channel == nullptr) return 0;
   std::lock_guard<std::mutex> lock(channel->mutex);
+  prune_cancelled_locked(*channel);
   if (!channel->buffer.empty()) {
     const int64_t value = channel->buffer.front();
     channel->buffer.pop_front();
@@ -356,6 +399,7 @@ int32_t nrq_stream_take(nrq_stream* stream, void* out, int64_t out_size) {
   int64_t value = 0;
   {
     std::lock_guard<std::mutex> lock(stream->core.mutex);
+    prune_cancelled_locked(stream->core);
     if (stream->current_present) {
       value = stream->current;
       stream->current_present = false;
@@ -419,5 +463,20 @@ int32_t nrq_stream_is_closed(nrq_stream* stream) {
   std::lock_guard<std::mutex> lock(stream->core.mutex);
   return stream->core.closed ? 1 : 0;
 }
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+int64_t nrq_debug_channel_waiter_count(nrq_channel* channel) {
+  if (channel == nullptr) return 0;
+  std::lock_guard<std::mutex> lock(channel->mutex);
+  return static_cast<int64_t>(channel->senders.size() + channel->receivers.size());
+}
+
+int64_t nrq_debug_stream_waiter_count(nrq_stream* stream) {
+  if (stream == nullptr) return 0;
+  std::lock_guard<std::mutex> lock(stream->core.mutex);
+  return static_cast<int64_t>(stream->core.senders.size() +
+                              stream->core.receivers.size());
+}
+#endif
 
 }  // extern "C"

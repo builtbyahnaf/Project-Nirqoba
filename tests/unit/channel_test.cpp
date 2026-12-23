@@ -6,10 +6,18 @@
 // testing the same queue transitions the compiler emits calls into.
 #include "test_harness.h"
 
+#include <atomic>
 #include <cstdint>
+#include <thread>
+#include <vector>
 
 #include "nirqoba/runtime/channel.h"
 #include "nirqoba/runtime/scheduler.h"
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+extern "C" int64_t nrq_debug_channel_waiter_count(nrq_channel* channel);
+extern "C" int64_t nrq_debug_stream_waiter_count(nrq_stream* stream);
+#endif
 
 namespace {
 
@@ -319,6 +327,106 @@ TEST(ChannelTest, CancelledRendezvousSenderDoesNotDeliverToReceiver) {
   nrq_task_release(receiver);
   nrq_channel_release(channel);
   shutdown();
+}
+
+TEST(ChannelTest, RendezvousCancelRaceNeverPartiallyCommits) {
+  constexpr int kRounds = 600;
+  for (int round = 0; round < kRounds; ++round) {
+    nrq_channel* channel = nrq_channel_create(0);
+    const int64_t sentinel = -4242;
+    int64_t slot = sentinel;
+    void* receiver = nrq_channel_receive(channel, &slot, sizeof(slot));
+    ASSERT_FALSE(token_done(receiver));
+
+    std::atomic<bool> go{false};
+    std::thread canceller([&] {
+      while (!go.load(std::memory_order_acquire)) std::this_thread::yield();
+      nrq_task_cancel(receiver);
+    });
+    go.store(true, std::memory_order_release);
+    void* sender = nrq_channel_send(channel, 77);
+    canceller.join();
+
+    if (nrq_task_status(sender) == NRQ_TASK_STATUS_COMPLETED) {
+      // The send committed only if the receiver completed with the value.
+      ASSERT_EQ(token_result(sender), int64_t{1});
+      ASSERT_EQ(nrq_task_status(receiver), int64_t{NRQ_TASK_STATUS_COMPLETED});
+      ASSERT_EQ(token_result(receiver), int64_t{1});
+      ASSERT_EQ(slot, int64_t{77});
+    } else {
+      // Cancellation won: no partial commit, no lost value. The still-parked
+      // sender hands its value to the next receive.
+      ASSERT_EQ(nrq_task_status(sender), int64_t{NRQ_TASK_STATUS_ACTIVE});
+      ASSERT_EQ(nrq_task_status(receiver), int64_t{NRQ_TASK_STATUS_CANCELLED});
+      ASSERT_EQ(slot, sentinel);
+      int64_t delivered = sentinel;
+      ASSERT_EQ(nrq_channel_try_receive(channel, &delivered, sizeof(delivered)),
+                int32_t{1});
+      ASSERT_EQ(delivered, int64_t{77});
+      ASSERT_EQ(nrq_task_status(sender), int64_t{NRQ_TASK_STATUS_COMPLETED});
+      ASSERT_EQ(token_result(sender), int64_t{1});
+    }
+    nrq_task_release(sender);
+    nrq_task_release(receiver);
+    nrq_channel_release(channel);
+  }
+  shutdown();
+}
+
+TEST(ChannelTest, CancelledWaitersArePrunedFromQueues) {
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+  // Receivers behind a live head must not stay queued after an operation.
+  nrq_channel* channel = nrq_channel_create(0);
+  std::vector<int64_t> slots(64, -1);
+  std::vector<void*> receivers;
+  for (std::size_t i = 0; i < slots.size(); ++i) {
+    receivers.push_back(
+        nrq_channel_receive(channel, &slots[i], sizeof(slots[i])));
+  }
+  ASSERT_EQ(nrq_debug_channel_waiter_count(channel), int64_t{64});
+  for (std::size_t i = 1; i < receivers.size(); ++i) {
+    nrq_task_cancel(receivers[i]);
+  }
+  void* sender = nrq_channel_send(channel, 9);
+  ASSERT_TRUE(token_done(sender));
+  ASSERT_TRUE(token_done(receivers[0]));
+  ASSERT_EQ(slots[0], int64_t{9});
+  ASSERT_EQ(nrq_debug_channel_waiter_count(channel), int64_t{0});
+  for (void* receiver : receivers) nrq_task_release(receiver);
+  nrq_task_release(sender);
+  nrq_channel_release(channel);
+
+  // Parked senders cancelled behind a full buffer are pruned on the next
+  // receive instead of being retained until shutdown.
+  nrq_channel* full = nrq_channel_create(1);
+  ASSERT_EQ(nrq_channel_try_send(full, 1), int32_t{1});
+  std::vector<void*> senders;
+  for (int i = 0; i < 32; ++i) senders.push_back(nrq_channel_send(full, 2 + i));
+  for (void* parked : senders) nrq_task_cancel(parked);
+  int64_t value = 0;
+  ASSERT_EQ(nrq_channel_try_receive(full, &value, sizeof(value)), int32_t{1});
+  ASSERT_EQ(value, int64_t{1});
+  ASSERT_EQ(nrq_debug_channel_waiter_count(full), int64_t{0});
+  for (void* parked : senders) nrq_task_release(parked);
+  nrq_channel_release(full);
+
+  // Stream ready waiters on the shared slot use the same pruning path.
+  nrq_stream* stream = nrq_stream_create(0);
+  void* live_ready = nrq_stream_ready(stream);
+  std::vector<void*> dead_ready;
+  for (int i = 0; i < 32; ++i) dead_ready.push_back(nrq_stream_ready(stream));
+  for (void* ready : dead_ready) nrq_task_cancel(ready);
+  void* push = nrq_stream_push(stream, 33);
+  ASSERT_TRUE(token_done(push));
+  ASSERT_TRUE(token_done(live_ready));
+  ASSERT_EQ(nrq_debug_stream_waiter_count(stream), int64_t{0});
+  for (void* ready : dead_ready) nrq_task_release(ready);
+  nrq_task_release(live_ready);
+  nrq_task_release(push);
+  nrq_stream_release(stream);
+
+  shutdown();
+#endif
 }
 
 TEST(ChannelTest, CancelledRendezvousReceiverDoesNotCreateBufferSlot) {
