@@ -1,0 +1,496 @@
+import result;
+import gpu_types;
+import gpu_sync;
+
+AccessDesc function make_access(GpuHandle h, bool image, int layout, uint32 stage, uint32 acc, int queue, int step) {
+    return AccessDesc {
+        resource: h,
+        image: image,
+        layout: layout,
+        stage: stage,
+        access: acc,
+        queue: queue,
+        step: step
+    };
+}
+
+int function emit(SyncTransition t) {
+    print(t.barrier_needed);
+    print(t.hazard);
+    print(t.barrier.from_step);
+    print(t.barrier.to_step);
+    print(t.barrier.src_stage);
+    print(t.barrier.dst_stage);
+    print(t.barrier.src_access);
+    print(t.barrier.dst_access);
+    print(t.barrier.old_layout);
+    print(t.barrier.new_layout);
+    print(t.barrier.src_queue);
+    print(t.barrier.dst_queue);
+    print(t.barrier.queue_transfer);
+    return 0;
+}
+
+int function emit_state(result.Result<AccessState, int> value) {
+    switch (value) {
+        case Result.Ok(AccessState state): {
+            print(state.active);
+            print(state.layout);
+            print(state.write_stage);
+            print(state.write_access);
+            print(state.write_queue);
+            print(state.read_stages);
+            print(state.read_access);
+            print(state.read_queue);
+            print(state.last_step);
+            print(state.state_generation);
+            print(state.access_count);
+            return 0;
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function err_of_transition(result.Result<SyncTransition, int> value) {
+    return match value {
+        Result.Ok(SyncTransition t) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_state(result.Result<AccessState, int> value) {
+    return match value {
+        Result.Ok(AccessState state) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_timeline(result.Result<QueueTimeline, int> value) {
+    return match value {
+        Result.Ok(QueueTimeline snapshot) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function test_image_hazards() {
+    let result.Result<SyncTracker, int> made = SyncTracker.create(16);
+    switch (made) {
+        case Result.Ok(SyncTracker tracker): {
+            let GpuHandle h = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+
+            // First use of an image transitions from UNDEFINED (INITIAL).
+            switch (tracker.plan_access(make_access(h, true, GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 1))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            // Second read in the same layout/queue needs nothing.
+            switch (tracker.plan_access(make_access(h, true, GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 2))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            // Write after read -> WAR. Layout moves SHADER_READ_ONLY -> GENERAL.
+            switch (tracker.plan_access(make_access(h, true, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE, GPU_QUEUE_GRAPHICS, 3))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            // Read after write -> RAW. Layout GENERAL -> SHADER_READ_ONLY.
+            switch (tracker.plan_access(make_access(h, true, GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 4))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            // Write after read -> WAR again.
+            switch (tracker.plan_access(make_access(h, true, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE, GPU_QUEUE_GRAPHICS, 5))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            // Write after write -> WAW.
+            switch (tracker.plan_access(make_access(h, true, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE, GPU_QUEUE_GRAPHICS, 6))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            let int s = emit_state(tracker.state(h));
+            print(s);
+            print(tracker.tracked_count());
+            print(tracker.barrier_count());
+            print(tracker.initial_transition_count());
+
+            // Layout-only transition between two reads.
+            let GpuHandle h2 = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+            switch (tracker.plan_access(make_access(h2, true, GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 1))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            switch (tracker.plan_access(make_access(h2, true, GPU_LAYOUT_TRANSFER_SRC, GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_READ, GPU_QUEUE_GRAPHICS, 2))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            return 0;
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function test_buffers_and_queues() {
+    let result.Result<SyncTracker, int> made = SyncTracker.create(16);
+    switch (made) {
+        case Result.Ok(SyncTracker tracker): {
+            let GpuHandle buffer = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+            // First buffer write needs no barrier.
+            switch (tracker.plan_access(make_access(buffer, false, GPU_LAYOUT_UNDEFINED, GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_WRITE, GPU_QUEUE_GRAPHICS, 1))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            // Read after write -> RAW.
+            switch (tracker.plan_access(make_access(buffer, false, GPU_LAYOUT_UNDEFINED, GPU_STAGE_VERTEX, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 2))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            // Write after read -> WAR.
+            switch (tracker.plan_access(make_access(buffer, false, GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE, GPU_QUEUE_GRAPHICS, 3))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+
+            // Cross-queue access plans an ownership transfer barrier.
+            let GpuHandle queue_buffer = GpuHandle { index: 4 as uint32, generation: 1 as uint32 };
+            switch (tracker.plan_access(make_access(queue_buffer, false, GPU_LAYOUT_UNDEFINED, GPU_STAGE_COLOR_ATTACHMENT, GPU_ACCESS_COLOR_WRITE, GPU_QUEUE_GRAPHICS, 1))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            switch (tracker.plan_access(make_access(queue_buffer, false, GPU_LAYOUT_UNDEFINED, GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_READ, GPU_QUEUE_TRANSFER, 2))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            // The transfer barrier moves the tracked queue to TRANSFER.
+            let int s = emit_state(tracker.state(queue_buffer));
+            print(s);
+            return 0;
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function test_validation() {
+    let result.Result<SyncTracker, int> made = SyncTracker.create(16);
+    switch (made) {
+        case Result.Ok(SyncTracker tracker): {
+            let GpuHandle h = GpuHandle { index: 5 as uint32, generation: 1 as uint32 };
+            let AccessDesc first = make_access(h, true, GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 1);
+
+            // A redundant barrier is rejected.
+            let SyncBarrier redundant = SyncBarrier {
+                resource: h,
+                from_step: 0,
+                to_step: 1,
+                image: true,
+                src_stage: GPU_STAGE_FRAGMENT,
+                dst_stage: GPU_STAGE_FRAGMENT,
+                src_access: GPU_ACCESS_NONE,
+                dst_access: GPU_ACCESS_NONE,
+                old_layout: GPU_LAYOUT_UNDEFINED,
+                new_layout: GPU_LAYOUT_UNDEFINED,
+                src_queue: GPU_QUEUE_GRAPHICS,
+                dst_queue: GPU_QUEUE_GRAPHICS,
+                queue_transfer: false,
+                hazard: GPU_HAZARD_NONE
+            };
+            print(tracker.validate_sequence(first, redundant));
+            print(tracker.redundant_rejections());
+
+            // A barrier with the wrong final layout is incomplete.
+            let SyncBarrier wrong_layout = SyncBarrier {
+                resource: h,
+                from_step: 0,
+                to_step: 1,
+                image: true,
+                src_stage: GPU_STAGE_TOP,
+                dst_stage: GPU_STAGE_FRAGMENT,
+                src_access: GPU_ACCESS_NONE,
+                dst_access: GPU_ACCESS_SHADER_READ,
+                old_layout: GPU_LAYOUT_UNDEFINED,
+                new_layout: GPU_LAYOUT_GENERAL,
+                src_queue: GPU_QUEUE_GRAPHICS,
+                dst_queue: GPU_QUEUE_GRAPHICS,
+                queue_transfer: false,
+                hazard: GPU_HAZARD_INITIAL
+            };
+            print(tracker.validate_sequence(first, wrong_layout));
+            print(tracker.incompatible_rejections());
+
+            // The exact planned barrier is accepted without mutating state.
+            let SyncBarrier correct = SyncBarrier {
+                resource: h,
+                from_step: 0,
+                to_step: 1,
+                image: true,
+                src_stage: GPU_STAGE_TOP,
+                dst_stage: GPU_STAGE_FRAGMENT,
+                src_access: GPU_ACCESS_NONE,
+                dst_access: GPU_ACCESS_SHADER_READ,
+                old_layout: GPU_LAYOUT_UNDEFINED,
+                new_layout: GPU_LAYOUT_SHADER_READ_ONLY,
+                src_queue: GPU_QUEUE_GRAPHICS,
+                dst_queue: GPU_QUEUE_GRAPHICS,
+                queue_transfer: false,
+                hazard: GPU_HAZARD_INITIAL
+            };
+            print(tracker.validate_sequence(first, correct));
+            print(err_of_state(tracker.state(h)));
+
+            // Applying the access then validating a second read with a
+            // barrier is redundant because read-after-read needs none.
+            switch (tracker.plan_access(first)) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            let AccessDesc second = make_access(h, true, GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 2);
+            print(tracker.validate_sequence(second, correct));
+            print(tracker.redundant_rejections());
+
+            // Barrier shape diagnostics.
+            print(validate_barrier_shape(correct));
+            let SyncBarrier null_barrier = SyncBarrier {
+                resource: handle_null(),
+                from_step: 0,
+                to_step: 1,
+                image: false,
+                src_stage: GPU_STAGE_TOP,
+                dst_stage: GPU_STAGE_COMPUTE,
+                src_access: GPU_ACCESS_NONE,
+                dst_access: GPU_ACCESS_SHADER_WRITE,
+                old_layout: GPU_LAYOUT_UNDEFINED,
+                new_layout: GPU_LAYOUT_UNDEFINED,
+                src_queue: GPU_QUEUE_GRAPHICS,
+                dst_queue: GPU_QUEUE_GRAPHICS,
+                queue_transfer: false,
+                hazard: GPU_HAZARD_RAW
+            };
+            print(validate_barrier_shape(null_barrier));
+            let SyncBarrier bad_stage = SyncBarrier {
+                resource: h,
+                from_step: 0,
+                to_step: 1,
+                image: false,
+                src_stage: 0 as uint32,
+                dst_stage: GPU_STAGE_COMPUTE,
+                src_access: GPU_ACCESS_NONE,
+                dst_access: GPU_ACCESS_SHADER_WRITE,
+                old_layout: GPU_LAYOUT_UNDEFINED,
+                new_layout: GPU_LAYOUT_UNDEFINED,
+                src_queue: GPU_QUEUE_GRAPHICS,
+                dst_queue: GPU_QUEUE_GRAPHICS,
+                queue_transfer: false,
+                hazard: GPU_HAZARD_RAW
+            };
+            print(validate_barrier_shape(bad_stage));
+            let SyncBarrier bad_transfer = SyncBarrier {
+                resource: h,
+                from_step: 0,
+                to_step: 1,
+                image: false,
+                src_stage: GPU_STAGE_TRANSFER,
+                dst_stage: GPU_STAGE_COMPUTE,
+                src_access: GPU_ACCESS_TRANSFER_WRITE,
+                dst_access: GPU_ACCESS_SHADER_READ,
+                old_layout: GPU_LAYOUT_UNDEFINED,
+                new_layout: GPU_LAYOUT_UNDEFINED,
+                src_queue: GPU_QUEUE_GRAPHICS,
+                dst_queue: GPU_QUEUE_GRAPHICS,
+                queue_transfer: true,
+                hazard: GPU_HAZARD_QUEUE
+            };
+            print(validate_barrier_shape(bad_transfer));
+            let SyncBarrier mismatched_queue = SyncBarrier {
+                resource: h,
+                from_step: 0,
+                to_step: 1,
+                image: false,
+                src_stage: GPU_STAGE_TRANSFER,
+                dst_stage: GPU_STAGE_COMPUTE,
+                src_access: GPU_ACCESS_TRANSFER_WRITE,
+                dst_access: GPU_ACCESS_SHADER_READ,
+                old_layout: GPU_LAYOUT_UNDEFINED,
+                new_layout: GPU_LAYOUT_UNDEFINED,
+                src_queue: GPU_QUEUE_GRAPHICS,
+                dst_queue: GPU_QUEUE_TRANSFER,
+                queue_transfer: false,
+                hazard: GPU_HAZARD_QUEUE
+            };
+            print(validate_barrier_shape(mismatched_queue));
+            let SyncBarrier bad_usage = SyncBarrier {
+                resource: h,
+                from_step: 0,
+                to_step: 1,
+                image: false,
+                src_stage: GPU_STAGE_TRANSFER,
+                dst_stage: GPU_STAGE_COMPUTE,
+                src_access: GPU_ACCESS_TRANSFER_WRITE,
+                dst_access: 0x00000100 as uint32,
+                old_layout: GPU_LAYOUT_UNDEFINED,
+                new_layout: GPU_LAYOUT_UNDEFINED,
+                src_queue: GPU_QUEUE_GRAPHICS,
+                dst_queue: GPU_QUEUE_GRAPHICS,
+                queue_transfer: false,
+                hazard: GPU_HAZARD_RAW
+            };
+            print(validate_barrier_shape(bad_usage));
+            return 0;
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function test_invalid_access_and_reuse() {
+    let result.Result<SyncTracker, int> made = SyncTracker.create(8);
+    switch (made) {
+        case Result.Ok(SyncTracker tracker): {
+            let GpuHandle good = GpuHandle { index: 6 as uint32, generation: 1 as uint32 };
+            print(err_of_transition(tracker.plan_access(make_access(good, false, GPU_LAYOUT_UNDEFINED, 0 as uint32, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 1))));
+            print(err_of_transition(tracker.plan_access(make_access(good, false, GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, 0 as uint32, GPU_QUEUE_GRAPHICS, 1))));
+            print(err_of_transition(tracker.plan_access(make_access(good, false, GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ, 9, 1))));
+            print(err_of_transition(tracker.plan_access(make_access(handle_null(), false, GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 1))));
+            let GpuHandle out_of_range = GpuHandle { index: 20 as uint32, generation: 1 as uint32 };
+            print(err_of_transition(tracker.plan_access(make_access(out_of_range, false, GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 1))));
+
+            // An image first use with an undefined target layout is invalid.
+            print(err_of_transition(tracker.plan_access(make_access(good, true, GPU_LAYOUT_UNDEFINED, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 1))));
+
+            // Generation reuse resets hazard state for the slot.
+            let GpuHandle gen1 = GpuHandle { index: 6 as uint32, generation: 1 as uint32 };
+            switch (tracker.plan_access(make_access(gen1, true, GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 1))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            let GpuHandle gen2 = GpuHandle { index: 6 as uint32, generation: 2 as uint32 };
+            switch (tracker.plan_access(make_access(gen2, true, GPU_LAYOUT_TRANSFER_DST, GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_WRITE, GPU_QUEUE_TRANSFER, 2))) {
+                case Result.Ok(SyncTransition t): { let int e = emit(t); }
+                case Result.Err(int err): { print(err); }
+            }
+            print(tracker.tracked_count());
+            print(tracker.forget(gen2));
+            print(tracker.forget(gen2));
+            print(tracker.tracked_count());
+            print(err_of_state(tracker.state(gen2)));
+            print(tracker.shutdown());
+            print(tracker.is_shutdown());
+            print(err_of_transition(tracker.plan_access(make_access(gen2, false, GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, 3))));
+            return 0;
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function test_timeline() {
+    let result.Result<SyncTimeline, int> made = SyncTimeline.create();
+    switch (made) {
+        case Result.Ok(SyncTimeline timeline): {
+            print(match timeline.submit(GPU_QUEUE_GRAPHICS, 5 as uint64) {
+                Result.Ok(uint64 v) => 0,
+                Result.Err(int err) => err
+            });
+            print(match timeline.submit(GPU_QUEUE_GRAPHICS, 4 as uint64) {
+                Result.Ok(uint64 v) => 0,
+                Result.Err(int err) => err
+            });
+            print(match timeline.submit(GPU_QUEUE_COMPUTE, 3 as uint64) {
+                Result.Ok(uint64 v) => 0,
+                Result.Err(int err) => err
+            });
+            print(match timeline.submit(GPU_QUEUE_TRANSFER, 0 as uint64) {
+                Result.Ok(uint64 v) => 0,
+                Result.Err(int err) => err
+            });
+            print(match timeline.submit(9, 1 as uint64) {
+                Result.Ok(uint64 v) => 0,
+                Result.Err(int err) => err
+            });
+            print(timeline.poll(GPU_QUEUE_GRAPHICS, 5 as uint64));
+            print(timeline.poll(GPU_QUEUE_TRANSFER, 1 as uint64));
+            print(timeline.poll(9, 1 as uint64));
+            print(timeline.poll(GPU_QUEUE_GRAPHICS, 0 as uint64));
+            print(match timeline.complete(GPU_QUEUE_GRAPHICS, 6 as uint64) {
+                Result.Ok(bool ok) => 0,
+                Result.Err(int err) => err
+            });
+            print(match timeline.complete(GPU_QUEUE_GRAPHICS, 5 as uint64) {
+                Result.Ok(bool ok) => 0,
+                Result.Err(int err) => err
+            });
+            print(timeline.poll(GPU_QUEUE_GRAPHICS, 5 as uint64));
+            print(timeline.poll(GPU_QUEUE_GRAPHICS, 6 as uint64));
+            print(timeline.wait(GPU_QUEUE_COMPUTE, 3 as uint64));
+            print(match timeline.complete(GPU_QUEUE_COMPUTE, 3 as uint64) {
+                Result.Ok(bool ok) => 0,
+                Result.Err(int err) => err
+            });
+            print(timeline.wait(GPU_QUEUE_COMPUTE, 3 as uint64));
+
+            print(timeline.validate_dependency(GPU_QUEUE_GRAPHICS, 5 as uint64, GPU_QUEUE_COMPUTE, 3 as uint64));
+            print(timeline.validate_dependency(GPU_QUEUE_GRAPHICS, 4 as uint64, GPU_QUEUE_GRAPHICS, 5 as uint64));
+            print(timeline.validate_dependency(GPU_QUEUE_GRAPHICS, 5 as uint64, GPU_QUEUE_GRAPHICS, 5 as uint64));
+            print(timeline.validate_dependency(GPU_QUEUE_GRAPHICS, 5 as uint64, GPU_QUEUE_GRAPHICS, 4 as uint64));
+            print(timeline.validate_dependency(GPU_QUEUE_GRAPHICS, 9 as uint64, GPU_QUEUE_COMPUTE, 3 as uint64));
+            print(timeline.validate_dependency(GPU_QUEUE_GRAPHICS, 0 as uint64, GPU_QUEUE_COMPUTE, 3 as uint64));
+            print(timeline.validate_dependency(9, 1 as uint64, GPU_QUEUE_COMPUTE, 3 as uint64));
+            print(err_of_timeline(timeline.timeline(GPU_QUEUE_GRAPHICS)));
+            switch (timeline.timeline(GPU_QUEUE_GRAPHICS)) {
+                case Result.Ok(QueueTimeline snapshot): {
+                    print(snapshot.submitted);
+                    print(snapshot.completed);
+                    print(snapshot.pending);
+                    print(snapshot.wait_count);
+                }
+                case Result.Err(int err): { print(err); }
+            }
+            switch (timeline.timeline(GPU_QUEUE_COMPUTE)) {
+                case Result.Ok(QueueTimeline snapshot): {
+                    print(snapshot.submitted);
+                    print(snapshot.completed);
+                    print(snapshot.pending);
+                    print(snapshot.wait_count);
+                }
+                case Result.Err(int err): { print(err); }
+            }
+            print(err_of_timeline(timeline.timeline(9)));
+            print(timeline.shutdown());
+            print(timeline.is_shutdown());
+            print(timeline.poll(GPU_QUEUE_GRAPHICS, 5 as uint64));
+            print(timeline.shutdown());
+            return 0;
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function main() {
+    let int a = test_image_hazards();
+    let int b = test_buffers_and_queues();
+    let int c = test_validation();
+    let int d = test_invalid_access_and_reuse();
+    let int e = test_timeline();
+    return a + b + c + d + e;
+}

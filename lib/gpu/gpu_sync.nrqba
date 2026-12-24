@@ -1,0 +1,943 @@
+module gpu_sync;
+
+import result;
+import gpu_types;
+
+// Synchronization planning and validation.
+//
+// `SyncTracker` remembers the last stage, access, queue, and layout observed
+// for each resource handle and produces a `SyncBarrier` for the next access.
+// It classifies hazards (RAW, WAR, WAW, layout-only, queue-only, first use)
+// so a render graph or backend can record exact barriers instead of guessing.
+// The tracker owns CPU metadata only; `SyncBarrier` is the same vocabulary a
+// backend converts into native stage/access masks.
+
+public const int GPU_HAZARD_NONE = 0;
+public const int GPU_HAZARD_RAW = 1;
+public const int GPU_HAZARD_WAR = 2;
+public const int GPU_HAZARD_WAW = 3;
+public const int GPU_HAZARD_LAYOUT = 4;
+public const int GPU_HAZARD_QUEUE = 5;
+public const int GPU_HAZARD_INITIAL = 6;
+
+public const uint32 GPU_STAGE_ALL = 0x000000FF;
+public const uint32 GPU_ACCESS_ALL = 0x000000FF;
+public const uint32 GPU_ACCESS_COUNT_MASK = 0x000000FF;
+
+// One planned access against a tracked resource.
+public struct AccessDesc {
+    public GpuHandle resource;
+    public bool image;
+    public int layout;
+    public uint32 stage;
+    public uint32 access;
+    public int queue;
+    public int step;
+}
+
+// A barrier between two execution steps. `old_layout`/`new_layout` are zero
+// for buffers; `queue_transfer` marks a queue ownership release/acquire pair.
+public struct SyncBarrier {
+    public GpuHandle resource;
+    public int from_step;
+    public int to_step;
+    public bool image;
+    public uint32 src_stage;
+    public uint32 dst_stage;
+    public uint32 src_access;
+    public uint32 dst_access;
+    public int old_layout;
+    public int new_layout;
+    public int src_queue;
+    public int dst_queue;
+    public bool queue_transfer;
+    public int hazard;
+}
+
+public struct SyncTransition {
+    public bool barrier_needed;
+    public int hazard;
+    public SyncBarrier barrier;
+}
+
+// Snapshot of the tracked state for one handle, useful for diagnostics and
+// for tests that inspect hazard bookkeeping.
+public struct AccessState {
+    public GpuHandle resource;
+    public bool active;
+    public bool image;
+    public int layout;
+    public uint32 write_stage;
+    public uint32 write_access;
+    public int write_queue;
+    public uint32 read_stages;
+    public uint32 read_access;
+    public int read_queue;
+    public int last_step;
+    public uint32 state_generation;
+    public int access_count;
+}
+
+struct SyncSlot {
+    bool active;
+    bool image;
+    uint32 handle_generation;
+    int layout;
+    uint32 write_stage;
+    uint32 write_access;
+    int write_queue;
+    uint32 read_stages;
+    uint32 read_access;
+    int read_queue;
+    int last_step;
+    uint32 state_generation;
+    int access_count;
+}
+
+public SyncBarrier function zero_barrier() {
+    return SyncBarrier {
+        resource: handle_null(),
+        from_step: 0,
+        to_step: 0,
+        image: false,
+        src_stage: 0 as uint32,
+        dst_stage: 0 as uint32,
+        src_access: 0 as uint32,
+        dst_access: 0 as uint32,
+        old_layout: GPU_LAYOUT_UNDEFINED,
+        new_layout: GPU_LAYOUT_UNDEFINED,
+        src_queue: 0,
+        dst_queue: 0,
+        queue_transfer: false,
+        hazard: GPU_HAZARD_NONE
+    };
+}
+
+public bool function stage_valid(uint32 stage) {
+    if (stage == (0 as uint32)) {
+        return false;
+    }
+    if ((stage & GPU_STAGE_ALL) != stage) {
+        return false;
+    }
+    return true;
+}
+
+public bool function access_valid(uint32 access) {
+    if (access == (0 as uint32)) {
+        return false;
+    }
+    if ((access & GPU_ACCESS_ALL) != access) {
+        return false;
+    }
+    return true;
+}
+
+public bool function access_is_write(uint32 access) {
+    return (access & GPU_ACCESS_ALL_WRITES) != (0 as uint32);
+}
+
+public bool function layout_valid(int layout) {
+    return layout >= GPU_LAYOUT_UNDEFINED && layout <= GPU_LAYOUT_PRESENT;
+}
+
+public bool function queue_valid(int queue) {
+    return queue == GPU_QUEUE_GRAPHICS || queue == GPU_QUEUE_COMPUTE
+        || queue == GPU_QUEUE_TRANSFER;
+}
+
+public bool function access_desc_valid(AccessDesc desc) {
+    if (handle_is_null(desc.resource)) {
+        return false;
+    }
+    if (!stage_valid(desc.stage)) {
+        return false;
+    }
+    if (!access_valid(desc.access)) {
+        return false;
+    }
+    if (!queue_valid(desc.queue)) {
+        return false;
+    }
+    if (desc.image) {
+        if (!layout_valid(desc.layout) || desc.layout == GPU_LAYOUT_UNDEFINED) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Structural validation of a barrier without reference to tracker state.
+public int function validate_barrier_shape(SyncBarrier barrier) {
+    if (handle_is_null(barrier.resource)) {
+        return GPU_ERR_SYNC_BARRIER;
+    }
+    if (!stage_valid(barrier.src_stage) || !stage_valid(barrier.dst_stage)) {
+        return GPU_ERR_SYNC_BARRIER;
+    }
+    if ((barrier.src_access & (~GPU_ACCESS_ALL)) != (0 as uint32)) {
+        return GPU_ERR_SYNC_BARRIER;
+    }
+    if ((barrier.dst_access & (~GPU_ACCESS_ALL)) != (0 as uint32)) {
+        return GPU_ERR_SYNC_BARRIER;
+    }
+    if (barrier.image) {
+        if (!layout_valid(barrier.old_layout) || !layout_valid(barrier.new_layout)) {
+            return GPU_ERR_SYNC_BARRIER;
+        }
+    } else {
+        if (barrier.old_layout != GPU_LAYOUT_UNDEFINED
+            || barrier.new_layout != GPU_LAYOUT_UNDEFINED) {
+            return GPU_ERR_SYNC_BARRIER;
+        }
+    }
+    if (barrier.queue_transfer) {
+        if (!queue_valid(barrier.src_queue) || !queue_valid(barrier.dst_queue)) {
+            return GPU_ERR_SYNC_BARRIER;
+        }
+        if (barrier.src_queue == barrier.dst_queue) {
+            return GPU_ERR_SYNC_BARRIER;
+        }
+    } else {
+        if (barrier.src_queue != barrier.dst_queue) {
+            return GPU_ERR_SYNC_BARRIER;
+        }
+    }
+    if (barrier_is_redundant(barrier)) {
+        return GPU_ERR_SYNC_REDUNDANT;
+    }
+    return GPU_OK;
+}
+
+// A barrier that changes nothing is rejected rather than recorded. Layout
+// transitions, queue transfers, and any stage/access change are meaningful.
+public bool function barrier_is_redundant(SyncBarrier barrier) {
+    if (barrier.queue_transfer) {
+        return false;
+    }
+    if (barrier.image && barrier.old_layout != barrier.new_layout) {
+        return false;
+    }
+    // A write-to-access dependency is meaningful even when the stage and
+    // access masks match (for example WAW between compute dispatches), so a
+    // barrier touching a write is never structurally redundant.
+    if ((barrier.src_access & GPU_ACCESS_ALL_WRITES) != (0 as uint32)) {
+        return false;
+    }
+    if ((barrier.dst_access & GPU_ACCESS_ALL_WRITES) != (0 as uint32)) {
+        return false;
+    }
+    if (barrier.src_stage != barrier.dst_stage) {
+        return false;
+    }
+    if (barrier.src_access != barrier.dst_access) {
+        return false;
+    }
+    return true;
+}
+
+// True when `supplied` performs at least every transition `required` asks for.
+// Extra stage coverage is allowed; a different final image layout or missing
+// queue transfer is not.
+public bool function barrier_covers(SyncBarrier required, SyncBarrier supplied) {
+    if (!handle_equal(required.resource, supplied.resource)) {
+        return false;
+    }
+    if (required.image != supplied.image) {
+        return false;
+    }
+    if ((supplied.src_stage & required.src_stage) != required.src_stage) {
+        return false;
+    }
+    if ((supplied.dst_stage & required.dst_stage) != required.dst_stage) {
+        return false;
+    }
+    if ((supplied.src_access & required.src_access) != required.src_access) {
+        return false;
+    }
+    if ((supplied.dst_access & required.dst_access) != required.dst_access) {
+        return false;
+    }
+    if (required.image) {
+        if (supplied.old_layout != required.old_layout) {
+            return false;
+        }
+        if (supplied.new_layout != required.new_layout) {
+            return false;
+        }
+    }
+    if (required.queue_transfer) {
+        if (!supplied.queue_transfer) {
+            return false;
+        }
+        if (supplied.src_queue != required.src_queue
+            || supplied.dst_queue != required.dst_queue) {
+            return false;
+        }
+    } else {
+        if (supplied.queue_transfer) {
+            return false;
+        }
+        if (supplied.dst_queue != required.dst_queue) {
+            return false;
+        }
+    }
+    return true;
+}
+
+public class SyncTracker {
+    private owned ptr SyncSlot slots;
+    private int capacity;
+    private int tracked_count;
+    private int barrier_count;
+    private int redundant_rejections;
+    private int incompatible_rejections;
+    private int initial_transitions;
+    private bool shut_down;
+
+    public static function create(int capacity) -> result.Result<SyncTracker, int> {
+        var int room = capacity;
+        if (room < 2) {
+            room = 2;
+        }
+        if (room > 1073741823) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        var ptr SyncSlot block = memory.allocate<SyncSlot>(
+            sizeof(SyncSlot) * room
+        );
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < room) {
+            block[i] = SyncSlot {
+                active: false,
+                image: false,
+                handle_generation: 0 as uint32,
+                layout: GPU_LAYOUT_UNDEFINED,
+                write_stage: 0 as uint32,
+                write_access: 0 as uint32,
+                write_queue: 0,
+                read_stages: 0 as uint32,
+                read_access: 0 as uint32,
+                read_queue: 0,
+                last_step: 0,
+                state_generation: 0 as uint32,
+                access_count: 0
+            };
+            i = i + 1;
+        }
+        return result.ok(SyncTracker {
+            slots: block,
+            capacity: room,
+            tracked_count: 0,
+            barrier_count: 0,
+            redundant_rejections: 0,
+            incompatible_rejections: 0,
+            initial_transitions: 0,
+            shut_down: false
+        });
+    }
+
+    private function slot_valid(GpuHandle handle) -> bool {
+        let int index = handle.index as int;
+        return index > 0 && index < self.capacity;
+    }
+
+    // The slot is considered fresh on first use or when the handle's
+    // generation changed, because the old generation belonged to a resource
+    // that has since been released and its slot reused.
+    private function slot_is_fresh(int index, GpuHandle handle) -> bool {
+        if (!self.slots[index].active) {
+            return true;
+        }
+        return self.slots[index].handle_generation != handle.generation;
+    }
+
+    private function compute_transition(
+        AccessDesc desc
+    ) -> SyncTransition {
+        let int index = desc.resource.index as int;
+        let SyncSlot slot = self.slots[index];
+        let bool fresh = self.slot_is_fresh(index, desc.resource);
+        let bool writes = access_is_write(desc.access);
+        let int desired_layout = desc.image ? desc.layout : GPU_LAYOUT_UNDEFINED;
+
+        var SyncBarrier barrier = zero_barrier();
+        barrier.resource = desc.resource;
+        barrier.to_step = desc.step;
+        barrier.image = desc.image;
+        barrier.dst_stage = desc.stage;
+        barrier.dst_access = desc.access;
+        barrier.src_queue = desc.queue;
+        barrier.dst_queue = desc.queue;
+        barrier.new_layout = desired_layout;
+        barrier.old_layout = desired_layout;
+
+        if (fresh) {
+            barrier.from_step = 0;
+            if (desc.image) {
+                // First use of an image must leave UNDEFINED. Buffers have no
+                // layout and only the first write needs no dependency.
+                barrier.src_stage = GPU_STAGE_TOP;
+                barrier.src_access = GPU_ACCESS_NONE;
+                barrier.old_layout = GPU_LAYOUT_UNDEFINED;
+                barrier.new_layout = desired_layout;
+                barrier.hazard = GPU_HAZARD_INITIAL;
+                return SyncTransition {
+                    barrier_needed: true,
+                    hazard: GPU_HAZARD_INITIAL,
+                    barrier: barrier
+                };
+            }
+            return SyncTransition {
+                barrier_needed: false,
+                hazard: GPU_HAZARD_NONE,
+                barrier: barrier
+            };
+        }
+
+        barrier.from_step = slot.last_step;
+        let bool had_write = slot.write_stage != (0 as uint32);
+        let bool had_reads = slot.read_stages != (0 as uint32);
+        let bool layout_differs = desc.image && slot.layout != desired_layout;
+        let bool queue_differs = slot.write_queue != 0
+            && slot.write_queue != desc.queue;
+        let bool read_queue_differs = had_reads && slot.read_queue != desc.queue;
+        let bool queue_change = queue_differs || read_queue_differs;
+
+        var int hazard = GPU_HAZARD_NONE;
+        var bool needed = false;
+        var uint32 src_stage = 0 as uint32;
+        var uint32 src_access = GPU_ACCESS_NONE;
+
+        if (writes) {
+            if (had_write) {
+                hazard = GPU_HAZARD_WAW;
+                needed = true;
+                src_stage = slot.write_stage;
+                src_access = slot.write_access;
+            } else if (had_reads) {
+                hazard = GPU_HAZARD_WAR;
+                needed = true;
+                src_stage = slot.read_stages;
+                src_access = GPU_ACCESS_NONE;
+            } else if (queue_change || layout_differs) {
+                needed = true;
+                src_stage = GPU_STAGE_TOP;
+            }
+        } else {
+            // Read access.
+            if (had_write) {
+                hazard = GPU_HAZARD_RAW;
+                needed = true;
+                src_stage = slot.write_stage;
+                src_access = slot.write_access;
+            } else if (had_reads) {
+                // Read after read: no execution hazard within one queue and
+                // layout. Layout changes or queue moves still need a barrier.
+                src_stage = slot.read_stages;
+                src_access = GPU_ACCESS_NONE;
+            }
+        }
+
+        if (queue_change) {
+            if (!needed) {
+                hazard = GPU_HAZARD_QUEUE;
+                needed = true;
+            }
+            if (src_stage == (0 as uint32)) {
+                if (had_write) {
+                    src_stage = slot.write_stage;
+                } else if (had_reads) {
+                    src_stage = slot.read_stages;
+                } else {
+                    src_stage = GPU_STAGE_TOP;
+                }
+            }
+            if (had_write) {
+                src_access = slot.write_access;
+            }
+        }
+
+        if (layout_differs) {
+            barrier.old_layout = slot.layout;
+            barrier.new_layout = desired_layout;
+            if (!needed) {
+                hazard = GPU_HAZARD_LAYOUT;
+                needed = true;
+            }
+            if (src_stage == (0 as uint32)) {
+                if (had_write) {
+                    src_stage = slot.write_stage;
+                } else if (had_reads) {
+                    src_stage = slot.read_stages;
+                } else {
+                    src_stage = GPU_STAGE_TOP;
+                }
+            }
+            if (had_write) {
+                src_access = slot.write_access;
+            }
+        } else {
+            barrier.old_layout = desired_layout;
+            barrier.new_layout = desired_layout;
+        }
+
+        if (needed) {
+            if (src_stage == (0 as uint32)) {
+                src_stage = GPU_STAGE_TOP;
+            }
+            barrier.src_stage = src_stage;
+            barrier.src_access = src_access;
+            barrier.hazard = hazard;
+            if (queue_change) {
+                var int prior_queue = slot.write_queue;
+                if (had_reads) {
+                    prior_queue = slot.read_queue;
+                }
+                barrier.src_queue = prior_queue;
+                barrier.dst_queue = desc.queue;
+                barrier.queue_transfer = true;
+            }
+        }
+
+        return SyncTransition {
+            barrier_needed: needed,
+            hazard: hazard,
+            barrier: barrier
+        };
+    }
+
+    // Plans a barrier for the next access and updates tracked state.
+    // Access that needs no barrier returns `barrier_needed == false` and
+    // `GPU_HAZARD_NONE` without allocating anything.
+    public function plan_access(
+        AccessDesc desc
+    ) -> result.Result<SyncTransition, int> {
+        if (self.slots == nullptr || self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (!access_desc_valid(desc)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (!self.slot_valid(desc.resource)) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        let int index = desc.resource.index as int;
+        let SyncTransition transition = self.compute_transition(desc);
+        if (transition.barrier_needed) {
+            let int shape = validate_barrier_shape(transition.barrier);
+            if (shape != GPU_OK) {
+                return result.err(shape);
+            }
+        }
+        self.apply_access(index, desc);
+        if (transition.barrier_needed) {
+            self.barrier_count = self.barrier_count + 1;
+            if (transition.hazard == GPU_HAZARD_INITIAL) {
+                self.initial_transitions = self.initial_transitions + 1;
+            }
+        }
+        return result.ok(transition);
+    }
+
+    private function apply_access(int index, AccessDesc desc) {
+        let SyncSlot before = self.slots[index];
+        let bool fresh = self.slot_is_fresh(index, desc.resource);
+        let bool writes = access_is_write(desc.access);
+        let int desired_layout = desc.image ? desc.layout : GPU_LAYOUT_UNDEFINED;
+
+        var SyncSlot next = SyncSlot {
+            active: true,
+            image: desc.image,
+            handle_generation: desc.resource.generation,
+            layout: desired_layout,
+            write_stage: 0 as uint32,
+            write_access: 0 as uint32,
+            write_queue: 0,
+            read_stages: 0 as uint32,
+            read_access: 0 as uint32,
+            read_queue: 0,
+            last_step: desc.step,
+            state_generation: 0 as uint32,
+            access_count: 0
+        };
+
+        if (fresh) {
+            next.state_generation = 1 as uint32;
+            next.access_count = 1;
+            if (writes) {
+                next.write_stage = desc.stage;
+                next.write_access = desc.access;
+                next.write_queue = desc.queue;
+            } else {
+                next.read_stages = desc.stage;
+                next.read_access = desc.access;
+                next.read_queue = desc.queue;
+            }
+            self.slots[index] = next;
+            if (!before.active) {
+                self.tracked_count = self.tracked_count + 1;
+            }
+            return;
+        }
+
+        next.state_generation = before.state_generation + (1 as uint32);
+        next.access_count = before.access_count + 1;
+        if (writes) {
+            next.write_stage = desc.stage;
+            next.write_access = desc.access;
+            next.write_queue = desc.queue;
+        } else {
+            if (before.write_stage != (0 as uint32)) {
+                next.read_stages = desc.stage;
+                next.read_access = desc.access;
+            } else {
+                next.read_stages = before.read_stages | desc.stage;
+                next.read_access = before.read_access | desc.access;
+            }
+            next.read_queue = desc.queue;
+        }
+        self.slots[index] = next;
+    }
+
+    // Validates a caller-supplied barrier against the next access without
+    // mutating tracker state. Rejects missing, redundant, and incompatible
+    // barriers so a caller cannot silently record an unusable plan.
+    public function validate_sequence(
+        AccessDesc desc,
+        SyncBarrier supplied
+    ) -> int {
+        if (self.slots == nullptr || self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (!access_desc_valid(desc)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (!self.slot_valid(desc.resource)) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        let SyncTransition planned = self.compute_transition(desc);
+        if (!planned.barrier_needed) {
+            // Any barrier supplied for an access that needs none is redundant.
+            if (validate_barrier_shape(supplied) == GPU_OK) {
+                self.redundant_rejections = self.redundant_rejections + 1;
+                return GPU_ERR_SYNC_REDUNDANT;
+            }
+            return GPU_ERR_SYNC_REDUNDANT;
+        }
+        let int shape = validate_barrier_shape(supplied);
+        if (shape == GPU_ERR_SYNC_REDUNDANT) {
+            self.redundant_rejections = self.redundant_rejections + 1;
+            return GPU_ERR_SYNC_REDUNDANT;
+        }
+        if (shape != GPU_OK) {
+            self.incompatible_rejections = self.incompatible_rejections + 1;
+            return shape;
+        }
+        if (!barrier_covers(planned.barrier, supplied)) {
+            self.incompatible_rejections = self.incompatible_rejections + 1;
+            return GPU_ERR_SYNC_BARRIER;
+        }
+        return GPU_OK;
+    }
+
+    public function state(GpuHandle handle) -> result.Result<AccessState, int> {
+        if (self.slots == nullptr || self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (!self.slot_valid(handle)) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        let int index = handle.index as int;
+        let SyncSlot slot = self.slots[index];
+        if (!slot.active || slot.handle_generation != handle.generation) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        return result.ok(AccessState {
+            resource: handle,
+            active: slot.active,
+            image: slot.image,
+            layout: slot.layout,
+            write_stage: slot.write_stage,
+            write_access: slot.write_access,
+            write_queue: slot.write_queue,
+            read_stages: slot.read_stages,
+            read_access: slot.read_access,
+            read_queue: slot.read_queue,
+            last_step: slot.last_step,
+            state_generation: slot.state_generation,
+            access_count: slot.access_count
+        });
+    }
+
+    // Forgets one handle's state, as when a resource is destroyed and the
+    // caller has already drained its work. Returns true if state existed.
+    public function forget(GpuHandle handle) -> bool {
+        if (self.slots == nullptr || self.shut_down) {
+            return false;
+        }
+        if (!self.slot_valid(handle)) {
+            return false;
+        }
+        let int index = handle.index as int;
+        let SyncSlot slot = self.slots[index];
+        if (!slot.active || slot.handle_generation != handle.generation) {
+            return false;
+        }
+        self.slots[index].active = false;
+        self.slots[index].write_stage = 0 as uint32;
+        self.slots[index].write_access = 0 as uint32;
+        self.slots[index].write_queue = 0;
+        self.slots[index].read_stages = 0 as uint32;
+        self.slots[index].read_access = 0 as uint32;
+        self.slots[index].read_queue = 0;
+        self.slots[index].layout = GPU_LAYOUT_UNDEFINED;
+        self.slots[index].last_step = 0;
+        if (self.tracked_count > 0) {
+            self.tracked_count = self.tracked_count - 1;
+        }
+        return true;
+    }
+
+    public function shutdown() -> int {
+        if (self.slots == nullptr || self.shut_down) {
+            return 0;
+        }
+        let int dropped = self.tracked_count;
+        var int index = 0;
+        while (index < self.capacity) {
+            self.slots[index].active = false;
+            self.slots[index].write_stage = 0 as uint32;
+            self.slots[index].write_access = 0 as uint32;
+            self.slots[index].write_queue = 0;
+            self.slots[index].read_stages = 0 as uint32;
+            self.slots[index].read_access = 0 as uint32;
+            self.slots[index].read_queue = 0;
+            self.slots[index].layout = GPU_LAYOUT_UNDEFINED;
+            self.slots[index].last_step = 0;
+            index = index + 1;
+        }
+        self.tracked_count = 0;
+        self.shut_down = true;
+        return dropped;
+    }
+
+    public function is_shutdown() -> bool {
+        return self.shut_down;
+    }
+
+    public function capacity() -> int {
+        return self.capacity;
+    }
+
+    public function tracked_count() -> int {
+        return self.tracked_count;
+    }
+
+    public function barrier_count() -> int {
+        return self.barrier_count;
+    }
+
+    public function initial_transition_count() -> int {
+        return self.initial_transitions;
+    }
+
+    public function redundant_rejections() -> int {
+        return self.redundant_rejections;
+    }
+
+    public function incompatible_rejections() -> int {
+        return self.incompatible_rejections;
+    }
+}
+
+// ---- Timeline and queue ordering -----------------------------------------
+
+public struct QueueTimeline {
+    public int queue;
+    public uint64 submitted;
+    public uint64 completed;
+    public int pending;
+    public int wait_count;
+}
+
+// Tracks per-queue submission and completion points so callers can implement
+// non-blocking waits, cross-queue dependencies, and fence/timeline retirement
+// without sleeping inside the library.
+public class SyncTimeline {
+    private owned ptr QueueTimeline queues;
+    private int slot_count;
+    private int shutdown_flag;
+
+    public static function create() -> result.Result<SyncTimeline, int> {
+        var ptr QueueTimeline block = memory.allocate<QueueTimeline>(
+            sizeof(QueueTimeline) * 4
+        );
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < 4) {
+            block[i] = QueueTimeline {
+                queue: i,
+                submitted: 0 as uint64,
+                completed: 0 as uint64,
+                pending: 0,
+                wait_count: 0
+            };
+            i = i + 1;
+        }
+        return result.ok(SyncTimeline {
+            queues: block,
+            slot_count: 4,
+            shutdown_flag: 0
+        });
+    }
+
+    private function queue_slot(int queue) -> int {
+        if (queue < 1 || queue > 3) {
+            return 0;
+        }
+        // Slots one through three map to the queue class value directly; slot
+        // zero is reserved for an invalid queue.
+        return queue;
+    }
+
+    public function submit(int queue, uint64 value) -> result.Result<uint64, int> {
+        if (self.shutdown_flag != 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        let int slot = self.queue_slot(queue);
+        if (slot == 0) {
+            return result.err(GPU_ERR_QUEUE);
+        }
+        if (value == (0 as uint64)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (value <= self.queues[slot].submitted) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        self.queues[slot].submitted = value;
+        self.queues[slot].pending = self.queues[slot].pending + 1;
+        return result.ok(value);
+    }
+
+    public function complete(int queue, uint64 value) -> result.Result<bool, int> {
+        if (self.shutdown_flag != 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        let int slot = self.queue_slot(queue);
+        if (slot == 0) {
+            return result.err(GPU_ERR_QUEUE);
+        }
+        if (value == (0 as uint64) || value > self.queues[slot].submitted) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (value > self.queues[slot].completed) {
+            self.queues[slot].completed = value;
+            if (self.queues[slot].pending > 0) {
+                self.queues[slot].pending = self.queues[slot].pending - 1;
+            }
+        }
+        return result.ok(true);
+    }
+
+    // Non-blocking check: reports GPU_OK when `value` has completed on
+    // `queue`, GPU_ERR_IN_FLIGHT when work is still pending, and
+    // GPU_ERR_QUEUE for an invalid queue class.
+    public function poll(int queue, uint64 value) -> int {
+        if (self.shutdown_flag != 0) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        let int slot = self.queue_slot(queue);
+        if (slot == 0) {
+            return GPU_ERR_QUEUE;
+        }
+        if (value == (0 as uint64)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (self.queues[slot].completed >= value) {
+            return GPU_OK;
+        }
+        return GPU_ERR_IN_FLIGHT;
+    }
+
+    // CPU wait bookkeeping: the caller blocks outside the library until
+    // `poll` would return GPU_OK. This records that the wait happened and
+    // returns the status so a failure is never silently treated as success.
+    public function wait(int queue, uint64 value) -> int {
+        let int status = self.poll(queue, value);
+        let int slot = self.queue_slot(queue);
+        if (slot != 0) {
+            self.queues[slot].wait_count = self.queues[slot].wait_count + 1;
+        }
+        return status;
+    }
+
+    // Validates a cross-queue dependency from (src_queue, src_value) to
+    // (dst_queue, dst_value). Both points must be submitted and the source
+    // must be strictly older than the dependent destination submission when
+    // they are on the same queue; cross-queue requires a timeline value that
+    // is at or below the submitted point so a semaphore wait can be encoded.
+    public function validate_dependency(
+        int src_queue,
+        uint64 src_value,
+        int dst_queue,
+        uint64 dst_value
+    ) -> int {
+        if (self.shutdown_flag != 0) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        let int src_slot = self.queue_slot(src_queue);
+        let int dst_slot = self.queue_slot(dst_queue);
+        if (src_slot == 0 || dst_slot == 0) {
+            return GPU_ERR_QUEUE;
+        }
+        if (src_value == (0 as uint64) || dst_value == (0 as uint64)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (src_value > self.queues[src_slot].submitted) {
+            return GPU_ERR_SYNC_BARRIER;
+        }
+        if (dst_value > self.queues[dst_slot].submitted) {
+            return GPU_ERR_SYNC_BARRIER;
+        }
+        if (src_queue == dst_queue && src_value >= dst_value) {
+            return GPU_ERR_SYNC_BARRIER;
+        }
+        return GPU_OK;
+    }
+
+    public function timeline(int queue) -> result.Result<QueueTimeline, int> {
+        if (self.shutdown_flag != 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        let int slot = self.queue_slot(queue);
+        if (slot == 0) {
+            return result.err(GPU_ERR_QUEUE);
+        }
+        let QueueTimeline snapshot = self.queues[slot];
+        return result.ok(QueueTimeline {
+            queue: snapshot.queue,
+            submitted: snapshot.submitted,
+            completed: snapshot.completed,
+            pending: snapshot.pending,
+            wait_count: snapshot.wait_count
+        });
+    }
+
+    public function shutdown() -> int {
+        if (self.shutdown_flag != 0) {
+            return 0;
+        }
+        self.shutdown_flag = 1;
+        return 1;
+    }
+
+    public function is_shutdown() -> bool {
+        return self.shutdown_flag != 0;
+    }
+}

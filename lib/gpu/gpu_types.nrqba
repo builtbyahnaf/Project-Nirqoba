@@ -42,6 +42,7 @@ public const int GPU_ERR_BACKEND = 23;
 public const int GPU_ERR_CAPACITY = 24;
 public const int GPU_ERR_QUEUE = 25;
 public const int GPU_ERR_GRAPH_HAZARD = 26;
+public const int GPU_ERR_SYNC_REDUNDANT = 27;
 
 // Resource kinds tracked by the lifetime registry.
 public const int GPU_KIND_BUFFER = 1;
