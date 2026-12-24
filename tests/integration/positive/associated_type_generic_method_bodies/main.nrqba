@@ -1,0 +1,42 @@
+interface Bag {
+    type Elem;
+    Elem function at(int i);
+    Elem function first();
+}
+
+struct Holder<T> {
+    T item;
+}
+
+impl<T> Bag for Holder<T> {
+    type Elem = T;
+    T function at(int i) { return self.item; }
+    T function first() {
+        Self::Elem local = self.item;
+        return local;
+    }
+}
+
+interface Producer<T> {
+    type Out;
+    Out function produce();
+}
+
+impl<T> Producer<T> for Holder<T> {
+    type Out = T;
+    T function produce() { return self.item; }
+}
+
+T function produce_as<C, T>(C c) where C: Producer<T, Out = T> {
+    return c.produce();
+}
+
+int function main() {
+    let Holder<int> hi = Holder<int> { item: 11 };
+    print(hi.first());
+    print(hi.at(0));
+    print(produce_as<Holder<int>, int>(hi));
+    let Holder<string> hs = Holder<string> { item: "hey" };
+    print(produce_as<Holder<string>, string>(hs));
+    return 0;
+}
