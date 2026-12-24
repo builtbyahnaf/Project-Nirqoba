@@ -1,0 +1,145 @@
+import json;
+import result;
+import string;
+
+int function expect(bool condition, int failures) {
+    if (condition) {
+        return failures;
+    }
+    return failures + 1;
+}
+
+bool function parses(string src) {
+    switch (json.parse(src)) {
+        case Result.Ok(json.JsonDocument d): { return true; }
+        case Result.Err(json.JsonError e): { return false; }
+    }
+    return false;
+}
+
+int function expect_checked_error(borrow mut ptr json.JsonDocument doc, int failures) {
+    let result.Result<string_owned, json.JsonError> checked = json.try_stringify(doc);
+    switch (checked) {
+        case Result.Ok(string_owned text): { return failures + 1; }
+        case Result.Err(json.JsonError e): {
+            failures = expect(e.line == (0 as int32), failures);
+            failures = expect(e.column == (0 as int32), failures);
+            failures = expect(e.message.length > 0, failures);
+            return failures;
+        }
+    }
+    return failures + 1;
+}
+
+int function main() {
+    var int failures = 0;
+
+    // A valid mixed document passes checked serialization and survives a
+    // compact round-trip with its styled strings unchanged.
+    var json.JsonDocument doc = json.JsonDocument.create();
+    let int32 root = doc.make_object();
+    doc.set_root(root);
+    let int32 list_node = doc.make_array();
+    doc.array_push(list_node, doc.make_int(0 as int64));
+    doc.array_push(list_node, doc.make_int(-9223372036854775808 as int64));
+    doc.array_push(list_node, doc.make_number(1.25));
+    doc.array_push(list_node, doc.make_bool(false));
+    doc.array_push(list_node, doc.make_null());
+    doc.object_set(root, "list", list_node);
+    doc.object_set(root, "text", doc.make_string("quote=\" slash=\\ line=\n tab=\t café 日本語"));
+    doc.object_set(root, "empty", doc.make_string(""));
+    doc.object_set(root, "true", doc.make_bool(true));
+    doc.object_set(root, "nested", doc.make_object());
+
+    let result.Result<string_owned, json.JsonError> valid = json.try_stringify(&doc);
+    switch (valid) {
+        case Result.Ok(string_owned compact): {
+            let result.Result<json.JsonDocument, json.JsonError> reparsed = json.parse(compact);
+            switch (reparsed) {
+                case Result.Ok(json.JsonDocument d): {
+                    var json.JsonDocument copy = d;
+                    let int32 r = copy.root();
+                    failures = expect(copy.as_string(copy.get(r, "text")) == "quote=\" slash=\\ line=\n tab=\t café 日本語", failures);
+                    failures = expect(copy.as_string(copy.get(r, "empty")) == "", failures);
+                    failures = expect(copy.is_bool(copy.get(r, "true")) && copy.as_bool(copy.get(r, "true")), failures);
+                    failures = expect(copy.as_int(copy.at(copy.get(r, "list"), 0 as int32)) == 0 as int64, failures);
+                    failures = expect(copy.as_int(copy.at(copy.get(r, "list"), 1 as int32)) == -9223372036854775808 as int64, failures);
+                    failures = expect(copy.as_number(copy.at(copy.get(r, "list"), 2 as int32)) == 1.25, failures);
+                    failures = expect(copy.is_null(copy.at(copy.get(r, "list"), 4 as int32)), failures);
+                    failures = expect(copy.len(copy.get(r, "nested")) == (0 as int32), failures);
+                }
+                case Result.Err(json.JsonError e): { failures = failures + 1; }
+            }
+        }
+        case Result.Err(json.JsonError e): { failures = failures + 1; }
+    }
+
+    let string_owned compact_text = json.stringify(&doc);
+    let string_owned pretty_two = json.stringify_pretty(&doc, 2 as int32);
+    let string_owned pretty_zero = json.stringify_pretty(&doc, 0 as int32);
+    let string_owned pretty_negative = json.stringify_pretty(&doc, -3 as int32);
+    let string_owned pretty_wide = json.stringify_pretty(&doc, 17 as int32);
+    failures = expect(pretty_zero == compact_text, failures);
+    failures = expect(pretty_negative == compact_text, failures);
+    failures = expect(pretty_two != compact_text, failures);
+    failures = expect(string.contains(pretty_two, "\n  \"text\": "), failures);
+    failures = expect(string.contains(pretty_two, "\n    0,"), failures);
+    failures = expect(string.contains(pretty_two, "\n  \"nested\": {}"), failures);
+    failures = expect(string.contains(pretty_wide, "                 \"text\": "), failures);
+
+    // Non-finite numbers are never written as NaN/Infinity by plain stringify;
+    // the checked API rejects them wherever they appear.
+    var json.JsonDocument nan_doc = json.JsonDocument.create();
+    let int32 nan_root = nan_doc.make_array();
+    nan_doc.set_root(nan_root);
+    nan_doc.array_push(nan_root, nan_doc.make_number(string.to_float("nan")));
+    nan_doc.array_push(nan_root, nan_doc.make_int(7 as int64));
+    let string_owned nan_text = json.stringify(&nan_doc);
+    failures = expect(nan_text == "[null,7]", failures);
+    failures = expect_checked_error(&nan_doc, failures);
+
+    var json.JsonDocument inf_doc = json.JsonDocument.create();
+    let int32 inf_root = inf_doc.make_object();
+    inf_doc.set_root(inf_root);
+    inf_doc.object_set(inf_root, "outer", inf_doc.make_array());
+    let int32 inf_list = inf_doc.get(inf_root, "outer");
+    inf_doc.array_push(inf_list, inf_doc.make_number(string.to_float("inf")));
+    failures = expect(json.stringify(&inf_doc) == "{\"outer\":[null]}", failures);
+    failures = expect_checked_error(&inf_doc, failures);
+
+    // Invalid UTF-8 is rejected by the checked API for both values and keys.
+    // Plain stringify still produces parseable output by substituting U+FFFD.
+    let string_owned invalid_byte = string.slice("é", 0, 1);
+    var json.JsonDocument bad_value = json.JsonDocument.create();
+    let int32 bad_value_root = bad_value.make_object();
+    bad_value.set_root(bad_value_root);
+    bad_value.object_set(bad_value_root, "bad", bad_value.make_string(invalid_byte));
+    failures = expect_checked_error(&bad_value, failures);
+    let string_owned sanitized = json.stringify(&bad_value);
+    failures = expect(parses(sanitized), failures);
+
+    var json.JsonDocument bad_key = json.JsonDocument.create();
+    let int32 bad_key_root = bad_key.make_object();
+    bad_key.set_root(bad_key_root);
+    bad_key.object_set(bad_key_root, invalid_byte, bad_key.make_int(1 as int64));
+    failures = expect_checked_error(&bad_key, failures);
+    let string_owned sanitized_key = json.stringify(&bad_key);
+    failures = expect(parses(sanitized_key), failures);
+
+    // Parser rejects malformed UTF-8 at the document start.
+    let result.Result<json.JsonDocument, json.JsonError> bad_parse = json.parse("\"" + invalid_byte + "\"");
+    switch (bad_parse) {
+        case Result.Ok(json.JsonDocument d): { failures = failures + 1; }
+        case Result.Err(json.JsonError e): {
+            failures = expect(e.line == (1 as int32), failures);
+            failures = expect(e.column == (1 as int32), failures);
+        }
+    }
+
+    print(failures);
+    if (failures == 0) {
+        print("json_serialization_checked_ok");
+        return 0;
+    }
+    return 1;
+}
