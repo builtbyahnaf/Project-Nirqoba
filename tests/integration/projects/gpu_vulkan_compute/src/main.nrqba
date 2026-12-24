@@ -1,0 +1,312 @@
+import result;
+import list;
+import fs;
+import gpu_types;
+import gpu_descriptor;
+import gpu_shader;
+import gpu_vulkan;
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): {
+            return ok ? 0 : -1;
+        }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function run_pipeline(
+    borrow ptr VulkanGpu gpu,
+    borrow ptr ShaderModule shader_meta,
+    borrow ptr list.List<uint8> bytes
+) {
+    print("reflect");
+    print((*shader_meta).entry_count());
+    print((*shader_meta).binding_count());
+    print((*shader_meta).has_push_constant() ? 1 : 0);
+    print((*shader_meta).push_constant_size());
+    print((*shader_meta).push_constant_stages() == GPU_SHADER_COMPUTE ? 1 : 0);
+    switch ((*shader_meta).binding_at(0)) {
+        case Result.Ok(ShaderBindingInfo b): {
+            print(b.set);
+            print(b.binding);
+            print(b.kind);
+            print(b.count);
+            print(b.stages == GPU_SHADER_COMPUTE ? 1 : 0);
+            print(b.writable ? 1 : 0);
+        }
+        case Result.Err(int err): {
+            print("binding_reflect_err");
+            print(err);
+            return 1;
+        }
+    }
+
+    let uint32 ssbo_usage = GPU_BUFFER_USAGE_STORAGE
+        | GPU_BUFFER_USAGE_TRANSFER_SRC | GPU_BUFFER_USAGE_TRANSFER_DST;
+    var GpuHandle buffer = handle_null();
+    switch ((*gpu).create_buffer(BufferDesc {
+        size: 32 as uint64,
+        usage: ssbo_usage,
+        memory_hint: GPU_MEMORY_DEVICE
+    })) {
+        case Result.Ok(GpuHandle h): { buffer = h; }
+        case Result.Err(int err): {
+            print("create_buffer_err");
+            print(err);
+            return 1;
+        }
+    }
+
+    var ptr uint8 init_data = memory.allocate<uint8>(32);
+    if (init_data == nullptr) {
+        return 1;
+    }
+    var int fill = 0;
+    while (fill < 32) {
+        init_data[fill] = 165 as uint8;
+        fill = fill + 1;
+    }
+    let int upload_code = (*gpu).upload_buffer(buffer, init_data, 32);
+    memory.deallocate(init_data);
+    print("upload");
+    print(upload_code);
+    if (upload_code != 0) {
+        return 1;
+    }
+
+    var ptr uint8 pre_data = memory.allocate<uint8>(32);
+    if (pre_data == nullptr) {
+        return 1;
+    }
+    let int pre_code = (*gpu).readback_buffer(buffer, pre_data, 32);
+    let int pre_byte = pre_data[0] as int;
+    memory.deallocate(pre_data);
+    print("readback_initial");
+    print(pre_code);
+    print(pre_byte);
+    if (pre_code != 0) {
+        return 1;
+    }
+
+    var GpuHandle set_layout = handle_null();
+    let result.Result<DescriptorLayout, int> layout_made =
+        DescriptorLayout.create(4);
+    switch (layout_made) {
+        case Result.Ok(DescriptorLayout layout): {
+            var int added = -1;
+            switch (layout.add_binding(DescriptorBinding {
+                binding: 0 as uint32,
+                kind: GPU_DESCRIPTOR_STORAGE_BUFFER,
+                count: 1 as uint32,
+                stages: GPU_SHADER_COMPUTE
+            })) {
+                case Result.Ok(bool ok): { added = ok ? 0 : -1; }
+                case Result.Err(int err): { added = err; }
+            }
+            print("layout_binding");
+            print(added);
+            if (added != 0) {
+                return 1;
+            }
+            switch ((*gpu).create_descriptor_layout(&layout)) {
+                case Result.Ok(GpuHandle h): { set_layout = h; }
+                case Result.Err(int err): {
+                    print("create_layout_err");
+                    print(err);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(int err): {
+            print("layout_create_err");
+            print(err);
+            return 1;
+        }
+    }
+
+    var GpuHandle pool = handle_null();
+    switch ((*gpu).create_descriptor_pool(set_layout, 4)) {
+        case Result.Ok(GpuHandle h): { pool = h; }
+        case Result.Err(int err): {
+            print("create_pool_err");
+            print(err);
+            return 1;
+        }
+    }
+    var GpuHandle set = handle_null();
+    switch ((*gpu).allocate_descriptor_set(pool)) {
+        case Result.Ok(GpuHandle h): { set = h; }
+        case Result.Err(int err): {
+            print("allocate_set_err");
+            print(err);
+            return 1;
+        }
+    }
+
+    var GpuHandle shader = handle_null();
+    switch ((*gpu).create_shader_module(shader_meta, bytes)) {
+        case Result.Ok(GpuHandle h): { shader = h; }
+        case Result.Err(int err): {
+            print("create_shader_err");
+            print(err);
+            return 1;
+        }
+    }
+
+    print("pipeline_bad_entry");
+    switch ((*gpu).create_compute_pipeline(
+        shader, shader_meta, set_layout, "missing", 4)) {
+        case Result.Ok(GpuHandle h): { print("unexpected"); return 1; }
+        case Result.Err(int err): { print(err); }
+    }
+    print("pipeline_bad_push");
+    switch ((*gpu).create_compute_pipeline(
+        shader, shader_meta, set_layout, "main", 8)) {
+        case Result.Ok(GpuHandle h): { print("unexpected"); return 1; }
+        case Result.Err(int err): { print(err); }
+    }
+
+    var GpuHandle pipeline = handle_null();
+    switch ((*gpu).create_compute_pipeline(
+        shader, shader_meta, set_layout, "main", 4)) {
+        case Result.Ok(GpuHandle h): { pipeline = h; }
+        case Result.Err(int err): {
+            print("create_pipeline_err");
+            print(err);
+            return 1;
+        }
+    }
+
+    let int update_code = (*gpu).update_descriptor_set(
+        set,
+        DescriptorWrite {
+            binding: 0 as uint32,
+            kind: GPU_DESCRIPTOR_STORAGE_BUFFER,
+            resource: buffer,
+            sampler: handle_null(),
+            offset: 0 as uint64,
+            range: 0 as uint64
+        }
+    );
+    print("set_update");
+    print(update_code);
+    if (update_code != 0) {
+        return 1;
+    }
+
+    var ptr uint8 push = memory.allocate<uint8>(4);
+    if (push == nullptr) {
+        return 1;
+    }
+    push[0] = 10 as uint8;
+    push[1] = 0 as uint8;
+    push[2] = 0 as uint8;
+    push[3] = 0 as uint8;
+    let int dispatch_code = (*gpu).dispatch_compute(
+        pipeline, set, 8 as uint32, 1 as uint32, 1 as uint32, push, 4 as uint32);
+    memory.deallocate(push);
+    print("dispatch");
+    print(dispatch_code);
+    if (dispatch_code != 0) {
+        return 1;
+    }
+
+    var ptr uint8 result_data = memory.allocate<uint8>(32);
+    if (result_data == nullptr) {
+        return 1;
+    }
+    let int result_code = (*gpu).readback_buffer(buffer, result_data, 32);
+    print("readback_result");
+    print(result_code);
+    if (result_code == 0) {
+        var int j = 0;
+        while (j < 8) {
+            let int base = j * 4;
+            let uint32 value = (result_data[base] as uint32)
+                | ((result_data[base + 1] as uint32) << (8 as uint32))
+                | ((result_data[base + 2] as uint32) << (16 as uint32))
+                | ((result_data[base + 3] as uint32) << (24 as uint32));
+            print(value);
+            j = j + 1;
+        }
+    }
+    memory.deallocate(result_data);
+    if (result_code != 0) {
+        return 1;
+    }
+
+    print("release_guards");
+    print(bool_status((*gpu).release_resource(buffer)));
+    print(bool_status((*gpu).release_resource(shader)));
+    print(bool_status((*gpu).release_resource(set_layout)));
+    print("free_set");
+    print((*gpu).free_descriptor_set(set));
+    print("release_order");
+    print(bool_status((*gpu).release_resource(buffer)));
+    print(bool_status((*gpu).release_resource(pipeline)));
+    print(bool_status((*gpu).release_resource(shader)));
+    print(bool_status((*gpu).release_resource(pool)));
+    print(bool_status((*gpu).release_resource(set_layout)));
+    print("counts");
+    print((*gpu).live_resource_count());
+    print((*gpu).retired_resource_count());
+    return 0;
+}
+
+int function run_compute(borrow ptr VulkanGpu gpu) {
+    let result.Result<ShaderModule, ShaderDiagnostic> parsed =
+        load_shader_module_file("assets/spv/compute.spv");
+    switch (parsed) {
+        case Result.Ok(ShaderModule shader_meta): {
+            let result.Result<list.List<uint8>, int> raw =
+                read_bytes("assets/spv/compute.spv");
+            switch (raw) {
+                case Result.Ok(list.List<uint8> raw_bytes): {
+                    var list.List<uint8> bytes = raw_bytes;
+                    return run_pipeline(gpu, &shader_meta, &bytes);
+                }
+                case Result.Err(int err): {
+                    print("spv_read_err");
+                    print(err);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): {
+            print("spv_parse_err");
+            print(diag.code);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function main() {
+    let result.Result<VulkanGpu, int> made = VulkanGpu.create(64);
+    switch (made) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            print(gpu.is_valid() ? 1 : 0);
+            print(gpu.has_queue(GPU_QUEUE_GRAPHICS) ? 1 : 0);
+            print(gpu.has_queue(GPU_QUEUE_COMPUTE) ? 1 : 0);
+            print(gpu.has_queue(GPU_QUEUE_TRANSFER) ? 1 : 0);
+            print(gpu.push_constant_limit() >= (128 as uint32) ? 1 : 0);
+            let int status = run_compute(&gpu);
+            print("shutdown");
+            print(gpu.shutdown());
+            print(gpu.is_shutdown() ? 1 : 0);
+            if (status != 0) {
+                return status;
+            }
+            print("compute_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_create_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}
