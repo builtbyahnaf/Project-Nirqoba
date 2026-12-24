@@ -1,0 +1,19 @@
+module alpha;
+
+public interface A {
+    int function a1();
+    int function a2();
+}
+
+public struct ImplA {
+    public int v;
+}
+
+impl A for ImplA {
+    int function a1() { return self.v + 1; }
+    int function a2() { return self.v + 2; }
+}
+
+public int function call_a(A value) {
+    return value.a1() * 100 + value.a2();
+}

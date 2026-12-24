@@ -1,0 +1,39 @@
+import alpha;
+import beta;
+
+interface M {
+    int function m1();
+    int function m2();
+    int function m3();
+    int function m4();
+}
+
+struct ImplM {
+    int v;
+}
+
+impl M for ImplM {
+    int function m1() { return self.v; }
+    int function m2() { return self.v + 1; }
+    int function m3() { return self.v + 2; }
+    int function m4() { return self.v + 3; }
+}
+
+int function main() {
+    let alpha.ImplA impl_a = alpha.ImplA { v: 10 };
+    let alpha.A a = impl_a;
+    print(a.a1());
+    print(a.a2());
+    print(alpha.call_a(a));
+    let beta.ImplB impl_b = beta.ImplB { v: 20 };
+    let beta.B b = impl_b;
+    print(b.b1());
+    print(b.b2());
+    print(b.b3());
+    print(beta.call_b(b));
+    let ImplM m = ImplM { v: 30 };
+    let M mm = m;
+    print(mm.m1());
+    print(mm.m4());
+    return 0;
+}

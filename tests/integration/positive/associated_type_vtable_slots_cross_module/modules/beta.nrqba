@@ -1,0 +1,21 @@
+module beta;
+
+public interface B {
+    int function b1();
+    int function b2();
+    int function b3();
+}
+
+public struct ImplB {
+    public int v;
+}
+
+impl B for ImplB {
+    int function b1() { return self.v + 1; }
+    int function b2() { return self.v + 2; }
+    int function b3() { return self.v + 3; }
+}
+
+public int function call_b(B value) {
+    return value.b1() + value.b2() * 10 + value.b3() * 100;
+}

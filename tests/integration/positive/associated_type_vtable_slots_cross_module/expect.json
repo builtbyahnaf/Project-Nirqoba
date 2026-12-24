@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "module_paths": ["modules"],
+  "expect_exit": 0,
+  "expect_stdout": "11\n12\n1112\n21\n22\n23\n2541\n30\n33\n"
+}
