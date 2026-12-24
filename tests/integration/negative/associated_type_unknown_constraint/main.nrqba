@@ -1,0 +1,12 @@
+interface Container {
+    type Item;
+    Item function first();
+}
+
+int function read<C>(C c) where C: Container<Missing = int> {
+    return 1;
+}
+
+int function main() {
+    return 0;
+}
