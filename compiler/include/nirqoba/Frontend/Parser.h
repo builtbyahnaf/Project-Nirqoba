@@ -103,7 +103,8 @@ class Parser {
                                                bool external = false,
                                                bool prototype = false,
                                                bool member = false,
-                                               bool comptime = false);
+                                               bool comptime = false,
+                                               bool allow_body = false);
   Type parse_type_annotation();
 
   // Statements.

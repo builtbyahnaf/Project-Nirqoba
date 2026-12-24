@@ -1428,6 +1428,33 @@ struct TypeBound {
   // A comma-separated repetition (`T: A, T: B`) keeps this false and is still
   // rejected as a duplicate constraint.
   bool continued = false;
+  // `T: Into<int>`: positional arguments for a generic interface bound.
+  std::vector<Type> interface_arguments;
+  // `T: Iterator<Item = int>`: associated-type equality constraints. The type
+  // written on the right is resolved at the call site and compared with the
+  // implementation's binding.
+  std::vector<std::pair<std::string, Type>> associated_bindings;
+};
+
+// One `type Item;` declaration inside an interface body.
+struct AssociatedTypeDecl {
+  std::string name;
+  SourceLocation location;
+};
+
+// One `type Item = int;` binding inside an impl block.
+struct AssociatedTypeBinding {
+  std::string name;
+  Type type;
+  SourceLocation location;
+};
+
+// One superinterface named in an interface's composition list. Generic
+// arguments are optional; an empty list names the bare interface.
+struct InterfaceRequirement {
+  std::string name;
+  std::vector<Type> arguments;
+  SourceLocation location;
 };
 
 enum class Visibility { Public, Private };
@@ -1819,16 +1846,26 @@ class InterfaceDecl {
  public:
   InterfaceDecl(std::string name, std::vector<std::unique_ptr<FunctionDecl>> methods,
                 SourceLocation location, Visibility visibility = Visibility::Public,
-                std::vector<std::string> type_parameters = {})
+                std::vector<std::string> type_parameters = {},
+                std::vector<AssociatedTypeDecl> associated_types = {},
+                std::vector<InterfaceRequirement> superinterfaces = {})
       : name_(std::move(name)), methods_(std::move(methods)),
         location_(std::move(location)), visibility_(visibility),
-        type_parameters_(std::move(type_parameters)) {}
+        type_parameters_(std::move(type_parameters)),
+        associated_types_(std::move(associated_types)),
+        superinterfaces_(std::move(superinterfaces)) {}
 
   const std::string& name() const { return name_; }
   // `interface Into<T>` is a template: `impl Into<int> for Meters` supplies the
   // argument, and each distinct set of them names a distinct interface.
   const std::vector<std::string>& type_parameters() const { return type_parameters_; }
   const std::vector<std::unique_ptr<FunctionDecl>>& methods() const { return methods_; }
+  const std::vector<AssociatedTypeDecl>& associated_types() const {
+    return associated_types_;
+  }
+  const std::vector<InterfaceRequirement>& superinterfaces() const {
+    return superinterfaces_;
+  }
   const SourceLocation& location() const { return location_; }
   Visibility visibility() const { return visibility_; }
 
@@ -1838,6 +1875,8 @@ class InterfaceDecl {
   SourceLocation location_;
   Visibility visibility_;
   std::vector<std::string> type_parameters_;
+  std::vector<AssociatedTypeDecl> associated_types_;
+  std::vector<InterfaceRequirement> superinterfaces_;
 };
 
 // `impl Shape for Circle { f64 function area() { ... } }`: the methods one type
@@ -1852,7 +1891,8 @@ class ImplDecl {
            std::vector<std::string> type_parameters = {},
            std::vector<Type> target_arguments = {},
            std::vector<Type> interface_arguments = {},
-           std::vector<TypeBound> bounds = {})
+           std::vector<TypeBound> bounds = {},
+           std::vector<AssociatedTypeBinding> associated_bindings = {})
       : interface_name_(std::move(interface_name)),
         target_name_(std::move(target_name)),
         methods_(std::move(methods)),
@@ -1861,11 +1901,16 @@ class ImplDecl {
         type_parameters_(std::move(type_parameters)),
         bounds_(std::move(bounds)),
         target_arguments_(std::move(target_arguments)),
-        interface_arguments_(std::move(interface_arguments)) {}
+        interface_arguments_(std::move(interface_arguments)),
+        associated_bindings_(std::move(associated_bindings)) {}
 
   const std::string& interface_name() const { return interface_name_; }
   // The arguments `impl Into<int> for ...` supplies, empty for a plain interface.
   const std::vector<Type>& interface_arguments() const { return interface_arguments_; }
+  // `type Item = int;` bindings written in the impl body.
+  const std::vector<AssociatedTypeBinding>& associated_bindings() const {
+    return associated_bindings_;
+  }
   std::string interface_base_name() const {
     const std::size_t lt = interface_name_.find('<');
     return lt == std::string::npos ? interface_name_ : interface_name_.substr(0, lt);
@@ -1887,6 +1932,7 @@ class ImplDecl {
   std::string interface_name_;
   std::string target_name_;
   std::vector<Type> interface_arguments_;
+  std::vector<AssociatedTypeBinding> associated_bindings_;
   std::vector<std::unique_ptr<FunctionDecl>> methods_;
   SourceLocation location_;
   Visibility visibility_;

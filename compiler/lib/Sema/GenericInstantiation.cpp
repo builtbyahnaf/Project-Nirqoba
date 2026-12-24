@@ -13,6 +13,23 @@ namespace {
 Type substitute_type_impl(const Type& type, const TypeSubstitution& substitution,
                           const ValueSubstitution& value_substitution) {
   if (!type.is_valid()) return type;
+  // An associated-type projection can be fixed directly by a `where` binding
+  // (`T::Item` under `T: Iterator<Item = int>`) or have its owner rewritten when
+  // the owner is a type variable (`T::Item` with `T = IntList`).
+  if (type.is_associated_type()) {
+    const std::string projection =
+        type.associated_owner() + "::" + type.associated_member();
+    const auto direct = substitution.find(projection);
+    if (direct != substitution.end()) return direct->second;
+    const auto owner = substitution.find(type.associated_owner());
+    if (owner != substitution.end()) {
+      const Type& mapped = owner->second;
+      const std::string mapped_owner =
+          mapped.is_struct() ? mapped.struct_name() : mapped.to_string();
+      return Type::associated_type(mapped_owner, type.associated_member());
+    }
+    return type;
+  }
   // A type variable is a bare named type: the parser cannot tell `T` from a struct
   // it has not seen yet, and both reach Sema as a struct type with no arguments and
   // no layout. Only the substitution table can say which one this is.

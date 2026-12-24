@@ -2576,16 +2576,36 @@ vector<TypeBound> Parser::parse_where_clause() {
       }
       return trait_name;
     };
-    string trait_name = parse_trait_name();
-    if (trait_name.empty()) break;
-    bounds.push_back(TypeBound{parameter.text, move(trait_name), parameter.location});
+    auto parse_bound_entry = [&](bool continued) -> bool {
+      string trait_name = parse_trait_name();
+      if (trait_name.empty()) return false;
+      TypeBound bound{parameter.text, std::move(trait_name), parameter.location,
+                      continued};
+      // `Iterator<Item = int>` and `Into<int>`: the angle-bracket tail carries
+      // positional interface arguments and associated-type equality bindings.
+      if (match(TokenKind::Less)) {
+        while (!check(TokenKind::Greater) && !check(TokenKind::GreaterGreater) &&
+               !check(TokenKind::EndOfFile)) {
+          if (check(TokenKind::Identifier) && peek(1).kind == TokenKind::Equal) {
+            const Token member = advance();
+            advance();  // '='
+            Type binding = parse_type_annotation();
+            bound.associated_bindings.emplace_back(member.text, std::move(binding));
+          } else {
+            bound.interface_arguments.push_back(parse_type_annotation());
+          }
+          if (!match(TokenKind::Comma)) break;
+        }
+        expect(TokenKind::Greater, "after the interface bound's arguments");
+      }
+      bounds.push_back(std::move(bound));
+      return true;
+    };
+    if (!parse_bound_entry(false)) break;
     // `T: A + B` requires both traits. The '+' marker records that these share
     // one clause, while a comma-separated `T: A, T: B` stays a duplicate.
     while (match(TokenKind::Plus)) {
-      string extra = parse_trait_name();
-      if (extra.empty()) break;
-      bounds.push_back(
-          TypeBound{parameter.text, move(extra), parameter.location, /*continued=*/true});
+      if (!parse_bound_entry(true)) break;
     }
   } while (match(TokenKind::Comma));
   return bounds;
@@ -2975,10 +2995,80 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility) {
   const Token name = advance();
   vector<string> type_parameters;
   if (check(TokenKind::Less)) type_parameters = parse_type_parameter_list();
+  // `interface Growable : Container, Sized { ... }`: every named superinterface
+  // contributes its methods and associated types to the composed contract.
+  vector<InterfaceRequirement> superinterfaces;
+  if (match(TokenKind::Colon)) {
+    do {
+      if (!check(TokenKind::Identifier)) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a superinterface name after ':' in the interface header");
+        break;
+      }
+      const Token super_token = advance();
+      string super_name = super_token.text;
+      while (match(TokenKind::Dot)) {
+        if (!check(TokenKind::Identifier)) {
+          error_at(peek(), diag::kExpectedToken,
+                   "expected a name after '.' in the superinterface name");
+          break;
+        }
+        super_name += "." + advance().text;
+      }
+      vector<Type> super_arguments;
+      if (check(TokenKind::Less)) super_arguments = parse_generic_type_arguments();
+      superinterfaces.push_back(InterfaceRequirement{
+          std::move(super_name), std::move(super_arguments), super_token.location});
+    } while (match(TokenKind::Comma));
+  }
   expect(TokenKind::LBrace, "to open the interface body");
-  vector<unique_ptr<FunctionDecl>> methods = parse_prototype_members("interface");
-  return make_unique<InterfaceDecl>(name.text, move(methods), interface_tok.location,
-                                    visibility, move(type_parameters));
+  vector<AssociatedTypeDecl> associated_types;
+  vector<unique_ptr<FunctionDecl>> methods;
+  while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+    const size_t before = position_;
+    if (check(TokenKind::KwType)) {
+      const Token type_token = advance();  // 'type'
+      if (!check(TokenKind::Identifier)) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected an associated type name after 'type' in the interface body");
+        if (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) advance();
+      } else {
+        const Token member = advance();
+        expect(TokenKind::Semicolon, "after the associated type declaration");
+        bool duplicate = false;
+        for (const AssociatedTypeDecl& existing : associated_types)
+          if (existing.name == member.text) duplicate = true;
+        if (duplicate) {
+          diagnostics_.error(diag::kDuplicateName, type_token.location,
+                             "interface '" + name.text +
+                                 "' declares associated type '" + member.text +
+                                 "' more than once");
+        } else {
+          associated_types.push_back(
+              AssociatedTypeDecl{member.text, type_token.location});
+        }
+      }
+    } else {
+      unique_ptr<FunctionDecl> method = parse_function(
+          Visibility::Public, /*external=*/false, /*prototype=*/true,
+          /*member=*/true, /*comptime=*/false, /*allow_body=*/true);
+      if (method) {
+        methods.push_back(std::move(method));
+      } else {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a method signature or 'type' declaration in the interface "
+                 "body, found " + describe_token(peek()));
+        synchronize();
+      }
+    }
+    if (position_ == before) advance();
+  }
+  expect(TokenKind::RBrace, "to close the interface body");
+  return make_unique<InterfaceDecl>(name.text, std::move(methods),
+                                    interface_tok.location, visibility,
+                                    std::move(type_parameters),
+                                    std::move(associated_types),
+                                    std::move(superinterfaces));
 }
 
 // `impl Shape for Circle { ... }`: one type's implementation of one interface.
@@ -3053,18 +3143,48 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
   }
   advance();  // '{'
   vector<unique_ptr<FunctionDecl>> methods;
+  vector<AssociatedTypeBinding> associated_bindings;
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
     const size_t before = position_;
-    unique_ptr<FunctionDecl> method =
-        parse_function(Visibility::Public, /*external=*/false,
-                       /*prototype=*/false, /*member=*/true);
-    if (method) {
-      methods.push_back(move(method));
+    if (check(TokenKind::KwType)) {
+      const Token type_token = advance();  // 'type'
+      if (!check(TokenKind::Identifier)) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected an associated type name after 'type' in the impl body");
+        while (!check(TokenKind::Semicolon) && !check(TokenKind::RBrace) &&
+               !check(TokenKind::EndOfFile))
+          advance();
+        if (check(TokenKind::Semicolon)) advance();
+      } else {
+        const Token member = advance();
+        if (!match(TokenKind::Equal)) {
+          error_at(peek(), diag::kExpectedToken,
+                   "expected '=' after 'type " + member.text +
+                       "' in the impl body");
+          while (!check(TokenKind::Semicolon) && !check(TokenKind::RBrace) &&
+                 !check(TokenKind::EndOfFile))
+            advance();
+          if (check(TokenKind::Semicolon)) advance();
+        } else {
+          Type binding_type = parse_type_annotation();
+          expect(TokenKind::Semicolon,
+                 "after the associated type binding 'type " + member.text + "'");
+          associated_bindings.push_back(AssociatedTypeBinding{
+              member.text, std::move(binding_type), type_token.location});
+        }
+      }
     } else {
-      error_at(peek(), diag::kExpectedToken,
-               "expected a method body in the impl block, found " +
-                   describe_token(peek()));
-      synchronize();
+      unique_ptr<FunctionDecl> method =
+          parse_function(Visibility::Public, /*external=*/false,
+                         /*prototype=*/false, /*member=*/true);
+      if (method) {
+        methods.push_back(move(method));
+      } else {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a method body or associated type binding in the impl "
+                 "block, found " + describe_token(peek()));
+        synchronize();
+      }
     }
     if (position_ == before) advance();
   }
@@ -3072,7 +3192,8 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
   return make_unique<ImplDecl>(interface_instance, target_name.text,
                                move(methods), impl_tok.location, visibility,
                                move(type_parameters), move(target_arguments),
-                               move(interface_arguments), move(bounds));
+                               move(interface_arguments), move(bounds),
+                               move(associated_bindings));
 }
 
 // `do { ... } while (cond);`: the body runs once before the condition is read.
@@ -3177,7 +3298,7 @@ StmtPtr Parser::parse_label() {
 
 unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool external,
                                                bool prototype, bool member,
-                                               bool comptime) {
+                                               bool comptime, bool allow_body) {
   if (external) advance();  // 'extern'
   CallingConvention calling_convention = CallingConvention::Default;
   bool has_explicit_cc = false;
@@ -3435,9 +3556,10 @@ unique_ptr<FunctionDecl> Parser::parse_function(Visibility visibility, bool exte
 
   // A foreign declaration describes a C ABI and has no body: the symbol is
   // resolved at link time, so the declaration ends at the parameter list. A trait
-  // or interface member is a signature for the same reason and stops in the same
-  // place; only `extern` marks the declaration as a foreign symbol.
-  if (external || prototype) {
+  // or interface member without a body is a signature for the same reason and
+  // stops in the same place; an interface member may also carry a default body.
+  const bool has_interface_default = prototype && allow_body && check(TokenKind::LBrace);
+  if (external || (prototype && !has_interface_default)) {
     if (!check(TokenKind::Semicolon)) {
       error_at(peek(), diag::kExpectedToken,
                std::string("expected ';' after ") +
@@ -3684,7 +3806,19 @@ Type Parser::parse_type_annotation() {
     // `Option<Box<int>>`). Builtins with `memory.` prefix preserve direct
     // mapping when single-argument; all other parameterized names preserve
     // their generic base and arguments for Sema instantiation / Result lookup.
-    if (check(TokenKind::Less)) {
+    // `T::Item` or `Container::Item`: an associated-type projection. The owner
+    // stays in the type until Sema resolves the implementation binding.
+    if (check(TokenKind::ColonColon)) {
+      advance();  // '::'
+      if (!check(TokenKind::Identifier)) {
+        error_at(peek(), kUnknownType,
+                 "expected an associated type name after '::'");
+        base_type = Type::error();
+      } else {
+        const Token member = advance();
+        base_type = Type::associated_type(name, member.text);
+      }
+    } else if (check(TokenKind::Less)) {
       const Token open = advance();  // '<'
       vector<Type> type_args;
       if (!check(TokenKind::Greater) && !check(TokenKind::GreaterGreater)) {
@@ -3733,6 +3867,20 @@ Type Parser::parse_type_annotation() {
       base_type = alias->second;
     } else {
       base_type = Type::struct_type(name);
+    }
+    // `Box<T>::Item`: the generic instance spelled the owner.
+    if (base_type.is_valid() && check(TokenKind::ColonColon)) {
+      advance();  // '::'
+      if (!check(TokenKind::Identifier)) {
+        error_at(peek(), kUnknownType,
+                 "expected an associated type name after '::'");
+        base_type = Type::error();
+      } else {
+        const string member = advance().text;
+        const string owner =
+            base_type.is_struct() ? base_type.struct_name() : name;
+        base_type = Type::associated_type(owner, member);
+      }
     }
   } else if (match(TokenKind::LParen)) {
     vector<Type> tuple_elements;

@@ -152,6 +152,10 @@ enum class TypeKind {
   // Payload-bearing algebraic data type (`enum Option<T> { Some(T), None }`),
   // lowered as `{ i32 tag, [N x unit] payload }` with a tag-switched drop-walk.
   Adt,
+  // An associated-type projection (`T::Item`, `Container::Item`). It is a
+  // placeholder until Sema resolves the owner's implementation binding; no
+  // value of this kind survives into lowering.
+  AssociatedType,
 };
 
 class Type;
@@ -269,6 +273,7 @@ class Type {
   static Type async_semaphore_type();
   static Type function_type(std::vector<Type> parameter_types, Type return_type);
   static Type any_function_type();
+  static Type associated_type(std::string owner, std::string member);
 
   TypeKind kind() const { return kind_; }
 
@@ -460,6 +465,9 @@ class Type {
   void set_repr_c(bool repr_c);
   bool is_enum() const { return kind_ == TypeKind::Enum; }
   bool is_adt() const { return kind_ == TypeKind::Adt; }
+  bool is_associated_type() const { return kind_ == TypeKind::AssociatedType; }
+  const std::string& associated_owner() const;
+  const std::string& associated_member() const;
   // The declared name of an enum type, stored where a struct keeps its own.
   const std::string& enum_name() const;
   const std::string& adt_name() const { return struct_name(); }
@@ -642,6 +650,10 @@ struct TypeData {
   std::vector<AdtVariant> adt_variants;
   std::string generic_base_name;
   std::vector<Type> type_arguments;
+  // Associated-type projection owner and member (`T::Item` -> owner "T",
+  // member "Item").
+  std::string associated_owner;
+  std::string associated_member;
 };
 
 Type parse_type_name(std::string_view spelling);

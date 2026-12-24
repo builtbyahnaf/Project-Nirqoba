@@ -160,6 +160,7 @@ struct GenericImplInfo {
   std::vector<std::string> type_parameters;
   std::vector<TypeBound> bounds;
   std::vector<const FunctionDecl*> methods;
+  std::vector<AssociatedTypeBinding> associated_bindings;
   SourceLocation location;
   // The unit whose `impl` block declared the template: the clones are emitted
   // there, and the module name is what their symbols resolve against.
@@ -324,6 +325,8 @@ class TypeChecker {
   // may promise to provide. The order is the vtable's order.
   struct InterfaceInfo {
     std::string name;
+    // Flattened method order: superinterface methods first (so a subinterface
+    // vtable is a prefix-compatible extension of its supers), then own methods.
     std::vector<const FunctionDecl*> methods;
     std::unordered_map<std::string, size_t> method_index;
     SourceLocation location;
@@ -337,12 +340,26 @@ class TypeChecker {
     // declared signature, because the receiver's type is the type doing the
     // implementing and cannot be written in a declaration.
     bool operator_trait = false;
+    // Interface composition. `superinterfaces` holds resolved interface names in
+    // declaration order; `method_origin` names the interface that originally
+    // declared each flattened method; `method_has_default` marks methods that
+    // provide a default body.
+    std::vector<std::string> superinterfaces;
+    std::unordered_map<std::string, std::string> method_origin;
+    std::unordered_map<std::string, bool> method_has_default;
+    // Associated types flattened from supers plus this interface's own list, in
+    // declaration order, and the interface that declared each one.
+    std::vector<std::string> associated_types;
+    std::unordered_map<std::string, std::string> associated_origin;
   };
   // One type's implementation of one interface.
   struct ImplInfo {
     std::string interface_name;
     std::string target_name;
     std::unordered_map<std::string, const FunctionDecl*> methods;
+    // `type Item = int;`: resolved binding values for every associated type the
+    // interface (including inherited ones) declares.
+    std::unordered_map<std::string, Type> associated_bindings;
   };
   const InterfaceInfo* find_interface(const std::string& name) const;
   // `Into<int>` is a distinct interface from `Into<double>`, materialized from
@@ -384,6 +401,16 @@ class TypeChecker {
   // dispatch tables are built from.
   bool implements_interface(const std::string& interface_name,
                             const std::string& type_name) const;
+  // True when `candidate` is `base` or composes it transitively.
+  bool interface_extends(const std::string& candidate,
+                         const std::string& base) const;
+  const ImplInfo* find_impl_info(const std::string& interface_name,
+                                 const std::string& target_name) const;
+  // Resolves `T::Item` / `Container::Item` using the concrete owner's impl
+  // bindings (and the active override map while an impl is being validated).
+  Type resolve_associated_type(const Type& type,
+                               std::unordered_set<std::string>& active,
+                               const SourceLocation& location, bool report);
   // The value an interface is at run time: `{ data_ptr, vtable_ptr }`.
   static Type interface_object_type(const std::string& name);
   const InterfaceInfo* interface_of(const Type& type) const;
@@ -1126,6 +1153,11 @@ class TypeChecker {
   std::unordered_map<std::string, AsyncInfo> async_functions_;
   std::unordered_map<std::string, InterfaceInfo> interfaces_;
   std::unordered_map<std::string, ImplInfo> impls_;
+  // Active associated-type binding overrides while an impl's signatures are
+  // being compared against the interface contract, keyed by `Owner::Member`,
+  // `InterfaceName::Member`, and bare member name.
+  const std::unordered_map<std::string, Type>* active_associated_bindings_ =
+      nullptr;
   // The built-in `Drop` interface's one method signature. The compiler owns it,
   // because teardown is part of the language rather than something a program
   // declares: `impl Drop for T { function drop() { ... } }` is enough to opt a

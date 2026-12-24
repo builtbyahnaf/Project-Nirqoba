@@ -277,6 +277,22 @@ Type Type::any_function_type() {
   return t;
 }
 
+Type Type::associated_type(string owner, string member) {
+  Type t(TypeKind::AssociatedType);
+  t.data_ = make_shared<TypeData>();
+  t.data_->associated_owner = move(owner);
+  t.data_->associated_member = move(member);
+  return t;
+}
+
+const string& Type::associated_owner() const {
+  return data_ ? data_->associated_owner : kEmptyString;
+}
+
+const string& Type::associated_member() const {
+  return data_ ? data_->associated_member : kEmptyString;
+}
+
 bool Type::is_any_function() const {
   return kind_ == TypeKind::Function && data_ && data_->any_function;
 }
@@ -639,6 +655,8 @@ string Type::to_string() const {
     case TypeKind::Enum:
     case TypeKind::Adt:
       return struct_name();
+    case TypeKind::AssociatedType:
+      return associated_owner() + "::" + associated_member();
     case TypeKind::Error: return "<error>";
   }
   return "<error>";
@@ -750,6 +768,12 @@ string Type::mangle() const {
       s += "_R_" + function_return_type().mangle();
       return s;
     }
+    case TypeKind::AssociatedType: {
+      const string owner = sanitize_mangle_component(associated_owner());
+      const string member = sanitize_mangle_component(associated_member());
+      return "AT" + std::to_string(owner.size()) + "_" + owner + "_" +
+             std::to_string(member.size()) + "_" + member;
+    }
     case TypeKind::Error: return "error";
   }
   return "error";
@@ -806,6 +830,9 @@ bool operator==(const Type& lhs, const Type& rhs) {
       return lhs.enum_name() == rhs.enum_name();
     case TypeKind::Adt:
       return lhs.adt_name() == rhs.adt_name();
+    case TypeKind::AssociatedType:
+      return lhs.associated_owner() == rhs.associated_owner() &&
+             lhs.associated_member() == rhs.associated_member();
     case TypeKind::Function: {
       if (lhs.is_any_function() || rhs.is_any_function()) {
         return lhs.is_any_function() == rhs.is_any_function();
