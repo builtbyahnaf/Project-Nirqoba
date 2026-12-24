@@ -411,6 +411,35 @@ class TypeChecker {
   Type resolve_associated_type(const Type& type,
                                std::unordered_set<std::string>& active,
                                const SourceLocation& location, bool report);
+  // Resolves `Self::Item` / `<Interface>::Item` in an interface method
+  // signature against one implementation's associated-type bindings.
+  Type resolve_interface_member_type(const Type& type,
+                                     const InterfaceInfo& iface,
+                                     const ImplInfo& impl);
+  // Resolves a method call inside a monomorphized body against the interfaces
+  // promised by that body's `where` bounds before falling back to the plain
+  // impl table. Returns true when a bound supplied the method (or reported an
+  // ambiguity between equally specific bounds).
+  bool try_check_bound_method_call(CallExpr& call, const Type& receiver_type,
+                                   const std::string& target,
+                                   const std::string& method_name,
+                                   Type& result);
+  // Adds `T::Item -> concrete` substitutions derived from `where` bounds with
+  // associated-type equality constraints (`where T: Iterator<Item = int>`).
+  void add_bound_projection_substitutions(
+      const std::vector<std::string>& type_parameters,
+      const std::vector<TypeBound>& bounds,
+      const std::vector<Type>& type_arguments,
+      TypeSubstitution& substitution);
+  // Remembers the interfaces promised by `where` bounds for a monomorphized
+  // function body, so a method call on a concrete type argument prefers the
+  // method supplied through its bound rather than an unrelated impl.
+  void record_bound_interfaces(const FunctionDecl& declaration,
+                               const std::vector<std::string>& type_parameters,
+                               const std::vector<TypeBound>& bounds,
+                               const std::vector<Type>& type_arguments);
+  std::vector<std::string> bound_interfaces_for_current(
+      const std::string& target) const;
   // The value an interface is at run time: `{ data_ptr, vtable_ptr }`.
   static Type interface_object_type(const std::string& name);
   const InterfaceInfo* interface_of(const Type& type) const;
@@ -1158,6 +1187,17 @@ class TypeChecker {
   // `InterfaceName::Member`, and bare member name.
   const std::unordered_map<std::string, Type>* active_associated_bindings_ =
       nullptr;
+  // Associated-type bindings of the impl block a method body was written in,
+  // kept per function so `Self::Item` still resolves when the body is checked
+  // later, outside `check_impls`.
+  std::unordered_map<
+      const FunctionDecl*,
+      std::shared_ptr<const std::unordered_map<std::string, Type>>>
+      associated_bindings_by_function_;
+  // Programs whose interface declarations were already cataloged in this check;
+  // the driver calls `register_interfaces` twice per module, and re-running the
+  // pass would repeat composition/conflict diagnostics.
+  std::unordered_set<const Program*> registered_interface_programs_;
   // The built-in `Drop` interface's one method signature. The compiler owns it,
   // because teardown is part of the language rather than something a program
   // declares: `impl Drop for T { function drop() { ... } }` is enough to opt a
@@ -1216,6 +1256,11 @@ class TypeChecker {
   // Active AST Program receiving synthesized closure functions and env structs.
   Program* current_program_ = nullptr;
   const BlockStmt* current_function_body_ = nullptr;
+  // Interface bounds in force for a monomorphized function body, keyed by the
+  // body being checked: concrete type name -> bound interface names.
+  std::unordered_map<const BlockStmt*,
+                     std::vector<std::pair<std::string, std::string>>>
+      bound_interfaces_by_body_;
   uint64_t next_closure_id_ = 0;
   bool inferring_closure_return_ = false;
   std::vector<PendingClosureFunction> pending_closure_functions_;
@@ -1288,6 +1333,8 @@ class TypeChecker {
     std::vector<ActiveClosure> active_closures;
     std::string current_module;
     bool checking_comptime_function = false;
+    const std::unordered_map<std::string, Type>* active_associated_bindings =
+        nullptr;
   };
   FunctionStateSnapshot capture_function_state() const;
   void restore_function_state(FunctionStateSnapshot& state);
