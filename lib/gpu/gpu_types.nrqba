@@ -63,6 +63,7 @@ public const int GPU_STATE_UNUSED = 0;
 public const int GPU_STATE_READY = 1;
 public const int GPU_STATE_IN_USE = 2;
 public const int GPU_STATE_RETIRED = 3;
+public const int GPU_STATE_FREED = 4;
 
 // Buffer usage bits.
 public const uint32 GPU_BUFFER_USAGE_VERTEX = 0x00000001;

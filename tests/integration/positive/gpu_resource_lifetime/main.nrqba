@@ -1,0 +1,141 @@
+import result;
+import gpu_types;
+import gpu_resource;
+
+GpuHandle function handle_or_null(result.Result<GpuHandle, int> value) {
+    return match value {
+        Result.Ok(GpuHandle h) => h,
+        Result.Err(int err) => handle_null()
+    };
+}
+
+int function err_of_handle(result.Result<GpuHandle, int> value) {
+    return match value {
+        Result.Ok(GpuHandle h) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_bool(result.Result<bool, int> value) {
+    return match value {
+        Result.Ok(bool ok) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function bool_value(result.Result<bool, int> value) {
+    return match value {
+        Result.Ok(bool ok) => 1,
+        Result.Err(int err) => 0
+    };
+}
+
+int function run(ResourceRegistry reg) {
+    let BufferDesc buffer = BufferDesc {
+        size: 256 as uint64,
+        usage: GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_TRANSFER_SRC,
+        memory_hint: GPU_MEMORY_DEVICE
+    };
+    let ImageDesc image = ImageDesc {
+        width: 4 as uint32,
+        height: 4 as uint32,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM,
+        usage: GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_DST,
+        samples: 1 as uint32
+    };
+
+    let GpuHandle h1 = handle_or_null(reg.create_buffer(buffer));
+    let GpuHandle h2 = handle_or_null(reg.create_image(image));
+    let GpuHandle h3 = handle_or_null(reg.create_buffer(buffer));
+    print(h1.index);
+    print(h1.generation);
+    print(h2.index);
+    print(h3.index);
+    print(reg.live_count());
+    print(reg.peak_live());
+
+    // Capacity 5 reserves slot zero for the null handle, leaving four usable
+    // slots. Fill the last slot, prove the next allocation is rejected, then
+    // free it for the later reuse test.
+    let GpuHandle h_extra = handle_or_null(reg.create_buffer(buffer));
+    print(h_extra.index);
+    print(reg.peak_live());
+    print(err_of_handle(reg.create_buffer(buffer)));
+    print(bool_value(reg.release(h_extra)));
+
+    print(bool_value(reg.set_native(h1, 100 as uint64)));
+    switch (reg.native_token(h1)) {
+        case Result.Ok(uint64 token): { print(token); }
+        case Result.Err(int err): { print(err); }
+    }
+
+    // In-flight work blocks immediate release until its serial completes.
+    print(bool_value(reg.mark_in_use(h1, 5 as uint64)));
+    print(err_of_bool(reg.release(h1)));
+    print(err_of_bool(reg.complete(h1, 4 as uint64)));
+    print(bool_value(reg.complete(h1, 5 as uint64)));
+    print(bool_value(reg.release(h1)));
+    print(reg.handle_status(h1));
+    print(err_of_bool(reg.release(h1)));
+
+    // The slot is reused with a higher generation; the old handle is stale.
+    let GpuHandle h4 = handle_or_null(reg.create_buffer(buffer));
+    print(h4.index);
+    print(h4.generation);
+    print(reg.handle_status(h1));
+    print(err_of_bool(reg.release(h1)));
+
+    // Dependencies reject cycles and block releasing the dependency first.
+    let GpuHandle h5 = handle_or_null(reg.create_buffer(buffer));
+    print(h5.index);
+    print(bool_value(reg.add_dependency(h4, h5)));
+    print(err_of_bool(reg.add_dependency(h5, h4)));
+    print(err_of_bool(reg.release(h5)));
+
+    // Retirement defers reclamation until the GPU timeline catches up.
+    print(bool_value(reg.retire(h4, 10 as uint64)));
+    print(reg.live_count());
+    print(reg.retired_count());
+    print(err_of_bool(reg.retire(h4, 11 as uint64)));
+    print(err_of_bool(reg.release(h4)));
+    print(reg.reclaim(9 as uint64));
+    print(reg.retired_count());
+    print(err_of_bool(reg.release(h5)));
+    print(reg.reclaim(10 as uint64));
+    print(reg.retired_count());
+    print(bool_value(reg.release(h5)));
+
+    switch (reg.info(h2)) {
+        case Result.Ok(ResourceInfo info): {
+            print(info.kind);
+            print(info.width);
+            print(info.height);
+            print(info.size);
+            print(info.format);
+        }
+        case Result.Err(int err): { print(err); }
+    }
+
+    print(reg.leak_count());
+    print(reg.validate_no_leaks());
+    print(reg.shutdown());
+    print(reg.is_shutdown());
+    print(reg.live_count());
+    print(reg.retired_count());
+    return 0;
+}
+
+int function main() {
+    let result.Result<ResourceRegistry, int> made = ResourceRegistry.create(5);
+    switch (made) {
+        case Result.Ok(ResourceRegistry created): { return run(created); }
+        case Result.Err(int err): {
+            print(-1);
+            return 1;
+        }
+    }
+    return 0;
+}

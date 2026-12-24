@@ -1,0 +1,604 @@
+module gpu_resource;
+
+import result;
+import gpu_types;
+
+// Generation-tagged resource registry with explicit lifetime validation.
+//
+// The registry owns only CPU-side metadata. A backend stores its native handle
+// as an opaque 64-bit token through `set_native`; the registry itself never
+// interprets that token. Each slot keeps its generation when freed, which lets
+// the registry distinguish a repeated release of the same handle
+// (`GPU_ERR_DOUBLE_RELEASE`) from use of a handle whose slot has since been
+// reused (`GPU_ERR_STALE_HANDLE`).
+
+public struct ResourceInfo {
+    public GpuHandle handle;
+    public int kind;
+    public int state;
+    public uint64 size;
+    public uint32 usage;
+    public int format;
+    public uint32 width;
+    public uint32 height;
+    public uint32 depth;
+    public uint32 mip_levels;
+    public uint32 array_layers;
+    public uint32 samples;
+    public int memory_hint;
+    public uint64 native_token;
+    public uint64 in_flight_serial;
+    public uint64 retire_serial;
+    public GpuHandle dependency;
+}
+
+struct ResourceSlot {
+    uint32 generation;
+    int kind;
+    int state;
+    uint64 size;
+    uint32 usage;
+    int format;
+    uint32 width;
+    uint32 height;
+    uint32 depth;
+    uint32 mip_levels;
+    uint32 array_layers;
+    uint32 samples;
+    int memory_hint;
+    uint64 native_token;
+    uint64 in_flight_serial;
+    uint64 retire_serial;
+    uint32 dependency_index;
+    uint32 dependency_generation;
+}
+
+public class ResourceRegistry {
+    private owned ptr ResourceSlot slots;
+    private int capacity;
+    private int live_count;
+    private int retired_count;
+    private int total_created;
+    private int peak_live;
+    private int release_count;
+    private bool shut_down;
+
+    // Creates a registry with `capacity` addressable resources. Slot zero is
+    // reserved for the null handle, so a capacity below two is raised to two.
+    public static function create(int capacity) -> result.Result<ResourceRegistry, int> {
+        var int room = capacity;
+        if (room < 2) {
+            room = 2;
+        }
+        if (room > 1073741823) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        var ptr ResourceSlot block = memory.allocate<ResourceSlot>(
+            sizeof(ResourceSlot) * room
+        );
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < room) {
+            block[i] = ResourceSlot {
+                generation: 0 as uint32,
+                kind: 0,
+                state: GPU_STATE_UNUSED,
+                size: 0 as uint64,
+                usage: 0 as uint32,
+                format: GPU_FORMAT_UNKNOWN,
+                width: 0 as uint32,
+                height: 0 as uint32,
+                depth: 0 as uint32,
+                mip_levels: 0 as uint32,
+                array_layers: 0 as uint32,
+                samples: 0 as uint32,
+                memory_hint: 0,
+                native_token: 0 as uint64,
+                in_flight_serial: 0 as uint64,
+                retire_serial: 0 as uint64,
+                dependency_index: 0 as uint32,
+                dependency_generation: 0 as uint32
+            };
+            i = i + 1;
+        }
+        return result.ok(ResourceRegistry {
+            slots: block,
+            capacity: room,
+            live_count: 0,
+            retired_count: 0,
+            total_created: 0,
+            peak_live: 0,
+            release_count: 0,
+            shut_down: false
+        });
+    }
+
+    // Returns GPU_OK for an allocated handle (ready, in-use, or retired),
+    // GPU_ERR_STALE_HANDLE when the slot has moved to a newer generation,
+    // GPU_ERR_USE_AFTER_RELEASE when the matching slot is freed, and
+    // GPU_ERR_INVALID_HANDLE for an index that was never part of this registry.
+    public function handle_status(GpuHandle handle) -> int {
+        if (self.slots == nullptr || self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        let int index = handle.index as int;
+        if (index <= 0 || index >= self.capacity) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        let ResourceSlot slot = self.slots[index];
+        if (handle.generation != slot.generation) {
+            if (handle.generation < slot.generation) {
+                return GPU_ERR_STALE_HANDLE;
+            }
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (slot.state == GPU_STATE_FREED) {
+            return GPU_ERR_USE_AFTER_RELEASE;
+        }
+        if (slot.state == GPU_STATE_UNUSED) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        return GPU_OK;
+    }
+
+    public function is_alive(GpuHandle handle) -> bool {
+        return self.handle_status(handle) == GPU_OK;
+    }
+
+    private function allocate_typed(
+        int kind,
+        uint64 size,
+        uint32 usage,
+        int format,
+        uint32 width,
+        uint32 height,
+        uint32 depth,
+        uint32 mip_levels,
+        uint32 array_layers,
+        uint32 samples,
+        int memory_hint
+    ) -> result.Result<GpuHandle, int> {
+        if (self.slots == nullptr || self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        var int index = 1;
+        var int found = 0;
+        while (index < self.capacity) {
+            let int state = self.slots[index].state;
+            if (state == GPU_STATE_UNUSED || state == GPU_STATE_FREED) {
+                found = index;
+                break;
+            }
+            index = index + 1;
+        }
+        if (found == 0) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        var uint32 next_generation = self.slots[found].generation + (1 as uint32);
+        if (next_generation == (0 as uint32)) {
+            next_generation = 1 as uint32;
+        }
+        self.slots[found] = ResourceSlot {
+            generation: next_generation,
+            kind: kind,
+            state: GPU_STATE_READY,
+            size: size,
+            usage: usage,
+            format: format,
+            width: width,
+            height: height,
+            depth: depth,
+            mip_levels: mip_levels,
+            array_layers: array_layers,
+            samples: samples,
+            memory_hint: memory_hint,
+            native_token: 0 as uint64,
+            in_flight_serial: 0 as uint64,
+            retire_serial: 0 as uint64,
+            dependency_index: 0 as uint32,
+            dependency_generation: 0 as uint32
+        };
+        self.live_count = self.live_count + 1;
+        self.total_created = self.total_created + 1;
+        if (self.live_count > self.peak_live) {
+            self.peak_live = self.live_count;
+        }
+        return result.ok(GpuHandle {
+            index: found as uint32,
+            generation: next_generation
+        });
+    }
+
+    public function create_buffer(BufferDesc desc) -> result.Result<GpuHandle, int> {
+        if (!buffer_desc_valid(desc)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return self.allocate_typed(
+            GPU_KIND_BUFFER, desc.size, desc.usage, GPU_FORMAT_UNKNOWN,
+            0 as uint32, 0 as uint32, 0 as uint32,
+            0 as uint32, 0 as uint32, 0 as uint32, desc.memory_hint
+        );
+    }
+
+    public function create_image(ImageDesc desc) -> result.Result<GpuHandle, int> {
+        if (!image_desc_valid(desc)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return self.allocate_typed(
+            GPU_KIND_IMAGE, image_byte_size(desc), desc.usage, desc.format,
+            desc.width, desc.height, desc.depth, desc.mip_levels,
+            desc.array_layers, desc.samples, GPU_MEMORY_DEVICE
+        );
+    }
+
+    // Allocates a resource that has no buffer/image descriptor, such as a
+    // sampler, shader module, descriptor set, or synchronization object.
+    public function create_object(int kind) -> result.Result<GpuHandle, int> {
+        if (kind < GPU_KIND_IMAGE_VIEW || kind > GPU_KIND_COMMAND_BUFFER) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return self.allocate_typed(
+            kind, 0 as uint64, 0 as uint32, GPU_FORMAT_UNKNOWN,
+            0 as uint32, 0 as uint32, 0 as uint32,
+            0 as uint32, 0 as uint32, 0 as uint32, 0
+        );
+    }
+
+    public function info(GpuHandle handle) -> result.Result<ResourceInfo, int> {
+        let int status = self.handle_status(handle);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        let ResourceSlot slot = self.slots[handle.index as int];
+        return result.ok(ResourceInfo {
+            handle: GpuHandle { index: handle.index, generation: slot.generation },
+            kind: slot.kind,
+            state: slot.state,
+            size: slot.size,
+            usage: slot.usage,
+            format: slot.format,
+            width: slot.width,
+            height: slot.height,
+            depth: slot.depth,
+            mip_levels: slot.mip_levels,
+            array_layers: slot.array_layers,
+            samples: slot.samples,
+            memory_hint: slot.memory_hint,
+            native_token: slot.native_token,
+            in_flight_serial: slot.in_flight_serial,
+            retire_serial: slot.retire_serial,
+            dependency: GpuHandle {
+                index: slot.dependency_index,
+                generation: slot.dependency_generation
+            }
+        });
+    }
+
+    // Associates an opaque backend handle with a registry resource. The token
+    // is cleared when the slot is reclaimed or shut down.
+    public function set_native(GpuHandle handle, uint64 token) -> result.Result<bool, int> {
+        let int status = self.handle_status(handle);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        let int index = handle.index as int;
+        if (self.slots[index].state == GPU_STATE_RETIRED) {
+            return result.err(GPU_ERR_USE_AFTER_RELEASE);
+        }
+        if (token == (0 as uint64)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        self.slots[index].native_token = token;
+        return result.ok(true);
+    }
+
+    public function native_token(GpuHandle handle) -> result.Result<uint64, int> {
+        let int status = self.handle_status(handle);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        let uint64 token = self.slots[handle.index as int].native_token;
+        if (token == (0 as uint64)) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        return result.ok(token);
+    }
+
+    // Declares that `dependent` must remain alive until after `dependency`.
+    // Each resource has at most one direct dependency; a chain is walked to
+    // reject a dependency cycle before it is recorded.
+    public function add_dependency(
+        GpuHandle dependent,
+        GpuHandle dependency
+    ) -> result.Result<bool, int> {
+        let int dep_status = self.handle_status(dependent);
+        if (dep_status != GPU_OK) {
+            return result.err(dep_status);
+        }
+        let int target_status = self.handle_status(dependency);
+        if (target_status != GPU_OK) {
+            return result.err(target_status);
+        }
+        let int dep_index = dependent.index as int;
+        let int target_index = dependency.index as int;
+        if (dep_index == target_index) {
+            return result.err(GPU_ERR_DEPENDENCY);
+        }
+        if (self.slots[dep_index].state == GPU_STATE_RETIRED
+            || self.slots[target_index].state == GPU_STATE_RETIRED) {
+            return result.err(GPU_ERR_USE_AFTER_RELEASE);
+        }
+        let GpuHandle existing = GpuHandle {
+            index: self.slots[dep_index].dependency_index,
+            generation: self.slots[dep_index].dependency_generation
+        };
+        if (!handle_is_null(existing)) {
+            if (handle_equal(existing, dependency)) {
+                return result.ok(true);
+            }
+            return result.err(GPU_ERR_DEPENDENCY);
+        }
+
+        var int walk_index = target_index;
+        var uint32 walk_generation = dependency.generation;
+        var int steps = 0;
+        while (walk_index > 0 && steps < self.capacity) {
+            if (walk_index == dep_index && walk_generation == dependent.generation) {
+                return result.err(GPU_ERR_DEPENDENCY);
+            }
+            let ResourceSlot walk_slot = self.slots[walk_index];
+            walk_index = walk_slot.dependency_index as int;
+            walk_generation = walk_slot.dependency_generation;
+            steps = steps + 1;
+        }
+        if (steps >= self.capacity) {
+            return result.err(GPU_ERR_DEPENDENCY);
+        }
+
+        self.slots[dep_index].dependency_index = dependency.index;
+        self.slots[dep_index].dependency_generation = dependency.generation;
+        return result.ok(true);
+    }
+
+    // Number of active (ready, in-use, or retired) resources that directly
+    // depend on `handle`. A non-zero count blocks release and retirement.
+    public function dependent_count(GpuHandle handle) -> result.Result<int, int> {
+        let int status = self.handle_status(handle);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        var int count = 0;
+        var int index = 1;
+        while (index < self.capacity) {
+            let ResourceSlot slot = self.slots[index];
+            if (slot.state != GPU_STATE_UNUSED && slot.state != GPU_STATE_FREED
+                && slot.dependency_index == handle.index
+                && slot.dependency_generation == handle.generation) {
+                count = count + 1;
+            }
+            index = index + 1;
+        }
+        return result.ok(count);
+    }
+
+    private function has_active_dependents(GpuHandle handle) -> bool {
+        var int index = 1;
+        while (index < self.capacity) {
+            let ResourceSlot slot = self.slots[index];
+            if (slot.state != GPU_STATE_UNUSED && slot.state != GPU_STATE_FREED
+                && slot.dependency_index == handle.index
+                && slot.dependency_generation == handle.generation) {
+                return true;
+            }
+            index = index + 1;
+        }
+        return false;
+    }
+
+    // Marks a resource as referenced by GPU work submitted under `serial`.
+    // Additional submissions may raise the tracked serial.
+    public function mark_in_use(GpuHandle handle, uint64 serial) -> result.Result<bool, int> {
+        let int status = self.handle_status(handle);
+        if (status == GPU_ERR_USE_AFTER_RELEASE) {
+            return result.err(GPU_ERR_USE_AFTER_RELEASE);
+        }
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        if (serial == (0 as uint64)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        let int index = handle.index as int;
+        if (self.slots[index].state == GPU_STATE_RETIRED) {
+            return result.err(GPU_ERR_USE_AFTER_RELEASE);
+        }
+        if (self.slots[index].state == GPU_STATE_IN_USE
+            && serial > self.slots[index].in_flight_serial) {
+            self.slots[index].in_flight_serial = serial;
+        } else if (self.slots[index].state == GPU_STATE_READY) {
+            self.slots[index].state = GPU_STATE_IN_USE;
+            self.slots[index].in_flight_serial = serial;
+        }
+        return result.ok(true);
+    }
+
+    // Reports whether the in-flight serial has completed. Returns OK when the
+    // resource is ready (or becomes ready), and GPU_ERR_IN_FLIGHT while work
+    // remains outstanding.
+    public function complete(GpuHandle handle, uint64 completed_serial) -> result.Result<bool, int> {
+        let int status = self.handle_status(handle);
+        if (status == GPU_ERR_USE_AFTER_RELEASE) {
+            return result.err(GPU_ERR_USE_AFTER_RELEASE);
+        }
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        let int index = handle.index as int;
+        if (self.slots[index].state == GPU_STATE_RETIRED) {
+            return result.err(GPU_ERR_USE_AFTER_RELEASE);
+        }
+        if (self.slots[index].state == GPU_STATE_IN_USE) {
+            if (completed_serial < self.slots[index].in_flight_serial) {
+                return result.err(GPU_ERR_IN_FLIGHT);
+            }
+            self.slots[index].state = GPU_STATE_READY;
+            self.slots[index].in_flight_serial = 0 as uint64;
+        }
+        return result.ok(true);
+    }
+
+    // Releases a resource whose work has drained. A resource still marked
+    // in-use, still needed by an active dependent, or already released is
+    // rejected with a specific status rather than silently freed.
+    public function release(GpuHandle handle) -> result.Result<bool, int> {
+        let int status = self.handle_status(handle);
+        if (status == GPU_ERR_USE_AFTER_RELEASE) {
+            return result.err(GPU_ERR_DOUBLE_RELEASE);
+        }
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        let int index = handle.index as int;
+        if (self.slots[index].state == GPU_STATE_RETIRED) {
+            return result.err(GPU_ERR_DOUBLE_RELEASE);
+        }
+        if (self.slots[index].state == GPU_STATE_IN_USE) {
+            return result.err(GPU_ERR_IN_FLIGHT);
+        }
+        if (self.has_active_dependents(handle)) {
+            return result.err(GPU_ERR_DEPENDENCY);
+        }
+        self.slots[index].state = GPU_STATE_FREED;
+        self.slots[index].native_token = 0 as uint64;
+        self.slots[index].in_flight_serial = 0 as uint64;
+        self.slots[index].retire_serial = 0 as uint64;
+        self.slots[index].dependency_index = 0 as uint32;
+        self.slots[index].dependency_generation = 0 as uint32;
+        self.live_count = self.live_count - 1;
+        self.release_count = self.release_count + 1;
+        return result.ok(true);
+    }
+
+    // Logically releases a resource and defers slot reclamation until the GPU
+    // timeline reaches `retire_serial`. The generation stays valid so repeat
+    // retirement is diagnosed as a double release.
+    public function retire(GpuHandle handle, uint64 retire_serial) -> result.Result<bool, int> {
+        let int status = self.handle_status(handle);
+        if (status == GPU_ERR_USE_AFTER_RELEASE) {
+            return result.err(GPU_ERR_DOUBLE_RELEASE);
+        }
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        if (retire_serial == (0 as uint64)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        let int index = handle.index as int;
+        if (self.slots[index].state == GPU_STATE_RETIRED) {
+            return result.err(GPU_ERR_DOUBLE_RELEASE);
+        }
+        if (self.slots[index].state == GPU_STATE_IN_USE
+            && retire_serial < self.slots[index].in_flight_serial) {
+            return result.err(GPU_ERR_IN_FLIGHT);
+        }
+        if (self.has_active_dependents(handle)) {
+            return result.err(GPU_ERR_DEPENDENCY);
+        }
+        self.slots[index].state = GPU_STATE_RETIRED;
+        self.slots[index].retire_serial = retire_serial;
+        self.live_count = self.live_count - 1;
+        self.retired_count = self.retired_count + 1;
+        self.release_count = self.release_count + 1;
+        return result.ok(true);
+    }
+
+    // Reclaims every retired slot whose retire serial is at or below
+    // `completed_serial`. Returns the number of slots reclaimed.
+    public function reclaim(uint64 completed_serial) -> int {
+        if (self.slots == nullptr) {
+            return 0;
+        }
+        var int reclaimed = 0;
+        var int index = 1;
+        while (index < self.capacity) {
+            if (self.slots[index].state == GPU_STATE_RETIRED
+                && self.slots[index].retire_serial <= completed_serial) {
+                self.slots[index].state = GPU_STATE_FREED;
+                self.slots[index].native_token = 0 as uint64;
+                self.slots[index].in_flight_serial = 0 as uint64;
+                self.slots[index].retire_serial = 0 as uint64;
+                self.slots[index].dependency_index = 0 as uint32;
+                self.slots[index].dependency_generation = 0 as uint32;
+                self.retired_count = self.retired_count - 1;
+                reclaimed = reclaimed + 1;
+            }
+            index = index + 1;
+        }
+        return reclaimed;
+    }
+
+    // Releases every live and retired metadata slot. This is the explicit
+    // shutdown/device-loss path; callers must already have waited for the GPU
+    // or accepted that backend work is lost.
+    public function shutdown() -> int {
+        if (self.slots == nullptr || self.shut_down) {
+            return 0;
+        }
+        let int dropped = self.live_count + self.retired_count;
+        var int index = 0;
+        while (index < self.capacity) {
+            self.slots[index].state = GPU_STATE_FREED;
+            self.slots[index].native_token = 0 as uint64;
+            self.slots[index].in_flight_serial = 0 as uint64;
+            self.slots[index].retire_serial = 0 as uint64;
+            self.slots[index].dependency_index = 0 as uint32;
+            self.slots[index].dependency_generation = 0 as uint32;
+            index = index + 1;
+        }
+        self.live_count = 0;
+        self.retired_count = 0;
+        self.shut_down = true;
+        return dropped;
+    }
+
+    public function is_shutdown() -> bool {
+        return self.shut_down;
+    }
+
+    public function capacity() -> int {
+        return self.capacity;
+    }
+
+    public function live_count() -> int {
+        return self.live_count;
+    }
+
+    public function retired_count() -> int {
+        return self.retired_count;
+    }
+
+    public function peak_live() -> int {
+        return self.peak_live;
+    }
+
+    public function total_created() -> int {
+        return self.total_created;
+    }
+
+    public function release_count() -> int {
+        return self.release_count;
+    }
+
+    public function leak_count() -> int {
+        return self.live_count + self.retired_count;
+    }
+
+    public function validate_no_leaks() -> int {
+        if (self.leak_count() != 0) {
+            return GPU_ERR_LEAK;
+        }
+        return GPU_OK;
+    }
+}
