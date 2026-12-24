@@ -14906,6 +14906,8 @@ std::string TypeChecker::instantiate_generic_method(
   TypeSubstitution substitution = info.owner_substitution;
   for (size_t i = 0; i < parameters.size(); ++i)
     substitution[parameters[i]] = type_arguments[i];
+  add_bound_projection_substitutions(parameters, info.bounds, type_arguments,
+                                     substitution);
   auto instance =
       instantiate_generic_function(*info.declaration, symbol, substitution);
   if (!instance) return {};
@@ -14943,6 +14945,7 @@ std::string TypeChecker::instantiate_generic_method(
   functions_[symbol].declaration = concrete;
   generic_method_instances_.emplace(key, symbol);
   generic_method_instance_declarations_[symbol] = concrete;
+  record_bound_interfaces(*concrete, parameters, info.bounds, type_arguments);
   pending_generic_functions_.push_back(PendingGenericFunction{
       current_program_ != nullptr ? current_program_ : info.program,
       std::move(instance)});
@@ -15612,6 +15615,8 @@ std::string TypeChecker::instantiate_generic_call(
     TypeSubstitution substitution;
     for (std::size_t i = 0; i < info.type_parameters.size(); ++i)
       substitution.emplace(info.type_parameters[i], type_arguments[i]);
+    add_bound_projection_substitutions(info.type_parameters, info.bounds,
+                                       type_arguments, substitution);
     ValueSubstitution value_substitution;
     for (std::size_t i = 0; i < info.value_parameters.size(); ++i)
       value_substitution.emplace(info.value_parameters[i].name,
@@ -15627,6 +15632,8 @@ std::string TypeChecker::instantiate_generic_call(
     generic_instances_.emplace(key, symbol);
     pending_generic_functions_.push_back(
         PendingGenericFunction{current_program_, std::move(instance)});
+    record_bound_interfaces(*pending_generic_functions_.back().declaration,
+                            info.type_parameters, info.bounds, type_arguments);
     check_function(*pending_generic_functions_.back().declaration);
     current_module_ = saved_module;
     return symbol;
@@ -15814,6 +15821,8 @@ std::string TypeChecker::instantiate_generic_call(
   TypeSubstitution substitution;
   for (size_t i = 0; i < parameters.size(); ++i)
     substitution.emplace(parameters[i], type_arguments[i]);
+  add_bound_projection_substitutions(parameters, info.bounds, type_arguments,
+                                     substitution);
   auto instance = instantiate_generic_function(*info.declaration, symbol, substitution);
   instance->set_monomorphization(info.name, type_arguments);
   instance->set_link_symbol(symbol);
@@ -15834,6 +15843,8 @@ std::string TypeChecker::instantiate_generic_call(
   // instantiating another function while this body is checked cannot move it.
   pending_generic_functions_.push_back(
       PendingGenericFunction{current_program_, std::move(instance)});
+  record_bound_interfaces(*pending_generic_functions_.back().declaration,
+                          parameters, info.bounds, type_arguments);
   check_function(*pending_generic_functions_.back().declaration);
   current_module_ = saved_module;
   return symbol;
@@ -15943,6 +15954,8 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
     TypeSubstitution substitution;
     for (size_t i = 0; i < info.type_parameters.size() && i < type_args.size(); ++i)
       substitution.emplace(info.type_parameters[i], type_args[i]);
+    add_bound_projection_substitutions(info.type_parameters, info.bounds,
+                                       type_args, substitution);
     // A generic interface template is specialized for this target: `impl<T>
     // Into<T> for Box<T>` supplies `Into<int>` to `Box<int>`. The instance has
     // to exist before the interface's method shapes or a fat pointer can name it.
