@@ -1,0 +1,56 @@
+interface Collection {
+    type Item;
+    int function count();
+    Item function at(int index);
+}
+
+struct IntList {
+    int a;
+    int b;
+}
+
+impl Collection for IntList {
+    type Item = int;
+    int function count() { return 2; }
+    int function at(int index) {
+        if (index == 0) { return self.a; }
+        return self.b;
+    }
+}
+
+struct TextList {
+    string a;
+    string b;
+}
+
+impl Collection for TextList {
+    type Item = string;
+    int function count() { return 2; }
+    string function at(int index) {
+        if (index == 0) { return self.a; }
+        return self.b;
+    }
+}
+
+R::Item function first_of<R>(R c) where R: Collection {
+    return c.at(0);
+}
+
+R::Item function last_of<R>(R c) where R: Collection {
+    return c.at(c.count() - 1);
+}
+
+int function sum2<C>(C c) where C: Collection<Item = int> {
+    return c.at(0) + c.at(1);
+}
+
+int function main() {
+    let IntList ints = IntList { a: 3, b: 9 };
+    print(first_of<IntList>(ints));
+    print(last_of<IntList>(ints));
+    let TextList texts = TextList { a: "alpha", b: "omega" };
+    print(first_of<TextList>(texts));
+    print(last_of<TextList>(texts));
+    print(sum2<IntList>(ints));
+    return 0;
+}
