@@ -394,9 +394,14 @@ public class Sha256Context {
         var int i = 0;
         while (i < count) {
             if (self.buffered == 0 && count - i >= 64) {
-                self.compress_block_from(&(*data).items[i]);
-                self.total_lo = self.total_lo + (64 as uint64);
-                i = i + 64;
+                let int full_blocks = (count - i) / 64;
+                var int b = 0;
+                while (b < full_blocks) {
+                    self.compress_block_from(&(*data).items[i]);
+                    i = i + 64;
+                    b = b + 1;
+                }
+                self.total_lo = self.total_lo + ((full_blocks * 64) as uint64);
                 continue;
             }
             let int room = 64 - self.buffered;
@@ -850,9 +855,14 @@ public class Sha512Context {
         var int i = 0;
         while (i < count) {
             if (self.buffered == 0 && count - i >= 128) {
-                self.compress_block_from(&(*data).items[i]);
-                self.add_length(128 as uint64);
-                i = i + 128;
+                let int full_blocks = (count - i) / 128;
+                var int b = 0;
+                while (b < full_blocks) {
+                    self.compress_block_from(&(*data).items[i]);
+                    i = i + 128;
+                    b = b + 1;
+                }
+                self.add_length((full_blocks * 128) as uint64);
                 continue;
             }
             let int room = 128 - self.buffered;
