@@ -104,26 +104,45 @@ follow-ups:
   target and ancestor is validated through pinned handles. This is the measured
   cost of the security requirement and is retained; no optimization was
   attempted. See `docs/VERSION_LOG_v2.md` for all benchmark numbers.
-- **Performance follow-ups (JSON/SHA fixed):** JSON object key
-  index + `prev_sibling`, direct integer accumulation in `parse_number`, and
-  bulk column/UTF-8 escaping fast paths are implemented; SHA-256 uses native
-  `uint32` state/schedule/rounds (digest still `uint64[8]` low bits, 320-byte
-  buffers). Existing-compiler A/B measurements reported by the optimizer
-  (pre-change vs post-change on a shared host with the prebuilt compiler;
-  the validated tree now includes these fixes, but the figures remain
-  prebuilt-compiler A/B measurements and are not recorded in the docs
-  benchmark tables) show large lookup gains and smaller parse/SHA-256 gains;
-  no universal speedup is claimed. Remaining follow-ups: JSON `at`/`key_at`/`value_at` still walk the
-  sibling list; the index retains stale slots and can grow with
-  replace/remove churn (currently doubles capacity then rebuilds; consider
-  rebuilding in place before doubling when live entries are well below half
-  capacity); 64-slot index overhead for tiny documents; checked
-  serialization formats floats twice; `alloc_node` appends ~13 parallel lists
-  per node; `parse_raw_string`/escaping allocate one slice per plain segment;
-  SHA-256 `update` copies block bytes byte-by-byte and `sha256_k` is a
-  per-round switch (possible 64-entry `uint32` table); SHA-512 untouched.
-  Table-driven CRC-32 variants were slower or neutral and reverted in
-  `1.097-psi`.
+- **Performance follow-ups (JSON/SHA fixed in `1.102-beta`):** JSON object
+  lookup uses a lazy key index (empty until the first object entry, starting at
+  16 slots) that updates replaced slots in place and uses backward-shift
+  deletion instead of accumulating stale slots. JSON containers store ordered
+  children in slices of a shared `child_order` list, so `at`/`key_at`/
+  `value_at` and `first_child_of`/`next_sibling_of` are direct indexed reads and
+  child updates avoid re-walking links; object entry order and all JSON APIs
+  and output remain unchanged. Parser fast paths cover plain unescaped strings,
+  one-step literal matching, number scanning without per-character line/column
+  tracking, tight whitespace skipping, and ownership transfer of parsed
+  strings/keys; finite-number checks use a direct `double` test rather than
+  float text formatting; UTF-8 validation skips ASCII runs; control-character
+  escapes format through a static two-digit hex table. SHA-256 and SHA-512 use
+  native-width state/schedules/rounds, static `SHA256_K`/`SHA512_K` tables and
+  inline rotations, compress consecutive full blocks directly from caller list
+  storage with one length addition, and format digests/hex with static
+  two-digit pairs. Regression fixtures added: `std_json_mutation_positions`,
+  `std_json_serialization_checked` and `std_hash_digest_batching`. Paired
+  Windows x64 results (3 recorded sessions, 1 warmup, baseline commit
+  `5d0b6a38`) are in
+  `benchmarks/stdlib_perf/results-1.102-beta-windows-x64.json` and summarized
+  in `benchmarks/stdlib_perf/README.md`: positional JSON access, checked
+  serialization and digest-hex formatting show large 3/3-session gains;
+  wide/small-object parsing and one-shot SHA-256/SHA-512 show smaller 3/3
+  gains; no universal speedup is claimed. Accepted tradeoff: removing an object
+  entry shifts later children in that container's slice, so `json_mutation_us`
+  measured 5.0% slower (1/3 sessions won) in exchange for direct positional and
+  sibling access; this is documented in `docs/serialization.md`. Remaining
+  limits: object index capacity does not shrink after removals; `alloc_node`
+  still appends across many parallel lists per node; checked serialization
+  validates nodes and UTF-8 in a full pass before serializing; escaped strings
+  still copy per plain segment; SHA partial blocks and `update_string`/
+  `update_byte` still copy byte-by-byte, incremental SHA timings were mixed
+  (`+2.1%` SHA-256, `-4.0%` SHA-512, 1/3 wins) so no incremental speedup is
+  claimed, and there is no SHA-NI or other hardware-accelerated path. Native
+  Linux x86_64 was not rerun for this pass in this environment (WSL is not
+  installed), so no Linux validation or performance claim is made for
+  `1.102-beta`. Table-driven CRC-32 variants remained slower or neutral and
+  were reverted in `1.097-psi`.
 - **Linux validated natively (in `1.1-stable`):** Linux x86_64 (Zorin OS 18.2,
   Linux `7.0.0-44-generic`, GCC 13.3.0, LLVM/MLIR 23.1.4) was configured,
   built serially and tested on the merged tree including the post-1.098
