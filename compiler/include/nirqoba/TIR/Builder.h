@@ -358,10 +358,18 @@ class TirBuilder {
   // Function currently being lowered. Cleanup suppression uses it to mark a
   // destruction obligation as transferred rather than discharged.
   tir::Function* current_function_ = nullptr;
-  // Interface method names in declaration order (the vtable's order), and each
+  // Interface method names in flattened declaration order, and each
   // implementation's symbols in that same order.
   std::unordered_map<std::string, std::vector<std::string>> interface_methods_;
   std::unordered_map<std::string, std::vector<std::string>> impl_vtables_;
+  // Program-wide vtable slots keyed by the interface that declared a method.
+  // Every interface vtable in the program uses these slot indices, so a value
+  // of a subinterface can be passed where a superinterface is expected without
+  // rebuilding or rewriting its table pointer.
+  std::unordered_map<std::string,
+                     std::unordered_map<std::string, std::size_t>>
+      interface_method_slots_;
+  std::size_t interface_method_slot_count_ = 0;
   // Each type's `drop` body, as the symbol its declaring module emits it under.
   // Keyed by the target type name, because that is what a value's type carries.
   std::unordered_map<std::string, std::string> destructor_symbols_;

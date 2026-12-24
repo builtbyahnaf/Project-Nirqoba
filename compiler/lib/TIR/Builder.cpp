@@ -399,6 +399,8 @@ void TirBuilder::collect_destructors(const string& symbol_prefix,
   if (current_module_ != &module) {
     interface_methods_.clear();
     impl_vtables_.clear();
+    interface_method_slots_.clear();
+    interface_method_slot_count_ = 0;
     functions_by_name_.clear();
     destructor_symbols_.clear();
     current_module_ = &module;
@@ -433,6 +435,8 @@ void TirBuilder::lower_module(const string& symbol_prefix, const Program& progra
   if (current_module_ != &module) {
     interface_methods_.clear();
     impl_vtables_.clear();
+    interface_method_slots_.clear();
+    interface_method_slot_count_ = 0;
     functions_by_name_.clear();
     destructor_symbols_.clear();
   }
@@ -10289,15 +10293,130 @@ void TirBuilder::register_interface_catalog(const Program& program) {
       functions_by_name_.emplace(function->name(), function.get());
     }
   }
-  auto add = [&](const std::string& name,
-                 const std::vector<std::unique_ptr<FunctionDecl>>& methods) {
-    std::vector<std::string>& order = interface_methods_[name];
-    if (!order.empty()) return;
-    for (const auto& method : methods)
-      if (method) order.push_back(method->name());
+  // Interface composition flattens superinterface methods first, matching the
+  // order Sema lays out, so a subinterface vtable is a prefix-compatible
+  // extension of each superinterface's vtable.
+  std::unordered_map<std::string, const InterfaceDecl*> interface_decls;
+  for (const auto& decl : program.interfaces())
+    if (decl) interface_decls[decl->name()] = decl.get();
+  auto interface_key = [&](const std::string& written) -> std::string {
+    auto exact = interface_decls.find(written);
+    if (exact != interface_decls.end()) return exact->second->name();
+    std::string base = written;
+    const std::size_t lt = base.find('<');
+    if (lt != std::string::npos) base = base.substr(0, lt);
+    auto found = interface_decls.find(base);
+    if (found != interface_decls.end()) return found->second->name();
+    const std::size_t dot = base.rfind('.');
+    if (dot != std::string::npos) {
+      auto tail = interface_decls.find(base.substr(dot + 1));
+      if (tail != interface_decls.end()) return tail->second->name();
+    }
+    return base;
   };
-  for (const auto& decl : program.interfaces()) add(decl->name(), decl->methods());
-  for (const auto& decl : program.traits()) add(decl->name(), decl->methods());
+  std::unordered_map<std::string, std::vector<std::string>> interface_supers;
+  std::unordered_map<std::string,
+                     std::vector<std::pair<std::string, std::string>>>
+      flatten_cache;
+  std::unordered_set<std::string> flatten_visiting;
+  std::function<std::vector<std::pair<std::string, std::string>>(
+      const std::string&)>
+      flatten_origins = [&](const std::string& written)
+      -> std::vector<std::pair<std::string, std::string>> {
+    const std::string key = interface_key(written);
+    const auto decl = interface_decls.find(key);
+    if (decl == interface_decls.end() || decl->second == nullptr) return {};
+    const auto cached = flatten_cache.find(key);
+    if (cached != flatten_cache.end()) return cached->second;
+    if (!flatten_visiting.insert(key).second) return {};
+    std::vector<std::pair<std::string, std::string>> order;
+    const auto append = [&](const std::string& method,
+                            const std::string& origin) {
+      for (const auto& entry : order)
+        if (entry.first == method) return;
+      order.emplace_back(method, origin);
+    };
+    for (const InterfaceRequirement& sup : decl->second->superinterfaces()) {
+      interface_supers[key].push_back(sup.name);
+      for (const auto& inherited : flatten_origins(sup.name))
+        append(inherited.first, inherited.second);
+    }
+    for (const auto& method : decl->second->methods())
+      if (method) append(method->name(), key);
+    flatten_visiting.erase(key);
+    flatten_cache[key] = order;
+    return order;
+  };
+  interface_method_slots_.clear();
+  interface_method_slot_count_ = 0;
+  std::unordered_map<std::string, std::size_t> origin_slots;
+  const auto register_interface_methods = [&](const std::string& name) {
+    auto flattened = flatten_origins(name);
+    std::vector<std::string> methods;
+    for (const auto& entry : flattened) {
+      methods.push_back(entry.first);
+      const std::string slot_key = entry.second + "\x1f" + entry.first;
+      auto inserted =
+          origin_slots.emplace(slot_key, interface_method_slot_count_);
+      if (inserted.second) ++interface_method_slot_count_;
+      interface_method_slots_[name][entry.first] = inserted.first->second;
+    }
+    interface_methods_[name] = std::move(methods);
+  };
+  for (const auto& decl : program.interfaces())
+    register_interface_methods(decl->name());
+  for (const auto& decl : program.traits())
+    register_interface_methods(decl->name());
+  const auto collect_super_interfaces =
+      [&](const std::string& written) -> std::vector<std::string> {
+    std::vector<std::string> result;
+    std::vector<std::string> queue{interface_key(written)};
+    std::unordered_set<std::string> seen;
+    seen.insert(queue.front());
+    while (!queue.empty()) {
+      const std::string current = queue.front();
+      queue.erase(queue.begin());
+      const auto supers = interface_supers.find(current);
+      if (supers == interface_supers.end()) continue;
+      for (const std::string& sup : supers->second) {
+        const std::string key = interface_key(sup);
+        if (!seen.insert(key).second) continue;
+        result.push_back(sup);
+        queue.push_back(key);
+      }
+    }
+    return result;
+  };
+  const auto register_prefix_vtables =
+      [&](const std::string& written_interface, const std::string& target_name,
+          const std::vector<std::string>& method_order,
+          const std::vector<std::string>& symbols) {
+        std::unordered_map<std::string, std::string> symbol_of;
+        for (std::size_t i = 0; i < method_order.size() && i < symbols.size(); ++i)
+          symbol_of[method_order[i]] = symbols[i];
+        auto install = [&](const std::string& iface_key,
+                           const std::vector<std::string>& super_order) {
+          std::vector<std::string> super_symbols;
+          super_symbols.reserve(super_order.size());
+          for (const std::string& method : super_order) {
+            const auto found = symbol_of.find(method);
+            super_symbols.push_back(found != symbol_of.end() ? found->second : "");
+          }
+          if (!symbol_prefix_.empty() && target_name.find('.') == std::string::npos) {
+            impl_vtables_.emplace(
+                iface_key + " for " + symbol_prefix_ + "." + target_name,
+                super_symbols);
+          }
+          impl_vtables_.emplace(iface_key + " for " + target_name, super_symbols);
+        };
+        for (const std::string& sup : collect_super_interfaces(written_interface)) {
+          const std::string key = interface_key(sup);
+          const auto order = interface_methods_.find(key);
+          if (order == interface_methods_.end()) continue;
+          install(sup, order->second);
+          if (key != sup) install(key, order->second);
+        }
+      };
   // Each implementation's table lists the symbols in the interface's own order,
   // so the index a call uses is the index the interface declared.
   for (const auto& impl : program.impls()) {
@@ -10326,6 +10445,8 @@ void TirBuilder::register_interface_catalog(const Program& program) {
       }
       symbols.push_back(std::move(symbol));
     }
+    register_prefix_vtables(impl->interface_name(), impl->target_name(),
+                            order->second, symbols);
     if (!symbol_prefix_.empty() && impl->target_name().find('.') == std::string::npos) {
       impl_vtables_[impl->interface_name() + " for " + symbol_prefix_ + "." +
                     impl->target_name()] = symbols;
@@ -10377,6 +10498,8 @@ void TirBuilder::register_interface_catalog(const Program& program) {
       const auto found = group.symbols.find(method);
       symbols.push_back(found != group.symbols.end() ? found->second : "");
     }
+    register_prefix_vtables(group.interface_name, group.target_name,
+                            method_names, symbols);
     impl_vtables_[key] = symbols;
     if (!symbol_prefix_.empty() && group.target_name.find('.') == std::string::npos) {
       impl_vtables_[group.interface_name + " for " + symbol_prefix_ + "." +
