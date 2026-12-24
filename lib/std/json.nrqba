@@ -261,7 +261,7 @@ public class JsonDocument {
         let int capacity = list_len<int32>(&self.index_slots);
         var int slot = 0;
         while (slot < capacity) {
-            list_set<int32>(&self.index_slots, slot, JSON_NONE);
+            self.index_slots.items[slot] = JSON_NONE;
             slot = slot + 1;
         }
         self.index_used = 0;
@@ -280,14 +280,14 @@ public class JsonDocument {
         let int32 total = self.node_count();
         var int32 cur = 0 as int32;
         while (cur < total) {
-            let int32 p = list_get<int32>(&self.parent, cur as int);
+            let int32 p = self.parent.items[cur as int];
             if (p != JSON_NONE && self.kind(p) == JSON_OBJECT) {
                 let string k = at(&self.entry_keys, cur as int);
                 var int slot = self.key_hash(p, k) & mask;
-                while (list_get<int32>(&self.index_slots, slot) != JSON_NONE) {
+                while (self.index_slots.items[slot] != JSON_NONE) {
                     slot = (slot + 1) & mask;
                 }
-                list_set<int32>(&self.index_slots, slot, cur);
+                self.index_slots.items[slot] = cur;
                 self.index_used = self.index_used + 1;
             }
             cur = cur + (1 as int32);
@@ -336,9 +336,9 @@ public class JsonDocument {
         var int slot = self.key_hash(obj_id, key) & mask;
         var int probes = 0;
         while (probes < capacity) {
-            let int32 occupant = list_get<int32>(&self.index_slots, slot);
+            let int32 occupant = self.index_slots.items[slot];
             if (occupant == JSON_NONE) {
-                list_set<int32>(&self.index_slots, slot, child_id);
+                self.index_slots.items[slot] = child_id;
                 self.index_used = self.index_used + 1;
                 return;
             }
@@ -367,12 +367,12 @@ public class JsonDocument {
         var int slot = self.key_hash(obj_id, key) & mask;
         var int probes = 0;
         while (probes < capacity) {
-            let int32 occupant = list_get<int32>(&self.index_slots, slot);
+            let int32 occupant = self.index_slots.items[slot];
             if (occupant == JSON_NONE) {
                 return;
             }
             if (occupant == old_id) {
-                list_set<int32>(&self.index_slots, slot, new_id);
+                self.index_slots.items[slot] = new_id;
                 return;
             }
             slot = (slot + 1) & mask;
@@ -393,7 +393,7 @@ public class JsonDocument {
         var int probes = 0;
         var bool found = false;
         while (probes < capacity) {
-            let int32 occupant = list_get<int32>(&self.index_slots, slot);
+            let int32 occupant = self.index_slots.items[slot];
             if (occupant == JSON_NONE) {
                 return;
             }
@@ -408,22 +408,22 @@ public class JsonDocument {
             return;
         }
         var int hole = slot;
-        list_set<int32>(&self.index_slots, hole, JSON_NONE);
+        self.index_slots.items[hole] = JSON_NONE;
         var int scan = (hole + (1 as int)) & mask;
         var int scanned = 1;
         while (scanned < capacity) {
-            let int32 occupant = list_get<int32>(&self.index_slots, scan);
+            let int32 occupant = self.index_slots.items[scan];
             if (occupant == JSON_NONE) {
                 break;
             }
-            let int32 owner = list_get<int32>(&self.parent, occupant as int);
+            let int32 owner = self.parent.items[occupant as int];
             let string entry = at(&self.entry_keys, occupant as int);
             let int ideal = self.key_hash(owner, entry) & mask;
             let int distance_to_ideal = (scan - ideal) & mask;
             let int distance_to_hole = (scan - hole) & mask;
             if (distance_to_ideal >= distance_to_hole) {
-                list_set<int32>(&self.index_slots, hole, occupant);
-                list_set<int32>(&self.index_slots, scan, JSON_NONE);
+                self.index_slots.items[hole] = occupant;
+                self.index_slots.items[scan] = JSON_NONE;
                 hole = scan;
             }
             scan = (scan + (1 as int)) & mask;
@@ -439,7 +439,7 @@ public class JsonDocument {
         if (child_id == JSON_NONE || !self.valid_id(child_id)) {
             return false;
         }
-        if (list_get<int32>(&self.parent, child_id as int) != obj_id) {
+        if (self.parent.items[child_id as int] != obj_id) {
             return false;
         }
         return at(&self.entry_keys, child_id as int) == key;
@@ -457,7 +457,7 @@ public class JsonDocument {
         var int slot = self.key_hash(obj_id, key) & mask;
         var int probes = 0;
         while (probes < capacity) {
-            let int32 occupant = list_get<int32>(&self.index_slots, slot);
+            let int32 occupant = self.index_slots.items[slot];
             if (occupant == JSON_NONE) {
                 return JSON_NONE;
             }
@@ -471,12 +471,12 @@ public class JsonDocument {
     }
 
     public bool function array_push(int32 arr_id, int32 child_id) {
-        let int count = list_len<int32>(&self.kinds);
+        let int count = self.kinds.len;
         if (arr_id < (0 as int32) || (arr_id as int) >= count ||
             child_id < (0 as int32) || (child_id as int) >= count) {
             return false;
         }
-        if (list_get<int32>(&self.kinds, arr_id as int) != JSON_ARRAY) {
+        if (self.kinds.items[arr_id as int] != JSON_ARRAY) {
             return false;
         }
         if (!self.can_attach(arr_id, child_id)) {
@@ -489,12 +489,12 @@ public class JsonDocument {
     // instead of copying it. The key is only moved once the node is attached
     // and the lookup index has been updated with the borrowed view.
     public bool function object_set_owned(int32 obj_id, string_owned key, int32 child_id) {
-        let int count = list_len<int32>(&self.kinds);
+        let int count = self.kinds.len;
         if (obj_id < (0 as int32) || (obj_id as int) >= count ||
             child_id < (0 as int32) || (child_id as int) >= count) {
             return false;
         }
-        if (list_get<int32>(&self.kinds, obj_id as int) != JSON_OBJECT) {
+        if (self.kinds.items[obj_id as int] != JSON_OBJECT) {
             return false;
         }
         if (!self.can_attach(obj_id, child_id)) {
@@ -502,7 +502,7 @@ public class JsonDocument {
         }
         let int32 existing = self.find_key(obj_id, key);
         if (existing != JSON_NONE) {
-            let int32 pos = list_get<int32>(&self.child_pos, existing as int);
+            let int32 pos = self.child_pos.items[existing as int];
             self.replace_child(obj_id, existing, child_id, pos);
             self.index_replace(obj_id, key, existing, child_id);
             list_set<string_owned>(&self.entry_keys, child_id as int, key);
@@ -521,14 +521,14 @@ public class JsonDocument {
     }
 
     bool function valid_id(int32 id) {
-        return id >= (0 as int32) && (id as int) < list_len<int32>(&self.kinds);
+        return id >= (0 as int32) && (id as int) < self.kinds.len;
     }
 
     public int32 function kind(int32 id) {
         if (!self.valid_id(id)) {
             return JSON_NONE;
         }
-        return list_get<int32>(&self.kinds, id as int);
+        return self.kinds.items[id as int];
     }
 
     public bool function is_null(int32 id) {
@@ -549,7 +549,7 @@ public class JsonDocument {
         if (!self.is_number(id)) {
             return false;
         }
-        return list_get<bool>(&self.num_is_int, id as int);
+        return self.num_is_int.items[id as int];
     }
 
     public bool function is_string(int32 id) {
@@ -568,14 +568,14 @@ public class JsonDocument {
         if (!self.is_bool(id)) {
             return false;
         }
-        return list_get<bool>(&self.bool_vals, id as int);
+        return self.bool_vals.items[id as int];
     }
 
     public double function as_number(int32 id) {
         if (!self.is_number(id)) {
             return 0.0;
         }
-        return list_get<double>(&self.num_vals, id as int);
+        return self.num_vals.items[id as int];
     }
 
     // Reads the number as `int64`. Exact integers keep their full 64-bit
@@ -585,10 +585,10 @@ public class JsonDocument {
         if (!self.is_number(id)) {
             return 0 as int64;
         }
-        if (list_get<bool>(&self.num_is_int, id as int)) {
-            return list_get<int>(&self.int_vals, id as int) as int64;
+        if (self.num_is_int.items[id as int]) {
+            return self.int_vals.items[id as int] as int64;
         }
-        return list_get<double>(&self.num_vals, id as int) as int64;
+        return self.num_vals.items[id as int] as int64;
     }
 
     public string function as_string(int32 id) {
@@ -601,7 +601,7 @@ public class JsonDocument {
     public int32 function len(int32 id) {
         let int32 k = self.kind(id);
         if (k == JSON_ARRAY || k == JSON_OBJECT) {
-            return list_get<int32>(&self.child_count, id as int);
+            return self.child_count.items[id as int];
         }
         if (k == JSON_STRING) {
             return at(&self.str_vals, id as int).length as int32;
