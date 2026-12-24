@@ -1,0 +1,9 @@
+interface Bad {
+    type Item;
+    type Item;
+    int function value();
+}
+
+int function main() {
+    return 0;
+}
