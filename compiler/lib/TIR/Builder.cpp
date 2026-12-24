@@ -10630,12 +10630,37 @@ tir::Value TirBuilder::lower_interface_value(const tir::Value& concrete,
   }
 
   // The table is a compile-time global: slot 0 is the concrete type's drop entry
-  // and the remaining slots are the interface's methods in declaration order. The
-  // coercion takes its address, so nothing is built while the program runs.
+  // and the remaining slots use program-wide method slots, so the same table
+  // serves every interface the concrete type implements. The coercion takes its
+  // address, so nothing is built while the program runs.
+  std::string order_name = interface_name;
+  auto order = interface_methods_.find(order_name);
+  if (order == interface_methods_.end()) {
+    const std::size_t lt = order_name.find('<');
+    if (lt != std::string::npos) {
+      order_name = order_name.substr(0, lt);
+      order = interface_methods_.find(order_name);
+    }
+  }
+  auto slot_table = interface_method_slots_.find(order_name);
   std::vector<std::string> entries;
   entries.push_back(ensure_drop_function(entity_type));
-  for (const std::string& method : table->second) {
-    entries.push_back(method.empty() ? entries.front() : qualified_symbol(method));
+  const std::string drop_entry = entries.front();
+  if (slot_table != interface_method_slots_.end() &&
+      order != interface_methods_.end() && interface_method_slot_count_ > 0) {
+    entries.resize(1 + interface_method_slot_count_, drop_entry);
+    for (std::size_t i = 0;
+         i < order->second.size() && i < table->second.size(); ++i) {
+      if (table->second[i].empty()) continue;
+      const auto slot = slot_table->second.find(order->second[i]);
+      if (slot == slot_table->second.end()) continue;
+      entries[1 + slot->second] = qualified_symbol(table->second[i]);
+    }
+  } else {
+    for (const std::string& method : table->second) {
+      entries.push_back(method.empty() ? drop_entry
+                                       : qualified_symbol(method));
+    }
   }
   tir::Value table_pointer = function.allocate_value(object_pointer);
   {
@@ -10695,6 +10720,12 @@ tir::Value TirBuilder::lower_interface_method_call(const CallExpr& call,
                            member_name + "'");
     return tir::Value{};
   }
+  std::size_t slot = index;
+  if (const auto slots = interface_method_slots_.find(interface_name);
+      slots != interface_method_slots_.end()) {
+    const auto found = slots->second.find(member_name);
+    if (found != slots->second.end()) slot = found->second;
+  }
 
   tir::Value object = lower_expression(*call.receiver(), function);
   if (!object.is_valid()) return tir::Value{};
@@ -10726,8 +10757,8 @@ tir::Value TirBuilder::lower_interface_method_call(const CallExpr& call,
     constant.kind = tir::OpKind::ConstantInt;
     constant.location = call.location();
     constant.result = index_value;
-    // Slot 0 is the drop entry; the interface's methods follow it in order.
-    constant.integer_value = static_cast<long long>(index + 1);
+    // Slot 0 is the drop entry; method slots follow it program-wide.
+    constant.integer_value = static_cast<long long>(slot + 1);
     function.add_operation(std::move(constant));
   }
   // The entry is read as a callable pointer: its slot carries that type so the
