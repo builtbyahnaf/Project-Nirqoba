@@ -380,6 +380,37 @@ static bool unify_generic_type(const Type& pattern, const Type& actual,
   return unify_generic_type_impl(pattern, actual, params, inferred, nullptr);
 }
 
+// Finds the first associated-type projection (`T::Item`, `Self::Item`) inside a
+// type tree, used to give a focused diagnostic when an interface value erases it.
+static const Type* find_associated_projection(const Type& type) {
+  if (!type.is_valid()) return nullptr;
+  if (type.is_associated_type()) return &type;
+  if (type.has_type_arguments()) {
+    for (const Type& argument : type.type_arguments())
+      if (const Type* found = find_associated_projection(argument))
+        return found;
+  }
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (const Type* found = find_associated_projection(element))
+        return found;
+  }
+  if (type.is_function() && !type.is_any_function()) {
+    for (const Type& parameter : type.function_parameters())
+      if (const Type* found = find_associated_projection(parameter))
+        return found;
+    return find_associated_projection(type.function_return_type());
+  }
+  if (type.is_array() || type.is_dynamic_array() || type.is_owned_array() ||
+      type.is_array_view() || type.is_soa() || type.is_task() ||
+      type.is_channel() || type.is_stream() || type.is_owned_pointer() ||
+      type.is_shared_pointer() || type.is_managed_pointer() ||
+      type.is_pointer()) {
+    return find_associated_projection(type.element_type());
+  }
+  return nullptr;
+}
+
 static bool contains_owned_array(const Type& type,
                                  unordered_set<string>& active_structs) {
   if (type.is_owned_array() || type.is_owned_pointer() || type.is_soa()) return true;
@@ -18271,7 +18302,21 @@ Type TypeChecker::check_interface_call(CallExpr& call, const Type& receiver_type
   }
   const size_t count = std::min(call.arguments().size(), declared.size());
   for (size_t i = 0; i < count; ++i) {
-    const Type expected = resolve_aggregate_type(declared[i].type);
+    Type expected = declared[i].type;
+    if (const Type* projection = find_associated_projection(expected)) {
+      diagnostics_.error(
+          diag::kTypeMismatch, call.arguments()[i]->location(),
+          "argument " + std::to_string(i + 1) + " of '" + member_name +
+              "' has associated type '" + projection->associated_member() +
+              "' of interface '" + iface->name +
+              "'; a dynamic interface value erases the concrete type, so call it "
+              "through a generic bound ('where T: " + iface->name +
+              "<" + projection->associated_member() + " = ...>') or on the "
+              "concrete type");
+      check_expression(const_cast<Expr&>(*call.arguments()[i]));
+      continue;
+    }
+    expected = resolve_aggregate_type(expected);
     const Type outer_expected = expected_value_type_;
     expected_value_type_ = expected;
     const Type actual = check_expression(const_cast<Expr&>(*call.arguments()[i]));
@@ -18279,8 +18324,8 @@ Type TypeChecker::check_interface_call(CallExpr& call, const Type& receiver_type
     const bool borrowed_owned_text =
         expected.is_string() && !expected.is_owned_string() &&
         actual.is_owned_string();
-    if (actual.is_valid() && actual != expected && !borrowed_owned_text &&
-        !interface_accepts(expected, actual)) {
+    if (expected.is_valid() && actual.is_valid() && actual != expected &&
+        !borrowed_owned_text && !interface_accepts(expected, actual)) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
                          "argument " + std::to_string(i + 1) + " of '" + member_name +
                              "' must be of type '" + expected.to_string() + "', not '" +
@@ -18289,6 +18334,16 @@ Type TypeChecker::check_interface_call(CallExpr& call, const Type& receiver_type
   }
   for (size_t i = count; i < call.arguments().size(); ++i)
     check_expression(const_cast<Expr&>(*call.arguments()[i]));
+  if (const Type* projection = find_associated_projection(signature.return_type())) {
+    diagnostics_.error(
+        diag::kTypeMismatch, call.location(),
+        "method '" + member_name + "' returns associated type '" +
+            projection->associated_member() + "' of interface '" + iface->name +
+            "'; a dynamic interface value erases the concrete type, so call it "
+            "through a generic bound ('where T: " + iface->name + "<" +
+            projection->associated_member() + " = ...>') or on the concrete type");
+    return Type::error();
+  }
   return resolve_aggregate_type(signature.return_type());
 }
 
