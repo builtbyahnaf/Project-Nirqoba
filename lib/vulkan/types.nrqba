@@ -31,6 +31,10 @@ public type VkSemaphore = ptr void;
 public type VkFence = ptr void;
 public type VkBuffer = ptr void;
 public type VkDeviceMemory = ptr void;
+public type VkSampler = ptr void;
+public type VkDescriptorSetLayout = ptr void;
+public type VkDescriptorPool = ptr void;
+public type VkDescriptorSet = ptr void;
 // VkResult status codes and version encoding.
 public const int32 VK_SUCCESS = 0;
 public const int32 VK_NOT_READY = 1;
@@ -59,8 +63,11 @@ public const int32 VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO = 1;
 public const int32 VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO = 2;
 public const int32 VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO = 3;
 public const int32 VK_STRUCTURE_TYPE_SUBMIT_INFO = 4;
+public const int32 VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO = 5;
 public const int32 VK_STRUCTURE_TYPE_FENCE_CREATE_INFO = 8;
 public const int32 VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO = 9;
+public const int32 VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO = 12;
+public const int32 VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO = 14;
 public const int32 VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO = 15;
 public const int32 VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO = 16;
 public const int32 VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO = 18;
@@ -72,13 +79,27 @@ public const int32 VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO = 24
 public const int32 VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO = 26;
 public const int32 VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO = 27;
 public const int32 VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO = 28;
+public const int32 VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO = 29;
 public const int32 VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO = 30;
+public const int32 VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO = 31;
+public const int32 VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO = 32;
+public const int32 VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO = 33;
+public const int32 VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO = 34;
+public const int32 VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET = 35;
 public const int32 VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO = 37;
 public const int32 VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO = 38;
 public const int32 VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO = 39;
 public const int32 VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO = 40;
 public const int32 VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO = 42;
 public const int32 VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO = 43;
+public const int32 VK_STRUCTURE_TYPE_MEMORY_BARRIER = 44;
+public const int32 VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER = 45;
+public const int32 VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER = 46;
+public const int32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES = 1000207000;
+public const int32 VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO = 1000207002;
+public const int32 VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO = 1000207003;
+public const int32 VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO = 1000207004;
+public const int32 VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO = 1000207005;
 public const int32 VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR = 1000001000;
 public const int32 VK_STRUCTURE_TYPE_PRESENT_INFO_KHR = 1000001001;
 public const int32 VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR = 1000009000;
@@ -92,7 +113,21 @@ public const int32 VK_PRESENT_MODE_MAILBOX_KHR = 1;
 public const int32 VK_PRESENT_MODE_FIFO_KHR = 2;
 
 public const uint32 VK_QUEUE_GRAPHICS_BIT = 0x00000001;
+public const uint32 VK_QUEUE_COMPUTE_BIT = 0x00000002;
+public const uint32 VK_QUEUE_TRANSFER_BIT = 0x00000004;
+public const uint32 VK_IMAGE_USAGE_TRANSFER_SRC_BIT = 0x00000001;
+public const uint32 VK_IMAGE_USAGE_TRANSFER_DST_BIT = 0x00000002;
+public const uint32 VK_IMAGE_USAGE_SAMPLED_BIT = 0x00000004;
+public const uint32 VK_IMAGE_USAGE_STORAGE_BIT = 0x00000008;
 public const uint32 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT = 0x00000010;
+public const uint32 VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT = 0x00000020;
+public const uint32 VK_BUFFER_USAGE_TRANSFER_SRC_BIT = 0x00000001;
+public const uint32 VK_BUFFER_USAGE_TRANSFER_DST_BIT = 0x00000002;
+public const uint32 VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT = 0x00000010;
+public const uint32 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT = 0x00000020;
+public const uint32 VK_BUFFER_USAGE_INDEX_BUFFER_BIT = 0x00000040;
+public const uint32 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT = 0x00000080;
+public const uint32 VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT = 0x00000100;
 public const int32 VK_SHARING_MODE_EXCLUSIVE = 0;
 public const uint32 VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR = 0x00000001;
 public const int32 VK_IMAGE_VIEW_TYPE_2D = 1;
@@ -108,7 +143,65 @@ public const int32 VK_ATTACHMENT_STORE_OP_DONT_CARE = 1;
 
 public const int32 VK_IMAGE_LAYOUT_UNDEFINED = 0;
 public const int32 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL = 2;
+public const int32 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL = 3;
+public const int32 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL = 5;
+public const int32 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL = 6;
+public const int32 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL = 7;
 public const int32 VK_IMAGE_LAYOUT_PRESENT_SRC_KHR = 1000001002;
+public const int32 VK_IMAGE_LAYOUT_GENERAL = 1;
+public const int32 VK_IMAGE_TYPE_1D = 0;
+public const int32 VK_IMAGE_TYPE_2D = 1;
+public const int32 VK_IMAGE_TYPE_3D = 2;
+public const int32 VK_IMAGE_TILING_OPTIMAL = 0;
+public const int32 VK_IMAGE_VIEW_TYPE_1D = 0;
+public const int32 VK_IMAGE_VIEW_TYPE_3D = 2;
+public const uint32 VK_IMAGE_ASPECT_DEPTH_BIT = 0x00000002;
+public const int32 VK_SHARING_MODE_CONCURRENT = 2;
+public const int32 VK_BUFFER_USAGE_FLAGS = 0;
+public const int32 VK_FILTER_NEAREST = 0;
+public const int32 VK_FILTER_LINEAR = 1;
+public const int32 VK_SAMPLER_MIPMAP_MODE_NEAREST = 0;
+public const int32 VK_SAMPLER_MIPMAP_MODE_LINEAR = 1;
+public const int32 VK_SAMPLER_ADDRESS_MODE_REPEAT = 0;
+public const int32 VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT = 1;
+public const int32 VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE = 2;
+public const int32 VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER = 3;
+public const int32 VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK = 2;
+public const int32 VK_COMPARE_OP_ALWAYS = 7;
+public const int32 VK_DESCRIPTOR_TYPE_SAMPLER = 0;
+public const int32 VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER = 1;
+public const int32 VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE = 2;
+public const int32 VK_DESCRIPTOR_TYPE_STORAGE_IMAGE = 3;
+public const int32 VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER = 6;
+public const int32 VK_DESCRIPTOR_TYPE_STORAGE_BUFFER = 7;
+public const uint32 VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT = 0x00000001;
+public const uint32 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT = 0x00000001;
+public const uint32 VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT = 0x00000002;
+public const uint32 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT = 0x00000004;
+public const uint32 VK_MEMORY_PROPERTY_HOST_CACHED_BIT = 0x00000008;
+public const uint32 VK_QUEUE_FAMILY_IGNORED = 0xFFFFFFFF;
+public const uint32 VK_REMAINING_MIP_LEVELS = 0xFFFFFFFF;
+public const uint32 VK_REMAINING_ARRAY_LAYERS = 0xFFFFFFFF;
+public const uint64 VK_WHOLE_SIZE = 0xFFFFFFFFFFFFFFFF;
+public const int32 VK_PIPELINE_BIND_POINT_COMPUTE = 1;
+public const uint32 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT = 0x00000001;
+public const uint32 VK_PIPELINE_STAGE_VERTEX_SHADER_BIT = 0x00000008;
+public const uint32 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT = 0x00000080;
+public const uint32 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT = 0x00000800;
+public const uint32 VK_PIPELINE_STAGE_TRANSFER_BIT = 0x00001000;
+public const uint32 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT = 0x00002000;
+public const uint32 VK_PIPELINE_STAGE_HOST_BIT = 0x00004000;
+public const uint32 VK_ACCESS_SHADER_READ_BIT = 0x00000020;
+public const uint32 VK_ACCESS_SHADER_WRITE_BIT = 0x00000040;
+public const uint32 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT = 0x00000400;
+public const uint32 VK_ACCESS_TRANSFER_READ_BIT = 0x00000800;
+public const uint32 VK_ACCESS_TRANSFER_WRITE_BIT = 0x00001000;
+public const uint32 VK_ACCESS_HOST_READ_BIT = 0x00002000;
+public const uint32 VK_ACCESS_HOST_WRITE_BIT = 0x00004000;
+public const uint32 VK_SHADER_STAGE_COMPUTE_BIT = 0x00000020;
+public const int32 VK_SEMAPHORE_TYPE_BINARY = 0;
+public const int32 VK_SEMAPHORE_TYPE_TIMELINE = 1;
+public const int32 VK_ERROR_DEVICE_LOST = -1000000001;
 // Pipeline stages, shader stages, rasterizer, blend, command, and sync flags.
 public const int32 VK_PIPELINE_BIND_POINT_GRAPHICS = 0;
 public const uint32 VK_SUBPASS_EXTERNAL = 0xFFFFFFFF;
@@ -634,4 +727,302 @@ public struct VkFenceCreateInfo {
     public VkStructureType sType;
     public ptr void pNext;
     public VkFlags flags;
+}
+// Memory requirements, memory property descriptions, and resource allocation
+// descriptors used by the GPU backend. Field order and padding follow the C
+// ABI on 64-bit platforms; integration tests assert the exact sizes.
+@repr(C)
+public struct VkMemoryRequirements {
+    public uint64 size;
+    public uint64 alignment;
+    public uint32 memoryTypeBits;
+}
+
+@repr(C)
+public struct VkMemoryType {
+    public uint32 propertyFlags;
+    public uint32 heapIndex;
+}
+
+@repr(C)
+public struct VkMemoryHeap {
+    public uint64 size;
+    public uint32 flags;
+}
+
+@repr(C)
+public struct VkPhysicalDeviceMemoryProperties {
+    public uint32 memoryTypeCount;
+    public VkMemoryType[32] memoryTypes;
+    public uint32 memoryHeapCount;
+    public VkMemoryHeap[16] memoryHeaps;
+}
+
+@repr(C)
+public struct VkBufferCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint64 size;
+    public uint32 usage;
+    public int32 sharingMode;
+    public uint32 queueFamilyIndexCount;
+    public ptr uint32 pQueueFamilyIndices;
+}
+
+@repr(C)
+public struct VkImageCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public int32 imageType;
+    public uint32 format;
+    public VkExtent3D extent;
+    public uint32 mipLevels;
+    public uint32 arrayLayers;
+    public uint32 samples;
+    public int32 tiling;
+    public uint32 usage;
+    public int32 sharingMode;
+    public uint32 queueFamilyIndexCount;
+    public ptr uint32 pQueueFamilyIndices;
+    public int32 initialLayout;
+}
+
+@repr(C)
+public struct VkMemoryAllocateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public uint64 allocationSize;
+    public uint32 memoryTypeIndex;
+}
+
+@repr(C)
+public struct VkSamplerCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public int32 magFilter;
+    public int32 minFilter;
+    public int32 mipmapMode;
+    public int32 addressModeU;
+    public int32 addressModeV;
+    public int32 addressModeW;
+    public float mipLodBias;
+    public uint32 anisotropyEnable;
+    public float maxAnisotropy;
+    public uint32 compareEnable;
+    public int32 compareOp;
+    public float minLod;
+    public float maxLod;
+    public int32 borderColor;
+    public uint32 unnormalizedCoordinates;
+}
+
+@repr(C)
+public struct VkDescriptorSetLayoutBinding {
+    public uint32 binding;
+    public int32 descriptorType;
+    public uint32 descriptorCount;
+    public uint32 stageFlags;
+    public ptr void pImmutableSamplers;
+}
+
+@repr(C)
+public struct VkDescriptorSetLayoutCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 bindingCount;
+    public ptr VkDescriptorSetLayoutBinding pBindings;
+}
+
+@repr(C)
+public struct VkDescriptorPoolSize {
+    public int32 descriptor_type;
+    public uint32 descriptorCount;
+}
+
+@repr(C)
+public struct VkDescriptorPoolCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 maxSets;
+    public uint32 poolSizeCount;
+    public ptr VkDescriptorPoolSize pPoolSizes;
+}
+
+@repr(C)
+public struct VkDescriptorSetAllocateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkDescriptorPool descriptorPool;
+    public uint32 descriptorSetCount;
+    public ptr VkDescriptorSetLayout pSetLayouts;
+}
+
+@repr(C)
+public struct VkDescriptorBufferInfo {
+    public VkBuffer buffer;
+    public uint64 offset;
+    public uint64 range;
+}
+
+@repr(C)
+public struct VkDescriptorImageInfo {
+    public VkSampler sampler;
+    public VkImageView imageView;
+    public int32 imageLayout;
+}
+
+@repr(C)
+public struct VkWriteDescriptorSet {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkDescriptorSet dstSet;
+    public uint32 dstBinding;
+    public uint32 dstArrayElement;
+    public uint32 descriptorCount;
+    public int32 descriptorType;
+    public ptr VkDescriptorImageInfo pImageInfo;
+    public ptr VkDescriptorBufferInfo pBufferInfo;
+    public ptr void pTexelBufferView;
+}
+
+@repr(C)
+public struct VkMemoryBarrier {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public uint32 srcAccessMask;
+    public uint32 dstAccessMask;
+}
+
+@repr(C)
+public struct VkBufferMemoryBarrier {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public uint32 srcAccessMask;
+    public uint32 dstAccessMask;
+    public uint32 srcQueueFamilyIndex;
+    public uint32 dstQueueFamilyIndex;
+    public VkBuffer buffer;
+    public uint64 offset;
+    public uint64 size;
+}
+
+@repr(C)
+public struct VkBufferCopy {
+    public uint64 srcOffset;
+    public uint64 dstOffset;
+    public uint64 size;
+}
+
+@repr(C)
+public struct VkOffset3D {
+    public int32 x;
+    public int32 y;
+    public int32 z;
+}
+
+@repr(C)
+public struct VkImageSubresourceLayers {
+    public uint32 aspectMask;
+    public uint32 mipLevel;
+    public uint32 baseArrayLayer;
+    public uint32 layerCount;
+}
+
+@repr(C)
+public struct VkBufferImageCopy {
+    public uint64 bufferOffset;
+    public uint32 bufferRowLength;
+    public uint32 bufferImageHeight;
+    public VkImageSubresourceLayers imageSubresource;
+    public VkOffset3D imageOffset;
+    public VkExtent3D imageExtent;
+}
+
+@repr(C)
+public struct VkMappedMemoryRange {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkDeviceMemory memory;
+    public uint64 offset;
+    public uint64 size;
+}
+
+@repr(C)
+public struct VkTimelineSemaphoreSubmitInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public uint32 waitSemaphoreValueCount;
+    public ptr uint64 pWaitSemaphoreValues;
+    public uint32 signalSemaphoreValueCount;
+    public ptr uint64 pSignalSemaphoreValues;
+}
+
+@repr(C)
+public struct VkSemaphoreTypeCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public int32 semaphoreType;
+    public uint64 initialValue;
+}
+
+@repr(C)
+public struct VkSemaphoreSignalInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkSemaphore semaphore;
+    public uint64 value;
+}
+
+@repr(C)
+public struct VkSemaphoreWaitInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public uint32 semaphoreCount;
+    public ptr VkSemaphore pSemaphores;
+    public ptr uint64 pValues;
+}
+
+@repr(C)
+public struct VkPhysicalDeviceTimelineSemaphoreFeatures {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public uint32 timelineSemaphore;
+}
+
+@repr(C)
+public struct VkComputePipelineCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public VkPipelineShaderStageCreateInfo stage;
+    public VkPipelineLayout layout;
+    public VkPipeline basePipelineHandle;
+    public int32 basePipelineIndex;
+}
+
+@repr(C)
+public struct VkImageMemoryBarrier {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public uint32 srcAccessMask;
+    public uint32 dstAccessMask;
+    public int32 oldLayout;
+    public int32 newLayout;
+    public uint32 srcQueueFamilyIndex;
+    public uint32 dstQueueFamilyIndex;
+    public VkImage image;
+    public VkImageSubresourceRange subresourceRange;
+}
+
+@repr(C)
+public struct VkFormatProperties {
+    public uint32 linearTilingFeatures;
+    public uint32 optimalTilingFeatures;
+    public uint32 bufferFeatures;
 }
