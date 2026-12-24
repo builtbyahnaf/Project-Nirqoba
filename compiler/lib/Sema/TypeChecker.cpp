@@ -1630,6 +1630,45 @@ void TypeChecker::register_generic_impl(const ImplDecl& impl, Program& program) 
   info.module_name = current_module_;
   for (const std::unique_ptr<FunctionDecl>& method : impl.methods())
     if (method) info.methods.push_back(method.get());
+  // Associated type bindings stay in template form until a concrete target is
+  // instantiated; validate their names here so an unknown or duplicate binding
+  // is reported against the impl block the program wrote.
+  info.associated_bindings = impl.associated_bindings();
+  {
+    const InterfaceInfo* contract = iface;
+    if (contract == nullptr && interface_is_template) {
+      const auto templ = interface_templates_.find(interface_display);
+      if (templ != interface_templates_.end()) contract = &templ->second;
+    }
+    if (contract != nullptr) {
+      std::unordered_set<std::string> seen;
+      for (const AssociatedTypeBinding& binding : info.associated_bindings) {
+        if (contract->associated_origin.count(binding.name) == 0) {
+          diagnostics_.error(diag::kUndefinedName, binding.location,
+                             "'" + binding.name +
+                                 "' is not an associated type of interface '" +
+                                 contract->name + "'");
+          continue;
+        }
+        if (!seen.insert(binding.name).second) {
+          diagnostics_.error(
+              diag::kDuplicateName, binding.location,
+              "associated type '" + binding.name +
+                  "' is bound more than once in 'impl " + impl.interface_name() +
+                  "' for '" + impl.target_name() + "'");
+        }
+      }
+      for (const std::string& assoc : contract->associated_types) {
+        if (seen.count(assoc) == 0) {
+          diagnostics_.error(diag::kTypeMismatch, impl.location(),
+                             "'impl " + impl.interface_name() + " for " +
+                                 impl.target_name() +
+                                 "' must bind associated type '" + assoc +
+                                 "' with 'type " + assoc + " = ...;'");
+        }
+      }
+    }
+  }
 
   if (is_drop_interface(info.interface_name)) {
     // The template's destructor is checked for shape once here so the diagnostic
@@ -1780,6 +1819,148 @@ void TypeChecker::check_impls(Program& program) {
       continue;
     }
 
+    // Associated types: every one the interface advertises (including inherited
+    // ones) has to be bound, and the binding replaces `Self::Item` while the
+    // implementation's method signatures are compared with the contract.
+    std::unordered_map<std::string, Type> resolved_bindings;
+    std::unordered_map<std::string, Type> overrides;
+    // Every associated-type name the impl actually wrote, even when its right-hand
+    // side failed to resolve. A failed binding is diagnosed where it was written,
+    // so the interface must not also report the binding as missing.
+    std::unordered_set<std::string> declared_bindings;
+    std::unordered_set<std::string> error_bindings;
+    const auto add_override = [&](const std::string& member, const Type& value) {
+      overrides["Self::" + member] = value;
+      overrides[iface->name + "::" + member] = value;
+      if (iface->associated_origin.count(member) != 0)
+        overrides[iface->associated_origin.at(member) + "::" + member] = value;
+      overrides[member] = value;
+    };
+    const auto rebuild_overrides = [&]() {
+      overrides.clear();
+      for (const auto& entry : resolved_bindings)
+        add_override(entry.first, entry.second);
+      for (const std::string& member : error_bindings)
+        add_override(member, Type::error());
+    };
+    const auto* saved_active_bindings = active_associated_bindings_;
+    active_associated_bindings_ = &overrides;
+    for (const AssociatedTypeBinding& binding : impl->associated_bindings()) {
+      if (iface->associated_origin.count(binding.name) == 0) {
+        diagnostics_.error(diag::kUndefinedName, binding.location,
+                           "'" + binding.name +
+                               "' is not an associated type of interface '" +
+                               iface->name + "'");
+        continue;
+      }
+      declared_bindings.insert(binding.name);
+      if (resolved_bindings.count(binding.name) != 0) {
+        diagnostics_.error(diag::kDuplicateName, binding.location,
+                           "associated type '" + binding.name +
+                               "' is bound more than once in 'impl " +
+                               iface->name + " for " + impl->target_name() + "'");
+        continue;
+      }
+      // `type Item = T::Item` cannot make progress: the binding is being defined
+      // in terms of itself, so stop before resolution reports a missing impl.
+      const bool self_projection =
+          binding.type.is_associated_type() &&
+          binding.type.associated_member() == binding.name &&
+          (binding.type.associated_owner() == "Self" ||
+           binding.type.associated_owner() == iface->name ||
+           binding.type.associated_owner() == impl->target_name() ||
+           (iface->associated_origin.count(binding.name) != 0 &&
+            binding.type.associated_owner() ==
+                iface->associated_origin.at(binding.name)));
+      if (self_projection) {
+        diagnostics_.error(diag::kTypeMismatch, binding.location,
+                           "associated type '" + binding.name +
+                               "' depends on itself through its binding");
+        error_bindings.insert(binding.name);
+        rebuild_overrides();
+        continue;
+      }
+      const Type resolved = resolve_aggregate_type(binding.type);
+      if (!resolved.is_valid()) {
+        error_bindings.insert(binding.name);
+        rebuild_overrides();
+        continue;
+      }
+      resolved_bindings.emplace(binding.name, resolved);
+      rebuild_overrides();
+    }
+    for (const std::string& assoc : iface->associated_types) {
+      if (resolved_bindings.count(assoc) != 0) continue;
+      if (declared_bindings.count(assoc) == 0) {
+        diagnostics_.error(diag::kTypeMismatch, impl->location(),
+                           "'impl " + iface->name + " for " + impl->target_name() +
+                               "' must bind associated type '" + assoc +
+                               "' with 'type " + assoc + " = ...;'");
+      }
+      // A missing binding still needs an error entry so method-signature
+      // comparison does not report unresolved `Self::Item` a second time.
+      if (error_bindings.insert(assoc).second) rebuild_overrides();
+    }
+    info.associated_bindings = resolved_bindings;
+
+    // A subinterface inherits its superinterface's associated types. When the
+    // same target also implements the superinterface directly, both bindings
+    // must agree; otherwise the target would mean two types for one name.
+    for (const auto& entry : resolved_bindings) {
+      const auto origin = iface->associated_origin.find(entry.first);
+      if (origin == iface->associated_origin.end()) continue;
+      if (origin->second == iface->name) continue;
+      const ImplInfo* super_impl =
+          find_impl_info(origin->second, target_canonical);
+      if (super_impl == nullptr) continue;
+      const auto super_binding =
+          super_impl->associated_bindings.find(entry.first);
+      if (super_binding == super_impl->associated_bindings.end()) continue;
+      if (super_binding->second == entry.second) continue;
+      diagnostics_.error(
+          diag::kTypeMismatch, impl->location(),
+          "'impl " + iface->name + " for " + impl->target_name() +
+              "' binds associated type '" + entry.first + "' to '" +
+              entry.second.to_string() + "', but 'impl " +
+              super_impl->interface_name + " for " + super_impl->target_name +
+              "' binds it to '" + super_binding->second.to_string() + "'");
+    }
+
+    // A method with a default body in the interface is materialized as an
+    // ordinary function when the impl does not override it. Its body is cloned
+    // with the associated bindings substituted and gets the same implicit
+    // receiver every other impl method receives.
+    std::unordered_map<std::string, Type> default_substitution;
+    for (const auto& entry : resolved_bindings)
+      default_substitution["Self::" + entry.first] = entry.second;
+    for (const FunctionDecl* signature : iface->methods) {
+      if (info.methods.count(signature->name()) != 0) continue;
+      if (iface->method_has_default.count(signature->name()) == 0 ||
+          !iface->method_has_default.at(signature->name()))
+        continue;
+      const std::string instance_name = impl->target_name() + "_" +
+                                        impl->interface_name() + "_" +
+                                        signature->name();
+      std::unique_ptr<FunctionDecl> clone = instantiate_generic_function(
+          *signature, instance_name, default_substitution);
+      if (!clone) continue;
+      if (clone->parameters().empty() ||
+          clone->parameters().front().name != "self") {
+        Parameter self;
+        self.name = "self";
+        self.type = Type::pointer_type(Type::struct_type(impl->target_name()));
+        self.location = signature->location();
+        self.borrowed = true;
+        self.mutable_borrow = true;
+        clone->parameters().insert(clone->parameters().begin(), self);
+      }
+      FunctionDecl* raw = clone.get();
+      program.functions().push_back(std::move(clone));
+      program.impl_methods().push_back(Program::ImplMethodLink{
+          impl->interface_name(), impl->target_name(), signature->name(), raw});
+      info.methods.emplace(signature->name(), raw);
+    }
+
     if (iface->operator_trait) {
       const char* required = iface->name == "Add"   ? "add"
                              : iface->name == "Sub" ? "sub"
@@ -1791,6 +1972,7 @@ void TypeChecker::check_impls(Program& program) {
                                "' must define 'function " + required +
                                "(rhs)'");
       }
+      active_associated_bindings_ = saved_active_bindings;
       impls_[key] = info;
       ClassInfo& owner = classes_[target_canonical];
       owner.name = impl->target_name();
