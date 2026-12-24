@@ -575,10 +575,6 @@ public result.Result<HashDigest, int> function sha256_file_with_buffer(
     return result.err(1);
 }
 
-uint64 function sha512_rotr(uint64 value, uint64 count) {
-    return (value >> count) | (value << ((64 as uint64) - count));
-}
-
 // FIPS 180-4 SHA-512 round constants (first 64 bits of the cube roots of the
 // first 80 primes). A static table replaces the per-round switch lookup.
 const uint64[80] SHA512_K = [
@@ -736,11 +732,11 @@ public class Sha512Context {
         while (i < 80) {
             let uint64 w15 = self.words[i - 15];
             let uint64 w2 = self.words[i - 2];
-            let uint64 s0 = sha512_rotr(w15, 1 as uint64) ^
-                sha512_rotr(w15, 8 as uint64) ^
+            let uint64 s0 = ((w15 >> (1 as uint64)) | (w15 << (63 as uint64))) ^
+                ((w15 >> (8 as uint64)) | (w15 << (56 as uint64))) ^
                 (w15 >> (7 as uint64));
-            let uint64 s1 = sha512_rotr(w2, 19 as uint64) ^
-                sha512_rotr(w2, 61 as uint64) ^
+            let uint64 s1 = ((w2 >> (19 as uint64)) | (w2 << (45 as uint64))) ^
+                ((w2 >> (61 as uint64)) | (w2 << (3 as uint64))) ^
                 (w2 >> (6 as uint64));
             self.words[i] = self.words[i - 16] + s0 + self.words[i - 7] + s1;
             i = i + 1;
@@ -755,14 +751,14 @@ public class Sha512Context {
         var uint64 h = self.h7;
         var int round = 0;
         while (round < 80) {
-            let uint64 s1 = sha512_rotr(e, 14 as uint64) ^
-                sha512_rotr(e, 18 as uint64) ^
-                sha512_rotr(e, 41 as uint64);
+            let uint64 s1 = ((e >> (14 as uint64)) | (e << (50 as uint64))) ^
+                ((e >> (18 as uint64)) | (e << (46 as uint64))) ^
+                ((e >> (41 as uint64)) | (e << (23 as uint64)));
             let uint64 ch = (e & f) ^ ((e ^ MASK64) & g);
             let uint64 temp1 = h + s1 + ch + SHA512_K[round] + self.words[round];
-            let uint64 s0 = sha512_rotr(a, 28 as uint64) ^
-                sha512_rotr(a, 34 as uint64) ^
-                sha512_rotr(a, 39 as uint64);
+            let uint64 s0 = ((a >> (28 as uint64)) | (a << (36 as uint64))) ^
+                ((a >> (34 as uint64)) | (a << (30 as uint64))) ^
+                ((a >> (39 as uint64)) | (a << (25 as uint64)));
             let uint64 maj = (a & b) ^ (a & c) ^ (b & c);
             let uint64 temp2 = s0 + maj;
             h = g;
