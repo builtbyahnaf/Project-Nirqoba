@@ -8,6 +8,10 @@ import gpu_descriptor;
 import gpu_sync;
 import gpu_graph;
 import gpu_shader;
+import gpu_command;
+import gpu_pipeline;
+import gpu_presentation;
+import gpu_frame;
 import vulkan_types;
 import vulkan;
 import text_codec;
@@ -472,6 +476,178 @@ type GpuPFN_vkResetFences = ptr fn(
     ptr vulkan_types.VkFence
 ) -> vulkan_types.VkResult;
 
+// Surface and presentation entry points. These may be null when the
+// corresponding instance/device extension was not enabled; the wrappers check
+// for a null pointer and report VK_ERROR_EXTENSION_NOT_PRESENT.
+
+type GpuPFN_vkDestroySurfaceKHR = ptr fn(
+    vulkan_types.VkInstance,
+    vulkan_types.VkSurfaceKHR,
+    ptr void
+) -> void;
+
+type GpuPFN_vkCreateWin32SurfaceKHR = ptr fn(
+    vulkan_types.VkInstance,
+    ptr void,
+    ptr void,
+    ptr vulkan_types.VkSurfaceKHR
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkGetPhysicalDeviceSurfaceSupportKHR = ptr fn(
+    vulkan_types.VkPhysicalDevice,
+    uint32,
+    vulkan_types.VkSurfaceKHR,
+    ptr uint32
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR = ptr fn(
+    vulkan_types.VkPhysicalDevice,
+    vulkan_types.VkSurfaceKHR,
+    ptr vulkan_types.VkSurfaceCapabilitiesKHR
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkGetPhysicalDeviceSurfaceFormatsKHR = ptr fn(
+    vulkan_types.VkPhysicalDevice,
+    vulkan_types.VkSurfaceKHR,
+    ptr uint32,
+    ptr vulkan_types.VkSurfaceFormatKHR
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkGetPhysicalDeviceSurfacePresentModesKHR = ptr fn(
+    vulkan_types.VkPhysicalDevice,
+    vulkan_types.VkSurfaceKHR,
+    ptr uint32,
+    ptr int32
+) -> vulkan_types.VkResult;
+
+// Swapchain, render pass, framebuffer, graphics pipeline, and graphics
+// command entry points.
+
+type GpuPFN_vkCreateSwapchainKHR = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkSwapchainCreateInfoKHR,
+    ptr void,
+    ptr vulkan_types.VkSwapchainKHR
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkDestroySwapchainKHR = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkSwapchainKHR,
+    ptr void
+) -> void;
+
+type GpuPFN_vkGetSwapchainImagesKHR = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkSwapchainKHR,
+    ptr uint32,
+    ptr vulkan_types.VkImage
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkAcquireNextImageKHR = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkSwapchainKHR,
+    uint64,
+    vulkan_types.VkSemaphore,
+    vulkan_types.VkFence,
+    ptr uint32
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkQueuePresentKHR = ptr fn(
+    vulkan_types.VkQueue,
+    ptr vulkan_types.VkPresentInfoKHR
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkCreateRenderPass = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkRenderPassCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkRenderPass
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkDestroyRenderPass = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkRenderPass,
+    ptr void
+) -> void;
+
+type GpuPFN_vkCreateFramebuffer = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkFramebufferCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkFramebuffer
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkDestroyFramebuffer = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkFramebuffer,
+    ptr void
+) -> void;
+
+type GpuPFN_vkCreateGraphicsPipelines = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkPipelineCache,
+    uint32,
+    ptr vulkan_types.VkGraphicsPipelineCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkPipeline
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkCmdBeginRenderPass = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    ptr vulkan_types.VkRenderPassBeginInfo,
+    int32
+) -> void;
+
+type GpuPFN_vkCmdEndRenderPass = ptr fn(
+    vulkan_types.VkCommandBuffer
+) -> void;
+
+type GpuPFN_vkCmdSetViewport = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    uint32,
+    uint32,
+    ptr vulkan_types.VkViewport
+) -> void;
+
+type GpuPFN_vkCmdSetScissor = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    uint32,
+    uint32,
+    ptr vulkan_types.VkRect2D
+) -> void;
+
+type GpuPFN_vkCmdDraw = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    uint32,
+    uint32,
+    uint32,
+    uint32
+) -> void;
+
+type GpuPFN_vkCmdDrawIndexed = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    uint32,
+    uint32,
+    uint32,
+    int32,
+    uint32
+) -> void;
+
+type GpuPFN_vkCmdBindVertexBuffers = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    uint32,
+    uint32,
+    ptr vulkan_types.VkBuffer,
+    ptr uint64
+) -> void;
+
+type GpuPFN_vkCmdBindIndexBuffer = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    vulkan_types.VkBuffer,
+    uint64,
+    int32
+) -> void;
+
 @repr(C)
 struct GpuPhysicalDevicePropertiesPrefix {
     uint32 apiVersion;
@@ -491,6 +667,12 @@ public class GpuVkInstance {
     public GpuPFN_vkGetPhysicalDeviceProperties pfn_get_properties;
     public GpuPFN_vkGetPhysicalDeviceFormatProperties pfn_get_format_properties;
     public GpuPFN_vkCreateDevice pfn_create_device;
+    public GpuPFN_vkDestroySurfaceKHR pfn_destroy_surface;
+    public GpuPFN_vkCreateWin32SurfaceKHR pfn_create_win32_surface;
+    public GpuPFN_vkGetPhysicalDeviceSurfaceSupportKHR pfn_get_surface_support;
+    public GpuPFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR pfn_get_surface_capabilities;
+    public GpuPFN_vkGetPhysicalDeviceSurfaceFormatsKHR pfn_get_surface_formats;
+    public GpuPFN_vkGetPhysicalDeviceSurfacePresentModesKHR pfn_get_surface_present_modes;
 
     public static function load(vulkan_types.VkInstance inst) -> GpuVkInstance {
         return GpuVkInstance {
@@ -501,7 +683,13 @@ public class GpuVkInstance {
             pfn_get_memory_properties: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceMemoryProperties") as GpuPFN_vkGetPhysicalDeviceMemoryProperties,
             pfn_get_properties: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceProperties") as GpuPFN_vkGetPhysicalDeviceProperties,
             pfn_get_format_properties: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceFormatProperties") as GpuPFN_vkGetPhysicalDeviceFormatProperties,
-            pfn_create_device: vulkan.vkGetInstanceProcAddr(inst, "vkCreateDevice") as GpuPFN_vkCreateDevice
+            pfn_create_device: vulkan.vkGetInstanceProcAddr(inst, "vkCreateDevice") as GpuPFN_vkCreateDevice,
+            pfn_destroy_surface: vulkan.vkGetInstanceProcAddr(inst, "vkDestroySurfaceKHR") as GpuPFN_vkDestroySurfaceKHR,
+            pfn_create_win32_surface: vulkan.vkGetInstanceProcAddr(inst, "vkCreateWin32SurfaceKHR") as GpuPFN_vkCreateWin32SurfaceKHR,
+            pfn_get_surface_support: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceSurfaceSupportKHR") as GpuPFN_vkGetPhysicalDeviceSurfaceSupportKHR,
+            pfn_get_surface_capabilities: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") as GpuPFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR,
+            pfn_get_surface_formats: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceSurfaceFormatsKHR") as GpuPFN_vkGetPhysicalDeviceSurfaceFormatsKHR,
+            pfn_get_surface_present_modes: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceSurfacePresentModesKHR") as GpuPFN_vkGetPhysicalDeviceSurfacePresentModesKHR
         };
     }
 
@@ -574,6 +762,75 @@ public class GpuVkInstance {
         let GpuPFN_vkCreateDevice fp = self.pfn_create_device;
         return fp(phys, info, nullptr, out_device);
     }
+
+    public function destroy_surface(vulkan_types.VkSurfaceKHR surface) -> void {
+        if (surface != nullptr && self.pfn_destroy_surface != nullptr) {
+            let GpuPFN_vkDestroySurfaceKHR fp = self.pfn_destroy_surface;
+            fp(self.handle, surface, nullptr);
+        }
+    }
+
+    public function create_win32_surface(
+        ptr void create_info,
+        borrow mut ptr vulkan_types.VkSurfaceKHR out_surface
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_create_win32_surface == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkCreateWin32SurfaceKHR fp = self.pfn_create_win32_surface;
+        return fp(self.handle, create_info, nullptr, out_surface);
+    }
+
+    public function get_surface_support(
+        vulkan_types.VkPhysicalDevice phys,
+        uint32 family,
+        vulkan_types.VkSurfaceKHR surface,
+        borrow mut ptr uint32 out_supported
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_get_surface_support == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkGetPhysicalDeviceSurfaceSupportKHR fp = self.pfn_get_surface_support;
+        return fp(phys, family, surface, out_supported);
+    }
+
+    public function get_surface_capabilities(
+        vulkan_types.VkPhysicalDevice phys,
+        vulkan_types.VkSurfaceKHR surface,
+        borrow mut ptr vulkan_types.VkSurfaceCapabilitiesKHR out_caps
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_get_surface_capabilities == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR fp = self.pfn_get_surface_capabilities;
+        return fp(phys, surface, out_caps);
+    }
+
+    public function get_surface_formats(
+        vulkan_types.VkPhysicalDevice phys,
+        vulkan_types.VkSurfaceKHR surface,
+        borrow mut ptr uint32 count,
+        borrow mut ptr vulkan_types.VkSurfaceFormatKHR out_formats
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_get_surface_formats == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkGetPhysicalDeviceSurfaceFormatsKHR fp = self.pfn_get_surface_formats;
+        return fp(phys, surface, count, out_formats);
+    }
+
+    public function get_surface_present_modes(
+        vulkan_types.VkPhysicalDevice phys,
+        vulkan_types.VkSurfaceKHR surface,
+        borrow mut ptr uint32 count,
+        borrow mut ptr int32 out_modes
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_get_surface_present_modes == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkGetPhysicalDeviceSurfacePresentModesKHR fp = self.pfn_get_surface_present_modes;
+        return fp(phys, surface, count, out_modes);
+    }
 }
 
 public class GpuVkDevice {
@@ -635,6 +892,24 @@ public class GpuVkDevice {
     public GpuPFN_vkDestroyFence pfn_destroy_fence;
     public GpuPFN_vkWaitForFences pfn_wait_for_fences;
     public GpuPFN_vkResetFences pfn_reset_fences;
+    public GpuPFN_vkCreateSwapchainKHR pfn_create_swapchain;
+    public GpuPFN_vkDestroySwapchainKHR pfn_destroy_swapchain;
+    public GpuPFN_vkGetSwapchainImagesKHR pfn_get_swapchain_images;
+    public GpuPFN_vkAcquireNextImageKHR pfn_acquire_next_image;
+    public GpuPFN_vkQueuePresentKHR pfn_queue_present;
+    public GpuPFN_vkCreateRenderPass pfn_create_render_pass;
+    public GpuPFN_vkDestroyRenderPass pfn_destroy_render_pass;
+    public GpuPFN_vkCreateFramebuffer pfn_create_framebuffer;
+    public GpuPFN_vkDestroyFramebuffer pfn_destroy_framebuffer;
+    public GpuPFN_vkCreateGraphicsPipelines pfn_create_graphics_pipelines;
+    public GpuPFN_vkCmdBeginRenderPass pfn_cmd_begin_render_pass;
+    public GpuPFN_vkCmdEndRenderPass pfn_cmd_end_render_pass;
+    public GpuPFN_vkCmdSetViewport pfn_cmd_set_viewport;
+    public GpuPFN_vkCmdSetScissor pfn_cmd_set_scissor;
+    public GpuPFN_vkCmdDraw pfn_cmd_draw;
+    public GpuPFN_vkCmdDrawIndexed pfn_cmd_draw_indexed;
+    public GpuPFN_vkCmdBindVertexBuffers pfn_cmd_bind_vertex_buffers;
+    public GpuPFN_vkCmdBindIndexBuffer pfn_cmd_bind_index_buffer;
 
     public static function load(
         vulkan_types.VkInstance inst,
@@ -698,7 +973,25 @@ public class GpuVkDevice {
             pfn_create_fence: vulkan.vkGetDeviceProcAddr(dev, "vkCreateFence") as GpuPFN_vkCreateFence,
             pfn_destroy_fence: vulkan.vkGetDeviceProcAddr(dev, "vkDestroyFence") as GpuPFN_vkDestroyFence,
             pfn_wait_for_fences: vulkan.vkGetDeviceProcAddr(dev, "vkWaitForFences") as GpuPFN_vkWaitForFences,
-            pfn_reset_fences: vulkan.vkGetDeviceProcAddr(dev, "vkResetFences") as GpuPFN_vkResetFences
+            pfn_reset_fences: vulkan.vkGetDeviceProcAddr(dev, "vkResetFences") as GpuPFN_vkResetFences,
+            pfn_create_swapchain: vulkan.vkGetDeviceProcAddr(dev, "vkCreateSwapchainKHR") as GpuPFN_vkCreateSwapchainKHR,
+            pfn_destroy_swapchain: vulkan.vkGetDeviceProcAddr(dev, "vkDestroySwapchainKHR") as GpuPFN_vkDestroySwapchainKHR,
+            pfn_get_swapchain_images: vulkan.vkGetDeviceProcAddr(dev, "vkGetSwapchainImagesKHR") as GpuPFN_vkGetSwapchainImagesKHR,
+            pfn_acquire_next_image: vulkan.vkGetDeviceProcAddr(dev, "vkAcquireNextImageKHR") as GpuPFN_vkAcquireNextImageKHR,
+            pfn_queue_present: vulkan.vkGetDeviceProcAddr(dev, "vkQueuePresentKHR") as GpuPFN_vkQueuePresentKHR,
+            pfn_create_render_pass: vulkan.vkGetDeviceProcAddr(dev, "vkCreateRenderPass") as GpuPFN_vkCreateRenderPass,
+            pfn_destroy_render_pass: vulkan.vkGetDeviceProcAddr(dev, "vkDestroyRenderPass") as GpuPFN_vkDestroyRenderPass,
+            pfn_create_framebuffer: vulkan.vkGetDeviceProcAddr(dev, "vkCreateFramebuffer") as GpuPFN_vkCreateFramebuffer,
+            pfn_destroy_framebuffer: vulkan.vkGetDeviceProcAddr(dev, "vkDestroyFramebuffer") as GpuPFN_vkDestroyFramebuffer,
+            pfn_create_graphics_pipelines: vulkan.vkGetDeviceProcAddr(dev, "vkCreateGraphicsPipelines") as GpuPFN_vkCreateGraphicsPipelines,
+            pfn_cmd_begin_render_pass: vulkan.vkGetDeviceProcAddr(dev, "vkCmdBeginRenderPass") as GpuPFN_vkCmdBeginRenderPass,
+            pfn_cmd_end_render_pass: vulkan.vkGetDeviceProcAddr(dev, "vkCmdEndRenderPass") as GpuPFN_vkCmdEndRenderPass,
+            pfn_cmd_set_viewport: vulkan.vkGetDeviceProcAddr(dev, "vkCmdSetViewport") as GpuPFN_vkCmdSetViewport,
+            pfn_cmd_set_scissor: vulkan.vkGetDeviceProcAddr(dev, "vkCmdSetScissor") as GpuPFN_vkCmdSetScissor,
+            pfn_cmd_draw: vulkan.vkGetDeviceProcAddr(dev, "vkCmdDraw") as GpuPFN_vkCmdDraw,
+            pfn_cmd_draw_indexed: vulkan.vkGetDeviceProcAddr(dev, "vkCmdDrawIndexed") as GpuPFN_vkCmdDrawIndexed,
+            pfn_cmd_bind_vertex_buffers: vulkan.vkGetDeviceProcAddr(dev, "vkCmdBindVertexBuffers") as GpuPFN_vkCmdBindVertexBuffers,
+            pfn_cmd_bind_index_buffer: vulkan.vkGetDeviceProcAddr(dev, "vkCmdBindIndexBuffer") as GpuPFN_vkCmdBindIndexBuffer
         };
     }
 
@@ -1181,6 +1474,212 @@ public class GpuVkDevice {
         return fp(self.handle, count, fences);
     }
 
+    public function create_swapchain(
+        borrow ptr vulkan_types.VkSwapchainCreateInfoKHR info,
+        borrow mut ptr vulkan_types.VkSwapchainKHR out_swapchain
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_create_swapchain == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkCreateSwapchainKHR fp = self.pfn_create_swapchain;
+        return fp(self.handle, info, nullptr, out_swapchain);
+    }
+
+    public function destroy_swapchain(vulkan_types.VkSwapchainKHR swapchain) -> void {
+        if (swapchain != nullptr && self.pfn_destroy_swapchain != nullptr) {
+            let GpuPFN_vkDestroySwapchainKHR fp = self.pfn_destroy_swapchain;
+            fp(self.handle, swapchain, nullptr);
+        }
+    }
+
+    public function get_swapchain_images(
+        vulkan_types.VkSwapchainKHR swapchain,
+        borrow mut ptr uint32 count,
+        borrow mut ptr vulkan_types.VkImage out_images
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_get_swapchain_images == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkGetSwapchainImagesKHR fp = self.pfn_get_swapchain_images;
+        return fp(self.handle, swapchain, count, out_images);
+    }
+
+    public function acquire_next_image(
+        vulkan_types.VkSwapchainKHR swapchain,
+        uint64 timeout,
+        vulkan_types.VkSemaphore semaphore,
+        vulkan_types.VkFence fence,
+        borrow mut ptr uint32 out_index
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_acquire_next_image == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkAcquireNextImageKHR fp = self.pfn_acquire_next_image;
+        return fp(self.handle, swapchain, timeout, semaphore, fence, out_index);
+    }
+
+    public function queue_present(
+        vulkan_types.VkQueue queue,
+        borrow ptr vulkan_types.VkPresentInfoKHR info
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_queue_present == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkQueuePresentKHR fp = self.pfn_queue_present;
+        return fp(queue, info);
+    }
+
+    public function create_render_pass(
+        borrow ptr vulkan_types.VkRenderPassCreateInfo info,
+        borrow mut ptr vulkan_types.VkRenderPass out_render_pass
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_create_render_pass == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkCreateRenderPass fp = self.pfn_create_render_pass;
+        return fp(self.handle, info, nullptr, out_render_pass);
+    }
+
+    public function destroy_render_pass(vulkan_types.VkRenderPass render_pass) -> void {
+        if (render_pass != nullptr && self.pfn_destroy_render_pass != nullptr) {
+            let GpuPFN_vkDestroyRenderPass fp = self.pfn_destroy_render_pass;
+            fp(self.handle, render_pass, nullptr);
+        }
+    }
+
+    public function create_framebuffer(
+        borrow ptr vulkan_types.VkFramebufferCreateInfo info,
+        borrow mut ptr vulkan_types.VkFramebuffer out_framebuffer
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_create_framebuffer == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkCreateFramebuffer fp = self.pfn_create_framebuffer;
+        return fp(self.handle, info, nullptr, out_framebuffer);
+    }
+
+    public function destroy_framebuffer(vulkan_types.VkFramebuffer framebuffer) -> void {
+        if (framebuffer != nullptr && self.pfn_destroy_framebuffer != nullptr) {
+            let GpuPFN_vkDestroyFramebuffer fp = self.pfn_destroy_framebuffer;
+            fp(self.handle, framebuffer, nullptr);
+        }
+    }
+
+    public function create_graphics_pipelines(
+        uint32 count,
+        borrow ptr vulkan_types.VkGraphicsPipelineCreateInfo infos,
+        borrow mut ptr vulkan_types.VkPipeline out_pipelines
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_create_graphics_pipelines == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkCreateGraphicsPipelines fp = self.pfn_create_graphics_pipelines;
+        return fp(self.handle, nullptr, count, infos, nullptr, out_pipelines);
+    }
+
+    public function cmd_begin_render_pass(
+        vulkan_types.VkCommandBuffer cmd,
+        borrow ptr vulkan_types.VkRenderPassBeginInfo info,
+        int32 contents
+    ) -> void {
+        if (self.pfn_cmd_begin_render_pass == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdBeginRenderPass fp = self.pfn_cmd_begin_render_pass;
+        fp(cmd, info, contents);
+    }
+
+    public function cmd_end_render_pass(vulkan_types.VkCommandBuffer cmd) -> void {
+        if (self.pfn_cmd_end_render_pass == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdEndRenderPass fp = self.pfn_cmd_end_render_pass;
+        fp(cmd);
+    }
+
+    public function cmd_set_viewport(
+        vulkan_types.VkCommandBuffer cmd,
+        uint32 first,
+        uint32 count,
+        borrow ptr vulkan_types.VkViewport viewports
+    ) -> void {
+        if (self.pfn_cmd_set_viewport == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdSetViewport fp = self.pfn_cmd_set_viewport;
+        fp(cmd, first, count, viewports);
+    }
+
+    public function cmd_set_scissor(
+        vulkan_types.VkCommandBuffer cmd,
+        uint32 first,
+        uint32 count,
+        borrow ptr vulkan_types.VkRect2D scissors
+    ) -> void {
+        if (self.pfn_cmd_set_scissor == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdSetScissor fp = self.pfn_cmd_set_scissor;
+        fp(cmd, first, count, scissors);
+    }
+
+    public function cmd_draw(
+        vulkan_types.VkCommandBuffer cmd,
+        uint32 vertex_count,
+        uint32 instance_count,
+        uint32 first_vertex,
+        uint32 first_instance
+    ) -> void {
+        if (self.pfn_cmd_draw == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdDraw fp = self.pfn_cmd_draw;
+        fp(cmd, vertex_count, instance_count, first_vertex, first_instance);
+    }
+
+    public function cmd_draw_indexed(
+        vulkan_types.VkCommandBuffer cmd,
+        uint32 index_count,
+        uint32 instance_count,
+        uint32 first_index,
+        int32 vertex_offset,
+        uint32 first_instance
+    ) -> void {
+        if (self.pfn_cmd_draw_indexed == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdDrawIndexed fp = self.pfn_cmd_draw_indexed;
+        fp(cmd, index_count, instance_count, first_index, vertex_offset,
+            first_instance);
+    }
+
+    public function cmd_bind_vertex_buffers(
+        vulkan_types.VkCommandBuffer cmd,
+        uint32 first,
+        uint32 count,
+        borrow ptr vulkan_types.VkBuffer buffers,
+        borrow ptr uint64 offsets
+    ) -> void {
+        if (self.pfn_cmd_bind_vertex_buffers == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdBindVertexBuffers fp = self.pfn_cmd_bind_vertex_buffers;
+        fp(cmd, first, count, buffers, offsets);
+    }
+
+    public function cmd_bind_index_buffer(
+        vulkan_types.VkCommandBuffer cmd,
+        vulkan_types.VkBuffer buffer,
+        uint64 offset,
+        int32 index_type
+    ) -> void {
+        if (self.pfn_cmd_bind_index_buffer == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdBindIndexBuffer fp = self.pfn_cmd_bind_index_buffer;
+        fp(cmd, buffer, offset, index_type);
+    }
+
     public function is_complete() -> bool {
         return self.handle != nullptr
             && self.pfn_destroy_device != nullptr
@@ -1285,9 +1784,25 @@ struct NativeSlot {
     int set_write_count;
     uint32 push_bytes;
     uint64 shader_digest;
+    vulkan_types.VkSurfaceKHR surface;
+    vulkan_types.VkSwapchainKHR swapchain;
+    int32 swapchain_format;
+    int32 swapchain_present_mode;
+    uint32 swapchain_width;
+    uint32 swapchain_height;
+    uint32 swapchain_image_count;
+    uint32 swapchain_usage;
+    GpuHandle surface_handle;
+    bool is_graphics_pipeline;
+    GpuHandle fragment_shader;
+    int32 color_count;
+    int[4] color_formats;
+    int32 depth_format;
+    int32 samples;
 }
 
 NativeSlot function zero_native_slot() {
+    let int z = 0;
     return NativeSlot {
         kind: 0,
         buffer: nullptr,
@@ -1329,8 +1844,105 @@ NativeSlot function zero_native_slot() {
         binding_count: 0,
         set_write_count: 0,
         push_bytes: 0 as uint32,
-        shader_digest: 0 as uint64
+        shader_digest: 0 as uint64,
+        surface: nullptr,
+        swapchain: nullptr,
+        swapchain_format: 0 as int32,
+        swapchain_present_mode: 0 as int32,
+        swapchain_width: 0 as uint32,
+        swapchain_height: 0 as uint32,
+        swapchain_image_count: 0 as uint32,
+        swapchain_usage: 0 as uint32,
+        surface_handle: handle_null(),
+        is_graphics_pipeline: false,
+        fragment_shader: handle_null(),
+        color_count: 0 as int32,
+        color_formats: [z, z, z, z],
+        depth_format: 0 as int32,
+        samples: 0 as int32
     };
+}
+
+vulkan_types.VkAttachmentDescription function zero_attachment_desc() {
+    return vulkan_types.VkAttachmentDescription {
+        flags: 0 as uint32,
+        format: 0 as int32,
+        samples: 0 as uint32,
+        loadOp: 0 as int32,
+        storeOp: 0 as int32,
+        stencilLoadOp: 0 as int32,
+        stencilStoreOp: 0 as int32,
+        initialLayout: 0 as int32,
+        finalLayout: 0 as int32
+    };
+}
+
+vulkan_types.VkAttachmentReference function zero_attachment_ref() {
+    return vulkan_types.VkAttachmentReference {
+        attachment: 0 as uint32,
+        layout: 0 as int32
+    };
+}
+
+vulkan_types.VkSubpassDescription function zero_subpass() {
+    return vulkan_types.VkSubpassDescription {
+        flags: 0 as uint32,
+        pipelineBindPoint: 0 as int32,
+        inputAttachmentCount: 0 as uint32,
+        pInputAttachments: nullptr,
+        colorAttachmentCount: 0 as uint32,
+        pColorAttachments: nullptr,
+        pResolveAttachments: nullptr,
+        pDepthStencilAttachment: nullptr,
+        preserveAttachmentCount: 0 as uint32,
+        pPreserveAttachments: nullptr
+    };
+}
+
+vulkan_types.VkSubpassDependency function zero_dependency() {
+    return vulkan_types.VkSubpassDependency {
+        srcSubpass: 0 as uint32,
+        dstSubpass: 0 as uint32,
+        srcStageMask: 0 as uint32,
+        dstStageMask: 0 as uint32,
+        srcAccessMask: 0 as uint32,
+        dstAccessMask: 0 as uint32,
+        dependencyFlags: 0 as uint32
+    };
+}
+
+vulkan_types.VkClearValue function zero_clear_value() {
+    let float f = 0.0 as float;
+    return vulkan_types.VkClearValue { r: f, g: f, b: f, a: f };
+}
+
+SurfaceCaps function zero_surface_caps() {
+    let int z = 0;
+    return SurfaceCaps {
+        supported: false,
+        present_supported: false,
+        current_width: 0,
+        current_height: 0,
+        min_width: 0,
+        max_width: 0,
+        min_height: 0,
+        max_height: 0,
+        min_image_count: 0,
+        max_image_count: 0,
+        usage_flags: 0 as uint32,
+        format_count: 0,
+        formats: [z, z, z, z, z, z, z, z],
+        present_mode_count: 0,
+        present_modes: [z, z, z, z, z, z, z, z]
+    };
+}
+
+struct RenderPassCacheEntry {
+    bool used;
+    RenderTargetLayout layout;
+    int clear_flags;
+    bool swapchain;
+    vulkan_types.VkRenderPass render_pass;
 }
 
 struct RingCommand {
