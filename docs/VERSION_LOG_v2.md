@@ -12,6 +12,158 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.102-beta
+
+### Summary of Changes (since `1.1-stable`)
+
+Release label `1.1-stable` -> `1.102-beta`. This is a measured standard-library
+performance follow-up pass for JSON, UTF-8/text codec and SHA-256/SHA-512. No
+language syntax, compiler/runtime C++ change, public standard-library API
+addition or serialized JSON/digest output change was made; object entry
+insertion order, duplicate-key rules and JSON error behavior remain unchanged.
+The pass adds paired A/B benchmark tooling and records plus targeted regression
+fixtures, with focused Windows x64 validation. Native Linux x86_64 was not
+rerun for this pass (see Validation).
+
+### Changes in the release
+
+- **JSON flat child slices and lazy object index (`lib/std/json.nrqba`):**
+  each container's ordered children are stored in a slice of one shared
+  `child_order` list, with per-node child offset, capacity, position and count.
+  `at`/`key_at`/`value_at` and `first_child_of`/`next_sibling_of` now read
+  directly by index instead of walking sibling links; child growing/replacement
+  and object removal update the shared storage directly. The object key index
+  is lazy (empty until the first object entry, 16 slots initially), updates
+  replaced slots in place and uses backward-shift deletion instead of
+  accumulating stale slots. Removing an object entry shifts later children in
+  that container's slice, making removal linear in the number of following
+  siblings; this is the measured tradeoff for direct positional and sibling
+  access. Public API, insertion order and serialized output are unchanged.
+  Added fixture `std_json_mutation_positions`.
+- **JSON parser and serialization fast paths (`lib/std/json.nrqba`,
+  `lib/std/text_codec.nrqba`):** plain unescaped strings return a single slice;
+  number scanning keeps local position/column instead of per-character line
+  tracking; literals advance in one step; whitespace uses a tight byte loop;
+  parsed string/key ownership transfers into nodes/entries instead of cloning.
+  Finite checks use a direct `double` test rather than float text formatting.
+  UTF-8 validation skips ASCII runs in a tight loop, control escapes and
+  digest/byte hex use a static two-digit table, and pretty-print indentation
+  appends static chunks. Checked serialization still validates the tree and
+  UTF-8 before serializing, but rejects non-finite values without formatting
+  them. Added fixture `std_json_serialization_checked`.
+- **SHA-256/SHA-512 block and hex paths (`lib/std/hash.nrqba`):** round
+  constants come from static `SHA256_K` (64 `uint32`) and `SHA512_K` (80
+  `uint64`) tables, rotations are written inline in block compression, and
+  `update` compresses consecutive full blocks directly from caller list storage
+  with one length addition instead of staging copies per block. Digest/byte hex
+  formatting and `hex_decode` use static two-digit pairs; `digest_hex` walks
+  the eight state words directly. SHA partial-block and string/byte updates
+  still copy byte-by-byte, and no SHA-NI or other hardware acceleration was
+  added. Added fixture `std_hash_digest_batching`.
+- **Reproducible benchmarks and records (`benchmarks/stdlib_perf/`,
+  `benchmarks/serialization/`, `benchmarks/hashing/`):** added the JSON/SHA
+  hot-path benchmark program, paired revision A/B runner (git-archive or
+  worktree sides, alternating sessions, checksum validation, raw per-session
+  metrics and deltas), README and
+  `results-1.102-beta-windows-x64.json`; fixed relative `--compiler` path
+  resolution in the serialization/hashing runners; recorded `1.1-stable`
+  baselines. The runner and records live alongside the existing benchmarks.
+
+### Paired benchmark results (Windows x64)
+
+The candidate code was measured at the latest code commit `1e0e7520` (later
+commits in this pass are tests and documentation only), against baseline
+`5d0b6a38` (`1.1-stable`), using the prebuilt MSVC compiler on a shared Windows
+x64 host: 3 recorded sessions after 1 warmup, alternating baseline/candidate,
+with every checksum matching. Raw per-session timings, min/max/mean/stdev,
+paired deltas and speedups are in
+`benchmarks/stdlib_perf/results-1.102-beta-windows-x64.json` and summarized in
+`benchmarks/stdlib_perf/README.md`. The table gives paired medians in
+microseconds, the candidate median's improvement over baseline, and candidate
+session wins.
+
+| Metric | Baseline (µs) | Candidate (µs) | Improvement | Candidate wins |
+| --- | ---: | ---: | ---: | ---: |
+| `json_at_us` | 21061 | 69 | 99.7% | 3/3 |
+| `json_key_at_us` | 21563 | 338 | 98.4% | 3/3 |
+| `json_value_at_us` | 20895 | 59 | 99.7% | 3/3 |
+| `json_array_at_us` | 45672 | 68 | 99.9% | 3/3 |
+| `json_wide_parse_us` | 68163 | 60752 | 10.9% | 3/3 |
+| `json_small_object_parse_us` | 55702 | 41119 | 26.2% | 3/3 |
+| `json_small_array_parse_us` | 32775 | 31576 | 3.7% | 1/3 |
+| `json_numeric_stringify_us` | 76431 | 74450 | 2.6% | 3/3 |
+| `json_escaped_stringify_us` | 226746 | 229411 | -1.2% | 1/3 |
+| `json_mutation_us` | 18528 | 19454 | -5.0% | 1/3 |
+| `json_try_stringify_valid_us` | 103175 | 53367 | 48.3% | 3/3 |
+| `json_try_stringify_invalid_us` | 21973 | 718 | 96.7% | 3/3 |
+| `hash_digest_hex_us` | 20397 | 2148 | 89.5% | 3/3 |
+| `sha256_blocks_us` | 21354 | 19912 | 6.8% | 3/3 |
+| `sha512_blocks_us` | 14257 | 12696 | 10.9% | 3/3 |
+| `sha256_incremental_us` | 13518 | 13240 | 2.1% | 1/3 |
+| `sha512_incremental_us` | 8443 | 8783 | -4.0% | 1/3 |
+
+Interpretation:
+
+- Largest consistent gains: positional JSON access (98.4-99.9%), checked
+  serialization (`try_stringify` valid 48.3%, invalid 96.7%) and `digest_hex`
+  (89.5%), all 3/3 sessions. Smaller 3/3 gains: wide JSON parse 10.9%,
+  small-object parse 26.2%, numeric stringify 2.6%, one-shot SHA-256 6.8% and
+  one-shot SHA-512 10.9%.
+- No reliable speedup is claimed for small-array parsing (3.7%, 1/3), escaped
+  stringify (-1.2%, 1/3), or incremental SHA-256 (+2.1%, 1/3) and SHA-512
+  (-4.0%, 1/3).
+- Accepted tradeoff: `json_mutation_us` was 5.0% slower (1/3) because removing
+  an object entry shifts its later siblings in the container slice. It is
+  retained because positional access and sibling iteration become direct and
+  lookups, checked serialization and parsing improve substantially. This is
+  documented in `docs/serialization.md` and `TODO.md`.
+- These are shared-host Windows x64 wall-clock observations, not universal
+  performance claims. No native Linux benchmark run was performed for this
+  pass.
+
+### Documentation
+
+`docs/serialization.md` (flat child slices, lazy index, backward-shift
+deletion, linear removal tradeoff, ASCII-run UTF-8 validation, static hex pairs
+and new fixtures), `docs/hashing.md` (static tables, inline rotations, direct
+multi-block compression, paired results and new fixture), `TODO.md`
+(JSON/SHA follow-up status, residual limits, accepted tradeoff and Linux
+limitation), `benchmarks/stdlib_perf/README.md` and this file;
+`CMakeLists.txt` (`NIRQOBA_VERSION_LABEL` -> `1.102-beta`). No compiler or
+runtime C++ file and no public language/stdlib API was changed.
+
+### Validation
+
+#### Windows x64 (focused JSON/hash fixtures)
+
+Focused fixtures passed on the final code state with
+`build/msvc-dev/bin/nirqoba.exe run ... -O2 --warnings=none` and a fresh output
+directory per run:
+
+- JSON: `std_json_index_invariants`, `std_json_conformance`, `std_json_api`,
+  `std_json_roundtrip`, `std_json_mutation_positions`,
+  `std_json_serialization_checked`.
+- Hash: `std_hash_sha256_conformance`, `std_hash_sha512_conformance`,
+  `std_hash_incremental`, `std_hash_boundaries`, `std_hash_binary`,
+  `std_hash_file`, `std_hash_digest_utils`, `std_hash_lifecycle`,
+  `std_hash_digest_batching`.
+- The paired benchmark runner validated every JSON/SHA checksum between the
+  baseline and candidate.
+
+The full unit, integration/memory-model and stress suites were not rerun for
+this performance pass; the comprehensive `1.1-stable` validation remains
+recorded in the section below.
+
+#### Native Linux x86_64
+
+Not performed for `1.102-beta`: WSL is not installed in this environment and
+no native Linux compiler was available. No Linux build, test or benchmark pass
+is claimed for these standard-library changes. The native Linux validation
+recorded under `Version 1.1-stable` is historical and does not cover this
+follow-up pass.
+
+---
+
 ## Version 1.1-stable
 
 ### Summary of Changes (since `1.098-psi`)
