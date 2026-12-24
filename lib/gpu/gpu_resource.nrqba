@@ -32,6 +32,28 @@ public struct ResourceInfo {
     public GpuHandle dependency;
 }
 
+public ResourceInfo function zero_resource_info() {
+    return ResourceInfo {
+        handle: handle_null(),
+        kind: 0,
+        state: GPU_STATE_UNUSED,
+        size: 0 as uint64,
+        usage: 0 as uint32,
+        format: GPU_FORMAT_UNKNOWN,
+        width: 0 as uint32,
+        height: 0 as uint32,
+        depth: 0 as uint32,
+        mip_levels: 0 as uint32,
+        array_layers: 0 as uint32,
+        samples: 0 as uint32,
+        memory_hint: 0,
+        native_token: 0 as uint64,
+        in_flight_serial: 0 as uint64,
+        retire_serial: 0 as uint64,
+        dependency: handle_null()
+    };
+}
+
 struct ResourceSlot {
     uint32 generation;
     int kind;

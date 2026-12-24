@@ -1,0 +1,323 @@
+import result;
+import list;
+import gpu_types;
+import gpu_resource;
+import gpu_descriptor;
+
+GpuHandle function handle_or_null(result.Result<GpuHandle, int> value) {
+    return match value {
+        Result.Ok(GpuHandle h) => h,
+        Result.Err(int err) => handle_null()
+    };
+}
+
+int function err_of_handle(result.Result<GpuHandle, int> value) {
+    return match value {
+        Result.Ok(GpuHandle h) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_bool(result.Result<bool, int> value) {
+    return match value {
+        Result.Ok(bool ok) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function bool_value(result.Result<bool, int> value) {
+    return match value {
+        Result.Ok(bool ok) => 1,
+        Result.Err(int err) => 0
+    };
+}
+
+DescriptorBinding function binding(uint32 number, int kind, uint32 stages) {
+    return DescriptorBinding {
+        binding: number,
+        kind: kind,
+        count: 1 as uint32,
+        stages: stages
+    };
+}
+
+int function run_pool(DescriptorPool pool, ResourceRegistry reg) {
+    let BufferDesc uniform_desc = BufferDesc {
+        size: 256 as uint64,
+        usage: GPU_BUFFER_USAGE_UNIFORM | GPU_BUFFER_USAGE_TRANSFER_DST,
+        memory_hint: GPU_MEMORY_DEVICE
+    };
+    let BufferDesc storage_desc = BufferDesc {
+        size: 1024 as uint64,
+        usage: GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_TRANSFER_SRC,
+        memory_hint: GPU_MEMORY_DEVICE
+    };
+    let GpuHandle uniform = handle_or_null(reg.create_buffer(uniform_desc));
+    let GpuHandle storage = handle_or_null(reg.create_buffer(storage_desc));
+
+    let ImageDesc image_desc = ImageDesc {
+        width: 8 as uint32,
+        height: 8 as uint32,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 1 as uint32,
+        format: GPU_FORMAT_R32_SFLOAT,
+        usage: GPU_IMAGE_USAGE_STORAGE | GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_DST,
+        samples: 1 as uint32
+    };
+    let GpuHandle r32_image = handle_or_null(reg.create_image(image_desc));
+
+    let ImageDesc bad_storage_desc = ImageDesc {
+        width: 4 as uint32,
+        height: 4 as uint32,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM,
+        usage: GPU_IMAGE_USAGE_STORAGE | GPU_IMAGE_USAGE_SAMPLED,
+        samples: 1 as uint32
+    };
+    let GpuHandle color_image = handle_or_null(reg.create_image(bad_storage_desc));
+
+    let ImageDesc sampled_desc = ImageDesc {
+        width: 4 as uint32,
+        height: 4 as uint32,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM,
+        usage: GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_DST,
+        samples: 1 as uint32
+    };
+    let GpuHandle sampled_image = handle_or_null(reg.create_image(sampled_desc));
+    let GpuHandle sampler = handle_or_null(reg.create_object(GPU_KIND_SAMPLER));
+
+    print(pool.layout_signature() != (0 as uint64));
+    print(pool.binding_count());
+    print(pool.max_sets());
+
+    let GpuHandle set0 = handle_or_null(pool.allocate_set());
+    print(set0.index);
+    print(set0.generation);
+
+    var int batch_len = 0;
+    var GpuHandle batch0 = handle_null();
+    var GpuHandle batch1 = handle_null();
+    switch (pool.allocate_batch(2)) {
+        case Result.Ok(list.List<GpuHandle> got): {
+            batch_len = list_len<GpuHandle>(&got);
+            let GpuHandle first = list_get<GpuHandle>(&got, 0);
+            let GpuHandle second = list_get<GpuHandle>(&got, 1);
+            batch0 = GpuHandle { index: first.index, generation: first.generation };
+            batch1 = GpuHandle { index: second.index, generation: second.generation };
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    print(batch_len);
+    print(err_of_handle(pool.allocate_set()));
+    print(batch0.index);
+    print(batch1.index);
+    print(bool_value(pool.release_set(batch1)));
+    print(err_of_bool(pool.release_set(batch1)));
+
+    let GpuHandle reused = handle_or_null(pool.allocate_set());
+    print(reused.index);
+    print(reused.generation);
+    print(pool.reuse_count());
+    print(pool.set_status(batch1));
+    print(pool.peak_sets());
+    print(pool.allocated_sets());
+
+    let DescriptorWrite uniform_write = DescriptorWrite {
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        resource: uniform,
+        sampler: handle_null(),
+        offset: 0 as uint64,
+        range: 64 as uint64
+    };
+    print(bool_value(pool.update_set(&reg, set0, uniform_write)));
+    let DescriptorWrite uniform_rewrite = DescriptorWrite {
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        resource: uniform,
+        sampler: handle_null(),
+        offset: 128 as uint64,
+        range: 64 as uint64
+    };
+    print(bool_value(pool.update_set(&reg, set0, uniform_rewrite)));
+    switch (pool.write_count(set0)) {
+        case Result.Ok(int count): { print(count); }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (pool.update_count(set0)) {
+        case Result.Ok(int count): { print(count); }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (pool.binding_written(set0, 1 as uint32)) {
+        case Result.Ok(bool written): { print(written); }
+        case Result.Err(int err): { print(err); }
+    }
+
+    // Wrong descriptor kind for the binding.
+    let DescriptorWrite wrong_kind = DescriptorWrite {
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_STORAGE_BUFFER,
+        resource: storage,
+        sampler: handle_null(),
+        offset: 0 as uint64,
+        range: 0 as uint64
+    };
+    print(err_of_bool(pool.update_set(&reg, set0, wrong_kind)));
+    // Unknown binding number.
+    let DescriptorWrite unknown_binding = DescriptorWrite {
+        binding: 9 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        resource: uniform,
+        sampler: handle_null(),
+        offset: 0 as uint64,
+        range: 0 as uint64
+    };
+    print(err_of_bool(pool.update_set(&reg, set0, unknown_binding)));
+    // Storage binding receives a uniform-only buffer (wrong usage).
+    let DescriptorWrite wrong_usage = DescriptorWrite {
+        binding: 1 as uint32,
+        kind: GPU_DESCRIPTOR_STORAGE_BUFFER,
+        resource: uniform,
+        sampler: handle_null(),
+        offset: 0 as uint64,
+        range: 0 as uint64
+    };
+    print(err_of_bool(pool.update_set(&reg, set0, wrong_usage)));
+    // Buffer range exceeds the buffer.
+    let DescriptorWrite wrong_range = DescriptorWrite {
+        binding: 1 as uint32,
+        kind: GPU_DESCRIPTOR_STORAGE_BUFFER,
+        resource: storage,
+        sampler: handle_null(),
+        offset: 1000 as uint64,
+        range: 100 as uint64
+    };
+    print(err_of_bool(pool.update_set(&reg, set0, wrong_range)));
+    let DescriptorWrite storage_write = DescriptorWrite {
+        binding: 1 as uint32,
+        kind: GPU_DESCRIPTOR_STORAGE_BUFFER,
+        resource: storage,
+        sampler: handle_null(),
+        offset: 64 as uint64,
+        range: 128 as uint64
+    };
+    print(bool_value(pool.update_set(&reg, set0, storage_write)));
+    // Uniform binding receives an image (wrong resource type).
+    let DescriptorWrite wrong_type = DescriptorWrite {
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        resource: sampled_image,
+        sampler: handle_null(),
+        offset: 0 as uint64,
+        range: 0 as uint64
+    };
+    print(err_of_bool(pool.update_set(&reg, set0, wrong_type)));
+    // Storage image rejects an RGBA8 color format.
+    let DescriptorWrite bad_format = DescriptorWrite {
+        binding: 2 as uint32,
+        kind: GPU_DESCRIPTOR_STORAGE_IMAGE,
+        resource: color_image,
+        sampler: handle_null(),
+        offset: 0 as uint64,
+        range: 0 as uint64
+    };
+    print(err_of_bool(pool.update_set(&reg, set0, bad_format)));
+    let DescriptorWrite storage_image_write = DescriptorWrite {
+        binding: 2 as uint32,
+        kind: GPU_DESCRIPTOR_STORAGE_IMAGE,
+        resource: r32_image,
+        sampler: handle_null(),
+        offset: 0 as uint64,
+        range: 0 as uint64
+    };
+    print(bool_value(pool.update_set(&reg, set0, storage_image_write)));
+    let DescriptorWrite combined_write = DescriptorWrite {
+        binding: 3 as uint32,
+        kind: GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+        resource: sampled_image,
+        sampler: sampler,
+        offset: 0 as uint64,
+        range: 0 as uint64
+    };
+    print(bool_value(pool.update_set(&reg, set0, combined_write)));
+    let DescriptorWrite missing_sampler = DescriptorWrite {
+        binding: 3 as uint32,
+        kind: GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+        resource: sampled_image,
+        sampler: handle_null(),
+        offset: 0 as uint64,
+        range: 0 as uint64
+    };
+    print(err_of_bool(pool.update_set(&reg, set0, missing_sampler)));
+
+    switch (pool.write_count(set0)) {
+        case Result.Ok(int count): { print(count); }
+        case Result.Err(int err): { print(err); }
+    }
+    print(pool.applied_writes());
+    print(pool.rejected_writes());
+
+    print(bool_value(pool.release_set(set0)));
+    print(err_of_bool(pool.update_set(&reg, set0, uniform_write)));
+    print(pool.allocated_sets());
+    print(pool.reset());
+    print(pool.allocated_sets());
+    print(pool.shutdown());
+    print(pool.is_shutdown());
+    return 0;
+}
+
+int function run_with_layout(DescriptorLayout layout) {
+    print(bool_value(layout.add_binding(binding(0 as uint32, GPU_DESCRIPTOR_UNIFORM_BUFFER, GPU_SHADER_COMPUTE))));
+    print(bool_value(layout.add_binding(binding(1 as uint32, GPU_DESCRIPTOR_STORAGE_BUFFER, GPU_SHADER_COMPUTE))));
+    print(bool_value(layout.add_binding(binding(2 as uint32, GPU_DESCRIPTOR_STORAGE_IMAGE, GPU_SHADER_COMPUTE))));
+    print(bool_value(layout.add_binding(binding(3 as uint32, GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER, GPU_SHADER_FRAGMENT | GPU_SHADER_COMPUTE))));
+    print(err_of_bool(layout.add_binding(binding(0 as uint32, GPU_DESCRIPTOR_STORAGE_BUFFER, GPU_SHADER_COMPUTE))));
+    print(err_of_bool(layout.add_binding(binding(4 as uint32, GPU_DESCRIPTOR_UNIFORM_BUFFER, 0 as uint32))));
+    print(err_of_bool(layout.add_binding(DescriptorBinding {
+        binding: 4 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        count: 2 as uint32,
+        stages: GPU_SHADER_COMPUTE
+    })));
+    print(err_of_bool(layout.add_binding(binding(4 as uint32, 99, GPU_SHADER_COMPUTE))));
+    print(err_of_bool(layout.add_binding(binding(4 as uint32, GPU_DESCRIPTOR_UNIFORM_BUFFER, GPU_SHADER_COMPUTE))));
+    print(layout.binding_count());
+
+    var result.Result<ResourceRegistry, int> reg_made = ResourceRegistry.create(16);
+    switch (reg_made) {
+        case Result.Ok(ResourceRegistry reg): {
+            var result.Result<DescriptorPool, int> pool_made = DescriptorPool.create(&layout, 3);
+            switch (pool_made) {
+                case Result.Ok(DescriptorPool pool): { return run_pool(pool, reg); }
+                case Result.Err(int err): {
+                    print(err);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int function main() {
+    let result.Result<DescriptorLayout, int> layout_made = DescriptorLayout.create(4);
+    switch (layout_made) {
+        case Result.Ok(DescriptorLayout layout): { return run_with_layout(layout); }
+        case Result.Err(int err): {
+            print(-1);
+            return 1;
+        }
+    }
+    return 0;
+}

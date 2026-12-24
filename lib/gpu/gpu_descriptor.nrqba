@@ -1,0 +1,691 @@
+module gpu_descriptor;
+
+import result;
+import list;
+import gpu_types;
+import gpu_resource;
+
+// Descriptor layouts, pools, and set updates.
+//
+// A `DescriptorLayout` owns an ordered list of bindings and a deterministic
+// FNV-1a signature over them. A `DescriptorPool` copies the layout it serves,
+// allocates generation-tagged set slots, and validates each write against both
+// the binding declaration and the live metadata in a `ResourceRegistry`.
+// Bindings in this version have `count == 1`; descriptor arrays are rejected
+// with `GPU_ERR_DESCRIPTOR_BINDING`.
+
+public struct DescriptorBinding {
+    public uint32 binding;
+    public int kind;
+    public uint32 count;
+    public uint32 stages;
+}
+
+public struct DescriptorWrite {
+    public uint32 binding;
+    public int kind;
+    public GpuHandle resource;
+    public GpuHandle sampler;
+    public uint64 offset;
+    public uint64 range;
+}
+
+struct SetSlot {
+    bool allocated;
+    uint32 generation;
+    int write_count;
+    int update_count;
+}
+
+public string_owned function descriptor_kind_name(int kind) {
+    if (kind == GPU_DESCRIPTOR_UNIFORM_BUFFER) { return "" + "uniform_buffer"; }
+    if (kind == GPU_DESCRIPTOR_STORAGE_BUFFER) { return "" + "storage_buffer"; }
+    if (kind == GPU_DESCRIPTOR_SAMPLED_IMAGE) { return "" + "sampled_image"; }
+    if (kind == GPU_DESCRIPTOR_STORAGE_IMAGE) { return "" + "storage_image"; }
+    if (kind == GPU_DESCRIPTOR_SAMPLER) { return "" + "sampler"; }
+    if (kind == GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER) { return "" + "combined_image_sampler"; }
+    return "" + "unknown";
+}
+
+public bool function descriptor_kind_valid(int kind) {
+    return kind >= GPU_DESCRIPTOR_UNIFORM_BUFFER && kind <= GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER;
+}
+
+public bool function descriptor_binding_valid(DescriptorBinding binding) {
+    if (!descriptor_kind_valid(binding.kind)) {
+        return false;
+    }
+    if (binding.count != (1 as uint32)) {
+        return false;
+    }
+    if ((binding.stages & GPU_SHADER_VERTEX) == (0 as uint32)
+        && (binding.stages & GPU_SHADER_FRAGMENT) == (0 as uint32)
+        && (binding.stages & GPU_SHADER_COMPUTE) == (0 as uint32)) {
+        return false;
+    }
+    if ((binding.stages & (~(GPU_SHADER_VERTEX | GPU_SHADER_FRAGMENT | GPU_SHADER_COMPUTE))) != (0 as uint32)) {
+        return false;
+    }
+    return true;
+}
+
+public bool function descriptor_binding_equal(DescriptorBinding a, DescriptorBinding b) {
+    return a.binding == b.binding && a.kind == b.kind
+        && a.count == b.count && a.stages == b.stages;
+}
+
+public bool function is_buffer_descriptor(int kind) {
+    return kind == GPU_DESCRIPTOR_UNIFORM_BUFFER || kind == GPU_DESCRIPTOR_STORAGE_BUFFER;
+}
+
+public bool function is_image_descriptor(int kind) {
+    return kind == GPU_DESCRIPTOR_SAMPLED_IMAGE || kind == GPU_DESCRIPTOR_STORAGE_IMAGE
+        || kind == GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER;
+}
+
+// A descriptor set layout declaration. Bindings are added before the pool is
+// created; the layout object remains independent of any backend handle.
+public class DescriptorLayout {
+    private owned ptr DescriptorBinding bindings;
+    private int capacity;
+    private int binding_count;
+    private uint64 signature;
+
+    public static function create(int capacity) -> result.Result<DescriptorLayout, int> {
+        if (capacity <= 0 || capacity > 4096) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var ptr DescriptorBinding block = memory.allocate<DescriptorBinding>(
+            sizeof(DescriptorBinding) * capacity
+        );
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < capacity) {
+            block[i] = DescriptorBinding {
+                binding: 0 as uint32,
+                kind: 0,
+                count: 0 as uint32,
+                stages: 0 as uint32
+            };
+            i = i + 1;
+        }
+        // Offset basis and prime for a stable 64-bit FNV-1a layout signature.
+        return result.ok(DescriptorLayout {
+            bindings: block,
+            capacity: capacity,
+            binding_count: 0,
+            signature: 14695981039346656037 as uint64
+        });
+    }
+
+    private function mix(uint64 value) {
+        // Mix one byte lane at a time so the signature does not depend on host
+        // endianness or struct padding.
+        var uint64 hash = self.signature;
+        var int lane = 0;
+        while (lane < 8) {
+            let uint64 byte_value = (value >> ((lane * 8) as uint64)) & (255 as uint64);
+            hash = hash ^ byte_value;
+            hash = hash * (1099511628211 as uint64);
+            lane = lane + 1;
+        }
+        self.signature = hash;
+    }
+
+    public function add_binding(DescriptorBinding binding) -> result.Result<bool, int> {
+        if (!descriptor_binding_valid(binding)) {
+            return result.err(GPU_ERR_DESCRIPTOR_BINDING);
+        }
+        var int i = 0;
+        while (i < self.binding_count) {
+            if (self.bindings[i].binding == binding.binding) {
+                return result.err(GPU_ERR_DESCRIPTOR_BINDING);
+            }
+            i = i + 1;
+        }
+        if (self.binding_count >= self.capacity) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        self.bindings[self.binding_count] = binding;
+        self.binding_count = self.binding_count + 1;
+        self.mix(binding.binding as uint64);
+        self.mix(binding.kind as uint64);
+        self.mix(binding.count as uint64);
+        self.mix(binding.stages as uint64);
+        return result.ok(true);
+    }
+
+    public function binding_count() -> int {
+        return self.binding_count;
+    }
+
+    public function signature() -> uint64 {
+        return self.signature;
+    }
+
+    public function binding_at(int index) -> result.Result<DescriptorBinding, int> {
+        if (index < 0 || index >= self.binding_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(self.bindings[index]);
+    }
+
+    public function binding_unchecked(int index) -> DescriptorBinding {
+        return self.bindings[index];
+    }
+
+    public function find_binding(uint32 binding) -> int {
+        var int i = 0;
+        while (i < self.binding_count) {
+            if (self.bindings[i].binding == binding) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    // Two layouts are compatible when they declare exactly the same binding
+    // numbers, descriptor kinds, counts, and shader stages, regardless of the
+    // order in which those bindings were added.
+    public function compatible_with(borrow ptr DescriptorLayout other) -> bool {
+        if (self.binding_count != (*other).binding_count) {
+            return false;
+        }
+        var int i = 0;
+        while (i < self.binding_count) {
+            let DescriptorBinding mine = self.bindings[i];
+            let int other_index = (*other).find_binding(mine.binding);
+            if (other_index < 0) {
+                return false;
+            }
+            if (!descriptor_binding_equal(mine, (*other).bindings[other_index])) {
+                return false;
+            }
+            i = i + 1;
+        }
+        return true;
+    }
+}
+
+public class DescriptorPool {
+    private owned ptr DescriptorBinding bindings;
+    private int binding_count;
+    private uint64 layout_signature;
+    private owned ptr SetSlot sets;
+    private int max_sets;
+    private owned ptr DescriptorWrite writes;
+    private int writes_capacity;
+    private int allocated_sets;
+    private int total_allocations;
+    private int peak_sets;
+    private int reuse_count;
+    private int applied_writes;
+    private int rejected_writes;
+    private bool shut_down;
+
+    // Creates a pool serving one descriptor layout signature. Up to `max_sets`
+    // sets may be live at once; each set can hold one write per layout binding.
+    public static function create(
+        borrow ptr DescriptorLayout layout,
+        int max_sets
+    ) -> result.Result<DescriptorPool, int> {
+        if (max_sets <= 0 || max_sets > 1048576) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        let int count = (*layout).binding_count();
+        if (count <= 0) {
+            return result.err(GPU_ERR_DESCRIPTOR_BINDING);
+        }
+        var ptr DescriptorBinding layout_copy = memory.allocate<DescriptorBinding>(
+            sizeof(DescriptorBinding) * count
+        );
+        if (layout_copy == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < count) {
+            layout_copy[i] = (*layout).binding_unchecked(i);
+            i = i + 1;
+        }
+        var ptr SetSlot set_block = memory.allocate<SetSlot>(sizeof(SetSlot) * max_sets);
+        if (set_block == nullptr) {
+            memory.deallocate(layout_copy);
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        i = 0;
+        while (i < max_sets) {
+            set_block[i] = SetSlot {
+                allocated: false,
+                generation: 0 as uint32,
+                write_count: 0,
+                update_count: 0
+            };
+            i = i + 1;
+        }
+        var ptr DescriptorWrite write_block = memory.allocate<DescriptorWrite>(
+            sizeof(DescriptorWrite) * (max_sets * count)
+        );
+        if (write_block == nullptr) {
+            memory.deallocate(set_block);
+            memory.deallocate(layout_copy);
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        return result.ok(DescriptorPool {
+            bindings: layout_copy,
+            binding_count: count,
+            layout_signature: (*layout).signature(),
+            sets: set_block,
+            max_sets: max_sets,
+            writes: write_block,
+            writes_capacity: max_sets * count,
+            allocated_sets: 0,
+            total_allocations: 0,
+            peak_sets: 0,
+            reuse_count: 0,
+            applied_writes: 0,
+            rejected_writes: 0,
+            shut_down: false
+        });
+    }
+
+    public function layout_signature() -> uint64 {
+        return self.layout_signature;
+    }
+
+    public function binding_count() -> int {
+        return self.binding_count;
+    }
+
+    public function max_sets() -> int {
+        return self.max_sets;
+    }
+
+    public function find_binding(uint32 binding) -> int {
+        var int i = 0;
+        while (i < self.binding_count) {
+            if (self.bindings[i].binding == binding) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public function layout_binding_at(int index) -> result.Result<DescriptorBinding, int> {
+        if (index < 0 || index >= self.binding_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(self.bindings[index]);
+    }
+
+    private function set_index_of(GpuHandle handle) -> int {
+        let int index = handle.index as int;
+        if (index < 0 || index >= self.max_sets) {
+            return -1;
+        }
+        return index;
+    }
+
+    public function set_status(GpuHandle handle) -> int {
+        if (self.sets == nullptr || self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        let int index = self.set_index_of(handle);
+        if (index < 0) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        let SetSlot slot = self.sets[index];
+        if (handle.generation != slot.generation) {
+            if (handle.generation < slot.generation) {
+                return GPU_ERR_STALE_HANDLE;
+            }
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (!slot.allocated) {
+            return GPU_ERR_USE_AFTER_RELEASE;
+        }
+        return GPU_OK;
+    }
+
+    public function allocate_set() -> result.Result<GpuHandle, int> {
+        if (self.sets == nullptr || self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        var int index = 0;
+        var int found = -1;
+        while (index < self.max_sets) {
+            if (!self.sets[index].allocated) {
+                found = index;
+                break;
+            }
+            index = index + 1;
+        }
+        if (found < 0) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        if (self.sets[found].generation != (0 as uint32)) {
+            self.reuse_count = self.reuse_count + 1;
+        }
+        var uint32 next_generation = self.sets[found].generation + (1 as uint32);
+        if (next_generation == (0 as uint32)) {
+            next_generation = 1 as uint32;
+        }
+        self.sets[found].allocated = true;
+        self.sets[found].generation = next_generation;
+        self.sets[found].write_count = 0;
+        self.sets[found].update_count = 0;
+        self.allocated_sets = self.allocated_sets + 1;
+        self.total_allocations = self.total_allocations + 1;
+        if (self.allocated_sets > self.peak_sets) {
+            self.peak_sets = self.allocated_sets;
+        }
+        return result.ok(GpuHandle {
+            index: found as uint32,
+            generation: next_generation
+        });
+    }
+
+    // Allocates `count` sets or rolls back every set allocated by this call,
+    // leaving the pool exactly as it was before the batch.
+    public function allocate_batch(int count) -> result.Result<list.List<GpuHandle>, int> {
+        if (count <= 0) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (count > self.max_sets - self.allocated_sets) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        var list.List<GpuHandle> out = list_new<GpuHandle>(count);
+        var int i = 0;
+        while (i < count) {
+            switch (self.allocate_set()) {
+                case Result.Ok(GpuHandle handle): {
+                    list_push<GpuHandle>(&out, handle);
+                }
+                case Result.Err(int err): {
+                    var int rollback = 0;
+                    while (rollback < list_len<GpuHandle>(&out)) {
+                        let GpuHandle stored = list_get<GpuHandle>(&out, rollback);
+                        let GpuHandle undo = GpuHandle {
+                            index: stored.index,
+                            generation: stored.generation
+                        };
+                        let int set_index = self.set_index_of(undo);
+                        if (set_index >= 0 && self.sets[set_index].allocated
+                            && self.sets[set_index].generation == undo.generation) {
+                            self.sets[set_index].allocated = false;
+                            self.sets[set_index].write_count = 0;
+                            self.allocated_sets = self.allocated_sets - 1;
+                        }
+                        rollback = rollback + 1;
+                    }
+                    return result.err(err);
+                }
+            }
+            i = i + 1;
+        }
+        return result.ok(out);
+    }
+
+    public function release_set(GpuHandle handle) -> result.Result<bool, int> {
+        let int status = self.set_status(handle);
+        if (status == GPU_ERR_USE_AFTER_RELEASE) {
+            return result.err(GPU_ERR_DOUBLE_RELEASE);
+        }
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        let int index = self.set_index_of(handle);
+        self.sets[index].allocated = false;
+        self.sets[index].write_count = 0;
+        self.sets[index].update_count = 0;
+        self.allocated_sets = self.allocated_sets - 1;
+        return result.ok(true);
+    }
+
+    private function write_valid(
+        borrow ptr ResourceRegistry registry,
+        GpuHandle set,
+        DescriptorWrite write
+    ) -> int {
+        let int status = self.set_status(set);
+        if (status != GPU_OK) {
+            return status;
+        }
+        let int binding_index = self.find_binding(write.binding);
+        if (binding_index < 0) {
+            return GPU_ERR_DESCRIPTOR_BINDING;
+        }
+        let DescriptorBinding binding = self.bindings[binding_index];
+        if (write.kind != binding.kind) {
+            return GPU_ERR_DESCRIPTOR_TYPE;
+        }
+        if (handle_is_null(write.resource)) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        let int resource_status = (*registry).handle_status(write.resource);
+        if (resource_status != GPU_OK) {
+            return resource_status;
+        }
+        let uint32 expected_stages = binding.stages;
+        if ((expected_stages & (GPU_SHADER_VERTEX | GPU_SHADER_FRAGMENT
+            | GPU_SHADER_COMPUTE)) == (0 as uint32)) {
+            return GPU_ERR_DESCRIPTOR_BINDING;
+        }
+
+        var ResourceInfo info = zero_resource_info();
+        switch ((*registry).info(write.resource)) {
+            case Result.Ok(ResourceInfo found): { info = found; }
+            case Result.Err(int err): { return err; }
+        }
+
+        if (is_buffer_descriptor(binding.kind)) {
+            if (info.kind != GPU_KIND_BUFFER) {
+                return GPU_ERR_DESCRIPTOR_TYPE;
+            }
+            if (binding.kind == GPU_DESCRIPTOR_UNIFORM_BUFFER) {
+                if ((info.usage & GPU_BUFFER_USAGE_UNIFORM) == (0 as uint32)) {
+                    return GPU_ERR_DESCRIPTOR_USAGE;
+                }
+            } else {
+                if ((info.usage & GPU_BUFFER_USAGE_STORAGE) == (0 as uint32)) {
+                    return GPU_ERR_DESCRIPTOR_USAGE;
+                }
+            }
+            if (write.offset >= info.size) {
+                return GPU_ERR_DESCRIPTOR_USAGE;
+            }
+            if (write.range != (0 as uint64)) {
+                if (write.range > info.size - write.offset) {
+                    return GPU_ERR_DESCRIPTOR_USAGE;
+                }
+            }
+        } else if (is_image_descriptor(binding.kind)) {
+            if (info.kind != GPU_KIND_IMAGE && info.kind != GPU_KIND_IMAGE_VIEW) {
+                return GPU_ERR_DESCRIPTOR_TYPE;
+            }
+            if (info.kind == GPU_KIND_IMAGE) {
+                if (binding.kind == GPU_DESCRIPTOR_SAMPLED_IMAGE
+                    || binding.kind == GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER) {
+                    if ((info.usage & GPU_IMAGE_USAGE_SAMPLED) == (0 as uint32)) {
+                        return GPU_ERR_DESCRIPTOR_USAGE;
+                    }
+                } else {
+                    if ((info.usage & GPU_IMAGE_USAGE_STORAGE) == (0 as uint32)) {
+                        return GPU_ERR_DESCRIPTOR_USAGE;
+                    }
+                    // Storage images in this layer accept only the explicitly
+                    // storage-capable formats; unorm/srgb color formats and
+                    // depth formats are rejected before reaching a driver.
+                    if (info.format != GPU_FORMAT_R32_UINT
+                        && info.format != GPU_FORMAT_R32_SFLOAT
+                        && info.format != GPU_FORMAT_RGBA32_SFLOAT) {
+                        return GPU_ERR_DESCRIPTOR_FORMAT;
+                    }
+                }
+            }
+            if (binding.kind == GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER) {
+                if (handle_is_null(write.sampler)) {
+                    return GPU_ERR_DESCRIPTOR_TYPE;
+                }
+                let int sampler_status = (*registry).handle_status(write.sampler);
+                if (sampler_status != GPU_OK) {
+                    return sampler_status;
+                }
+                var ResourceInfo sampler_info = zero_resource_info();
+                switch ((*registry).info(write.sampler)) {
+                    case Result.Ok(ResourceInfo found): { sampler_info = found; }
+                    case Result.Err(int err): { return err; }
+                }
+                if (sampler_info.kind != GPU_KIND_SAMPLER) {
+                    return GPU_ERR_DESCRIPTOR_TYPE;
+                }
+            }
+        } else if (binding.kind == GPU_DESCRIPTOR_SAMPLER) {
+            if (info.kind != GPU_KIND_SAMPLER) {
+                return GPU_ERR_DESCRIPTOR_TYPE;
+            }
+        }
+        return GPU_OK;
+    }
+
+    // Validates and records one descriptor write. Re-writing a binding replaces
+    // its previous value, which keeps deterministic binding order in the pool.
+    public function update_set(
+        borrow ptr ResourceRegistry registry,
+        GpuHandle set,
+        DescriptorWrite write
+    ) -> result.Result<bool, int> {
+        let int valid = self.write_valid(registry, set, write);
+        if (valid != GPU_OK) {
+            self.rejected_writes = self.rejected_writes + 1;
+            return result.err(valid);
+        }
+        let int set_index = self.set_index_of(set);
+        let int base = set_index * self.binding_count;
+        var int slot = -1;
+        var int i = 0;
+        while (i < self.sets[set_index].write_count) {
+            if (self.writes[base + i].binding == write.binding) {
+                slot = i;
+                break;
+            }
+            i = i + 1;
+        }
+        if (slot < 0) {
+            if (self.sets[set_index].write_count >= self.binding_count) {
+                self.rejected_writes = self.rejected_writes + 1;
+                return result.err(GPU_ERR_CAPACITY);
+            }
+            slot = self.sets[set_index].write_count;
+            self.sets[set_index].write_count = slot + 1;
+        }
+        self.writes[base + slot] = write;
+        self.sets[set_index].update_count = self.sets[set_index].update_count + 1;
+        self.applied_writes = self.applied_writes + 1;
+        return result.ok(true);
+    }
+
+    public function write_count(GpuHandle set) -> result.Result<int, int> {
+        let int status = self.set_status(set);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        return result.ok(self.sets[self.set_index_of(set)].write_count);
+    }
+
+    public function update_count(GpuHandle set) -> result.Result<int, int> {
+        let int status = self.set_status(set);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        return result.ok(self.sets[self.set_index_of(set)].update_count);
+    }
+
+    public function binding_written(GpuHandle set, uint32 binding) -> result.Result<bool, int> {
+        let int status = self.set_status(set);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        let int set_index = self.set_index_of(set);
+        let int base = set_index * self.binding_count;
+        var int i = 0;
+        while (i < self.sets[set_index].write_count) {
+            if (self.writes[base + i].binding == binding) {
+                return result.ok(true);
+            }
+            i = i + 1;
+        }
+        return result.ok(false);
+    }
+
+    public function write_at(GpuHandle set, int index) -> result.Result<DescriptorWrite, int> {
+        let int status = self.set_status(set);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        let int set_index = self.set_index_of(set);
+        if (index < 0 || index >= self.sets[set_index].write_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(self.writes[set_index * self.binding_count + index]);
+    }
+
+    public function allocated_sets() -> int {
+        return self.allocated_sets;
+    }
+
+    public function total_allocations() -> int {
+        return self.total_allocations;
+    }
+
+    public function peak_sets() -> int {
+        return self.peak_sets;
+    }
+
+    public function reuse_count() -> int {
+        return self.reuse_count;
+    }
+
+    public function applied_writes() -> int {
+        return self.applied_writes;
+    }
+
+    public function rejected_writes() -> int {
+        return self.rejected_writes;
+    }
+
+    // Releases every set slot while keeping the pool usable. Existing handles
+    // become use-after-release until their slots are allocated again.
+    public function reset() -> int {
+        if (self.sets == nullptr || self.shut_down) {
+            return 0;
+        }
+        let int released = self.allocated_sets;
+        var int i = 0;
+        while (i < self.max_sets) {
+            self.sets[i].allocated = false;
+            self.sets[i].write_count = 0;
+            self.sets[i].update_count = 0;
+            i = i + 1;
+        }
+        self.allocated_sets = 0;
+        return released;
+    }
+
+    public function shutdown() -> int {
+        if (self.sets == nullptr || self.shut_down) {
+            return 0;
+        }
+        let int released = self.allocated_sets;
+        self.reset();
+        self.shut_down = true;
+        return released;
+    }
+
+    public function is_shutdown() -> bool {
+        return self.shut_down;
+    }
+}
