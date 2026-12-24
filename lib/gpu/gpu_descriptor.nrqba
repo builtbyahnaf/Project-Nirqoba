@@ -83,6 +83,103 @@ public bool function is_image_descriptor(int kind) {
         || kind == GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER;
 }
 
+// Validates one descriptor write against a declared binding and the live
+// resource metadata in `registry`. Shared by the CPU descriptor pool and the
+// Vulkan backend so both reject the same type/usage/format/binding mistakes.
+public int function validate_descriptor_write(
+    borrow ptr ResourceRegistry registry,
+    DescriptorBinding binding,
+    DescriptorWrite write
+) {
+    if (write.kind != binding.kind) {
+        return GPU_ERR_DESCRIPTOR_TYPE;
+    }
+    if (handle_is_null(write.resource)) {
+        return GPU_ERR_INVALID_HANDLE;
+    }
+    let int resource_status = (*registry).handle_status(write.resource);
+    if (resource_status != GPU_OK) {
+        return resource_status;
+    }
+    let uint32 expected_stages = binding.stages;
+    if ((expected_stages & (GPU_SHADER_VERTEX | GPU_SHADER_FRAGMENT
+        | GPU_SHADER_COMPUTE)) == (0 as uint32)) {
+        return GPU_ERR_DESCRIPTOR_BINDING;
+    }
+
+    var ResourceInfo info = zero_resource_info();
+    switch ((*registry).info(write.resource)) {
+        case Result.Ok(ResourceInfo found): { info = found; }
+        case Result.Err(int err): { return err; }
+    }
+
+    if (is_buffer_descriptor(binding.kind)) {
+        if (info.kind != GPU_KIND_BUFFER) {
+            return GPU_ERR_DESCRIPTOR_TYPE;
+        }
+        if (binding.kind == GPU_DESCRIPTOR_UNIFORM_BUFFER) {
+            if ((info.usage & GPU_BUFFER_USAGE_UNIFORM) == (0 as uint32)) {
+                return GPU_ERR_DESCRIPTOR_USAGE;
+            }
+        } else {
+            if ((info.usage & GPU_BUFFER_USAGE_STORAGE) == (0 as uint32)) {
+                return GPU_ERR_DESCRIPTOR_USAGE;
+            }
+        }
+        if (write.offset >= info.size) {
+            return GPU_ERR_DESCRIPTOR_USAGE;
+        }
+        if (write.range != (0 as uint64)) {
+            if (write.range > info.size - write.offset) {
+                return GPU_ERR_DESCRIPTOR_USAGE;
+            }
+        }
+    } else if (is_image_descriptor(binding.kind)) {
+        if (info.kind != GPU_KIND_IMAGE && info.kind != GPU_KIND_IMAGE_VIEW) {
+            return GPU_ERR_DESCRIPTOR_TYPE;
+        }
+        if (info.kind == GPU_KIND_IMAGE) {
+            if (binding.kind == GPU_DESCRIPTOR_SAMPLED_IMAGE
+                || binding.kind == GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER) {
+                if ((info.usage & GPU_IMAGE_USAGE_SAMPLED) == (0 as uint32)) {
+                    return GPU_ERR_DESCRIPTOR_USAGE;
+                }
+            } else {
+                if ((info.usage & GPU_IMAGE_USAGE_STORAGE) == (0 as uint32)) {
+                    return GPU_ERR_DESCRIPTOR_USAGE;
+                }
+                if (info.format != GPU_FORMAT_R32_UINT
+                    && info.format != GPU_FORMAT_R32_SFLOAT
+                    && info.format != GPU_FORMAT_RGBA32_SFLOAT) {
+                    return GPU_ERR_DESCRIPTOR_FORMAT;
+                }
+            }
+        }
+        if (binding.kind == GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER) {
+            if (handle_is_null(write.sampler)) {
+                return GPU_ERR_DESCRIPTOR_TYPE;
+            }
+            let int sampler_status = (*registry).handle_status(write.sampler);
+            if (sampler_status != GPU_OK) {
+                return sampler_status;
+            }
+            var ResourceInfo sampler_info = zero_resource_info();
+            switch ((*registry).info(write.sampler)) {
+                case Result.Ok(ResourceInfo found): { sampler_info = found; }
+                case Result.Err(int err): { return err; }
+            }
+            if (sampler_info.kind != GPU_KIND_SAMPLER) {
+                return GPU_ERR_DESCRIPTOR_TYPE;
+            }
+        }
+    } else if (binding.kind == GPU_DESCRIPTOR_SAMPLER) {
+        if (info.kind != GPU_KIND_SAMPLER) {
+            return GPU_ERR_DESCRIPTOR_TYPE;
+        }
+    }
+    return GPU_OK;
+}
+
 // A descriptor set layout declaration. Bindings are added before the pool is
 // created; the layout object remains independent of any backend handle.
 public class DescriptorLayout {
@@ -459,96 +556,7 @@ public class DescriptorPool {
             return GPU_ERR_DESCRIPTOR_BINDING;
         }
         let DescriptorBinding binding = self.bindings[binding_index];
-        if (write.kind != binding.kind) {
-            return GPU_ERR_DESCRIPTOR_TYPE;
-        }
-        if (handle_is_null(write.resource)) {
-            return GPU_ERR_INVALID_HANDLE;
-        }
-        let int resource_status = (*registry).handle_status(write.resource);
-        if (resource_status != GPU_OK) {
-            return resource_status;
-        }
-        let uint32 expected_stages = binding.stages;
-        if ((expected_stages & (GPU_SHADER_VERTEX | GPU_SHADER_FRAGMENT
-            | GPU_SHADER_COMPUTE)) == (0 as uint32)) {
-            return GPU_ERR_DESCRIPTOR_BINDING;
-        }
-
-        var ResourceInfo info = zero_resource_info();
-        switch ((*registry).info(write.resource)) {
-            case Result.Ok(ResourceInfo found): { info = found; }
-            case Result.Err(int err): { return err; }
-        }
-
-        if (is_buffer_descriptor(binding.kind)) {
-            if (info.kind != GPU_KIND_BUFFER) {
-                return GPU_ERR_DESCRIPTOR_TYPE;
-            }
-            if (binding.kind == GPU_DESCRIPTOR_UNIFORM_BUFFER) {
-                if ((info.usage & GPU_BUFFER_USAGE_UNIFORM) == (0 as uint32)) {
-                    return GPU_ERR_DESCRIPTOR_USAGE;
-                }
-            } else {
-                if ((info.usage & GPU_BUFFER_USAGE_STORAGE) == (0 as uint32)) {
-                    return GPU_ERR_DESCRIPTOR_USAGE;
-                }
-            }
-            if (write.offset >= info.size) {
-                return GPU_ERR_DESCRIPTOR_USAGE;
-            }
-            if (write.range != (0 as uint64)) {
-                if (write.range > info.size - write.offset) {
-                    return GPU_ERR_DESCRIPTOR_USAGE;
-                }
-            }
-        } else if (is_image_descriptor(binding.kind)) {
-            if (info.kind != GPU_KIND_IMAGE && info.kind != GPU_KIND_IMAGE_VIEW) {
-                return GPU_ERR_DESCRIPTOR_TYPE;
-            }
-            if (info.kind == GPU_KIND_IMAGE) {
-                if (binding.kind == GPU_DESCRIPTOR_SAMPLED_IMAGE
-                    || binding.kind == GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER) {
-                    if ((info.usage & GPU_IMAGE_USAGE_SAMPLED) == (0 as uint32)) {
-                        return GPU_ERR_DESCRIPTOR_USAGE;
-                    }
-                } else {
-                    if ((info.usage & GPU_IMAGE_USAGE_STORAGE) == (0 as uint32)) {
-                        return GPU_ERR_DESCRIPTOR_USAGE;
-                    }
-                    // Storage images in this layer accept only the explicitly
-                    // storage-capable formats; unorm/srgb color formats and
-                    // depth formats are rejected before reaching a driver.
-                    if (info.format != GPU_FORMAT_R32_UINT
-                        && info.format != GPU_FORMAT_R32_SFLOAT
-                        && info.format != GPU_FORMAT_RGBA32_SFLOAT) {
-                        return GPU_ERR_DESCRIPTOR_FORMAT;
-                    }
-                }
-            }
-            if (binding.kind == GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER) {
-                if (handle_is_null(write.sampler)) {
-                    return GPU_ERR_DESCRIPTOR_TYPE;
-                }
-                let int sampler_status = (*registry).handle_status(write.sampler);
-                if (sampler_status != GPU_OK) {
-                    return sampler_status;
-                }
-                var ResourceInfo sampler_info = zero_resource_info();
-                switch ((*registry).info(write.sampler)) {
-                    case Result.Ok(ResourceInfo found): { sampler_info = found; }
-                    case Result.Err(int err): { return err; }
-                }
-                if (sampler_info.kind != GPU_KIND_SAMPLER) {
-                    return GPU_ERR_DESCRIPTOR_TYPE;
-                }
-            }
-        } else if (binding.kind == GPU_DESCRIPTOR_SAMPLER) {
-            if (info.kind != GPU_KIND_SAMPLER) {
-                return GPU_ERR_DESCRIPTOR_TYPE;
-            }
-        }
-        return GPU_OK;
+        return validate_descriptor_write(registry, binding, write);
     }
 
     // Validates and records one descriptor write. Re-writing a binding replaces
