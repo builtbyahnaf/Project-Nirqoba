@@ -2862,20 +2862,35 @@ bool TypeChecker::try_check_impl_method_call(CallExpr& call,
          return left.first < right.first;
        });
   if (matching_impl_methods.empty()) return false;
-  if (matching_impl_methods.size() == 1) {
-    result = check_method_call(call, receiver_type,
-                               *matching_impl_methods.front().second);
+  // A type that implements both a subinterface and its superinterface has an
+  // impl for each, and both advertise the inherited method. The subinterface is
+  // the more specific choice; only genuinely unrelated impls remain ambiguous.
+  vector<std::pair<string, const FunctionDecl*>> dominant;
+  for (const auto& entry : matching_impl_methods) {
+    bool shadowed = false;
+    for (const auto& other : matching_impl_methods) {
+      if (other.first == entry.first) continue;
+      if (interface_extends(other.first, entry.first)) {
+        shadowed = true;
+        break;
+      }
+    }
+    if (!shadowed) dominant.push_back(entry);
+  }
+  if (dominant.size() == 1) {
+    result = check_method_call(call, receiver_type, *dominant.front().second);
     return true;
   }
+  if (dominant.empty()) dominant = matching_impl_methods;
   string names;
-  for (const auto& entry : matching_impl_methods) {
+  for (const auto& entry : dominant) {
     if (!names.empty()) names += ", ";
     names += "'" + entry.first + "'";
   }
   diagnostics_.error(
       diag::kTypeMismatch, call.location(),
       "call to '" + method_name + "' on '" + target + "' is ambiguous: " +
-          to_string(matching_impl_methods.size()) + " impls (" + names +
+          to_string(dominant.size()) + " impls (" + names +
           ") provide it with return type '" + expected_value_type_.to_string() +
           "'; no rule chooses between them");
   for (const ExprPtr& argument : call.arguments())
