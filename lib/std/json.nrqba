@@ -302,6 +302,58 @@ public class JsonDocument {
         }
     }
 
+    // Removes `removed_id` from the slot table and closes the resulting hole by
+    // shifting later colliding entries back into their probe sequence. This
+    // keeps lookup chains short and index_used equal to the live entry count.
+    void function index_remove(int32 obj_id, string key, int32 removed_id) {
+        let int capacity = list_len<int32>(&self.index_slots);
+        if (capacity < 1) {
+            return;
+        }
+        let int mask = capacity - 1;
+        var int slot = self.key_hash(obj_id, key) & mask;
+        var int probes = 0;
+        var bool found = false;
+        while (probes < capacity) {
+            let int32 occupant = list_get<int32>(&self.index_slots, slot);
+            if (occupant == JSON_NONE) {
+                return;
+            }
+            if (occupant == removed_id) {
+                found = true;
+                break;
+            }
+            slot = (slot + 1) & mask;
+            probes = probes + 1;
+        }
+        if (!found) {
+            return;
+        }
+        var int hole = slot;
+        list_set<int32>(&self.index_slots, hole, JSON_NONE);
+        var int scan = (hole + (1 as int)) & mask;
+        var int scanned = 1;
+        while (scanned < capacity) {
+            let int32 occupant = list_get<int32>(&self.index_slots, scan);
+            if (occupant == JSON_NONE) {
+                break;
+            }
+            let int32 owner = list_get<int32>(&self.parent, occupant as int);
+            let string entry = at(&self.entry_keys, occupant as int);
+            let int ideal = self.key_hash(owner, entry) & mask;
+            let int distance_to_ideal = (scan - ideal) & mask;
+            let int distance_to_hole = (scan - hole) & mask;
+            if (distance_to_ideal >= distance_to_hole) {
+                list_set<int32>(&self.index_slots, hole, occupant);
+                list_set<int32>(&self.index_slots, scan, JSON_NONE);
+                hole = scan;
+            }
+            scan = (scan + (1 as int)) & mask;
+            scanned = scanned + 1;
+        }
+        self.index_used = self.index_used - 1;
+    }
+
     // True when `child_id` is currently attached to `obj_id` under `key`.
     // Checked against the live links, so a slot whose child was removed or
     // replaced never matches.
@@ -567,6 +619,7 @@ public class JsonDocument {
         self.detach_node(cur);
         let int32 cur_len = list_get<int32>(&self.child_count, obj_id as int);
         list_set<int32>(&self.child_count, obj_id as int, cur_len - (1 as int32));
+        self.index_remove(obj_id, key, cur);
         return true;
     }
 
