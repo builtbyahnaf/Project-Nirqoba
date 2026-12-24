@@ -61,6 +61,7 @@ public const int GPU_KIND_PIPELINE = 8;
 public const int GPU_KIND_FENCE = 9;
 public const int GPU_KIND_SEMAPHORE = 10;
 public const int GPU_KIND_COMMAND_BUFFER = 11;
+public const int GPU_KIND_DESCRIPTOR_POOL = 12;
 
 // Slot lifecycle states. `RETIRED` means the native object may still be in use
 // by submitted GPU work; `RELEASED` is the free slot whose generation has

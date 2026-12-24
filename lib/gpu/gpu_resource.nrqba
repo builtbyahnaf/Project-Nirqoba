@@ -258,7 +258,7 @@ public class ResourceRegistry {
     // Allocates a resource that has no buffer/image descriptor, such as a
     // sampler, shader module, descriptor set, or synchronization object.
     public function create_object(int kind) -> result.Result<GpuHandle, int> {
-        if (kind < GPU_KIND_IMAGE_VIEW || kind > GPU_KIND_COMMAND_BUFFER) {
+        if (kind < GPU_KIND_IMAGE_VIEW || kind > GPU_KIND_DESCRIPTOR_POOL) {
             return result.err(GPU_ERR_INVALID_ARGUMENT);
         }
         return self.allocate_typed(
