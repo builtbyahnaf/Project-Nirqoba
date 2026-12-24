@@ -18,6 +18,11 @@ public const int32 JSON_OBJECT = 5;
 
 public const int32 JSON_NONE = -1;
 
+// First slot count used when an object needs its key index. The index is not
+// allocated at all until an object receives an entry, so small or array-only
+// documents avoid the slot table entirely.
+const int INDEX_INITIAL_CAPACITY = 16;
+
 public struct JsonError {
     public int32 line;
     public int32 column;
@@ -62,14 +67,9 @@ public class JsonDocument {
             parent: list_new<int32>(16),
             entry_keys: list_new<string_owned>(16),
             root_id: JSON_NONE,
-            index_slots: list_new<int32>(64),
+            index_slots: list_new<int32>(0),
             index_used: 0
         };
-        var int initial_slots = 0;
-        while (initial_slots < 64) {
-            list_push<int32>(&doc.index_slots, JSON_NONE);
-            initial_slots = initial_slots + 1;
-        }
         return doc;
     }
 
@@ -177,8 +177,8 @@ public class JsonDocument {
         return (total & (1073741823 as uint64)) as int;
     }
 
-    // Fills the slot array with empty markers. Capacity is a power of two and
-    // stays at least 64, so the low bits of the hash select a slot directly.
+    // Fills the slot array with empty markers. Capacity is a power of two, so
+    // the low bits of the hash select a slot directly.
     void function index_reset() {
         let int capacity = list_len<int32>(&self.index_slots);
         var int slot = 0;
@@ -194,7 +194,7 @@ public class JsonDocument {
     // left by removals or replacements are dropped.
     void function index_rebuild() {
         let int capacity = list_len<int32>(&self.index_slots);
-        if (capacity < 64) {
+        if (capacity < 1) {
             return;
         }
         self.index_reset();
@@ -221,8 +221,21 @@ public class JsonDocument {
     // reused, so attaching the same child again cannot leave two.
     void function index_put(int32 obj_id, string key, int32 child_id) {
         var int capacity = list_len<int32>(&self.index_slots);
-        if (capacity < 64) {
-            return;
+        if (capacity < 1) {
+            var int initial = 0;
+            var bool initialized = true;
+            while (initial < INDEX_INITIAL_CAPACITY) {
+                if (!list_push<int32>(&self.index_slots, JSON_NONE)) {
+                    self.index_slots.len = 0;
+                    initialized = false;
+                    break;
+                }
+                initial = initial + 1;
+            }
+            if (!initialized) {
+                return;
+            }
+            capacity = list_len<int32>(&self.index_slots);
         }
         if ((self.index_used + 1) * 2 > capacity) {
             let int original_capacity = capacity;
@@ -277,7 +290,7 @@ public class JsonDocument {
             return JSON_NONE;
         }
         let int capacity = list_len<int32>(&self.index_slots);
-        if (capacity < 64) {
+        if (capacity < 1) {
             return JSON_NONE;
         }
         var int mask = capacity - 1;
