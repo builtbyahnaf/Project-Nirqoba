@@ -1,0 +1,305 @@
+module gpu_types;
+
+// Shared, backend-independent vocabulary for Nirqoba's GPU layer.
+//
+// Nothing in this module names a backend handle or driver type. A resource is
+// addressed by `GpuHandle`, a generation-tagged index into an owning registry:
+// the generation advances when a slot is reused, so a handle kept past release
+// identifies a stale resource rather than aliasing a newly created one.
+
+public struct GpuHandle {
+    public uint32 index;
+    public uint32 generation;
+}
+
+// Status values returned by the validation, lifetime, graph, asset, and shader
+// layers. The numeric values are stable so they can cross module boundaries
+// without allocation.
+public const int GPU_OK = 0;
+public const int GPU_ERR_INVALID_ARGUMENT = 1;
+public const int GPU_ERR_INVALID_HANDLE = 2;
+public const int GPU_ERR_STALE_HANDLE = 3;
+public const int GPU_ERR_DOUBLE_RELEASE = 4;
+public const int GPU_ERR_USE_AFTER_RELEASE = 5;
+public const int GPU_ERR_IN_FLIGHT = 6;
+public const int GPU_ERR_DEPENDENCY = 7;
+public const int GPU_ERR_LEAK = 8;
+public const int GPU_ERR_OUT_OF_MEMORY = 9;
+public const int GPU_ERR_UNSUPPORTED = 10;
+public const int GPU_ERR_DESCRIPTOR_TYPE = 11;
+public const int GPU_ERR_DESCRIPTOR_FORMAT = 12;
+public const int GPU_ERR_DESCRIPTOR_USAGE = 13;
+public const int GPU_ERR_DESCRIPTOR_BINDING = 14;
+public const int GPU_ERR_SYNC_BARRIER = 15;
+public const int GPU_ERR_GRAPH_CYCLE = 16;
+public const int GPU_ERR_GRAPH_UNDEFINED = 17;
+public const int GPU_ERR_GRAPH_INVALID_PASS = 18;
+public const int GPU_ERR_ASSET_FORMAT = 19;
+public const int GPU_ERR_ASSET_IO = 20;
+public const int GPU_ERR_SHADER_FORMAT = 21;
+public const int GPU_ERR_SHADER_TOOLCHAIN = 22;
+public const int GPU_ERR_BACKEND = 23;
+public const int GPU_ERR_CAPACITY = 24;
+public const int GPU_ERR_QUEUE = 25;
+public const int GPU_ERR_GRAPH_HAZARD = 26;
+
+// Resource kinds tracked by the lifetime registry.
+public const int GPU_KIND_BUFFER = 1;
+public const int GPU_KIND_IMAGE = 2;
+public const int GPU_KIND_IMAGE_VIEW = 3;
+public const int GPU_KIND_SAMPLER = 4;
+public const int GPU_KIND_DESCRIPTOR_LAYOUT = 5;
+public const int GPU_KIND_DESCRIPTOR_SET = 6;
+public const int GPU_KIND_SHADER = 7;
+public const int GPU_KIND_PIPELINE = 8;
+public const int GPU_KIND_FENCE = 9;
+public const int GPU_KIND_SEMAPHORE = 10;
+public const int GPU_KIND_COMMAND_BUFFER = 11;
+
+// Slot lifecycle states. `RETIRED` means the native object may still be in use
+// by submitted GPU work; `RELEASED` is the free slot whose generation has
+// already advanced.
+public const int GPU_STATE_UNUSED = 0;
+public const int GPU_STATE_READY = 1;
+public const int GPU_STATE_IN_USE = 2;
+public const int GPU_STATE_RETIRED = 3;
+
+// Buffer usage bits.
+public const uint32 GPU_BUFFER_USAGE_VERTEX = 0x00000001;
+public const uint32 GPU_BUFFER_USAGE_INDEX = 0x00000002;
+public const uint32 GPU_BUFFER_USAGE_UNIFORM = 0x00000004;
+public const uint32 GPU_BUFFER_USAGE_STORAGE = 0x00000008;
+public const uint32 GPU_BUFFER_USAGE_TRANSFER_SRC = 0x00000010;
+public const uint32 GPU_BUFFER_USAGE_TRANSFER_DST = 0x00000020;
+public const uint32 GPU_BUFFER_USAGE_INDIRECT = 0x00000040;
+public const uint32 GPU_BUFFER_USAGE_ALL = 0x0000007F;
+
+// Image usage bits.
+public const uint32 GPU_IMAGE_USAGE_SAMPLED = 0x00000001;
+public const uint32 GPU_IMAGE_USAGE_STORAGE = 0x00000002;
+public const uint32 GPU_IMAGE_USAGE_COLOR_ATTACHMENT = 0x00000004;
+public const uint32 GPU_IMAGE_USAGE_DEPTH_ATTACHMENT = 0x00000008;
+public const uint32 GPU_IMAGE_USAGE_TRANSFER_SRC = 0x00000010;
+public const uint32 GPU_IMAGE_USAGE_TRANSFER_DST = 0x00000020;
+public const uint32 GPU_IMAGE_USAGE_ALL = 0x0000003F;
+
+// Image formats supported by the asset and resource layer.
+public const int GPU_FORMAT_UNKNOWN = 0;
+public const int GPU_FORMAT_RGBA8_UNORM = 1;
+public const int GPU_FORMAT_RGBA8_SRGB = 2;
+public const int GPU_FORMAT_BGRA8_UNORM = 3;
+public const int GPU_FORMAT_R32_UINT = 4;
+public const int GPU_FORMAT_R32_SFLOAT = 5;
+public const int GPU_FORMAT_RGBA32_SFLOAT = 6;
+public const int GPU_FORMAT_D32_SFLOAT = 7;
+
+// Image layouts used by barrier planning and backend conversion.
+public const int GPU_LAYOUT_UNDEFINED = 0;
+public const int GPU_LAYOUT_GENERAL = 1;
+public const int GPU_LAYOUT_COLOR_ATTACHMENT = 2;
+public const int GPU_LAYOUT_DEPTH_ATTACHMENT = 3;
+public const int GPU_LAYOUT_SHADER_READ_ONLY = 4;
+public const int GPU_LAYOUT_TRANSFER_SRC = 5;
+public const int GPU_LAYOUT_TRANSFER_DST = 6;
+public const int GPU_LAYOUT_PRESENT = 7;
+
+// Pipeline stage bits.
+public const uint32 GPU_STAGE_TOP = 0x00000001;
+public const uint32 GPU_STAGE_VERTEX = 0x00000002;
+public const uint32 GPU_STAGE_FRAGMENT = 0x00000004;
+public const uint32 GPU_STAGE_COMPUTE = 0x00000008;
+public const uint32 GPU_STAGE_TRANSFER = 0x00000010;
+public const uint32 GPU_STAGE_COLOR_ATTACHMENT = 0x00000020;
+public const uint32 GPU_STAGE_HOST = 0x00000040;
+public const uint32 GPU_STAGE_BOTTOM = 0x00000080;
+
+// Access bits. `GPU_ACCESS_WRITE` covers any write for hazard classification;
+// the more specific bits are preserved in barrier plans.
+public const uint32 GPU_ACCESS_NONE = 0x00000000;
+public const uint32 GPU_ACCESS_SHADER_READ = 0x00000001;
+public const uint32 GPU_ACCESS_SHADER_WRITE = 0x00000002;
+public const uint32 GPU_ACCESS_COLOR_WRITE = 0x00000004;
+public const uint32 GPU_ACCESS_DEPTH_WRITE = 0x00000008;
+public const uint32 GPU_ACCESS_TRANSFER_READ = 0x00000010;
+public const uint32 GPU_ACCESS_TRANSFER_WRITE = 0x00000020;
+public const uint32 GPU_ACCESS_HOST_READ = 0x00000040;
+public const uint32 GPU_ACCESS_HOST_WRITE = 0x00000080;
+public const uint32 GPU_ACCESS_ALL_WRITES = 0x000000AE;
+
+// Shader stages for reflection and pipeline-layout compatibility.
+public const uint32 GPU_SHADER_VERTEX = 0x00000001;
+public const uint32 GPU_SHADER_FRAGMENT = 0x00000002;
+public const uint32 GPU_SHADER_COMPUTE = 0x00000004;
+public const uint32 GPU_SHADER_ALL_GRAPHICS = 0x00000003;
+
+// Descriptor kinds.
+public const int GPU_DESCRIPTOR_UNIFORM_BUFFER = 1;
+public const int GPU_DESCRIPTOR_STORAGE_BUFFER = 2;
+public const int GPU_DESCRIPTOR_SAMPLED_IMAGE = 3;
+public const int GPU_DESCRIPTOR_STORAGE_IMAGE = 4;
+public const int GPU_DESCRIPTOR_SAMPLER = 5;
+public const int GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER = 6;
+
+// Queue classes used by submission and ownership-transfer planning.
+public const int GPU_QUEUE_GRAPHICS = 1;
+public const int GPU_QUEUE_COMPUTE = 2;
+public const int GPU_QUEUE_TRANSFER = 3;
+
+// Memory preference hints for buffers and images.
+public const int GPU_MEMORY_DEVICE = 1;
+public const int GPU_MEMORY_HOST_VISIBLE = 2;
+public const int GPU_MEMORY_HOST_COHERENT = 3;
+public const int GPU_MEMORY_READBACK = 4;
+
+public struct BufferDesc {
+    public uint64 size;
+    public uint32 usage;
+    public int memory_hint;
+}
+
+public struct ImageDesc {
+    public uint32 width;
+    public uint32 height;
+    public uint32 depth;
+    public uint32 mip_levels;
+    public uint32 array_layers;
+    public int format;
+    public uint32 usage;
+    public uint32 samples;
+}
+
+public struct SamplerDesc {
+    public int min_filter;
+    public int mag_filter;
+    public int address_u;
+    public int address_v;
+    public int address_w;
+    public float max_lod;
+}
+
+public struct ViewportDesc {
+    public float x;
+    public float y;
+    public float width;
+    public float height;
+    public float min_depth;
+    public float max_depth;
+}
+
+public GpuHandle function handle_null() {
+    return GpuHandle { index: 0 as uint32, generation: 0 as uint32 };
+}
+
+public bool function handle_is_null(GpuHandle handle) {
+    return handle.index == (0 as uint32);
+}
+
+public bool function handle_equal(GpuHandle a, GpuHandle b) {
+    return a.index == b.index && a.generation == b.generation;
+}
+
+// Bytes per pixel for the formats the GPU layer understands. Zero means the
+// format is unknown or unsupported.
+public int function format_byte_size(int format) {
+    if (format == GPU_FORMAT_RGBA8_UNORM || format == GPU_FORMAT_RGBA8_SRGB
+        || format == GPU_FORMAT_BGRA8_UNORM || format == GPU_FORMAT_R32_UINT
+        || format == GPU_FORMAT_R32_SFLOAT || format == GPU_FORMAT_D32_SFLOAT) {
+        return 4;
+    }
+    if (format == GPU_FORMAT_RGBA32_SFLOAT) {
+        return 16;
+    }
+    return 0;
+}
+
+public bool function format_is_depth(int format) {
+    return format == GPU_FORMAT_D32_SFLOAT;
+}
+
+public bool function format_is_srgb(int format) {
+    return format == GPU_FORMAT_RGBA8_SRGB;
+}
+
+public bool function image_format_supports_usage(int format, uint32 usage) {
+    if (format == GPU_FORMAT_UNKNOWN) {
+        return false;
+    }
+    if (format_is_depth(format)) {
+        return (usage & (GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_DEPTH_ATTACHMENT
+            | GPU_IMAGE_USAGE_TRANSFER_SRC | GPU_IMAGE_USAGE_TRANSFER_DST)) == usage;
+    }
+    return true;
+}
+
+public bool function buffer_desc_valid(BufferDesc desc) {
+    if (desc.size == (0 as uint64)) {
+        return false;
+    }
+    if ((desc.usage & GPU_BUFFER_USAGE_ALL) == (0 as uint32)) {
+        return false;
+    }
+    return (desc.usage & (~GPU_BUFFER_USAGE_ALL)) == (0 as uint32);
+}
+
+public bool function image_desc_valid(ImageDesc desc) {
+    if (desc.width == (0 as uint32) || desc.height == (0 as uint32)
+        || desc.depth == (0 as uint32)) {
+        return false;
+    }
+    if (desc.mip_levels == (0 as uint32) || desc.array_layers == (0 as uint32)) {
+        return false;
+    }
+    if (desc.samples == (0 as uint32)) {
+        return false;
+    }
+    if ((desc.usage & GPU_IMAGE_USAGE_ALL) == (0 as uint32)) {
+        return false;
+    }
+    if ((desc.usage & (~GPU_IMAGE_USAGE_ALL)) != (0 as uint32)) {
+        return false;
+    }
+    return image_format_supports_usage(desc.format, desc.usage);
+}
+
+public uint64 function image_byte_size(ImageDesc desc) {
+    let int bpp = format_byte_size(desc.format);
+    if (bpp <= 0) {
+        return 0 as uint64;
+    }
+    var uint64 pixels = (desc.width as uint64) * (desc.height as uint64);
+    pixels = pixels * (desc.depth as uint64);
+    return pixels * (bpp as uint64) * (desc.array_layers as uint64);
+}
+
+public uint32 function format_to_vulkan(int format) {
+    // VkFormat values from vulkan_core.h. Unknown formats map to
+    // VK_FORMAT_UNDEFINED so the backend rejects them instead of guessing.
+    if (format == GPU_FORMAT_RGBA8_UNORM) { return 37 as uint32; }
+    if (format == GPU_FORMAT_RGBA8_SRGB) { return 43 as uint32; }
+    if (format == GPU_FORMAT_BGRA8_UNORM) { return 44 as uint32; }
+    if (format == GPU_FORMAT_R32_UINT) { return 98 as uint32; }
+    if (format == GPU_FORMAT_R32_SFLOAT) { return 100 as uint32; }
+    if (format == GPU_FORMAT_RGBA32_SFLOAT) { return 109 as uint32; }
+    if (format == GPU_FORMAT_D32_SFLOAT) { return 126 as uint32; }
+    return 0 as uint32;
+}
+
+public uint32 function buffer_usage_to_vulkan(uint32 usage) {
+    return usage;
+}
+
+public uint32 function image_usage_to_vulkan(uint32 usage) {
+    return usage;
+}
+
+public uint32 function layout_to_vulkan(int layout) {
+    // Values match the core VkImageLayout enum except the backend-specific
+    // present layout, which the caller provides through the swapchain path.
+    if (layout == GPU_LAYOUT_GENERAL) { return 1 as uint32; }
+    if (layout == GPU_LAYOUT_COLOR_ATTACHMENT) { return 2 as uint32; }
+    if (layout == GPU_LAYOUT_DEPTH_ATTACHMENT) { return 3 as uint32; }
+    if (layout == GPU_LAYOUT_SHADER_READ_ONLY) { return 5 as uint32; }
+    if (layout == GPU_LAYOUT_TRANSFER_SRC) { return 6 as uint32; }
+    if (layout == GPU_LAYOUT_TRANSFER_DST) { return 7 as uint32; }
+    return 0 as uint32;
+}

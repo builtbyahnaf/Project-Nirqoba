@@ -1,0 +1,57 @@
+import gpu_types;
+
+int function main() {
+    let GpuHandle null_handle = handle_null();
+    print(handle_is_null(null_handle));
+    let GpuHandle a = GpuHandle { index: 3 as uint32, generation: 7 as uint32 };
+    let GpuHandle b = GpuHandle { index: 3 as uint32, generation: 7 as uint32 };
+    let GpuHandle c = GpuHandle { index: 3 as uint32, generation: 8 as uint32 };
+    print(handle_equal(a, b));
+    print(handle_equal(a, c));
+
+    print(format_byte_size(GPU_FORMAT_RGBA8_UNORM));
+    print(format_byte_size(GPU_FORMAT_RGBA32_SFLOAT));
+    print(format_byte_size(GPU_FORMAT_UNKNOWN));
+    print(format_is_depth(GPU_FORMAT_D32_SFLOAT));
+    print(format_is_depth(GPU_FORMAT_RGBA8_SRGB));
+
+    let BufferDesc good_buffer = BufferDesc {
+        size: 256 as uint64,
+        usage: GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_TRANSFER_SRC,
+        memory_hint: GPU_MEMORY_DEVICE
+    };
+    print(buffer_desc_valid(good_buffer));
+    let BufferDesc zero_buffer = BufferDesc {
+        size: 0 as uint64,
+        usage: GPU_BUFFER_USAGE_STORAGE,
+        memory_hint: GPU_MEMORY_DEVICE
+    };
+    print(buffer_desc_valid(zero_buffer));
+
+    let ImageDesc image = ImageDesc {
+        width: 4 as uint32,
+        height: 3 as uint32,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM,
+        usage: GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_DST,
+        samples: 1 as uint32
+    };
+    print(image_desc_valid(image));
+    print(image_byte_size(image));
+    let ImageDesc bad_depth = ImageDesc {
+        width: 4 as uint32,
+        height: 3 as uint32,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 1 as uint32,
+        format: GPU_FORMAT_D32_SFLOAT,
+        usage: GPU_IMAGE_USAGE_COLOR_ATTACHMENT,
+        samples: 1 as uint32
+    };
+    print(image_desc_valid(bad_depth));
+    print(format_to_vulkan(GPU_FORMAT_RGBA8_UNORM));
+    print(format_to_vulkan(GPU_FORMAT_UNKNOWN));
+    return 0;
+}
