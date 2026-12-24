@@ -90,14 +90,17 @@ public class JsonDocument {
         return list_len<int32>(&self.kinds) as int32;
     }
 
-    int32 function alloc_node(int32 node_kind, bool bval, double nval, string sval) {
+    // Stores the node string by taking ownership of `sval`, so callers that
+    // already hold an owned string (such as the parser) transfer it without a
+    // second copy.
+    int32 function alloc_node_owned(int32 node_kind, bool bval, double nval, string_owned sval) {
         let int32 id = list_len<int32>(&self.kinds) as int32;
         list_push<int32>(&self.kinds, node_kind);
         list_push<bool>(&self.bool_vals, bval);
         list_push<double>(&self.num_vals, nval);
         list_push<int>(&self.int_vals, 0);
         list_push<bool>(&self.num_is_int, false);
-        list_push<string_owned>(&self.str_vals, "" + sval);
+        list_push<string_owned>(&self.str_vals, sval);
         list_push<int32>(&self.child_count, 0 as int32);
         list_push<int32>(&self.child_offset, 0 as int32);
         list_push<int32>(&self.child_capacity, 0 as int32);
@@ -105,6 +108,10 @@ public class JsonDocument {
         list_push<int32>(&self.parent, JSON_NONE);
         list_push<string_owned>(&self.entry_keys, "" + "");
         return id;
+    }
+
+    int32 function alloc_node(int32 node_kind, bool bval, double nval, string sval) {
+        return self.alloc_node_owned(node_kind, bval, nval, "" + sval);
     }
 
     public int32 function make_null() {
@@ -131,6 +138,11 @@ public class JsonDocument {
 
     public int32 function make_string(string value) {
         return self.alloc_node(JSON_STRING, false, 0.0, value);
+    }
+
+    // Adds a string node by taking ownership of `value` instead of copying it.
+    public int32 function make_string_owned(string_owned value) {
+        return self.alloc_node_owned(JSON_STRING, false, 0.0, value);
     }
 
     public int32 function make_array() {
@@ -1053,7 +1065,7 @@ int32 function parse_value(string src, borrow mut ptr ParseState st, borrow mut 
         if ((*st).failed) {
             return JSON_NONE;
         }
-        return (*doc).make_string(s);
+        return (*doc).make_string_owned(s);
     }
     if (c == '-' || is_digit(c)) {
         return parse_number(src, st, doc);
