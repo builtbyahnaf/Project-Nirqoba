@@ -613,31 +613,28 @@ public class JsonDocument {
         if (!self.valid_id(id)) {
             return JSON_NONE;
         }
-        if (list_get<int32>(&self.child_count, id as int) <= (0 as int32)) {
+        if (self.child_count.items[id as int] <= (0 as int32)) {
             return JSON_NONE;
         }
-        let int32 offset = list_get<int32>(&self.child_offset, id as int);
-        return list_get<int32>(&self.child_order, offset as int);
+        let int32 offset = self.child_offset.items[id as int];
+        return self.child_order.items[offset as int];
     }
 
     public int32 function next_sibling_of(int32 id) {
         if (!self.valid_id(id)) {
             return JSON_NONE;
         }
-        let int32 owner = list_get<int32>(&self.parent, id as int);
+        let int32 owner = self.parent.items[id as int];
         if (owner == JSON_NONE) {
             return JSON_NONE;
         }
-        let int32 pos = list_get<int32>(&self.child_pos, id as int);
-        let int32 count = list_get<int32>(&self.child_count, owner as int);
+        let int32 pos = self.child_pos.items[id as int];
+        let int32 count = self.child_count.items[owner as int];
         if (pos + (1 as int32) >= count) {
             return JSON_NONE;
         }
-        let int32 offset = list_get<int32>(&self.child_offset, owner as int);
-        return list_get<int32>(
-            &self.child_order,
-            (offset + pos + (1 as int32)) as int
-        );
+        let int32 offset = self.child_offset.items[owner as int];
+        return self.child_order.items[(offset + pos + (1 as int32)) as int];
     }
 
     public string function entry_key(int32 id) {
@@ -692,16 +689,19 @@ public class JsonDocument {
     }
 
     public int32 function at(int32 container_id, int32 index) {
-        let int32 k = self.kind(container_id);
-        if ((k != JSON_ARRAY && k != JSON_OBJECT) || index < (0 as int32)) {
+        if (!self.valid_id(container_id) || index < (0 as int32)) {
             return JSON_NONE;
         }
-        let int32 count = list_get<int32>(&self.child_count, container_id as int);
+        let int32 k = self.kinds.items[container_id as int];
+        if (k != JSON_ARRAY && k != JSON_OBJECT) {
+            return JSON_NONE;
+        }
+        let int32 count = self.child_count.items[container_id as int];
         if (index >= count) {
             return JSON_NONE;
         }
-        let int32 offset = list_get<int32>(&self.child_offset, container_id as int);
-        return list_get<int32>(&self.child_order, (offset + index) as int);
+        let int32 offset = self.child_offset.items[container_id as int];
+        return self.child_order.items[(offset + index) as int];
     }
 
     public string function key_at(int32 obj_id, int32 index) {
