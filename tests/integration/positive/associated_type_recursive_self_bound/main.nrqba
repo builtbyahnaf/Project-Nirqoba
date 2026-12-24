@@ -1,0 +1,23 @@
+interface Node {
+    type Next;
+    int function weight();
+}
+
+struct Link {
+    int v;
+}
+
+impl Node for Link {
+    type Next = Link;
+    int function weight() { return self.v; }
+}
+
+int function run<N>(N n) where N: Node<Next = N> {
+    return n.weight();
+}
+
+int function main() {
+    let Link l = Link { v: 7 };
+    print(run<Link>(l));
+    return 0;
+}
