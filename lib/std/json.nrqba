@@ -1299,10 +1299,14 @@ void function append_escaped_string(borrow mut ptr byte sb, string text) {
 }
 
 void function append_indent(borrow mut ptr byte sb, int32 spaces) {
-    var int32 i = 0 as int32;
-    while (i < spaces) {
+    var int32 remaining = spaces;
+    while (remaining >= (16 as int32)) {
+        string_builder.append(sb, "                ");
+        remaining = remaining - (16 as int32);
+    }
+    while (remaining > (0 as int32)) {
         string_builder.append(sb, " ");
-        i = i + (1 as int32);
+        remaining = remaining - (1 as int32);
     }
 }
 
