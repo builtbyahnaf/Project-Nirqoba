@@ -1,0 +1,7 @@
+interface A : Missing {
+    int function a();
+}
+
+int function main() {
+    return 0;
+}
