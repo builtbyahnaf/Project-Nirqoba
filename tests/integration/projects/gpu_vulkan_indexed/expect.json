@@ -1,0 +1,15 @@
+{
+  "mode": "project_run",
+  "module_paths": [
+    "../../../../lib/gpu"
+  ],
+  "pre_run": [
+    [
+      "{python}",
+      "make_spirv.py"
+    ]
+  ],
+  "requires_vulkan": true,
+  "expect_exit": 0,
+  "expect_stdout": "gpu_ready\n1\nupload\n0\n0\npipeline_desc\n0\npipeline\n1\nframe\n1\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n8\n0\n0\n3\n0\n0\n4\nreadback\n0\nchecks\n4\ncleanup\n0\n0\n0\n0\n0\n0\n0\n0\nshutdown\n0\nindexed_ok\n"
+}
