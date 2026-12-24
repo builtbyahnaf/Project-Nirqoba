@@ -1,6 +1,6 @@
 # Nirqoba Compiler CLI Reference
 
-**Current Release:** `1.098-psi`
+**Current Release:** `1.1-stable`
 
 ## Commands
 
@@ -32,6 +32,7 @@ nirqoba help [command] | -h | --help
 | `--target-profile=<p>` | Target profile: `portable` (default), `native`, `explicit`. |
 | `--native` | Shorthand for `--target-profile=native`. |
 | `--target <triple>` | Explicit LLVM target triple (requires `explicit` profile). |
+| `--target-triple <triple>` | Alias for `--target` (both `--target-triple T` and `--target-triple=T` are accepted). |
 | `--target-cpu <cpu>` | Explicit CPU model or `native`. |
 | `--target-features <f>` | Explicit LLVM target feature string (e.g. `+avx2`). |
 | `--fast-math` | Allow FP reassociation and FMA contraction. |
@@ -54,7 +55,7 @@ codes are validated against the warning catalog and unknown codes are rejected
 as usage errors. Warnings are non-fatal and separate from errors (see
 [warnings.md](../warnings.md)).
 
-### PGO Runtime Discovery (`1.098-psi`)
+### PGO Runtime Discovery
 
 Both `--pgo-generate` and `--pgo-use` link a compiler-rt profile runtime that
 matches the pinned LLVM 23 raw profile format. The driver resolves it in this
@@ -70,11 +71,15 @@ The Windows runtime is built from vendored upstream LLVM `release/23.x`
 compiler-rt profile sources in `runtime/third_party/compiler-rt/lib/profile/`
 (`InstrProfilingPlatformWindows.c`, `WindowsMMap.c`, `WindowsMMap.h`) with
 `COMPILER_RT_HAS_ATOMICS=1` and the static CRT, and installed as
-`<build>/lib/clang_rt.profile-x86_64.lib`. The pinned LLVM SDK does not ship
+`<build>/lib/clang_rt.profile-x86_64.lib`. On Linux the same vendored sources
+build `nirqoba_pgo_profile_runtime` (`InstrProfilingPlatformLinux.c`, PIC,
+`COMPILER_RT_HAS_ATOMICS=1`, `COMPILER_RT_HAS_FCNTL_LCK=1`,
+`COMPILER_RT_HAS_FLOCK=1`, `COMPILER_RT_HAS_UNAME=1`) and install as
+`<build>/lib/libclang_rt.profile-x86_64.a`. The pinned LLVM SDK does not ship
 compiler-rt, and distribution runtimes can use a different raw profile version
 that rejects the instrumentation LLVM 23 emits. The PGO round-trip fixtures
 `pgo/profile_consumption_branch` and `pgo/profile_consumption_loop` run without
-skips in the Windows validation for this release.
+skips in the Windows x64 and native Linux x86_64 validation for `1.1-stable`.
 
 ### Argument Forwarding (`run` and `test`)
 
@@ -102,7 +107,7 @@ Path imports support local aliases (`import "path/to/module" as alias;`) to disa
 
 ### Standard Library Modules, Native Libraries & Built-ins
 
-Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`list`, `hashmap`, `set`, `text_map`, `env`, `file`, `fs`, `path`, `glob`, `process`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, and `memory.*` are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](../SYNTAX_GUIDELINES.md), [system-programming.md](../system-programming.md), [win32-api-reference.md](../win32-api-reference.md), and [vulkan-reference.md](../vulkan-reference.md) for the complete API references.
+Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`list`, `hashmap`, `set`, `text_map`, `io`, `process`, `env`, `file`, `fs`, `path`, `glob`, `hash`, `compression`, `archive`, `json`, `tomlsupport`, `text_codec`, `net`, `tls`, `url`, `http`, `font`, `image`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, and `memory.*` are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](../SYNTAX_GUIDELINES.md), [system-programming.md](../system-programming.md), [io.md](../io.md), [serialization.md](../serialization.md), [hashing.md](../hashing.md), [compression.md](../compression.md), [archive.md](../archive.md), [networking.md](../networking.md), [win32-api-reference.md](../win32-api-reference.md), and [vulkan-reference.md](../vulkan-reference.md) for the complete API references.
 
 ### Exit Codes
 
