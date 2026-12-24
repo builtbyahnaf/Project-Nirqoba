@@ -1,0 +1,8 @@
+# Material referencing the loaded checker image by asset key.
+albedo_r 200
+albedo_g 100
+albedo_b 50
+albedo_a 255
+roughness 60
+metallic 10
+base_texture tex/checker

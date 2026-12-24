@@ -1,0 +1,373 @@
+import result;
+import gpu_types;
+import gpu_asset;
+
+AssetId function null_asset() {
+    return AssetId { kind: 0, key_hash: 0 as uint64, slot: -1, generation: 0 };
+}
+
+AssetId function take_asset(result.Result<AssetId, int> value, borrow mut ptr int out_err) {
+    switch (value) {
+        case Result.Ok(AssetId a): {
+            *out_err = 0;
+            return a;
+        }
+        case Result.Err(int err): {
+            *out_err = err;
+            return null_asset();
+        }
+    }
+    return null_asset();
+}
+
+int function err_of_asset(result.Result<AssetId, int> value) {
+    return match value {
+        Result.Ok(AssetId a) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function ok_bool(result.Result<bool, int> value) {
+    return match value {
+        Result.Ok(bool ok) => 1,
+        Result.Err(int err) => 0
+    };
+}
+
+void function report_mesh_parse(result.Result<MeshAsset, AssetDiagnostic> value, int tag) {
+    switch (value) {
+        case Result.Ok(MeshAsset mesh): {
+            print(tag);
+            print(0);
+            print(0);
+            print(0);
+            print(mesh.vertex_count());
+        }
+        case Result.Err(AssetDiagnostic d): {
+            print(tag);
+            print(d.code);
+            print(d.line);
+            print(d.detail);
+        }
+    }
+}
+
+void function report_material_parse(result.Result<MaterialDesc, AssetDiagnostic> value, int tag) {
+    switch (value) {
+        case Result.Ok(MaterialDesc m): {
+            print(tag);
+            print(0);
+            print(m.albedo_r);
+            print(m.albedo_g);
+            print(m.albedo_b);
+            print(m.albedo_a);
+            print(m.roughness);
+            print(m.metallic);
+            print(m.has_base_texture ? 1 : 0);
+            print(m.base_texture_hash != (0 as uint64) ? 1 : 0);
+        }
+        case Result.Err(AssetDiagnostic d): {
+            print(tag);
+            print(d.code);
+            print(d.line);
+            print(d.detail);
+        }
+    }
+}
+
+int function err_of_mesh(result.Result<RuntimeMesh, int> value) {
+    return match value {
+        Result.Ok(RuntimeMesh m) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function mesh_vertices(result.Result<RuntimeMesh, int> value) {
+    return match value { Result.Ok(RuntimeMesh m) => m.vertex_count, Result.Err(int e) => -1 };
+}
+
+int function mesh_triangles(result.Result<RuntimeMesh, int> value) {
+    return match value { Result.Ok(RuntimeMesh m) => m.triangle_count, Result.Err(int e) => -1 };
+}
+
+int function mesh_stride(result.Result<RuntimeMesh, int> value) {
+    return match value { Result.Ok(RuntimeMesh m) => m.vertex_stride, Result.Err(int e) => -1 };
+}
+
+int function mesh_vertex_bytes(result.Result<RuntimeMesh, int> value) {
+    return match value { Result.Ok(RuntimeMesh m) => m.vertex_bytes as int, Result.Err(int e) => -1 };
+}
+
+int function mesh_index_bytes(result.Result<RuntimeMesh, int> value) {
+    return match value { Result.Ok(RuntimeMesh m) => m.index_bytes as int, Result.Err(int e) => -1 };
+}
+
+int function mesh_flags(result.Result<RuntimeMesh, int> value) {
+    return match value {
+        Result.Ok(RuntimeMesh m) => (m.has_normals * 2 + m.has_uvs),
+        Result.Err(int e) => -1
+    };
+}
+
+int function mesh_bounds_ok(result.Result<RuntimeMesh, int> value) {
+    return match value {
+        Result.Ok(RuntimeMesh m) => (
+            m.min_x == (0.0 as float) && m.min_y == (0.0 as float) && m.min_z == (0.0 as float)
+            && m.max_x == (1.0 as float) && m.max_y == (1.0 as float) && m.max_z == (0.0 as float)
+        ) ? 1 : 0,
+        Result.Err(int e) => -1
+    };
+}
+
+int function mesh_hashes_ok(result.Result<RuntimeMesh, int> value) {
+    return match value {
+        Result.Ok(RuntimeMesh m) => (
+            m.vertex_hash != (0 as uint64)
+            && m.index_hash != (0 as uint64)
+            && m.content_hash != (0 as uint64)
+        ) ? 1 : 0,
+        Result.Err(int e) => -1
+    };
+}
+
+int function err_of_material(result.Result<RuntimeMaterial, int> value) {
+    return match value { Result.Ok(RuntimeMaterial m) => 0, Result.Err(int e) => e };
+}
+
+int function mat_r(result.Result<RuntimeMaterial, int> value) {
+    return match value { Result.Ok(RuntimeMaterial m) => m.albedo_r, Result.Err(int e) => -1 };
+}
+
+int function mat_g(result.Result<RuntimeMaterial, int> value) {
+    return match value { Result.Ok(RuntimeMaterial m) => m.albedo_g, Result.Err(int e) => -1 };
+}
+
+int function mat_b(result.Result<RuntimeMaterial, int> value) {
+    return match value { Result.Ok(RuntimeMaterial m) => m.albedo_b, Result.Err(int e) => -1 };
+}
+
+int function mat_a(result.Result<RuntimeMaterial, int> value) {
+    return match value { Result.Ok(RuntimeMaterial m) => m.albedo_a, Result.Err(int e) => -1 };
+}
+
+int function mat_rough(result.Result<RuntimeMaterial, int> value) {
+    return match value { Result.Ok(RuntimeMaterial m) => m.roughness, Result.Err(int e) => -1 };
+}
+
+int function mat_metal(result.Result<RuntimeMaterial, int> value) {
+    return match value { Result.Ok(RuntimeMaterial m) => m.metallic, Result.Err(int e) => -1 };
+}
+
+int function mat_has_tex(result.Result<RuntimeMaterial, int> value) {
+    return match value { Result.Ok(RuntimeMaterial m) => m.has_base_texture ? 1 : 0, Result.Err(int e) => -1 };
+}
+
+int function mat_tex_slot(result.Result<RuntimeMaterial, int> value) {
+    return match value { Result.Ok(RuntimeMaterial m) => m.base_texture.slot, Result.Err(int e) => -1 };
+}
+
+int function mat_tex_generation(result.Result<RuntimeMaterial, int> value) {
+    return match value { Result.Ok(RuntimeMaterial m) => m.base_texture.generation, Result.Err(int e) => -1 };
+}
+
+int function run_parse_tests() {
+    let string tri_text = "v 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\nvn 0 0 1\nf 1/1/1 2/2/1 3/3/1\n";
+    switch (parse_obj_text(tri_text, 32)) {
+        case Result.Ok(MeshAsset mesh): {
+            print(mesh.vertex_count());
+            print(mesh.triangle_count());
+            print(mesh.vertex_stride());
+            print(mesh.vertex_bytes() as int);
+            print(mesh.index_bytes() as int);
+            print(mesh.has_normals());
+            print(mesh.has_uvs());
+            print(mesh.vertex_component(0, 0));
+            print(mesh.vertex_component(1, 0));
+            print(mesh.vertex_component(2, 1));
+            print(mesh.vertex_component(0, 5));
+            print(mesh.vertex_component(1, 6));
+            print(mesh.vertex_component(1, 7));
+            print(mesh.index_at(0) as int);
+            print(mesh.index_at(2) as int);
+            print(mesh.min_x() == (0.0 as float) && mesh.max_x() == (1.0 as float));
+            print(mesh.min_z() == (0.0 as float) && mesh.max_z() == (0.0 as float));
+        }
+        case Result.Err(AssetDiagnostic d): {
+            print("tri_parse_unexpected");
+            print(d.code);
+            print(d.line);
+            print(d.detail);
+        }
+    }
+
+    // Plain faces without normals/uvs: defaults are applied.
+    let string plain_text = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+    switch (parse_obj_text(plain_text, 32)) {
+        case Result.Ok(MeshAsset mesh): {
+            print(mesh.has_normals());
+            print(mesh.has_uvs());
+            print(mesh.vertex_component(0, 5));
+            print(mesh.vertex_component(0, 6));
+            print(mesh.vertex_component(0, 7));
+        }
+        case Result.Err(AssetDiagnostic d): {
+            print("plain_parse_unexpected");
+        }
+    }
+
+    // Negative cases carry code, line, and detail.
+    let string unknown_dir = "v 0 0 0\nfoo 1\n";
+    report_mesh_parse(parse_obj_text(unknown_dir, 32), 101);
+    let string short_v = "v 0 0\n";
+    report_mesh_parse(parse_obj_text(short_v, 32), 102);
+    let string quad_face = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nf 1 2 3 4\n";
+    report_mesh_parse(parse_obj_text(quad_face, 32), 103);
+    let string bad_ref = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 9\n";
+    report_mesh_parse(parse_obj_text(bad_ref, 32), 104);
+    let string negative_ref = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 -1\n";
+    report_mesh_parse(parse_obj_text(negative_ref, 32), 105);
+    let string no_faces = "v 0 0 0\nv 1 0 0\nv 0 1 0\n";
+    report_mesh_parse(parse_obj_text(no_faces, 32), 106);
+    let string quad_two = "v 0 0 0\nv 1 0 0\nv 0 1 0\nv 1 1 0\nf 1 2 3\nf 1 3 4\n";
+    report_mesh_parse(parse_obj_text(quad_two, 5), 107);
+
+    // Material parse: minimal valid with defaults.
+    let string mat_min = "albedo_r 10\nalbedo_g 20\nalbedo_b 30\nroughness 75\n";
+    report_material_parse(parse_material_text(mat_min), 201);
+    let string mat_full = "albedo_r 200 # red\nalbedo_g 100\nalbedo_b 50\nalbedo_a 128\nroughness 60\nmetallic 10\nbase_texture tex/checker\n";
+    report_material_parse(parse_material_text(mat_full), 202);
+    let string mat_dup = "albedo_r 1\nalbedo_r 2\nalbedo_g 3\nalbedo_b 4\nroughness 1\n";
+    report_material_parse(parse_material_text(mat_dup), 203);
+    let string mat_unknown = "colour 5\n";
+    report_material_parse(parse_material_text(mat_unknown), 204);
+    let string mat_range = "albedo_r 300\nalbedo_g 1\nalbedo_b 1\nroughness 1\n";
+    report_material_parse(parse_material_text(mat_range), 205);
+    let string mat_range2 = "albedo_r 1\nalbedo_g 1\nalbedo_b 1\nroughness 101\n";
+    report_material_parse(parse_material_text(mat_range2), 206);
+    let string mat_missing = "albedo_r 1\nalbedo_g 1\nalbedo_b 1\n";
+    report_material_parse(parse_material_text(mat_missing), 207);
+    let string mat_malformed = "albedo_r 1 2\nalbedo_g 1\nalbedo_b 1\nroughness 1\n";
+    report_material_parse(parse_material_text(mat_malformed), 208);
+    return 0;
+}
+
+int function run_registry_tests() {
+    let result.Result<AssetRegistry, int> made = AssetRegistry.create(10 as int);
+    switch (made) {
+        case Result.Ok(AssetRegistry r): {
+            var AssetRegistry reg = r;
+            let uint32 usage = GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_DST;
+            var int err = 0;
+
+            let AssetId image_id = take_asset(reg.load_image_file(
+                "tex/checker", "assets/checker.bmp", GPU_FORMAT_RGBA8_UNORM, usage), &err);
+            print(err);
+
+            let AssetId quad = take_asset(
+                reg.load_mesh_file("mesh/quad", "assets/quad.obj", 64), &err);
+            print(err);
+            print(quad.slot);
+            print(mesh_vertices(reg.mesh_info(quad)));
+            print(mesh_triangles(reg.mesh_info(quad)));
+            print(mesh_stride(reg.mesh_info(quad)));
+            print(mesh_vertex_bytes(reg.mesh_info(quad)));
+            print(mesh_index_bytes(reg.mesh_info(quad)));
+            print(mesh_flags(reg.mesh_info(quad)));
+            print(mesh_bounds_ok(reg.mesh_info(quad)));
+            print(mesh_hashes_ok(reg.mesh_info(quad)));
+
+            // Same key and content reuses the cached mesh.
+            let AssetId quad_again = take_asset(
+                reg.load_mesh_file("mesh/quad", "assets/quad.obj", 64), &err);
+            print(err);
+            print(quad_again.generation == quad.generation);
+            print(reg.reuse_count());
+
+            // Same key with different content is a conflict.
+            print(err_of_asset(reg.load_mesh_file("mesh/quad", "assets/triangle.obj", 64)));
+            print(reg.conflict_count());
+
+            // Invalid OBJ file fails with line diagnostics.
+            print(err_of_asset(reg.load_mesh_file("mesh/bad", "assets/bad.obj", 64)));
+            print(reg.diagnostic().code);
+            print(reg.diagnostic().line);
+            print(reg.diagnostic().detail);
+            print(reg.failed_count());
+
+            // Missing mesh file is an IO error.
+            print(err_of_asset(reg.load_mesh_file("mesh/missing", "assets/missing.obj", 64)));
+            print(reg.diagnostic().code);
+            print(reg.failed_count());
+            print(err_of_asset(reg.load_mesh_file("mesh/tinycap", "assets/quad.obj", 2)));
+
+            // Mesh metadata queries reject images and stale meshes.
+            print(err_of_mesh(reg.mesh_info(image_id)));
+
+            // Material referencing the loaded image resolves its dependency.
+            let AssetId material = take_asset(
+                reg.load_material_file("mat/main", "assets/material.nrmat"), &err);
+            print(err);
+            print(material.slot);
+            print(mat_r(reg.material_info(material)));
+            print(mat_g(reg.material_info(material)));
+            print(mat_b(reg.material_info(material)));
+            print(mat_a(reg.material_info(material)));
+            print(mat_rough(reg.material_info(material)));
+            print(mat_metal(reg.material_info(material)));
+            print(mat_has_tex(reg.material_info(material)));
+            print(mat_tex_slot(reg.material_info(material)));
+            print(mat_tex_generation(reg.material_info(material)) == image_id.generation ? 1 : 0);
+
+            // Minimal material uses defaults for alpha and metallic.
+            let AssetId simple = take_asset(
+                reg.load_material_file("mat/simple", "assets/simple.nrmat"), &err);
+            print(err);
+            print(mat_a(reg.material_info(simple)));
+            print(mat_metal(reg.material_info(simple)));
+            print(mat_has_tex(reg.material_info(simple)));
+            print(mat_tex_slot(reg.material_info(simple)));
+
+            // Unresolved texture reference is a dependency error with line.
+            print(err_of_asset(reg.load_material_file("mat/bad", "assets/bad_material.nrmat")));
+            print(reg.diagnostic().code);
+            print(reg.diagnostic().line);
+            print(reg.failed_count());
+            // Failed load is cached and replays the same error.
+            print(err_of_asset(reg.load_material_file("mat/bad", "assets/bad_material.nrmat")));
+            print(reg.failed_count());
+
+            // Wrong-kind metadata queries are rejected.
+            print(err_of_material(reg.material_info(quad)));
+
+            // Unloading an image referenced by a live material is blocked.
+            print(reg.live_count());
+            var int unload_err = 0;
+            switch (reg.unload(image_id)) {
+                case Result.Ok(bool ok): { unload_err = 0; }
+                case Result.Err(int code): { unload_err = code; }
+            }
+            print(unload_err);
+            print(reg.diagnostic().code);
+
+            // Deterministic teardown order: materials first, then image/mesh.
+            print(ok_bool(reg.unload(material)));
+            print(ok_bool(reg.unload(simple)));
+            print(ok_bool(reg.unload(image_id)));
+            print(ok_bool(reg.unload(quad)));
+            print(reg.live_count());
+            print(reg.shutdown());
+        }
+        case Result.Err(int err): {
+            print("create_failed");
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int function main() {
+    run_parse_tests();
+    run_registry_tests();
+    print("mesh_material_ok");
+    return 0;
+}

@@ -1,0 +1,14 @@
+{
+  "mode": "project_run",
+  "module_paths": [
+    "../../../../lib/gpu"
+  ],
+  "pre_run": [
+    [
+      "{python}",
+      "make_assets.py"
+    ]
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "3\n1\n32\n96\n12\n1\n1\n0\n1\n1\n1\n1\n0\n0\n2\ntrue\ntrue\n0\n0\n1\n0\n0\n101\n19\n2\n3\n102\n19\n1\n2\n103\n19\n5\n5\n104\n19\n4\n6\n105\n19\n4\n6\n106\n19\n0\n4\n107\n24\n6\n0\n201\n0\n10\n20\n30\n255\n75\n0\n0\n0\n202\n0\n200\n100\n50\n128\n60\n10\n1\n1\n203\n19\n2\n6\n204\n19\n1\n3\n205\n19\n1\n1\n206\n19\n4\n1\n207\n19\n0\n7\n208\n19\n1\n2\n0\n0\n1\n6\n2\n32\n192\n24\n0\n1\n1\n0\ntrue\n1\n28\n1\n19\n19\n4\n6\n1\n20\n20\n2\n1\n1\n0\n4\n200\n100\n50\n255\n60\n10\n1\n0\n1\n0\n255\n0\n0\n-1\n7\n7\n6\n3\n7\n3\n1\n4\n7\n7\n1\n1\n1\n1\n0\n0\nmesh_material_ok\n"
+}
