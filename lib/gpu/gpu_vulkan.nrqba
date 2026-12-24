@@ -27,6 +27,12 @@ import text_codec;
 
 public const int VULKAN_GPU_MAX_DESC_BINDINGS = 16;
 public const int VULKAN_GPU_RING_SLOTS = 4;
+public const int VULKAN_GPU_RENDER_PASS_CACHE_CAPACITY = 64;
+public const int VULKAN_GPU_FRAME_RESOURCE_CAPACITY = 32;
+public const int VULKAN_GPU_PIPELINE_CACHE_CAPACITY = 128;
+public const int VULKAN_GPU_MAX_TOUCHED = 128;
+public const int VULKAN_GPU_MAX_TEMP_FBS = 16;
+public const int VULKAN_GPU_MAX_SWAPCHAIN_IMAGES = 16;
 
 public struct GpuAdapterInfo {
     public uint32 api_version;
@@ -2080,6 +2086,33 @@ public class VulkanGpu {
     private bool has_surface_ext;
     private bool has_win32_surface_ext;
     private bool has_swapchain_ext;
+    private FrameScheduler scheduler;
+    private FrameResources frame_resources;
+    private GraphicsPipelineCache pipeline_cache;
+    private PresentationState presentation;
+    private owned ptr RenderPassCacheEntry renderpass_cache;
+    private int renderpass_cache_count;
+    private vulkan_types.VkCommandPool frame_pool;
+    private owned ptr vulkan_types.VkCommandBuffer frame_cmds;
+    private owned ptr vulkan_types.VkFence frame_fences;
+    private owned ptr vulkan_types.VkSemaphore frame_acquire_sems;
+    private owned ptr uint8 frame_submitted;
+    private owned ptr uint8 frame_has_image;
+    private owned ptr int frame_image_index;
+    private owned ptr uint64 frame_pending_serial;
+    private owned ptr GpuHandle frame_touched;
+    private owned ptr int frame_touched_counts;
+    private owned ptr vulkan_types.VkFramebuffer temp_fbs;
+    private owned ptr int temp_fb_counts;
+    private GpuHandle frame_swapchain;
+    private owned ptr vulkan_types.VkImage swap_images;
+    private owned ptr vulkan_types.VkImageView swap_views;
+    private owned ptr vulkan_types.VkFramebuffer swap_fb_clear;
+    private owned ptr vulkan_types.VkFramebuffer swap_fb_load;
+    private owned ptr vulkan_types.VkSemaphore swap_render_sems;
+    private owned ptr int32 swap_layouts;
+    private vulkan_types.VkRenderPass swap_rp_clear;
+    private vulkan_types.VkRenderPass swap_rp_load;
 
     public static function create(int capacity) -> result.Result<VulkanGpu, int> {
         if (capacity < 32 || capacity > 4096) {
@@ -2100,6 +2133,55 @@ public class VulkanGpu {
     private static function create_with_registry(
         int capacity,
         ResourceRegistry registry
+    ) -> result.Result<VulkanGpu, int> {
+        // Create the backend-independent policy objects before touching Vulkan
+        // so a validation or allocation failure leaves no native state behind.
+        switch (FrameScheduler.create(GPU_FRAME_DEFAULT_IN_FLIGHT)) {
+            case Result.Ok(FrameScheduler scheduler): {
+                switch (FrameResources.create(
+                    GPU_FRAME_DEFAULT_IN_FLIGHT, VULKAN_GPU_FRAME_RESOURCE_CAPACITY)) {
+                    case Result.Ok(FrameResources frame_resources): {
+                        switch (GraphicsPipelineCache.create(
+                            VULKAN_GPU_PIPELINE_CACHE_CAPACITY)) {
+                            case Result.Ok(GraphicsPipelineCache pipeline_cache): {
+                                switch (PresentationState.create(
+                                    1, 1, GPU_FORMAT_BGRA8_UNORM,
+                                    GPU_PRESENT_MODE_FIFO, 1)) {
+                                    case Result.Ok(PresentationState presentation): {
+                                        return VulkanGpu.create_native(
+                                            capacity, registry, scheduler,
+                                            frame_resources, pipeline_cache,
+                                            presentation);
+                                    }
+                                    case Result.Err(int err): {
+                                        return result.err(err);
+                                    }
+                                }
+                            }
+                            case Result.Err(int err): {
+                                return result.err(err);
+                            }
+                        }
+                    }
+                    case Result.Err(int err): {
+                        return result.err(err);
+                    }
+                }
+            }
+            case Result.Err(int err): {
+                return result.err(err);
+            }
+        }
+        return result.err(GPU_ERR_BACKEND);
+    }
+
+    private static function create_native(
+        int capacity,
+        ResourceRegistry registry,
+        FrameScheduler scheduler,
+        FrameResources frame_resources,
+        GraphicsPipelineCache pipeline_cache,
+        PresentationState presentation
     ) -> result.Result<VulkanGpu, int> {
         let GpuPFN_vkCreateInstance fn_create_instance =
             vulkan.vkGetInstanceProcAddr(nullptr, "vkCreateInstance") as GpuPFN_vkCreateInstance;
@@ -2545,7 +2627,7 @@ public class VulkanGpu {
 
         // Vulkan's minPushConstantRange is not exposed without a struct cast;
         // 128 bytes is the required minimum guaranteed by the specification.
-        return result.ok(VulkanGpu {
+        var VulkanGpu gpu = VulkanGpu {
             vk_instance: vk_inst,
             vk_device: vk_dev,
             instance: raw_instance,
@@ -2584,8 +2666,163 @@ public class VulkanGpu {
             shut_down: false,
             has_surface_ext: has_surface_ext,
             has_win32_surface_ext: has_win32_surface_ext,
-            has_swapchain_ext: has_swapchain_ext
-        });
+            has_swapchain_ext: has_swapchain_ext,
+            scheduler: scheduler,
+            frame_resources: frame_resources,
+            pipeline_cache: pipeline_cache,
+            presentation: presentation,
+            renderpass_cache: nullptr,
+            renderpass_cache_count: 0,
+            frame_pool: nullptr,
+            frame_cmds: nullptr,
+            frame_fences: nullptr,
+            frame_acquire_sems: nullptr,
+            frame_submitted: nullptr,
+            frame_has_image: nullptr,
+            frame_image_index: nullptr,
+            frame_pending_serial: nullptr,
+            frame_touched: nullptr,
+            frame_touched_counts: nullptr,
+            temp_fbs: nullptr,
+            temp_fb_counts: nullptr,
+            frame_swapchain: handle_null(),
+            swap_images: nullptr,
+            swap_views: nullptr,
+            swap_fb_clear: nullptr,
+            swap_fb_load: nullptr,
+            swap_render_sems: nullptr,
+            swap_layouts: nullptr,
+            swap_rp_clear: nullptr,
+            swap_rp_load: nullptr
+        };
+        let int init_status = gpu.initialize_graphics_state();
+        if (init_status != GPU_OK) {
+            let int dropped = gpu.shutdown();
+            return result.err(init_status);
+        }
+        return result.ok(gpu);
+    }
+
+    private function initialize_graphics_state() -> int {
+        self.renderpass_cache = memory.allocate<RenderPassCacheEntry>(
+            sizeof(RenderPassCacheEntry) * VULKAN_GPU_RENDER_PASS_CACHE_CAPACITY);
+        self.frame_cmds = memory.allocate<vulkan_types.VkCommandBuffer>(
+            sizeof(vulkan_types.VkCommandBuffer) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.frame_fences = memory.allocate<vulkan_types.VkFence>(
+            sizeof(vulkan_types.VkFence) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.frame_acquire_sems = memory.allocate<vulkan_types.VkSemaphore>(
+            sizeof(vulkan_types.VkSemaphore) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.frame_submitted = memory.allocate<uint8>(
+            sizeof(uint8) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.frame_has_image = memory.allocate<uint8>(
+            sizeof(uint8) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.frame_image_index = memory.allocate<int>(
+            sizeof(int) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.frame_pending_serial = memory.allocate<uint64>(
+            sizeof(uint64) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.frame_touched = memory.allocate<GpuHandle>(
+            sizeof(GpuHandle) * GPU_FRAME_MAX_IN_FLIGHT * VULKAN_GPU_MAX_TOUCHED);
+        self.frame_touched_counts = memory.allocate<int>(
+            sizeof(int) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.temp_fbs = memory.allocate<vulkan_types.VkFramebuffer>(
+            sizeof(vulkan_types.VkFramebuffer)
+                * GPU_FRAME_MAX_IN_FLIGHT * VULKAN_GPU_MAX_TEMP_FBS);
+        self.temp_fb_counts = memory.allocate<int>(
+            sizeof(int) * GPU_FRAME_MAX_IN_FLIGHT);
+        if (self.renderpass_cache == nullptr || self.frame_cmds == nullptr
+            || self.frame_fences == nullptr || self.frame_acquire_sems == nullptr
+            || self.frame_submitted == nullptr || self.frame_has_image == nullptr
+            || self.frame_image_index == nullptr
+            || self.frame_pending_serial == nullptr
+            || self.frame_touched == nullptr
+            || self.frame_touched_counts == nullptr
+            || self.temp_fbs == nullptr || self.temp_fb_counts == nullptr) {
+            return GPU_ERR_OUT_OF_MEMORY;
+        }
+        let RenderTargetLayout empty_layout = render_target_layout_default();
+        var int i = 0;
+        while (i < VULKAN_GPU_RENDER_PASS_CACHE_CAPACITY) {
+            self.renderpass_cache[i] = RenderPassCacheEntry {
+                used: false,
+                layout: empty_layout,
+                clear_flags: 0,
+                swapchain: false,
+                render_pass: nullptr
+            };
+            i = i + 1;
+        }
+        i = 0;
+        while (i < GPU_FRAME_MAX_IN_FLIGHT) {
+            self.frame_cmds[i] = nullptr;
+            self.frame_fences[i] = nullptr;
+            self.frame_acquire_sems[i] = nullptr;
+            self.frame_submitted[i] = 0 as uint8;
+            self.frame_has_image[i] = 0 as uint8;
+            self.frame_image_index[i] = 0;
+            self.frame_pending_serial[i] = 0 as uint64;
+            self.frame_touched_counts[i] = 0;
+            self.temp_fb_counts[i] = 0;
+            var int t = 0;
+            while (t < VULKAN_GPU_MAX_TOUCHED) {
+                self.frame_touched[i * VULKAN_GPU_MAX_TOUCHED + t] = handle_null();
+                t = t + 1;
+            }
+            t = 0;
+            while (t < VULKAN_GPU_MAX_TEMP_FBS) {
+                self.temp_fbs[i * VULKAN_GPU_MAX_TEMP_FBS + t] = nullptr;
+                t = t + 1;
+            }
+            i = i + 1;
+        }
+        self.frame_pool = VulkanGpu.create_pool_for(
+            &self.vk_device, self.device, self.qfam_graphics);
+        if (self.frame_pool == nullptr) {
+            return GPU_ERR_BACKEND;
+        }
+        var vulkan_types.VkCommandBufferAllocateInfo cmd_info =
+            vulkan_types.VkCommandBufferAllocateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                pNext: nullptr,
+                commandPool: self.frame_pool,
+                level: 0 as int32,
+                commandBufferCount: GPU_FRAME_MAX_IN_FLIGHT as uint32
+            };
+        let GpuVkDevice vk = self.vk_device;
+        let vulkan_types.VkResult alloc_res = vk.allocate_command_buffers(
+            &cmd_info, &self.frame_cmds[0]);
+        if (alloc_res != vulkan_types.VK_SUCCESS) {
+            return GPU_ERR_BACKEND;
+        }
+        var vulkan_types.VkFenceCreateInfo fence_info = vulkan_types.VkFenceCreateInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+            pNext: nullptr,
+            flags: 0 as uint32
+        };
+        var vulkan_types.VkSemaphoreCreateInfo sem_info =
+            vulkan_types.VkSemaphoreCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32
+            };
+        i = 0;
+        while (i < GPU_FRAME_MAX_IN_FLIGHT) {
+            @Nullable var vulkan_types.VkFence fence = nullptr;
+            let vulkan_types.VkResult fence_res =
+                vk.create_fence(&fence_info, &fence);
+            if (fence_res != vulkan_types.VK_SUCCESS || fence == nullptr) {
+                return GPU_ERR_BACKEND;
+            }
+            self.frame_fences[i] = fence;
+            @Nullable var vulkan_types.VkSemaphore sem = nullptr;
+            let vulkan_types.VkResult sem_res =
+                vk.create_semaphore(&sem_info, &sem);
+            if (sem_res != vulkan_types.VK_SUCCESS || sem == nullptr) {
+                return GPU_ERR_BACKEND;
+            }
+            self.frame_acquire_sems[i] = sem;
+            i = i + 1;
+        }
+        return GPU_OK;
     }
 
     private static function create_pool_for(
@@ -5751,6 +5988,33 @@ public class VulkanGpu {
         return destroyed;
     }
 
+    private function destroy_slot_temp_framebuffers(int slot) -> void {
+        if (self.temp_fbs == nullptr || slot < 0
+            || slot >= GPU_FRAME_MAX_IN_FLIGHT) {
+            return;
+        }
+        var int t = 0;
+        while (t < VULKAN_GPU_MAX_TEMP_FBS) {
+            let int flat = slot * VULKAN_GPU_MAX_TEMP_FBS + t;
+            if (self.temp_fbs[flat] != nullptr) {
+                self.vk_device.destroy_framebuffer(self.temp_fbs[flat]);
+                self.temp_fbs[flat] = nullptr;
+            }
+            t = t + 1;
+        }
+        if (self.temp_fb_counts != nullptr) {
+            self.temp_fb_counts[slot] = 0;
+        }
+    }
+
+    private function destroy_all_temp_framebuffers() -> void {
+        var int s = 0;
+        while (s < GPU_FRAME_MAX_IN_FLIGHT) {
+            self.destroy_slot_temp_framebuffers(s);
+            s = s + 1;
+        }
+    }
+
     private function destroy_all_of_kind(int kind) -> void {
         var int index = 1;
         while (index < self.capacity) {
@@ -5771,6 +6035,7 @@ public class VulkanGpu {
                 self.device_lost = true;
             }
         }
+        self.destroy_all_temp_framebuffers();
         // Destroy in dependency order: sets before their pools, views before
         // images, pipelines before shaders and layouts, pools before layouts.
         self.destroy_all_of_kind(GPU_KIND_DESCRIPTOR_SET);
@@ -5784,6 +6049,42 @@ public class VulkanGpu {
         self.destroy_all_of_kind(GPU_KIND_SEMAPHORE);
         self.destroy_all_of_kind(GPU_KIND_DESCRIPTOR_POOL);
         self.destroy_all_of_kind(GPU_KIND_DESCRIPTOR_LAYOUT);
+        if (self.renderpass_cache != nullptr) {
+            var int rp = 0;
+            while (rp < VULKAN_GPU_RENDER_PASS_CACHE_CAPACITY) {
+                if (self.renderpass_cache[rp].used
+                    && self.renderpass_cache[rp].render_pass != nullptr) {
+                    self.vk_device.destroy_render_pass(
+                        self.renderpass_cache[rp].render_pass);
+                }
+                rp = rp + 1;
+            }
+            self.renderpass_cache_count = 0;
+        }
+        if (self.frame_fences != nullptr) {
+            var int fi = 0;
+            while (fi < GPU_FRAME_MAX_IN_FLIGHT) {
+                if (self.frame_fences[fi] != nullptr) {
+                    self.vk_device.destroy_fence(self.frame_fences[fi]);
+                    self.frame_fences[fi] = nullptr;
+                }
+                fi = fi + 1;
+            }
+        }
+        if (self.frame_acquire_sems != nullptr) {
+            var int si2 = 0;
+            while (si2 < GPU_FRAME_MAX_IN_FLIGHT) {
+                if (self.frame_acquire_sems[si2] != nullptr) {
+                    self.vk_device.destroy_semaphore(self.frame_acquire_sems[si2]);
+                    self.frame_acquire_sems[si2] = nullptr;
+                }
+                si2 = si2 + 1;
+            }
+        }
+        if (self.frame_pool != nullptr) {
+            self.vk_device.destroy_command_pool(self.frame_pool);
+            self.frame_pool = nullptr;
+        }
         if (self.pool_transfer != nullptr) {
             self.vk_device.destroy_command_pool(self.pool_transfer);
             self.pool_transfer = nullptr;
