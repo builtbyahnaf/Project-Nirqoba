@@ -1,0 +1,23 @@
+interface Container {
+    type Item;
+    Item function first();
+}
+
+struct Box {
+    int value;
+}
+
+impl Container for Box {
+    type Item = int;
+    int function first() { return self.value; }
+}
+
+string function read<C>(C c) where C: Container<Item = string> {
+    return c.first();
+}
+
+int function main() {
+    let Box b = Box { value: 1 };
+    print(read<Box>(b));
+    return 0;
+}

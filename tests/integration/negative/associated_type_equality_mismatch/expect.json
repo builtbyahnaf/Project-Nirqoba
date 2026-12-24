@@ -1,0 +1,5 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": "requires 'C' to bind associated type 'Item' of 'Container' to 'string', but 'Container' binds it to 'int'"
+}
