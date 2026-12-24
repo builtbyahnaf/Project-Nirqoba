@@ -12,6 +12,63 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.117-beta
+
+### Summary of Changes (since `1.103-beta`)
+
+Release label `1.103-beta` -> `1.117-beta`. This pass adds the backend-independent
+GPU foundation and its first Vulkan backend. It is additive: no language syntax
+was changed, and CPU-only programs that never import `gpu` are unaffected.
+
+### Changes in the release
+
+- **Shared vocabulary (`lib/gpu/gpu_types.nrqba`, `gpu_descriptor.nrqba`):**
+  generation-tagged `GpuHandle` values, stable status codes, resource kinds,
+  formats, usage and layout flags, descriptor set/binding layouts, descriptor
+  pools and validated descriptor writes.
+- **Lifetime and synchronization (`gpu_resource.nrqba`, `gpu_sync.nrqba`):**
+  resource metadata and states (live, in use, retired, released), serial-based
+  retirement and reclamation, use-after-release and double-release diagnostics,
+  and a `SyncTracker` that classifies RAW/WAR/WAW/layout/queue hazards and
+  plans barriers and timeline waits/signals without naming a backend.
+- **Render graph (`gpu_graph.nrqba`):** explicit pass/resource declarations,
+  dependency ordering, cross-pass barrier planning, lifetime intervals and
+  transient aliasing, with deterministic compilation and validation.
+- **Assets and shaders (`gpu_asset.nrqba`, `gpu_shader.nrqba`):** validated OBJ
+  mesh and material loading, staged uploads and an asset registry, plus SPIR-V
+  container validation, reflection and shader tooling. No GLSL/HLSL compiler is
+  bundled; shaders are supplied as SPIR-V.
+- **Vulkan backend (`lib/gpu/gpu_vulkan.nrqba`, `lib/vulkan/loader.nrqba`,
+  `lib/vulkan/types.nrqba`):** dynamically loaded Vulkan 1.x instance/device,
+  adapter selection, per-class queues, command-buffer rings with an internal
+  timeline semaphore, buffer and image resources, samplers, descriptor sets,
+  shader modules, compute pipelines and compute dispatch, and native teardown
+  through the resource registry. A headless device remains usable when no
+  presentation extension is available.
+- **Integration and tooling:** `lib/gpu/Nirqoba.toml` and `gpu.nrqba` facade,
+  compiler module search in `lib/gpu`, and dotted package submodule imports for
+  library packages.
+- **Documentation:** `docs/gpu-architecture.md`, `docs/gpu-backends.md`,
+  `docs/gpu-ownership-and-lifetime.md`, `docs/gpu-resources-and-descriptors.md`,
+  `docs/gpu-render-graph.md` and `docs/gpu-synchronization.md`.
+
+### Validation and limits
+
+- Validated on Windows x64 with `build/msvc-dev/bin/nirqoba.exe`: the CPU GPU
+  fixtures (`gpu_types_basics`, `gpu_sync_planning`, `gpu_descriptor_validation`,
+  `gpu_resource_lifetime`, `gpu_render_graph`) and the real-GPU Vulkan compute,
+  resource, synchronization/graph, lifetime-stress and end-to-end example
+  fixtures. `win32_vulkan_3d` re-verified the native window, surface, swapchain
+  and present path using the legacy `lib/vulkan` and `lib/win32` modules.
+- Linux x86_64 was not validated for this GPU layer in this pass.
+- Graphics pipelines, render passes, swapchain presentation through `lib/gpu`,
+  command recording and multi-frame orchestration are not implemented here;
+  they are the subject of `1.125-beta`.
+- Vulkan validation layers and a shader compiler were unavailable in this
+  environment; the backend does not claim validation-layer testing.
+
+---
+
 ## Version 1.103-beta
 
 ### Summary of Changes (since `1.102-beta`)
