@@ -1,0 +1,7 @@
+int function read<C>(C c) where C: Missing {
+    return 1;
+}
+
+int function main() {
+    return 0;
+}
