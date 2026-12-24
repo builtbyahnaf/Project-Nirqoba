@@ -1,0 +1,11 @@
+interface A : B {
+    int function a();
+}
+
+interface B : A {
+    int function b();
+}
+
+int function main() {
+    return 0;
+}
