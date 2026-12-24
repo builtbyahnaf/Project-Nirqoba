@@ -1102,7 +1102,9 @@ bool TypeChecker::interface_accepts(const Type& expected, const Type& actual) co
   if (wanted == nullptr) return false;
   if (actual == expected) return true;
   const InterfaceInfo* provided = interface_of(actual);
-  if (provided != nullptr) return provided->name == wanted->name;
+  if (provided != nullptr)
+    return provided->name == wanted->name ||
+           interface_extends(provided->name, wanted->name);
   // A concrete value stands for its interface when an `impl` exists. The value is
   // addressed, not copied: the interface keeps the object it was made from. A
   // pointer to the aggregate is already that address, so it stands for the
