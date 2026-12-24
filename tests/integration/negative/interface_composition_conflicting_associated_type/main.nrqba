@@ -1,0 +1,17 @@
+interface A {
+    type Item;
+    int function a();
+}
+
+interface B {
+    type Item;
+    int function b();
+}
+
+interface C : A, B {
+    int function c();
+}
+
+int function main() {
+    return 0;
+}
