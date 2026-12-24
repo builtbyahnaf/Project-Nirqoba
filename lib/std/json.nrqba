@@ -774,6 +774,22 @@ string_owned function parse_raw_string(string src, borrow mut ptr ParseState st)
         return "" + "";
     }
     advance_char(src, st);
+    let int content_start = (*st).pos;
+    var int scan = content_start;
+    while (scan < (*st).len) {
+        let char plain = src[scan];
+        let int plain_code = (plain as int) & 255;
+        if (plain == '"') {
+            (*st).pos = scan + 1;
+            (*st).col = (*st).col + ((scan - content_start) as int32)
+                + (1 as int32);
+            return string.slice(src, content_start, scan);
+        }
+        if (plain == '\\' || plain_code < 32) {
+            break;
+        }
+        scan = scan + 1;
+    }
     var sb = string_builder.new();
 
     while ((*st).pos < (*st).len) {
