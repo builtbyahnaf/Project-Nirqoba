@@ -1,0 +1,120 @@
+import result;
+import gpu_types;
+import gpu_frame;
+
+int function main() {
+    switch (FrameScheduler.create(2)) {
+        case Result.Ok(FrameScheduler sched): {
+            print(sched.frames_in_flight());
+            print(sched.end_frame());
+            print(sched.present_frame(0));
+            switch (sched.begin_frame()) {
+                case Result.Ok(int slot): {
+                    print(slot);
+                    print(sched.in_frame());
+                    print(sched.slot_state(slot));
+                    print(frame_step_name(sched.last_step()));
+                }
+                case Result.Err(int err): { print("begin_err"); }
+            }
+            switch (sched.begin_frame()) {
+                case Result.Ok(int slot): { print("double_begin"); }
+                case Result.Err(int err): { print(err); }
+            }
+            print(sched.end_frame());
+            print(sched.in_frame());
+            switch (sched.begin_frame()) {
+                case Result.Ok(int slot): { print(slot); }
+                case Result.Err(int err): { print("begin_err2"); }
+            }
+            print(sched.end_frame());
+            switch (sched.begin_frame()) {
+                case Result.Ok(int slot): { print("unexpected"); }
+                case Result.Err(int err): { print(err); }
+            }
+            print(sched.in_flight_count());
+            print(sched.mark_slot_waited(0));
+            switch (sched.begin_frame()) {
+                case Result.Ok(int slot): {
+                    print(slot);
+                    print(sched.slot_frame_index(slot));
+                }
+                case Result.Err(int err): { print("begin_err3"); }
+            }
+            print(sched.end_frame());
+            print(sched.present_frame(0));
+            print(sched.slot_state(0));
+            print(sched.present_frame(0));
+            print(sched.mark_slot_waited(1));
+            switch (sched.begin_frame()) {
+                case Result.Ok(int slot): { print(slot); }
+                case Result.Err(int err): { print("begin_err4"); }
+            }
+            print(sched.abort_frame());
+            print(sched.aborted_count());
+            print(sched.set_frames_in_flight(4));
+            print(sched.mark_slot_waited(0));
+            switch (sched.begin_frame()) {
+                case Result.Ok(int slot): {
+                    print(slot);
+                    print(sched.abort_frame());
+                }
+                case Result.Err(int err): { print("begin_err5"); }
+            }
+            print(sched.set_frames_in_flight(4));
+            print(sched.frames_in_flight());
+            print(sched.request_resize(800, 600));
+            print(sched.has_pending_resize());
+            switch (sched.begin_frame()) {
+                case Result.Ok(int slot): { print("unexpected2"); }
+                case Result.Err(int err): { print(err); }
+            }
+            print(sched.resolve_resize());
+            switch (sched.begin_frame()) {
+                case Result.Ok(int slot): {
+                    print(slot);
+                    print(sched.abort_frame());
+                }
+                case Result.Err(int err): { print("begin_err6"); }
+            }
+            let FrameDiagnostic diag = sched.diagnostic();
+            print(diag.code);
+            print(frame_step_name(diag.step));
+            print(sched.begun_count());
+            print(sched.submitted_count());
+            print(sched.presented_count());
+            print(sched.waited_count());
+            print(sched.reusable_count());
+            print(sched.resize_count());
+        }
+        case Result.Err(int err): { print("sched_err"); return 1; }
+    }
+
+    switch (FrameResources.create(2, 2)) {
+        case Result.Ok(FrameResources res): {
+            let GpuHandle h1 = GpuHandle { index: 7 as uint32, generation: 1 as uint32 };
+            let GpuHandle h2 = GpuHandle { index: 8 as uint32, generation: 1 as uint32 };
+            let GpuHandle h3 = GpuHandle { index: 9 as uint32, generation: 1 as uint32 };
+            print(res.bind_resource(0, h1));
+            print(res.bind_resource(0, h1));
+            print(res.bind_framelocal(0, h2));
+            print(res.bind_resource(0, h3));
+            print(res.resource_count(0));
+            print(res.framelocal_count(0));
+            print(res.contains_resource(0, h1));
+            print(res.contains_framelocal(0, h2));
+            switch (res.resource_at(0, 0)) {
+                case Result.Ok(GpuHandle h): { print(h.index); }
+                case Result.Err(int err): { print("at_err"); }
+            }
+            print(res.release_slot(0));
+            print(res.resource_count(0));
+            print(res.release_slot(3));
+            print(res.bind_resource(1, h3));
+            print(res.release_all());
+            print(res.resource_count(1));
+        }
+        case Result.Err(int err): { print("res_err"); return 1; }
+    }
+    return 0;
+}

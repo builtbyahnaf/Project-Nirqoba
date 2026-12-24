@@ -1,0 +1,512 @@
+module gpu_frame;
+
+import result;
+import gpu_types;
+
+// Backend-independent frame orchestration bookkeeping.
+//
+// `FrameScheduler` owns the frames-in-flight contract: which slot is being
+// recorded, which slots were submitted but not yet waited, when a resize must
+// be handled before the next frame, and how many frames were begun, submitted,
+// presented, or aborted. The backend mirrors each slot with a native command
+// buffer, fence, and acquire semaphore. `FrameResources` tracks the resources
+// and per-frame ("framelocal") objects bound to each slot so they are released
+// at the right point in the slot cycle.
+
+public const int GPU_FRAME_MAX_IN_FLIGHT = 4;
+public const int GPU_FRAME_DEFAULT_IN_FLIGHT = 2;
+
+public const int GPU_FRAME_SLOT_IDLE = 0;
+public const int GPU_FRAME_SLOT_RECORDING = 1;
+public const int GPU_FRAME_SLOT_SUBMITTED = 2;
+public const int GPU_FRAME_SLOT_PRESENTED = 3;
+
+public const int GPU_FRAME_STEP_NONE = 0;
+public const int GPU_FRAME_STEP_SET_CONFIG = 1;
+public const int GPU_FRAME_STEP_BEGIN = 2;
+public const int GPU_FRAME_STEP_END = 3;
+public const int GPU_FRAME_STEP_PRESENT = 4;
+public const int GPU_FRAME_STEP_ABORT = 5;
+public const int GPU_FRAME_STEP_RESIZE = 6;
+public const int GPU_FRAME_STEP_WAIT = 7;
+
+public struct FrameDiagnostic {
+    public int code;
+    public int step;
+    public int slot;
+    public int frames_in_flight;
+    public bool in_frame;
+    public bool resize_pending;
+}
+
+public string function frame_step_name(int step) {
+    if (step == GPU_FRAME_STEP_SET_CONFIG) { return "set_config"; }
+    if (step == GPU_FRAME_STEP_BEGIN) { return "begin_frame"; }
+    if (step == GPU_FRAME_STEP_END) { return "end_frame"; }
+    if (step == GPU_FRAME_STEP_PRESENT) { return "present_frame"; }
+    if (step == GPU_FRAME_STEP_ABORT) { return "abort_frame"; }
+    if (step == GPU_FRAME_STEP_RESIZE) { return "resize"; }
+    if (step == GPU_FRAME_STEP_WAIT) { return "wait_slot"; }
+    return "none";
+}
+
+public class FrameScheduler {
+    private owned ptr int slot_state;
+    private owned ptr uint8 slot_in_flight;
+    private owned ptr uint8 slot_waited;
+    private owned ptr uint64 slot_frame;
+    private int frames_in_flight;
+    private int next_slot;
+    private int current_slot;
+    private bool in_frame;
+    private bool resize_pending;
+    private int resize_width;
+    private int resize_height;
+    private uint64 frame_counter;
+    private uint64 begun_count;
+    private uint64 submitted_count;
+    private uint64 presented_count;
+    private uint64 aborted_count;
+    private uint64 waited_count;
+    private uint64 reusable_count;
+    private uint64 resize_count;
+    private int last_error;
+    private int last_step;
+
+    public static function create(int frames_in_flight) -> result.Result<FrameScheduler, int> {
+        if (frames_in_flight < 1 || frames_in_flight > GPU_FRAME_MAX_IN_FLIGHT) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var ptr int states = memory.allocate<int>(sizeof(int) * GPU_FRAME_MAX_IN_FLIGHT);
+        var ptr uint8 in_flight = memory.allocate<uint8>(
+            sizeof(uint8) * GPU_FRAME_MAX_IN_FLIGHT);
+        var ptr uint8 waited = memory.allocate<uint8>(
+            sizeof(uint8) * GPU_FRAME_MAX_IN_FLIGHT);
+        var ptr uint64 frames = memory.allocate<uint64>(
+            sizeof(uint64) * GPU_FRAME_MAX_IN_FLIGHT);
+        if (states == nullptr || in_flight == nullptr || waited == nullptr || frames == nullptr) {
+            if (states != nullptr) { memory.deallocate(states); }
+            if (in_flight != nullptr) { memory.deallocate(in_flight); }
+            if (waited != nullptr) { memory.deallocate(waited); }
+            if (frames != nullptr) { memory.deallocate(frames); }
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < GPU_FRAME_MAX_IN_FLIGHT) {
+            states[i] = GPU_FRAME_SLOT_IDLE;
+            in_flight[i] = 0 as uint8;
+            waited[i] = 0 as uint8;
+            frames[i] = 0 as uint64;
+            i = i + 1;
+        }
+        return result.ok(FrameScheduler {
+            slot_state: states,
+            slot_in_flight: in_flight,
+            slot_waited: waited,
+            slot_frame: frames,
+            frames_in_flight: frames_in_flight,
+            next_slot: 0,
+            current_slot: 0,
+            in_frame: false,
+            resize_pending: false,
+            resize_width: 0,
+            resize_height: 0,
+            frame_counter: 0 as uint64,
+            begun_count: 0 as uint64,
+            submitted_count: 0 as uint64,
+            presented_count: 0 as uint64,
+            aborted_count: 0 as uint64,
+            waited_count: 0 as uint64,
+            reusable_count: 0 as uint64,
+            resize_count: 0 as uint64,
+            last_error: GPU_OK,
+            last_step: GPU_FRAME_STEP_NONE
+        });
+    }
+
+    private function fail(int code, int step) -> int {
+        self.last_error = code;
+        self.last_step = step;
+        return code;
+    }
+
+    private function slot_valid(int slot) -> bool {
+        return slot >= 0 && slot < self.frames_in_flight;
+    }
+
+    public function frames_in_flight() -> int { return self.frames_in_flight; }
+    public function next_slot() -> int { return self.next_slot; }
+    public function current_slot() -> int { return self.current_slot; }
+    public function in_frame() -> bool { return self.in_frame; }
+    public function has_pending_resize() -> bool { return self.resize_pending; }
+    public function pending_resize_width() -> int { return self.resize_width; }
+    public function pending_resize_height() -> int { return self.resize_height; }
+    public function frame_counter() -> uint64 { return self.frame_counter; }
+    public function begun_count() -> uint64 { return self.begun_count; }
+    public function submitted_count() -> uint64 { return self.submitted_count; }
+    public function presented_count() -> uint64 { return self.presented_count; }
+    public function aborted_count() -> uint64 { return self.aborted_count; }
+    public function waited_count() -> uint64 { return self.waited_count; }
+    public function reusable_count() -> uint64 { return self.reusable_count; }
+    public function resize_count() -> uint64 { return self.resize_count; }
+    public function last_error() -> int { return self.last_error; }
+    public function last_step() -> int { return self.last_step; }
+
+    public function slot_state(int slot) -> int {
+        if (!self.slot_valid(slot)) { return -1; }
+        return self.slot_state[slot];
+    }
+
+    public function slot_is_in_flight(int slot) -> bool {
+        if (!self.slot_valid(slot)) { return false; }
+        return self.slot_in_flight[slot] != (0 as uint8);
+    }
+
+    public function slot_was_waited(int slot) -> bool {
+        if (!self.slot_valid(slot)) { return false; }
+        return self.slot_waited[slot] != (0 as uint8);
+    }
+
+    public function slot_frame_index(int slot) -> uint64 {
+        if (!self.slot_valid(slot)) { return 0 as uint64; }
+        return self.slot_frame[slot];
+    }
+
+    public function in_flight_count() -> int {
+        var int count = 0;
+        var int i = 0;
+        while (i < self.frames_in_flight) {
+            if (self.slot_in_flight[i] != (0 as uint8)) {
+                count = count + 1;
+            }
+            i = i + 1;
+        }
+        return count;
+    }
+
+    public function diagnostic() -> FrameDiagnostic {
+        return FrameDiagnostic {
+            code: self.last_error,
+            step: self.last_step,
+            slot: self.current_slot,
+            frames_in_flight: self.frames_in_flight,
+            in_frame: self.in_frame,
+            resize_pending: self.resize_pending
+        };
+    }
+
+    // Changes the number of frames that may be in flight at once. Rejected
+    // while any slot is recording or still in flight because the caller must
+    // wait all slots first.
+    public function set_frames_in_flight(int count) -> int {
+        if (count < 1 || count > GPU_FRAME_MAX_IN_FLIGHT) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, GPU_FRAME_STEP_SET_CONFIG);
+        }
+        if (self.in_frame || self.in_flight_count() > 0) {
+            return self.fail(GPU_ERR_FRAME_IN_FLIGHT, GPU_FRAME_STEP_SET_CONFIG);
+        }
+        var int i = 0;
+        while (i < GPU_FRAME_MAX_IN_FLIGHT) {
+            self.slot_state[i] = GPU_FRAME_SLOT_IDLE;
+            self.slot_in_flight[i] = 0 as uint8;
+            self.slot_waited[i] = 0 as uint8;
+            self.slot_frame[i] = 0 as uint64;
+            i = i + 1;
+        }
+        self.frames_in_flight = count;
+        self.next_slot = 0;
+        self.current_slot = 0;
+        self.last_error = GPU_OK;
+        self.last_step = GPU_FRAME_STEP_SET_CONFIG;
+        return GPU_OK;
+    }
+
+    // Marks the slot's native fence as waited so the slot can be reused.
+    public function mark_slot_waited(int slot) -> int {
+        if (!self.slot_valid(slot)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, GPU_FRAME_STEP_WAIT);
+        }
+        if (self.slot_in_flight[slot] == (0 as uint8)) {
+            return self.fail(GPU_ERR_FRAME_STATE, GPU_FRAME_STEP_WAIT);
+        }
+        if (self.slot_waited[slot] == (0 as uint8)) {
+            self.slot_waited[slot] = 1 as uint8;
+            self.waited_count = self.waited_count + (1 as uint64);
+        }
+        self.last_error = GPU_OK;
+        self.last_step = GPU_FRAME_STEP_WAIT;
+        return GPU_OK;
+    }
+
+    // Selects the next frame slot. If that slot still has GPU work in flight
+    // the caller must wait its fence and call `mark_slot_waited` first.
+    // A pending resize blocks frame start until `resolve_resize` is called.
+    public function begin_frame() -> result.Result<int, int> {
+        if (self.in_frame) {
+            return result.err(self.fail(GPU_ERR_FRAME_STATE, GPU_FRAME_STEP_BEGIN));
+        }
+        if (self.resize_pending) {
+            return result.err(self.fail(
+                GPU_ERR_SWAPCHAIN_OUT_OF_DATE, GPU_FRAME_STEP_BEGIN));
+        }
+        let int slot = self.next_slot;
+        if (self.slot_in_flight[slot] != (0 as uint8)) {
+            if (self.slot_waited[slot] == (0 as uint8)) {
+                return result.err(self.fail(
+                    GPU_ERR_FRAME_IN_FLIGHT, GPU_FRAME_STEP_BEGIN));
+            }
+            self.slot_in_flight[slot] = 0 as uint8;
+            self.slot_waited[slot] = 0 as uint8;
+            self.reusable_count = self.reusable_count + (1 as uint64);
+        }
+        self.slot_state[slot] = GPU_FRAME_SLOT_RECORDING;
+        self.slot_frame[slot] = self.frame_counter;
+        self.frame_counter = self.frame_counter + (1 as uint64);
+        self.current_slot = slot;
+        self.next_slot = (slot + 1) % self.frames_in_flight;
+        self.in_frame = true;
+        self.begun_count = self.begun_count + (1 as uint64);
+        self.last_error = GPU_OK;
+        self.last_step = GPU_FRAME_STEP_BEGIN;
+        return result.ok(slot);
+    }
+
+    public function end_frame() -> int {
+        if (!self.in_frame) {
+            return self.fail(GPU_ERR_FRAME_STATE, GPU_FRAME_STEP_END);
+        }
+        let int slot = self.current_slot;
+        if (self.slot_state[slot] != GPU_FRAME_SLOT_RECORDING) {
+            return self.fail(GPU_ERR_FRAME_STATE, GPU_FRAME_STEP_END);
+        }
+        self.slot_state[slot] = GPU_FRAME_SLOT_SUBMITTED;
+        self.slot_in_flight[slot] = 1 as uint8;
+        self.slot_waited[slot] = 0 as uint8;
+        self.in_frame = false;
+        self.submitted_count = self.submitted_count + (1 as uint64);
+        self.last_error = GPU_OK;
+        self.last_step = GPU_FRAME_STEP_END;
+        return GPU_OK;
+    }
+
+    public function abort_frame() -> int {
+        if (!self.in_frame) {
+            return self.fail(GPU_ERR_FRAME_STATE, GPU_FRAME_STEP_ABORT);
+        }
+        let int slot = self.current_slot;
+        self.slot_state[slot] = GPU_FRAME_SLOT_IDLE;
+        self.slot_in_flight[slot] = 0 as uint8;
+        self.slot_waited[slot] = 0 as uint8;
+        self.in_frame = false;
+        self.aborted_count = self.aborted_count + (1 as uint64);
+        self.last_error = GPU_OK;
+        self.last_step = GPU_FRAME_STEP_ABORT;
+        return GPU_OK;
+    }
+
+    public function present_frame(int slot) -> int {
+        if (!self.slot_valid(slot)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, GPU_FRAME_STEP_PRESENT);
+        }
+        if (self.slot_state[slot] != GPU_FRAME_SLOT_SUBMITTED) {
+            return self.fail(GPU_ERR_FRAME_STATE, GPU_FRAME_STEP_PRESENT);
+        }
+        self.slot_state[slot] = GPU_FRAME_SLOT_PRESENTED;
+        self.presented_count = self.presented_count + (1 as uint64);
+        self.last_error = GPU_OK;
+        self.last_step = GPU_FRAME_STEP_PRESENT;
+        return GPU_OK;
+    }
+
+    // Records a window resize. Any active or in-progress frame must end before
+    // the backend recreates the swapchain; the next `begin_frame` reports
+    // out-of-date until `resolve_resize` is called.
+    public function request_resize(int width, int height) -> int {
+        self.resize_pending = true;
+        self.resize_width = width;
+        self.resize_height = height;
+        self.resize_count = self.resize_count + (1 as uint64);
+        self.last_error = GPU_OK;
+        self.last_step = GPU_FRAME_STEP_RESIZE;
+        return GPU_OK;
+    }
+
+    public function resolve_resize() -> int {
+        if (!self.resize_pending) {
+            return self.fail(GPU_ERR_FRAME_STATE, GPU_FRAME_STEP_RESIZE);
+        }
+        self.resize_pending = false;
+        self.last_error = GPU_OK;
+        self.last_step = GPU_FRAME_STEP_RESIZE;
+        return GPU_OK;
+    }
+}
+
+// Per-slot resource and framelocal tracking. Resources are released for a
+// slot once its native fence has been waited, before the slot is reused.
+public class FrameResources {
+    private owned ptr GpuHandle resources;
+    private owned ptr GpuHandle framelocals;
+    private owned ptr int resource_counts;
+    private owned ptr int framelocal_counts;
+    private int frames_in_flight;
+    private int capacity;
+
+    public static function create(
+        int frames_in_flight, int capacity
+    ) -> result.Result<FrameResources, int> {
+        if (frames_in_flight < 1 || frames_in_flight > GPU_FRAME_MAX_IN_FLIGHT) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (capacity < 1 || capacity > 32) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var int total = frames_in_flight * capacity;
+        var ptr GpuHandle res = memory.allocate<GpuHandle>(sizeof(GpuHandle) * total);
+        var ptr GpuHandle local = memory.allocate<GpuHandle>(sizeof(GpuHandle) * total);
+        var ptr int rc = memory.allocate<int>(sizeof(int) * frames_in_flight);
+        var ptr int fc = memory.allocate<int>(sizeof(int) * frames_in_flight);
+        if (res == nullptr || local == nullptr || rc == nullptr || fc == nullptr) {
+            if (res != nullptr) { memory.deallocate(res); }
+            if (local != nullptr) { memory.deallocate(local); }
+            if (rc != nullptr) { memory.deallocate(rc); }
+            if (fc != nullptr) { memory.deallocate(fc); }
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < frames_in_flight) {
+            rc[i] = 0;
+            fc[i] = 0;
+            i = i + 1;
+        }
+        return result.ok(FrameResources {
+            resources: res,
+            framelocals: local,
+            resource_counts: rc,
+            framelocal_counts: fc,
+            frames_in_flight: frames_in_flight,
+            capacity: capacity
+        });
+    }
+
+    private function offset(int slot, int index) -> int {
+        return slot * self.capacity + index;
+    }
+
+    private function slot_valid(int slot) -> bool {
+        return slot >= 0 && slot < self.frames_in_flight;
+    }
+
+    public function capacity() -> int { return self.capacity; }
+    public function frames_in_flight() -> int { return self.frames_in_flight; }
+
+    public function resource_count(int slot) -> int {
+        if (!self.slot_valid(slot)) { return 0; }
+        return self.resource_counts[slot];
+    }
+
+    public function framelocal_count(int slot) -> int {
+        if (!self.slot_valid(slot)) { return 0; }
+        return self.framelocal_counts[slot];
+    }
+
+    public function resource_at(int slot, int index) -> result.Result<GpuHandle, int> {
+        if (!self.slot_valid(slot) || index < 0 || index >= self.resource_counts[slot]) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(self.resources[self.offset(slot, index)]);
+    }
+
+    public function framelocal_at(int slot, int index) -> result.Result<GpuHandle, int> {
+        if (!self.slot_valid(slot) || index < 0 || index >= self.framelocal_counts[slot]) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(self.framelocals[self.offset(slot, index)]);
+    }
+
+    public function contains_resource(int slot, GpuHandle handle) -> bool {
+        if (!self.slot_valid(slot)) { return false; }
+        var int i = 0;
+        while (i < self.resource_counts[slot]) {
+            if (handle_equal(self.resources[self.offset(slot, i)], handle)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public function contains_framelocal(int slot, GpuHandle handle) -> bool {
+        if (!self.slot_valid(slot)) { return false; }
+        var int i = 0;
+        while (i < self.framelocal_counts[slot]) {
+            if (handle_equal(self.framelocals[self.offset(slot, i)], handle)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public function bind_resource(int slot, GpuHandle handle) -> int {
+        if (!self.slot_valid(slot)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (handle_is_null(handle)) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.contains_resource(slot, handle)) {
+            return GPU_OK;
+        }
+        if (self.resource_counts[slot] >= self.capacity) {
+            return GPU_ERR_CAPACITY;
+        }
+        let int idx = self.resource_counts[slot];
+        self.resources[self.offset(slot, idx)] = handle;
+        self.resource_counts[slot] = idx + 1;
+        return GPU_OK;
+    }
+
+    public function bind_framelocal(int slot, GpuHandle handle) -> int {
+        if (!self.slot_valid(slot)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (handle_is_null(handle)) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.contains_framelocal(slot, handle)) {
+            return GPU_OK;
+        }
+        if (self.framelocal_counts[slot] >= self.capacity) {
+            return GPU_ERR_CAPACITY;
+        }
+        let int idx = self.framelocal_counts[slot];
+        self.framelocals[self.offset(slot, idx)] = handle;
+        self.framelocal_counts[slot] = idx + 1;
+        return GPU_OK;
+    }
+
+    // Clears one slot's resource lists. Returns the number of entries removed,
+    // or a negative error code when the slot is out of range.
+    public function release_slot(int slot) -> int {
+        if (!self.slot_valid(slot)) {
+            return -1;
+        }
+        let int removed = self.resource_counts[slot] + self.framelocal_counts[slot];
+        self.resource_counts[slot] = 0;
+        self.framelocal_counts[slot] = 0;
+        return removed;
+    }
+
+    public function release_all() -> int {
+        var int removed = 0;
+        var int slot = 0;
+        while (slot < self.frames_in_flight) {
+            removed = removed + self.resource_counts[slot] + self.framelocal_counts[slot];
+            self.resource_counts[slot] = 0;
+            self.framelocal_counts[slot] = 0;
+            slot = slot + 1;
+        }
+        return removed;
+    }
+}

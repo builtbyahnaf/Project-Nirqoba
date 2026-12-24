@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "2\n42\n42\n0\ntrue\n1\nbegin_frame\n42\n0\nfalse\n1\n0\n43\n2\n0\n0\n2\n0\n0\n3\n42\n0\n1\n0\n1\n43\n0\n0\n0\n0\n4\n0\ntrue\n40\n0\n0\n0\n0\nabort_frame\n6\n3\n1\n3\n3\n1\n0\n0\n0\n0\n2\n1\ntrue\ntrue\n7\n3\n0\n-1\n0\n1\n0\n"
+}
