@@ -2056,6 +2056,21 @@ int32 function vk_aspect_for_format(int format) {
     return vulkan_types.VK_IMAGE_ASPECT_COLOR_BIT as int32;
 }
 
+bool function render_target_layouts_equal(RenderTargetLayout a, RenderTargetLayout b) {
+    if (a.color_count != b.color_count || a.depth_format != b.depth_format
+        || a.samples != b.samples) {
+        return false;
+    }
+    var int i = 0;
+    while (i < a.color_count && i < 4) {
+        if (a.color_formats[i] != b.color_formats[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
 int function surface_format_to_gpu(int32 vk_format) {
     if (vk_format == vulkan_types.VK_FORMAT_B8G8R8A8_UNORM) { return GPU_FORMAT_BGRA8_UNORM; }
     if (vk_format == vulkan_types.VK_FORMAT_B8G8R8A8_SRGB) { return GPU_FORMAT_BGRA8_SRGB; }
@@ -3119,6 +3134,281 @@ public class VulkanGpu {
             memory.deallocate(modes);
         }
         return result.ok(caps);
+    }
+
+    // Returns the cached render pass for an attachment layout, clear pattern,
+    // and (optionally) swapchain presentation, creating it on first use.
+    private function get_or_create_renderpass(
+        RenderTargetLayout layout,
+        int clear_flags,
+        bool swapchain,
+        borrow mut ptr vulkan_types.VkRenderPass out_rp
+    ) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.renderpass_cache == nullptr) {
+            return GPU_ERR_BACKEND;
+        }
+        var int key_clear = clear_flags & (CMD_CLEAR_COLOR | CMD_CLEAR_DEPTH);
+        if (swapchain) {
+            key_clear = (clear_flags & CMD_CLEAR_COLOR) != 0 ? CMD_CLEAR_COLOR : 0;
+        }
+        var int empty_slot = -1;
+        var int found_slot = -1;
+        var int i = 0;
+        while (i < VULKAN_GPU_RENDER_PASS_CACHE_CAPACITY) {
+            let RenderPassCacheEntry entry = self.renderpass_cache[i];
+            if (entry.used) {
+                if (entry.swapchain == swapchain && entry.clear_flags == key_clear
+                    && render_target_layouts_equal(entry.layout, layout)) {
+                    found_slot = i;
+                    break;
+                }
+            } else if (empty_slot < 0) {
+                empty_slot = i;
+            }
+            i = i + 1;
+        }
+        if (found_slot >= 0) {
+            (*out_rp) = self.renderpass_cache[found_slot].render_pass;
+            return GPU_OK;
+        }
+        let result.Result<bool, int> layout_ok = validate_render_target_layout(layout);
+        switch (layout_ok) {
+            case Result.Ok(bool ok): { }
+            case Result.Err(int err): { return err; }
+        }
+        if (swapchain
+            && (layout.color_count != 1
+                || layout.depth_format != GPU_FORMAT_UNKNOWN
+                || layout.samples != 1)) {
+            return GPU_ERR_PIPELINE_TARGET;
+        }
+        if (empty_slot < 0) {
+            return GPU_ERR_CAPACITY;
+        }
+        var ptr vulkan_types.VkAttachmentDescription atts =
+            memory.allocate<vulkan_types.VkAttachmentDescription>(
+                sizeof(vulkan_types.VkAttachmentDescription) * 5);
+        var ptr vulkan_types.VkAttachmentReference refs =
+            memory.allocate<vulkan_types.VkAttachmentReference>(
+                sizeof(vulkan_types.VkAttachmentReference) * 5);
+        if (atts == nullptr || refs == nullptr) {
+            if (atts != nullptr) { memory.deallocate(atts); }
+            if (refs != nullptr) { memory.deallocate(refs); }
+            return GPU_ERR_OUT_OF_MEMORY;
+        }
+        var int attachment_count = 0;
+        var int color_att_count = 0;
+        var bool has_depth_att = false;
+        var int depth_ref_index = 0;
+        let bool clear_color = (key_clear & CMD_CLEAR_COLOR) != 0;
+        let bool clear_depth = (key_clear & CMD_CLEAR_DEPTH) != 0;
+        if (swapchain) {
+            var vulkan_types.VkAttachmentDescription d = zero_attachment_desc();
+            d.format = layout.color_formats[0] as int32;
+            d.samples = vulkan_types.VK_SAMPLE_COUNT_1_BIT;
+            d.loadOp = clear_color
+                ? vulkan_types.VK_ATTACHMENT_LOAD_OP_CLEAR
+                : vulkan_types.VK_ATTACHMENT_LOAD_OP_LOAD;
+            d.storeOp = vulkan_types.VK_ATTACHMENT_STORE_OP_STORE;
+            d.stencilLoadOp = vulkan_types.VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            d.stencilStoreOp = vulkan_types.VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            d.initialLayout = clear_color
+                ? vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED
+                : vulkan_types.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            d.finalLayout = vulkan_types.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            atts[0] = d;
+            attachment_count = 1;
+            var vulkan_types.VkAttachmentReference ref = zero_attachment_ref();
+            ref.attachment = 0 as uint32;
+            ref.layout = vulkan_types.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            refs[0] = ref;
+            color_att_count = 1;
+        } else {
+            var int ci = 0;
+            while (ci < layout.color_count) {
+                var vulkan_types.VkAttachmentDescription d = zero_attachment_desc();
+                d.format = layout.color_formats[ci] as int32;
+                d.samples = vulkan_types.VK_SAMPLE_COUNT_1_BIT;
+                d.loadOp = clear_color
+                    ? vulkan_types.VK_ATTACHMENT_LOAD_OP_CLEAR
+                    : vulkan_types.VK_ATTACHMENT_LOAD_OP_LOAD;
+                d.storeOp = vulkan_types.VK_ATTACHMENT_STORE_OP_STORE;
+                d.stencilLoadOp = vulkan_types.VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                d.stencilStoreOp = vulkan_types.VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                d.initialLayout = clear_color
+                    ? vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED
+                    : vulkan_types.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                d.finalLayout = vulkan_types.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                atts[attachment_count] = d;
+                var vulkan_types.VkAttachmentReference ref = zero_attachment_ref();
+                ref.attachment = attachment_count as uint32;
+                ref.layout = vulkan_types.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                refs[attachment_count] = ref;
+                attachment_count = attachment_count + 1;
+                ci = ci + 1;
+            }
+            color_att_count = layout.color_count;
+            if (layout.depth_format != GPU_FORMAT_UNKNOWN) {
+                var vulkan_types.VkAttachmentDescription dd = zero_attachment_desc();
+                dd.format = layout.depth_format as int32;
+                dd.samples = vulkan_types.VK_SAMPLE_COUNT_1_BIT;
+                dd.loadOp = clear_depth
+                    ? vulkan_types.VK_ATTACHMENT_LOAD_OP_CLEAR
+                    : vulkan_types.VK_ATTACHMENT_LOAD_OP_LOAD;
+                dd.storeOp = vulkan_types.VK_ATTACHMENT_STORE_OP_STORE;
+                dd.stencilLoadOp = vulkan_types.VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                dd.stencilStoreOp = vulkan_types.VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                dd.initialLayout = clear_depth
+                    ? vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED
+                    : vulkan_types.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                dd.finalLayout = vulkan_types.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                atts[attachment_count] = dd;
+                depth_ref_index = attachment_count;
+                var vulkan_types.VkAttachmentReference dref = zero_attachment_ref();
+                dref.attachment = attachment_count as uint32;
+                dref.layout = vulkan_types.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+                refs[attachment_count] = dref;
+                attachment_count = attachment_count + 1;
+                has_depth_att = true;
+            }
+        }
+        var vulkan_types.VkSubpassDescription subpass =
+            vulkan_types.VkSubpassDescription {
+                flags: 0 as uint32,
+                pipelineBindPoint: vulkan_types.VK_PIPELINE_BIND_POINT_GRAPHICS,
+                inputAttachmentCount: 0 as uint32,
+                pInputAttachments: nullptr,
+                colorAttachmentCount: color_att_count as uint32,
+                pColorAttachments: refs,
+                pResolveAttachments: nullptr,
+                pDepthStencilAttachment: nullptr,
+                preserveAttachmentCount: 0 as uint32,
+                pPreserveAttachments: nullptr
+            };
+        if (has_depth_att) {
+            subpass.pDepthStencilAttachment = &refs[depth_ref_index];
+        }
+        var uint32 dep_dst_stage =
+            vulkan_types.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        var uint32 dep_dst_access =
+            vulkan_types.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        if (has_depth_att) {
+            dep_dst_stage = dep_dst_stage
+                | vulkan_types.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                | vulkan_types.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            dep_dst_access = dep_dst_access
+                | vulkan_types.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        }
+        var vulkan_types.VkSubpassDependency dep =
+            vulkan_types.VkSubpassDependency {
+                srcSubpass: vulkan_types.VK_SUBPASS_EXTERNAL,
+                dstSubpass: 0 as uint32,
+                srcStageMask: 0 as uint32,
+                dstStageMask: dep_dst_stage,
+                srcAccessMask: 0 as uint32,
+                dstAccessMask: dep_dst_access,
+                dependencyFlags: 0 as uint32
+            };
+        var vulkan_types.VkRenderPassCreateInfo rp_info =
+            vulkan_types.VkRenderPassCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                attachmentCount: attachment_count as uint32,
+                pAttachments: atts,
+                subpassCount: 1 as uint32,
+                pSubpasses: &subpass,
+                dependencyCount: 1 as uint32,
+                pDependencies: &dep
+            };
+        @Nullable var vulkan_types.VkRenderPass native_rp = nullptr;
+        let vulkan_types.VkResult made =
+            self.vk_device.create_render_pass(&rp_info, &native_rp);
+        memory.deallocate(atts);
+        memory.deallocate(refs);
+        if (made != vulkan_types.VK_SUCCESS || native_rp == nullptr) {
+            return self.note_device_result(made);
+        }
+        var RenderPassCacheEntry entry = RenderPassCacheEntry {
+            used: true,
+            layout: layout,
+            clear_flags: key_clear,
+            swapchain: swapchain,
+            render_pass: native_rp
+        };
+        self.renderpass_cache[empty_slot] = entry;
+        if (empty_slot + 1 > self.renderpass_cache_count) {
+            self.renderpass_cache_count = empty_slot + 1;
+        }
+        (*out_rp) = native_rp;
+        return GPU_OK;
+    }
+
+    // Creates a slot-owned framebuffer for an offscreen pass. The framebuffer
+    // is destroyed when the slot is waited or the GPU shuts down.
+    private function create_temp_framebuffer(
+        int slot,
+        vulkan_types.VkRenderPass rp,
+        vulkan_types.VkImageView view0,
+        vulkan_types.VkImageView view1,
+        vulkan_types.VkImageView depth_view,
+        int width,
+        int height,
+        borrow mut ptr vulkan_types.VkFramebuffer out_fb
+    ) -> int {
+        if (self.temp_fbs == nullptr || self.temp_fb_counts == nullptr
+            || slot < 0 || slot >= GPU_FRAME_MAX_IN_FLIGHT) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (self.temp_fb_counts[slot] >= VULKAN_GPU_MAX_TEMP_FBS) {
+            return GPU_ERR_CAPACITY;
+        }
+        var ptr vulkan_types.VkImageView atts =
+            memory.allocate<vulkan_types.VkImageView>(
+                sizeof(vulkan_types.VkImageView) * 3);
+        if (atts == nullptr) {
+            return GPU_ERR_OUT_OF_MEMORY;
+        }
+        var uint32 count = 0 as uint32;
+        if (view0 != nullptr) {
+            atts[count as int] = view0;
+            count = count + (1 as uint32);
+        }
+        if (view1 != nullptr) {
+            atts[count as int] = view1;
+            count = count + (1 as uint32);
+        }
+        if (depth_view != nullptr) {
+            atts[count as int] = depth_view;
+            count = count + (1 as uint32);
+        }
+        var vulkan_types.VkFramebufferCreateInfo info =
+            vulkan_types.VkFramebufferCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                renderPass: rp,
+                attachmentCount: count,
+                pAttachments: atts,
+                width: width as uint32,
+                height: height as uint32,
+                layers: 1 as uint32
+            };
+        @Nullable var vulkan_types.VkFramebuffer fb = nullptr;
+        let vulkan_types.VkResult made =
+            self.vk_device.create_framebuffer(&info, &fb);
+        memory.deallocate(atts);
+        if (made != vulkan_types.VK_SUCCESS || fb == nullptr) {
+            return self.note_device_result(made);
+        }
+        let int flat = slot * VULKAN_GPU_MAX_TEMP_FBS + self.temp_fb_counts[slot];
+        self.temp_fbs[flat] = fb;
+        self.temp_fb_counts[slot] = self.temp_fb_counts[slot] + 1;
+        (*out_fb) = fb;
+        return GPU_OK;
     }
 
     public function adapter_info() -> GpuAdapterInfo {
