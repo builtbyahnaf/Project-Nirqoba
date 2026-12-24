@@ -1,0 +1,879 @@
+﻿import result;
+import list;
+import fs;
+import gpu_types;
+import gpu_descriptor;
+import gpu_shader;
+
+int function bool_result_int(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): {
+            if (ok) {
+                return 0;
+            }
+            return -1;
+        }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function entry_err(result.Result<ShaderEntryPointInfo, int> value) {
+    return match value {
+        Result.Ok(ShaderEntryPointInfo e) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function binding_err(result.Result<ShaderBindingInfo, int> value) {
+    return match value {
+        Result.Ok(ShaderBindingInfo b) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function io_err(result.Result<ShaderIoInfo, int> value) {
+    return match value {
+        Result.Ok(ShaderIoInfo info) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+ShaderDiagnostic function diag_of_module_file(string path) {
+    let result.Result<ShaderModule, ShaderDiagnostic> loaded = load_shader_module_file(path);
+    switch (loaded) {
+        case Result.Ok(ShaderModule mod): {
+            return shader_diagnostic(0, 0, 0, 0 as uint32);
+        }
+        case Result.Err(ShaderDiagnostic d): { return d; }
+    }
+    return shader_diagnostic(0, 0, 0, 0 as uint32);
+}
+
+ShaderDiagnostic function diag_of_source_file(string path) {
+    let result.Result<string_owned, ShaderDiagnostic> loaded = load_shader_source(path);
+    switch (loaded) {
+        case Result.Ok(string_owned text): {
+            return shader_diagnostic(0, 0, 0, 0 as uint32);
+        }
+        case Result.Err(ShaderDiagnostic d): { return d; }
+    }
+    return shader_diagnostic(0, 0, 0, 0 as uint32);
+}
+
+ShaderDiagnostic function diag_of_compile_file(
+    string source_path,
+    int glsl_stage,
+    string entry_point,
+    string output_path
+) {
+    let result.Result<ShaderCompileResult, ShaderDiagnostic> compiled = compile_glsl_file(
+        source_path, glsl_stage, entry_point, output_path);
+    switch (compiled) {
+        case Result.Ok(ShaderCompileResult report): {
+            return shader_diagnostic(
+                0, report.success ? 1 : 0, report.exit_code, 0 as uint32);
+        }
+        case Result.Err(ShaderDiagnostic d): { return d; }
+    }
+    return shader_diagnostic(0, 0, 0, 0 as uint32);
+}
+
+ShaderDiagnostic function diag_of_compile_module(
+    string source_path,
+    int glsl_stage,
+    string entry_point,
+    string output_path
+) {
+    let result.Result<ShaderModule, ShaderDiagnostic> compiled = compile_glsl_to_module(
+        source_path, glsl_stage, entry_point, output_path);
+    switch (compiled) {
+        case Result.Ok(ShaderModule mod): {
+            return shader_diagnostic(0, 1, mod.entry_count(), 0 as uint32);
+        }
+        case Result.Err(ShaderDiagnostic d): { return d; }
+    }
+    return shader_diagnostic(0, 0, 0, 0 as uint32);
+}
+
+ShaderDiagnostic function diag_of_cache_file(string path, ShaderCacheKey key) {
+    let result.Result<list.List<uint8>, ShaderDiagnostic> loaded = read_shader_cache_file(path, key);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> bytes): {
+            return shader_diagnostic(0, 0, 0, 0 as uint32);
+        }
+        case Result.Err(ShaderDiagnostic d): { return d; }
+    }
+    return shader_diagnostic(0, 0, 0, 0 as uint32);
+}
+
+void function print_diag(string tag, ShaderDiagnostic d) {
+    print(tag);
+    print(d.code);
+    print(d.detail);
+    print(d.word_index);
+    print(d.id);
+}
+
+void function report_validation(string tag, result.Result<bool, ShaderDiagnostic> value) {
+    print(tag);
+    switch (value) {
+        case Result.Ok(bool ok): {
+            print(ok ? 1 : 0);
+            print(0);
+            print(0);
+            print(0);
+            print(0 as uint32);
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            print(0);
+            print(d.code);
+            print(d.detail);
+            print(d.word_index);
+            print(d.id);
+        }
+    }
+}
+
+DescriptorBinding function make_binding(
+    int number,
+    int kind,
+    int count,
+    uint32 stages
+) {
+    return DescriptorBinding {
+        binding: number as uint32,
+        kind: kind,
+        count: count as uint32,
+        stages: stages
+    };
+}
+
+result.Result<DescriptorLayout, int> function build_vertex_layout(int variant) {
+    let result.Result<DescriptorLayout, int> made = DescriptorLayout.create(8);
+    switch (made) {
+        case Result.Ok(DescriptorLayout layout): {
+            var int e = 0;
+            if (variant == 1) {
+                e = bool_result_int(layout.add_binding(
+                    make_binding(0, GPU_DESCRIPTOR_UNIFORM_BUFFER, 1, GPU_SHADER_VERTEX)));
+                if (e == 0) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(1, GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER, 1, GPU_SHADER_VERTEX)));
+                }
+                if (e == 0) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(2, GPU_DESCRIPTOR_STORAGE_BUFFER, 1, GPU_SHADER_VERTEX)));
+                }
+                if (e == 0) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(3, GPU_DESCRIPTOR_STORAGE_IMAGE, 1, GPU_SHADER_VERTEX)));
+                }
+            } else if (variant == 2) {
+                e = bool_result_int(layout.add_binding(
+                    make_binding(0, GPU_DESCRIPTOR_SAMPLED_IMAGE, 1, GPU_SHADER_VERTEX)));
+            } else if (variant == 3) {
+                e = bool_result_int(layout.add_binding(
+                    make_binding(0, GPU_DESCRIPTOR_UNIFORM_BUFFER, 1, GPU_SHADER_VERTEX)));
+                if (e == 0) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(1, GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER, 1, GPU_SHADER_VERTEX)));
+                }
+                if (e == 0) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(2, GPU_DESCRIPTOR_STORAGE_BUFFER, 1, GPU_SHADER_VERTEX)));
+                }
+                if (e == 0) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(3, GPU_DESCRIPTOR_STORAGE_IMAGE, 1, GPU_SHADER_VERTEX)));
+                }
+                if (e == 0) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(4, GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER, 1, GPU_SHADER_VERTEX)));
+                }
+            } else if (variant == 4) {
+                e = bool_result_int(layout.add_binding(
+                    make_binding(0, GPU_DESCRIPTOR_UNIFORM_BUFFER, 1, GPU_SHADER_COMPUTE)));
+            } else {
+                e = bool_result_int(layout.add_binding(
+                    make_binding(0, GPU_DESCRIPTOR_UNIFORM_BUFFER, 1, GPU_SHADER_VERTEX)));
+                if (e == 0) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(1, GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER, 1, GPU_SHADER_VERTEX)));
+                }
+                if (e == 0) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(2, GPU_DESCRIPTOR_STORAGE_BUFFER, 1, GPU_SHADER_VERTEX)));
+                }
+                if (e == 0) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(3, GPU_DESCRIPTOR_STORAGE_IMAGE, 1, GPU_SHADER_VERTEX)));
+                }
+                if (e == 0) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(4, GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER, 1, GPU_SHADER_VERTEX)));
+                }
+            }
+            if (e != 0) {
+                return result.err(e);
+            }
+            return result.ok(layout);
+        }
+        case Result.Err(int err): { return result.err(err); }
+    }
+    return result.err(GPU_ERR_INVALID_ARGUMENT);
+}
+
+void function validate_vertex_variant(borrow ptr ShaderModule vertex, string tag, int variant) {
+    let result.Result<DescriptorLayout, int> made = build_vertex_layout(variant);
+    switch (made) {
+        case Result.Ok(DescriptorLayout layout): {
+            report_validation(tag, (*vertex).validate_layout(&layout, GPU_SHADER_VERTEX));
+        }
+        case Result.Err(int err): {
+            print(tag);
+            print("layout_build_err");
+            print(err);
+        }
+    }
+}
+
+int function check_vertex(borrow ptr ShaderModule vertex, borrow mut ptr uint64 out_layout_sig) {
+    print("vertex_header");
+    print((*vertex).entry_count());
+    print((*vertex).word_count());
+    print((*vertex).bound());
+    print((*vertex).version_word() == (0x00010500 as uint32) ? 1 : 0);
+    print((*vertex).words_hash() != (0 as uint64) ? 1 : 0);
+
+    switch ((*vertex).entry_at(0)) {
+        case Result.Ok(ShaderEntryPointInfo e): {
+            print("vertex_entry");
+            print(e.execution_model);
+            print(e.stage_mask);
+            print(e.function_id);
+            print(e.name_hash == shader_name_hash("main") ? 1 : 0);
+            print(e.name_length);
+        }
+        case Result.Err(int err): {
+            print("vertex_entry_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("vertex_entry_oob");
+    print(entry_err((*vertex).entry_at(1)));
+
+    print("vertex_bindings");
+    print((*vertex).binding_count());
+    var int bi = 0;
+    while (bi < (*vertex).binding_count()) {
+        switch ((*vertex).binding_at(bi)) {
+            case Result.Ok(ShaderBindingInfo b): {
+                print(b.set);
+                print(b.binding);
+                print(b.kind);
+                print(b.count);
+                print(b.stages);
+                print(b.writable ? 1 : 0);
+            }
+            case Result.Err(int err): {
+                print("vertex_binding_err");
+                print(err);
+                return 1;
+            }
+        }
+        bi = bi + 1;
+    }
+    print("vertex_binding_oob");
+    print(binding_err((*vertex).binding_at(5)));
+
+    print("vertex_ios");
+    print((*vertex).io_count());
+    var int ii = 0;
+    while (ii < (*vertex).io_count()) {
+        switch ((*vertex).io_at(ii)) {
+            case Result.Ok(ShaderIoInfo info): {
+                print(info.location);
+                print(info.built_in);
+                print(info.storage_class);
+                print(info.stages);
+                print(info.components);
+                print(info.type_id != (0 as uint32) ? 1 : 0);
+            }
+            case Result.Err(int err): {
+                print("vertex_io_err");
+                print(err);
+                return 1;
+            }
+        }
+        ii = ii + 1;
+    }
+    print("vertex_io_oob");
+    print(io_err((*vertex).io_at(2)));
+
+    print("vertex_push");
+    print((*vertex).has_push_constant() ? 1 : 0);
+    print((*vertex).push_constant_size());
+    print((*vertex).push_constant_stages());
+    print((*vertex).push_constant_type() != (0 as uint32) ? 1 : 0);
+
+    print("vertex_signature");
+    print((*vertex).binding_signature() != (0 as uint64) ? 1 : 0);
+    print((*vertex).binding_signature() == (*vertex).binding_signature() ? 1 : 0);
+
+    report_validation("entry_main_vertex", (*vertex).validate_entry("main", GPU_SHADER_VERTEX));
+    report_validation("entry_main_compute", (*vertex).validate_entry("main", GPU_SHADER_COMPUTE));
+    report_validation("entry_other_vertex", (*vertex).validate_entry("other", GPU_SHADER_VERTEX));
+    report_validation("entry_zero_stage", (*vertex).validate_entry("main", 0 as uint32));
+    report_validation("push_limit_16", (*vertex).validate_push_constants(16));
+    report_validation("push_limit_8", (*vertex).validate_push_constants(8));
+    report_validation("push_limit_neg", (*vertex).validate_push_constants(-1));
+
+    let result.Result<DescriptorLayout, int> layout_made = build_vertex_layout(0);
+    switch (layout_made) {
+        case Result.Ok(DescriptorLayout layout): {
+            print("layout_vertex");
+            print(layout.binding_count());
+            print(layout.signature() != (0 as uint64) ? 1 : 0);
+            *out_layout_sig = layout.signature();
+            report_validation("layout_array_count_mismatch", (*vertex).validate_layout(&layout, GPU_SHADER_VERTEX));
+            report_validation("layout_zero_stage", (*vertex).validate_layout(&layout, 0 as uint32));
+        }
+        case Result.Err(int err): {
+            print("layout_build_err");
+            print(err);
+            return 1;
+        }
+    }
+    validate_vertex_variant(vertex, "layout_missing", 1);
+    validate_vertex_variant(vertex, "layout_wrong_kind", 2);
+    validate_vertex_variant(vertex, "layout_wrong_count", 3);
+    validate_vertex_variant(vertex, "layout_wrong_stage", 4);
+    return 0;
+}
+
+result.Result<DescriptorLayout, int> function build_compute_layout(int variant) {
+    let result.Result<DescriptorLayout, int> made = DescriptorLayout.create(4);
+    switch (made) {
+        case Result.Ok(DescriptorLayout layout): {
+            var int e = 0;
+            if (variant == 1) {
+                e = bool_result_int(layout.add_binding(
+                    make_binding(0, GPU_DESCRIPTOR_UNIFORM_BUFFER, 1, GPU_SHADER_COMPUTE)));
+            } else if (variant == 2) {
+                e = bool_result_int(layout.add_binding(
+                    make_binding(1, GPU_DESCRIPTOR_SAMPLER, 1, GPU_SHADER_COMPUTE)));
+            } else if (variant == 3) {
+                e = bool_result_int(layout.add_binding(
+                    make_binding(0, GPU_DESCRIPTOR_STORAGE_IMAGE, 1, GPU_SHADER_VERTEX)));
+            } else {
+                e = bool_result_int(layout.add_binding(
+                    make_binding(0, GPU_DESCRIPTOR_STORAGE_IMAGE, 1, GPU_SHADER_COMPUTE)));
+                if (e == 0 && variant == 4) {
+                    e = bool_result_int(layout.add_binding(
+                        make_binding(1, GPU_DESCRIPTOR_SAMPLER, 1, GPU_SHADER_COMPUTE)));
+                }
+            }
+            if (e != 0) {
+                return result.err(e);
+            }
+            return result.ok(layout);
+        }
+        case Result.Err(int err): { return result.err(err); }
+    }
+    return result.err(GPU_ERR_INVALID_ARGUMENT);
+}
+
+void function validate_compute_variant(borrow ptr ShaderModule compute, string tag, int variant) {
+    let result.Result<DescriptorLayout, int> made = build_compute_layout(variant);
+    switch (made) {
+        case Result.Ok(DescriptorLayout layout): {
+            report_validation(tag, (*compute).validate_layout(&layout, GPU_SHADER_COMPUTE));
+        }
+        case Result.Err(int err): {
+            print(tag);
+            print("layout_build_err");
+            print(err);
+        }
+    }
+}
+
+int function check_compute(borrow ptr ShaderModule compute) {
+    print("compute_header");
+    print((*compute).entry_count());
+    print((*compute).word_count());
+    print((*compute).bound());
+    print((*compute).version_word() == (0x00010500 as uint32) ? 1 : 0);
+    print((*compute).words_hash() != (0 as uint64) ? 1 : 0);
+    switch ((*compute).entry_at(0)) {
+        case Result.Ok(ShaderEntryPointInfo e): {
+            print("compute_entry");
+            print(e.execution_model);
+            print(e.stage_mask);
+            print(e.name_hash == shader_name_hash("cs_main") ? 1 : 0);
+            print(e.name_length);
+        }
+        case Result.Err(int err): {
+            print("compute_entry_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("compute_bindings");
+    print((*compute).binding_count());
+    switch ((*compute).binding_at(0)) {
+        case Result.Ok(ShaderBindingInfo b): {
+            print(b.set);
+            print(b.binding);
+            print(b.kind);
+            print(b.count);
+            print(b.stages);
+            print(b.writable ? 1 : 0);
+        }
+        case Result.Err(int err): {
+            print("compute_binding_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("compute_ios");
+    print((*compute).io_count());
+    print("compute_push");
+    print((*compute).has_push_constant() ? 1 : 0);
+    print((*compute).push_constant_size());
+    print((*compute).push_constant_stages());
+    print((*compute).push_constant_type() != (0 as uint32) ? 1 : 0);
+
+    report_validation("compute_entry_ok", (*compute).validate_entry("cs_main", GPU_SHADER_COMPUTE));
+    report_validation("compute_entry_wrong_name", (*compute).validate_entry("main", GPU_SHADER_COMPUTE));
+    report_validation("compute_entry_wrong_stage", (*compute).validate_entry("cs_main", GPU_SHADER_VERTEX));
+    report_validation("compute_entry_zero_stage", (*compute).validate_entry("cs_main", 0 as uint32));
+    report_validation("compute_push_limit_32", (*compute).validate_push_constants(32));
+    report_validation("compute_push_limit_31", (*compute).validate_push_constants(31));
+    report_validation("compute_push_limit_neg", (*compute).validate_push_constants(-1));
+
+    let result.Result<DescriptorLayout, int> layout_made = build_compute_layout(0);
+    switch (layout_made) {
+        case Result.Ok(DescriptorLayout layout): {
+            report_validation("compute_layout_ok", (*compute).validate_layout(&layout, GPU_SHADER_COMPUTE));
+        }
+        case Result.Err(int err): {
+            print("compute_layout_build_err");
+            print(err);
+            return 1;
+        }
+    }
+    validate_compute_variant(compute, "compute_layout_wrong_kind", 1);
+    validate_compute_variant(compute, "compute_layout_wrong_binding", 2);
+    validate_compute_variant(compute, "compute_layout_wrong_stage", 3);
+    validate_compute_variant(compute, "compute_layout_extra", 4);
+    return 0;
+}
+
+int function run_malformed() {
+    print("malformed");
+    print_diag("bad_magic", diag_of_module_file("assets/spv/bad_magic.spv"));
+    print_diag("swapped", diag_of_module_file("assets/spv/swapped.spv"));
+    print_diag("bad_schema", diag_of_module_file("assets/spv/bad_schema.spv"));
+    print_diag("bad_version", diag_of_module_file("assets/spv/bad_version.spv"));
+    print_diag("bad_bound", diag_of_module_file("assets/spv/bad_bound.spv"));
+    print_diag("bad_frame", diag_of_module_file("assets/spv/bad_frame.spv"));
+    print_diag("bad_frame_overrun", diag_of_module_file("assets/spv/bad_frame_overrun.spv"));
+    print_diag("bad_operand", diag_of_module_file("assets/spv/bad_operand.spv"));
+    print_diag("bad_name", diag_of_module_file("assets/spv/bad_name.spv"));
+    print_diag("no_entry", diag_of_module_file("assets/spv/no_entry.spv"));
+    print_diag("entry_missing_fn", diag_of_module_file("assets/spv/entry_missing_fn.spv"));
+    print_diag("missing_deco", diag_of_module_file("assets/spv/missing_deco.spv"));
+    print_diag("dup_binding", diag_of_module_file("assets/spv/dup_binding.spv"));
+    print_diag("unknown_array", diag_of_module_file("assets/spv/unknown_array.spv"));
+    print_diag("dup_push", diag_of_module_file("assets/spv/dup_push.spv"));
+    print_diag("bad_type", diag_of_module_file("assets/spv/bad_type.spv"));
+    print_diag("short", diag_of_module_file("assets/spv/short.spv"));
+    print_diag("empty", diag_of_module_file("assets/spv/empty.spv"));
+    print_diag("unaligned", diag_of_module_file("assets/spv/unaligned.spv"));
+    print_diag("missing_file", diag_of_module_file("assets/spv/not_there.spv"));
+    return 0;
+}
+
+int function run_sources() {
+    print("sources");
+    print(bool_result_int(write_shader_source(
+        "assets/spv/sample.glsl", "#version 450\nvoid main() {}\n")));
+    let result.Result<string_owned, ShaderDiagnostic> back = load_shader_source("assets/spv/sample.glsl");
+    switch (back) {
+        case Result.Ok(string_owned text): {
+            print(text.length);
+            print((text[0] as int) == 35 ? 1 : 0);
+            print((text[text.length - 1] as int) == 10 ? 1 : 0);
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            print("source_read_err");
+            print_diag("source_read_diag", d);
+            return 1;
+        }
+    }
+    print_diag("missing_source", diag_of_source_file("assets/spv/not_there.glsl"));
+    print(bool_result_int(write_shader_source("assets/spv/missing_dir/out.glsl", "x")) != 0 ? 1 : 0);
+
+    var int line = 0;
+    var int col = 0;
+    print("location");
+    print(parse_shader_source_location("shader.glsl:12:7: error: bad", &line, &col) ? 1 : 0);
+    print(line);
+    print(col);
+    line = 0;
+    col = 0;
+    print(parse_shader_source_location("C:\\dir\\file.glsl:3:4: warning", &line, &col) ? 1 : 0);
+    print(line);
+    print(col);
+    line = 0;
+    col = 0;
+    print(parse_shader_source_location("fatal error", &line, &col) ? 1 : 0);
+    print(line);
+    print(col);
+    line = 0;
+    col = 0;
+    print(parse_shader_source_location("file:0:5: error", &line, &col) ? 1 : 0);
+    print(line);
+    print(col);
+    line = 0;
+    col = 0;
+    print(parse_shader_source_location("file:5:0: error", &line, &col) ? 1 : 0);
+    print(line);
+    print(col);
+    line = 0;
+    col = 0;
+    print(parse_shader_source_location("file:42:3: error", &line, &col) ? 1 : 0);
+    print(line);
+    print(col);
+    return 0;
+}
+
+int function run_toolchain() {
+    print("toolchain");
+    let ShaderToolchain tool = detect_shader_toolchain();
+    if (!tool.available) {
+        print("toolchain_absent");
+        print(tool.kind);
+        print(tool.probe_error);
+        print(tool.program.length);
+        print(tool.version_text.length);
+        print_diag("compile_no_tool", diag_of_compile_file(
+            "assets/spv/sample.glsl", SHADER_GLSL_VERTEX, "main", "assets/spv/out.spv"));
+        print_diag("compile_module_no_tool", diag_of_compile_module(
+            "assets/spv/sample.glsl", SHADER_GLSL_VERTEX, "main", "assets/spv/out.spv"));
+    } else {
+        print("toolchain_present");
+        print(tool.kind);
+        print(tool.program.length > 0 ? 1 : 0);
+        print(bool_result_int(write_shader_source(
+            "assets/spv/sample.comp", "#version 450\nlayout(local_size_x = 1) in;\nvoid main() {}\n")));
+        print_diag("compile_ok", diag_of_compile_file(
+            "assets/spv/sample.comp", SHADER_GLSL_COMPUTE, "main", "assets/spv/out.spv"));
+        print_diag("compile_module_ok", diag_of_compile_module(
+            "assets/spv/sample.comp", SHADER_GLSL_COMPUTE, "main", "assets/spv/module.spv"));
+    }
+    print("toolchain_args");
+    print_diag("compile_bad_stage", diag_of_compile_file(
+        "assets/spv/sample.glsl", 9, "main", "assets/spv/out.spv"));
+    print_diag("compile_bad_path", diag_of_compile_file(
+        "", SHADER_GLSL_VERTEX, "main", "assets/spv/out.spv"));
+    print_diag("compile_bad_entry", diag_of_compile_file(
+        "assets/spv/sample.glsl", SHADER_GLSL_VERTEX, "", "assets/spv/out.spv"));
+    print_diag("compile_module_bad_stage", diag_of_compile_module(
+        "assets/spv/sample.glsl", 9, "main", "assets/spv/out.spv"));
+    return 0;
+}
+
+int function run_cache(
+    borrow ptr ShaderModule vertex,
+    borrow ptr ShaderModule compute,
+    uint64 layout_sig
+) {
+    print("cache_keys");
+    let ShaderCacheKey base = make_shader_cache_key(
+        vertex, GPU_SHADER_VERTEX, "main", layout_sig, "tool-a");
+    let ShaderCacheKey same = make_shader_cache_key(
+        vertex, GPU_SHADER_VERTEX, "main", layout_sig, "tool-a");
+    let ShaderCacheKey other_tool = make_shader_cache_key(
+        vertex, GPU_SHADER_VERTEX, "main", layout_sig, "tool-b");
+    let ShaderCacheKey other_layout = make_shader_cache_key(
+        vertex, GPU_SHADER_VERTEX, "main", layout_sig + (1 as uint64), "tool-a");
+    let ShaderCacheKey other_entry = make_shader_cache_key(
+        vertex, GPU_SHADER_VERTEX, "other", layout_sig, "tool-a");
+    let ShaderCacheKey other_stage = make_shader_cache_key(
+        vertex, GPU_SHADER_COMPUTE, "main", layout_sig, "tool-a");
+    let ShaderCacheKey other_module = make_shader_cache_key(
+        compute, GPU_SHADER_VERTEX, "main", layout_sig, "tool-a");
+    print(base.key == same.key ? 1 : 0);
+    print(base.key != other_tool.key ? 1 : 0);
+    print(base.key != other_layout.key ? 1 : 0);
+    print(base.key != other_entry.key ? 1 : 0);
+    print(base.key != other_stage.key ? 1 : 0);
+    print(base.key != other_module.key ? 1 : 0);
+    print(base.words_hash == (*vertex).words_hash() ? 1 : 0);
+    print(base.entry_hash == shader_name_hash("main") ? 1 : 0);
+    print(base.layout_signature == layout_sig ? 1 : 0);
+    print(base.stage_mask == GPU_SHADER_VERTEX ? 1 : 0);
+    print(base.toolchain_hash == shader_hash_text("tool-a") ? 1 : 0);
+
+    let result.Result<ShaderCache, int> cache_made = ShaderCache.create(2);
+    switch (cache_made) {
+        case Result.Ok(ShaderCache cache): {
+            print("cache_memory");
+            print(cache.capacity());
+            print(cache.entry_count());
+            let ShaderCacheEntry miss1 = cache.lookup(base);
+            print(miss1.found ? 1 : 0);
+            print(cache.miss_count());
+            print(bool_result_int(cache.store(base, 111 as uint64, 64 as uint32)));
+            print(cache.entry_count());
+            print(cache.insert_count());
+            print(bool_result_int(cache.store(base, 111 as uint64, 64 as uint32)));
+            print(cache.insert_count());
+            print(bool_result_int(cache.store(base, 222 as uint64, 64 as uint32)));
+            let ShaderCacheEntry hit1 = cache.lookup(base);
+            print(hit1.found ? 1 : 0);
+            print(hit1.occupied ? 1 : 0);
+            print(hit1.spirv_hash);
+            print(hit1.byte_size);
+            print(cache.hit_count());
+            print(cache.miss_count());
+            print(cache.contains(base) ? 1 : 0);
+            print(cache.contains(other_tool) ? 1 : 0);
+            print(bool_result_int(cache.store(other_tool, 333 as uint64, 128 as uint32)));
+            print(cache.entry_count());
+            print(bool_result_int(cache.store(other_layout, 444 as uint64, 256 as uint32)));
+            print(cache.entry_count());
+            print(cache.invalidate(base.key) ? 1 : 0);
+            print(cache.entry_count());
+            print(cache.invalidate(base.key) ? 1 : 0);
+            print(cache.invalidate(123456 as uint64) ? 1 : 0);
+            print(cache.invalidate_count());
+            print(cache.contains(base) ? 1 : 0);
+            print(cache.contains(other_tool) ? 1 : 0);
+            let ShaderCacheEntry miss2 = cache.lookup(base);
+            print(miss2.found ? 1 : 0);
+            print(cache.clear());
+            print(cache.entry_count());
+            print(cache.invalidate_count());
+            print(cache.shutdown());
+            print(cache.is_shutdown() ? 1 : 0);
+            print(bool_result_int(cache.store(base, 555 as uint64, 16 as uint32)));
+            print(cache.invalidate(base.key) ? 1 : 0);
+            print(cache.clear());
+            print(cache.shutdown());
+            print(cache.lookup(base).found ? 1 : 0);
+            print(cache.hit_count());
+            print(cache.miss_count());
+        }
+        case Result.Err(int err): {
+            print("cache_create_err");
+            print(err);
+            return 1;
+        }
+    }
+    switch (ShaderCache.create(0)) {
+        case Result.Ok(ShaderCache cache): { print("cache_bad_cap_unexpected"); }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (ShaderCache.create(70000)) {
+        case Result.Ok(ShaderCache cache): { print("cache_bad_cap_unexpected"); }
+        case Result.Err(int err): { print(err); }
+    }
+
+    print("cache_disk");
+    let result.Result<list.List<uint8>, int> raw = read_bytes("assets/spv/vertex.spv");
+    switch (raw) {
+        case Result.Ok(list.List<uint8> vertex_bytes_raw): {
+            var list.List<uint8> vertex_bytes = vertex_bytes_raw;
+            let int byte_len = list_len<uint8>(&vertex_bytes);
+            print(byte_len);
+            print(bool_result_int(write_shader_cache_file(
+                "assets/spv/cache.bin", base, &vertex_bytes)));
+            let result.Result<list.List<uint8>, ShaderDiagnostic> loaded =
+                read_shader_cache_file("assets/spv/cache.bin", base);
+            switch (loaded) {
+                case Result.Ok(list.List<uint8> payload_raw): {
+                    var list.List<uint8> payload = payload_raw;
+                    print(list_len<uint8>(&payload));
+                    let result.Result<ShaderModule, ShaderDiagnostic> parsed =
+                        parse_spirv_bytes(&payload);
+                    switch (parsed) {
+                        case Result.Ok(ShaderModule roundtrip): {
+                            print(roundtrip.entry_count());
+                            print(roundtrip.binding_count());
+                            print(roundtrip.words_hash() == (*vertex).words_hash() ? 1 : 0);
+                        }
+                        case Result.Err(ShaderDiagnostic d): {
+                            print_diag("roundtrip_parse_err", d);
+                            return 1;
+                        }
+                    }
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    print_diag("roundtrip_read_err", d);
+                    return 1;
+                }
+            }
+            print_diag("cache_wrong_key", diag_of_cache_file("assets/spv/cache.bin", other_tool));
+            print_diag("cache_bad_magic", diag_of_cache_file("assets/spv/badcache.bin", base));
+            print_diag("cache_short", diag_of_cache_file("assets/spv/shortcache.bin", base));
+            print_diag("cache_missing", diag_of_cache_file("assets/spv/not_there.bin", base));
+
+            let result.Result<list.List<uint8>, int> cache_raw =
+                read_bytes("assets/spv/cache.bin");
+            switch (cache_raw) {
+                case Result.Ok(list.List<uint8> cache_bytes_raw): {
+                    var list.List<uint8> tampered = list_new<uint8>(
+                        list_len<uint8>(&cache_bytes_raw));
+                    var int idx = 0;
+                    while (idx < list_len<uint8>(&cache_bytes_raw)) {
+                        list_push<uint8>(&tampered, list_get<uint8>(&cache_bytes_raw, idx));
+                        idx = idx + 1;
+                    }
+                    let int last = list_len<uint8>(&tampered) - 1;
+                    let uint8 old_byte = list_get<uint8>(&tampered, last);
+                    list_set<uint8>(&tampered, last, (old_byte ^ (1 as uint8)) as uint8);
+                    switch (write_bytes("assets/spv/tampered.bin", &tampered)) {
+                        case Result.Ok(int written): {
+                            print(written == list_len<uint8>(&tampered) ? 1 : 0);
+                        }
+                        case Result.Err(int err): {
+                            print("tamper_write_err");
+                            print(err);
+                            return 1;
+                        }
+                    }
+                    print_diag("cache_tampered", diag_of_cache_file("assets/spv/tampered.bin", base));
+                }
+                case Result.Err(int err): {
+                    print("cache_bytes_err");
+                    print(err);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(int err): {
+            print("vertex_bytes_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int function run_stress(borrow ptr ShaderModule vertex) {
+    print("stress");
+    let uint64 ref_words = (*vertex).words_hash();
+    let uint64 ref_bindings = (*vertex).binding_signature();
+    var int ok_loads = 0;
+    var int i = 0;
+    while (i < 200) {
+        let result.Result<ShaderModule, ShaderDiagnostic> loaded =
+            load_shader_module_file("assets/spv/vertex.spv");
+        switch (loaded) {
+            case Result.Ok(ShaderModule mod): {
+                if (mod.entry_count() == 1 && mod.binding_count() == 5
+                    && mod.io_count() == 2 && mod.words_hash() == ref_words
+                    && mod.binding_signature() == ref_bindings) {
+                    ok_loads = ok_loads + 1;
+                }
+            }
+            case Result.Err(ShaderDiagnostic d): {
+                print_diag("stress_load_err", d);
+                return 1;
+            }
+        }
+        i = i + 1;
+    }
+    print(ok_loads);
+
+    let result.Result<list.List<uint8>, int> raw = read_bytes("assets/spv/vertex.spv");
+    switch (raw) {
+        case Result.Ok(list.List<uint8> bytes_raw): {
+            var list.List<uint8> bytes = bytes_raw;
+            var int ok_parses = 0;
+            var int p = 0;
+            while (p < 1000) {
+                let result.Result<ShaderModule, ShaderDiagnostic> parsed =
+                    parse_spirv_bytes(&bytes);
+                switch (parsed) {
+                    case Result.Ok(ShaderModule mod): {
+                        if (mod.binding_count() == 5 && mod.words_hash() == ref_words
+                            && mod.binding_signature() == ref_bindings) {
+                            ok_parses = ok_parses + 1;
+                        }
+                    }
+                    case Result.Err(ShaderDiagnostic d): {
+                        print_diag("stress_parse_err", d);
+                        return 1;
+                    }
+                }
+                p = p + 1;
+            }
+            print(ok_parses);
+        }
+        case Result.Err(int err): {
+            print("stress_bytes_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int function main() {
+    let result.Result<ShaderModule, ShaderDiagnostic> vertex_made =
+        load_shader_module_file("assets/spv/vertex.spv");
+    switch (vertex_made) {
+        case Result.Ok(ShaderModule vertex): {
+            let result.Result<ShaderModule, ShaderDiagnostic> compute_made =
+                load_shader_module_file("assets/spv/compute.spv");
+            switch (compute_made) {
+                case Result.Ok(ShaderModule compute): {
+                    var uint64 layout_sig = 0 as uint64;
+                    let int vertex_status = check_vertex(&vertex, &layout_sig);
+                    if (vertex_status != 0) {
+                        return 10;
+                    }
+                    let int compute_status = check_compute(&compute);
+                    if (compute_status != 0) {
+                        return 11;
+                    }
+                    let int cache_status = run_cache(&vertex, &compute, layout_sig);
+                    if (cache_status != 0) {
+                        return 12;
+                    }
+                    let int stress_status = run_stress(&vertex);
+                    if (stress_status != 0) {
+                        return 13;
+                    }
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    print("compute_load_failed");
+                    return 2;
+                }
+            }
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            print("vertex_load_failed");
+            return 1;
+        }
+    }
+    let int malformed_status = run_malformed();
+    if (malformed_status != 0) {
+        return 20;
+    }
+    let int source_status = run_sources();
+    if (source_status != 0) {
+        return 21;
+    }
+    let int toolchain_status = run_toolchain();
+    if (toolchain_status != 0) {
+        return 22;
+    }
+    print("shader_tooling_ok");
+    return 0;
+}

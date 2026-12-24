@@ -1,0 +1,8 @@
+﻿[package]
+name = "gpu_shader_tooling"
+version = "1.117.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "gpu_shader_tooling"
+path = "src/main.nrqba"

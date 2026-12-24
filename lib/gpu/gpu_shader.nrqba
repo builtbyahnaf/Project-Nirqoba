@@ -1,0 +1,2142 @@
+module gpu_shader;
+
+import result;
+import list;
+import fs;
+import process;
+import gpu_types;
+import gpu_descriptor;
+
+// Shader tooling and SPIR-V reflection.
+//
+// This module is intentionally separate from the GPU runtime. It validates
+// SPIR-V binaries (magic, version, instruction framing), reflects entry points,
+// descriptor bindings, stage inputs/outputs and push-constant blocks, checks
+// reflected bindings against `DescriptorLayout`, computes deterministic cache
+// keys, and wraps optional external GLSL toolchains (`glslc`,
+// `glslangValidator`). External tools are never required for SPIR-V parsing;
+// when neither tool is installed the toolchain functions report a structured
+// `GPU_ERR_SHADER_TOOLCHAIN` diagnostic instead of pretending to compile.
+
+public const uint32 SPIRV_MAGIC = 0x07230203;
+public const uint32 SPIRV_MAGIC_SWAPPED = 0x03022307;
+
+// SPIR-V execution models accepted by the core graphics/compute pipeline.
+public const int SHADER_MODEL_VERTEX = 0;
+public const int SHADER_MODEL_FRAGMENT = 4;
+public const int SHADER_MODEL_COMPUTE = 5;
+
+// External GLSL shader stage selectors for toolchain invocations.
+public const int SHADER_GLSL_VERTEX = 1;
+public const int SHADER_GLSL_FRAGMENT = 2;
+public const int SHADER_GLSL_COMPUTE = 3;
+
+// Detected external compiler kinds.
+public const int SHADER_TOOL_NONE = 0;
+public const int SHADER_TOOL_GLSLC = 1;
+public const int SHADER_TOOL_GLSLANG = 2;
+
+// Structured shader diagnostic. `word_index` is the offending SPIR-V word
+// (0-based) for format errors or the mapped source line for compile failures;
+// `id` is a secondary value such as a column or result id.
+public struct ShaderDiagnostic {
+    public int code;
+    public int detail;
+    public int word_index;
+    public uint32 id;
+}
+
+// Reflected descriptor binding. `set`/`binding` come from SPIR-V decorations,
+// `kind` uses `GPU_DESCRIPTOR_*`, `count` is the array size (1 for scalars),
+// `stages` is a `GPU_SHADER_*` mask, and `writable` is true for storage buffers
+// and storage images.
+public struct ShaderBindingInfo {
+    public uint32 set;
+    public uint32 binding;
+    public int kind;
+    public uint32 count;
+    public uint32 stages;
+    public bool writable;
+    public uint32 type_id;
+}
+
+// Reflected stage input/output variable. `location` is 0xFFFFFFFF when the
+// variable only has a BuiltIn decoration; `built_in` is -1 when the variable
+// has a Location decoration. `storage_class` is 1 (Input) or 3 (Output).
+public struct ShaderIoInfo {
+    public uint32 location;
+    public int built_in;
+    public int storage_class;
+    public uint32 stages;
+    public uint32 type_id;
+    public int components;
+}
+
+// One SPIR-V entry point. Names are represented by their deterministic FNV-1a
+// 64-bit hash and byte length to keep the module free of owned string arrays.
+public struct ShaderEntryPointInfo {
+    public int execution_model;
+    public uint32 stage_mask;
+    public uint32 function_id;
+    public uint64 name_hash;
+    public int name_length;
+}
+
+// Internal parser records kept only while a module is being read. All record
+// kinds share one flat record type so the parser only instantiates one list
+// element type and stays well inside the compiler's generic instantiation
+// budget.
+struct ShaderRecord {
+    int tag;
+    uint32 id;
+    uint32 a;
+    uint32 b;
+    uint32 c;
+    uint32 d;
+    uint32 e;
+    uint64 w;
+    bool flag;
+}
+
+const int REC_VAR = 1;
+const int REC_DECO = 2;
+const int REC_TYPE = 3;
+const int REC_CONST = 4;
+const int REC_ENTRY = 5;
+const int REC_INTERFACE = 6;
+const int REC_MEMBER = 7;
+const int REC_MEMBER_DECO = 8;
+const int REC_FUNCTION = 9;
+const int REC_BINDING = 10;
+const int REC_IO = 11;
+
+void function record_add(borrow mut ptr list.List<ShaderRecord> records, ShaderRecord record) {
+    list_push<ShaderRecord>(records, record);
+}
+
+int function record_count(borrow ptr list.List<ShaderRecord> records) {
+    return list_len<ShaderRecord>(records);
+}
+
+public ShaderDiagnostic function shader_diagnostic(
+    int code,
+    int detail,
+    int word_index,
+    uint32 id
+) {
+    return ShaderDiagnostic {
+        code: code,
+        detail: detail,
+        word_index: word_index,
+        id: id
+    };
+}
+
+uint64 function shader_hash_octet(uint64 hash, int value) {
+    var uint64 h = hash;
+    h = h ^ ((value & 255) as uint64);
+    h = h * (1099511628211 as uint64);
+    return h;
+}
+
+uint64 function shader_hash_u64(uint64 hash, uint64 value) {
+    var uint64 h = hash;
+    h = h ^ value;
+    h = h * (1099511628211 as uint64);
+    return h;
+}
+
+public uint64 function shader_hash_text(string text) {
+    var uint64 h = 14695981039346656037 as uint64;
+    var int i = 0;
+    while (i < text.length) {
+        h = shader_hash_octet(h, text[i] as int);
+        i = i + 1;
+    }
+    return h;
+}
+
+public uint64 function shader_hash_words(borrow ptr uint32 words, int word_count) {
+    var uint64 h = 14695981039346656037 as uint64;
+    var int i = 0;
+    while (i < word_count) {
+        h = shader_hash_u64(h, words[i] as uint64);
+        i = i + 1;
+    }
+    return h;
+}
+
+// Public FNV-1a 64-bit hash of an entry point name. Used to compare reflected
+// entry points without retaining strings in the reflection arrays.
+public uint64 function shader_name_hash(string name) {
+    return shader_hash_text(name);
+}
+
+int function shader_stage_mask_for_model(int model) {
+    if (model == SHADER_MODEL_VERTEX) { return 1; }
+    if (model == SHADER_MODEL_FRAGMENT) { return 2; }
+    if (model == SHADER_MODEL_COMPUTE) { return 4; }
+    return 0;
+}
+
+uint32 function shader_stage_mask_for_model_u32(int model) {
+    if (model == SHADER_MODEL_VERTEX) { return GPU_SHADER_VERTEX; }
+    if (model == SHADER_MODEL_FRAGMENT) { return GPU_SHADER_FRAGMENT; }
+    if (model == SHADER_MODEL_COMPUTE) { return GPU_SHADER_COMPUTE; }
+    return 0 as uint32;
+}
+
+int function find_type(borrow ptr list.List<ShaderRecord> records, uint32 id) {
+    var int i = 0;
+    let int count = record_count(records);
+    while (i < count) {
+        let ShaderRecord rec = list_get<ShaderRecord>(records, i);
+        if (rec.tag == REC_TYPE && rec.id == id) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+int function find_const(borrow ptr list.List<ShaderRecord> records, uint32 id) {
+    var int i = 0;
+    let int count = record_count(records);
+    while (i < count) {
+        let ShaderRecord rec = list_get<ShaderRecord>(records, i);
+        if (rec.tag == REC_CONST && rec.id == id) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+int function find_deco(
+    borrow ptr list.List<ShaderRecord> records,
+    uint32 target,
+    uint32 decoration
+) {
+    var int i = 0;
+    let int count = record_count(records);
+    while (i < count) {
+        let ShaderRecord rec = list_get<ShaderRecord>(records, i);
+        if (rec.tag == REC_DECO && rec.id == target && rec.a == decoration) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+int function find_member_offset(
+    borrow ptr list.List<ShaderRecord> records,
+    uint32 struct_id,
+    uint32 member_index
+) {
+    var int i = 0;
+    let int count = record_count(records);
+    while (i < count) {
+        let ShaderRecord rec = list_get<ShaderRecord>(records, i);
+        if (rec.tag == REC_MEMBER_DECO && rec.id == struct_id
+            && rec.a == member_index && rec.b == (35 as uint32)) {
+            return rec.c as int;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+uint64 function type_byte_size(
+    borrow ptr list.List<ShaderRecord> records,
+    uint32 type_id,
+    int depth
+) {
+    if (depth > 16) {
+        return 0 as uint64;
+    }
+    let int index = find_type(records, type_id);
+    if (index < 0) {
+        return 0 as uint64;
+    }
+    let ShaderRecord t = list_get<ShaderRecord>(records, index);
+    if (t.a == (21 as uint32) || t.a == (22 as uint32)) {
+        return ((t.b as uint64) + (7 as uint64)) / (8 as uint64);
+    }
+    if (t.a == (23 as uint32) || t.a == (24 as uint32)) {
+        let uint64 part = type_byte_size(records, t.b, depth + 1);
+        if (part == (0 as uint64)) {
+            return 0 as uint64;
+        }
+        return part * (t.c as uint64);
+    }
+    if (t.a == (28 as uint32)) {
+        let int length_index = find_const(records, t.c);
+        if (length_index < 0) {
+            return 0 as uint64;
+        }
+        let ShaderRecord c = list_get<ShaderRecord>(records, length_index);
+        if (!c.flag) {
+            return 0 as uint64;
+        }
+        let int stride_index = find_deco(records, type_id, 6 as uint32);
+        if (stride_index >= 0) {
+            let ShaderRecord stride = list_get<ShaderRecord>(records, stride_index);
+            return (stride.b as uint64) * (c.b as uint64);
+        }
+        let uint64 element = type_byte_size(records, t.b, depth + 1);
+        return element * (c.b as uint64);
+    }
+    if (t.a == (30 as uint32)) {
+        var uint64 max_end = 0 as uint64;
+        var int i = 0;
+        let int count = record_count(records);
+        var bool saw_member = false;
+        while (i < count) {
+            let ShaderRecord m = list_get<ShaderRecord>(records, i);
+            if (m.tag == REC_MEMBER && m.id == type_id) {
+                saw_member = true;
+                let int offset = find_member_offset(records, type_id, m.a);
+                if (offset < 0) {
+                    return 0 as uint64;
+                }
+                let uint64 part = type_byte_size(records, m.b, depth + 1);
+                if (part == (0 as uint64)) {
+                    return 0 as uint64;
+                }
+                let uint64 end = (offset as uint64) + part;
+                if (end > max_end) {
+                    max_end = end;
+                }
+            }
+            i = i + 1;
+        }
+        if (!saw_member) {
+            return 0 as uint64;
+        }
+        return max_end;
+    }
+    return 0 as uint64;
+}
+
+uint32 function pointer_pointee(
+    borrow ptr list.List<ShaderRecord> records,
+    uint32 pointer_type
+) {
+    let int index = find_type(records, pointer_type);
+    if (index < 0) {
+        return 0 as uint32;
+    }
+    let ShaderRecord t = list_get<ShaderRecord>(records, index);
+    if (t.a != (32 as uint32)) {
+        return 0 as uint32;
+    }
+    return t.c;
+}
+
+// Returns the descriptor kind for a resolved value type, or 0 when the type is
+// not one of the descriptor resource types the GPU layer supports.
+int function binding_kind_for_value_type(
+    borrow ptr list.List<ShaderRecord> records,
+    uint32 type_id,
+    int depth
+) {
+    if (depth > 16) {
+        return 0;
+    }
+    let int index = find_type(records, type_id);
+    if (index < 0) {
+        return 0;
+    }
+    let ShaderRecord t = list_get<ShaderRecord>(records, index);
+    if (t.a == (27 as uint32)) {
+        return GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER;
+    }
+    if (t.a == (25 as uint32)) {
+        if (t.b == (2 as uint32)) {
+            return GPU_DESCRIPTOR_STORAGE_IMAGE;
+        }
+        return GPU_DESCRIPTOR_SAMPLED_IMAGE;
+    }
+    if (t.a == (26 as uint32)) {
+        return GPU_DESCRIPTOR_SAMPLER;
+    }
+    if (t.a == (28 as uint32)) {
+        let int resolved = binding_kind_for_value_type(records, t.b, depth + 1);
+        return resolved;
+    }
+    return 0;
+}
+
+uint32 function binding_array_count(
+    borrow ptr list.List<ShaderRecord> records,
+    uint32 pointer_type,
+    int depth
+) {
+    if (depth > 16) {
+        return 0 as uint32;
+    }
+    var uint32 current = pointer_pointee(records, pointer_type);
+    if (current == (0 as uint32)) {
+        return 0 as uint32;
+    }
+    var uint32 count = 1 as uint32;
+    var int level = 0;
+    while (level < 16) {
+        let int index = find_type(records, current);
+        if (index < 0) {
+            return 0 as uint32;
+        }
+        let ShaderRecord t = list_get<ShaderRecord>(records, index);
+        if (t.a != (28 as uint32)) {
+            return count;
+        }
+        let int length_index = find_const(records, t.c);
+        if (length_index < 0) {
+            return 0 as uint32;
+        }
+        let ShaderRecord c = list_get<ShaderRecord>(records, length_index);
+        if (!c.flag) {
+            return 0 as uint32;
+        }
+        count = count * c.b;
+        current = t.b;
+        level = level + 1;
+    }
+    return 0 as uint32;
+}
+
+uint32 function variable_stage_mask(
+    borrow ptr list.List<ShaderRecord> records,
+    uint32 var_id
+) {
+    var int entry_count = 0;
+    var uint32 single_mask = 0 as uint32;
+    var uint32 all_mask = 0 as uint32;
+    var int i = 0;
+    let int count = record_count(records);
+    while (i < count) {
+        let ShaderRecord rec = list_get<ShaderRecord>(records, i);
+        if (rec.tag == REC_ENTRY) {
+            entry_count = entry_count + 1;
+            single_mask = rec.a;
+            all_mask = all_mask | rec.a;
+        }
+        i = i + 1;
+    }
+    if (entry_count <= 0) {
+        return 0 as uint32;
+    }
+    var uint32 mask = 0 as uint32;
+    i = 0;
+    while (i < count) {
+        let ShaderRecord rec = list_get<ShaderRecord>(records, i);
+        if (rec.tag == REC_INTERFACE && rec.id == var_id) {
+            mask = mask | rec.b;
+        }
+        i = i + 1;
+    }
+    if (mask != (0 as uint32)) {
+        return mask;
+    }
+    if (entry_count == 1) {
+        return single_mask;
+    }
+    return all_mask;
+}
+
+int function io_component_count(
+    borrow ptr list.List<ShaderRecord> records,
+    uint32 pointer_type
+) {
+    let uint32 pointee = pointer_pointee(records, pointer_type);
+    if (pointee == (0 as uint32)) {
+        return 0;
+    }
+    let int index = find_type(records, pointee);
+    if (index < 0) {
+        return 0;
+    }
+    let ShaderRecord t = list_get<ShaderRecord>(records, index);
+    if (t.a == (23 as uint32)) {
+        return t.c as int;
+    }
+    if (t.a == (21 as uint32) || t.a == (22 as uint32)) {
+        return 1;
+    }
+    return 0;
+}
+
+// Reflected shader module. Arrays are owned by the module value and released
+// with its scope; no backend handles are stored here.
+public class ShaderModule {
+    private owned ptr ShaderEntryPointInfo entries;
+    private int entry_count;
+    private owned ptr ShaderBindingInfo bindings;
+    private int binding_count;
+    private owned ptr ShaderIoInfo ios;
+    private int io_count;
+    private uint32 header_version;
+    private uint32 id_bound;
+    private uint64 words_digest;
+    private int word_total;
+    private bool push_constant_present;
+    private int push_constant_bytes;
+    private uint32 push_constant_stages;
+    private uint32 push_constant_type;
+
+    public function entry_count() -> int {
+        return self.entry_count;
+    }
+
+    public function entry_at(int index) -> result.Result<ShaderEntryPointInfo, int> {
+        if (index < 0 || index >= self.entry_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(self.entries[index]);
+    }
+
+    public function binding_count() -> int {
+        return self.binding_count;
+    }
+
+    public function binding_at(int index) -> result.Result<ShaderBindingInfo, int> {
+        if (index < 0 || index >= self.binding_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(self.bindings[index]);
+    }
+
+    public function io_count() -> int {
+        return self.io_count;
+    }
+
+    public function io_at(int index) -> result.Result<ShaderIoInfo, int> {
+        if (index < 0 || index >= self.io_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(self.ios[index]);
+    }
+
+    public function bound() -> uint32 {
+        return self.id_bound;
+    }
+
+    public function version_word() -> uint32 {
+        return self.header_version;
+    }
+
+    public function words_hash() -> uint64 {
+        return self.words_digest;
+    }
+
+    public function word_count() -> int {
+        return self.word_total;
+    }
+
+    public function has_push_constant() -> bool {
+        return self.push_constant_present;
+    }
+
+    public function push_constant_size() -> int {
+        return self.push_constant_bytes;
+    }
+
+    public function push_constant_stages() -> uint32 {
+        return self.push_constant_stages;
+    }
+
+    public function push_constant_type() -> uint32 {
+        return self.push_constant_type;
+    }
+
+    // Checks that an entry point with this name exists for one of the stages
+    // in `stage_mask`. Returns `Ok(true)` on a match and a structured
+    // `GPU_ERR_SHADER_FORMAT` diagnostic when the stage or name is missing.
+    public function validate_entry(
+        string entry_name,
+        uint32 stage_mask
+    ) -> result.Result<bool, ShaderDiagnostic> {
+        if (stage_mask == (0 as uint32)) {
+            return result.err(shader_diagnostic(
+                GPU_ERR_INVALID_ARGUMENT, 1, 0, 0 as uint32));
+        }
+        let uint64 name_hash = shader_hash_text(entry_name);
+        let int name_length = entry_name.length;
+        var bool saw_stage = false;
+        var int i = 0;
+        while (i < self.entry_count) {
+            let ShaderEntryPointInfo e = self.entries[i];
+            if ((e.stage_mask & stage_mask) != (0 as uint32)) {
+                saw_stage = true;
+                if (e.name_hash == name_hash && e.name_length == name_length) {
+                    return result.ok(true);
+                }
+            }
+            i = i + 1;
+        }
+        if (!saw_stage) {
+            return result.err(shader_diagnostic(
+                GPU_ERR_SHADER_FORMAT, 15, 0, stage_mask));
+        }
+        return result.err(shader_diagnostic(
+            GPU_ERR_SHADER_FORMAT, 16, 0, stage_mask));
+    }
+
+    // Verifies that every reflected descriptor binding at `stage_mask` is
+    // declared by `layout` with the same kind, count and stage coverage.
+    // Additional layout bindings for other stages are allowed.
+    public function validate_layout(
+        borrow ptr DescriptorLayout layout,
+        uint32 stage_mask
+    ) -> result.Result<bool, ShaderDiagnostic> {
+        if (stage_mask == (0 as uint32)) {
+            return result.err(shader_diagnostic(
+                GPU_ERR_INVALID_ARGUMENT, 1, 0, 0 as uint32));
+        }
+        var int i = 0;
+        while (i < self.binding_count) {
+            let ShaderBindingInfo b = self.bindings[i];
+            let uint32 used_stages = b.stages & stage_mask;
+            if (used_stages == (0 as uint32)) {
+                i = i + 1;
+                continue;
+            }
+            let int index = (*layout).find_binding(b.binding);
+            if (index < 0) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_DESCRIPTOR_BINDING, 1, 0, b.binding));
+            }
+            let DescriptorBinding declared = (*layout).binding_unchecked(index);
+            if (declared.kind != b.kind) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_DESCRIPTOR_TYPE, 2, 0, b.binding));
+            }
+            if (declared.count != b.count) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_DESCRIPTOR_BINDING, 3, 0, b.binding));
+            }
+            if ((declared.stages & used_stages) != used_stages) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_DESCRIPTOR_BINDING, 4, 0, b.binding));
+            }
+            i = i + 1;
+        }
+        return result.ok(true);
+    }
+
+    // Checks the reflected push-constant block against a device limit. A
+    // module without push constants always succeeds.
+    public function validate_push_constants(int max_bytes) -> result.Result<bool, ShaderDiagnostic> {
+        if (max_bytes < 0) {
+            return result.err(shader_diagnostic(
+                GPU_ERR_INVALID_ARGUMENT, 1, 0, 0 as uint32));
+        }
+        if (self.push_constant_present && self.push_constant_bytes > max_bytes) {
+            return result.err(shader_diagnostic(
+                GPU_ERR_CAPACITY, 1, 0, self.push_constant_bytes as uint32));
+        }
+        return result.ok(true);
+    }
+
+    // Deterministic signature over reflected binding metadata, independent of
+    // declaration order in the SPIR-V module.
+    public function binding_signature() -> uint64 {
+        var uint64 total = 14695981039346656037 as uint64;
+        var int i = 0;
+        while (i < self.binding_count) {
+            let ShaderBindingInfo b = self.bindings[i];
+            total = shader_hash_u64(total, b.set as uint64);
+            total = shader_hash_u64(total, b.binding as uint64);
+            total = shader_hash_u64(total, b.kind as uint64);
+            total = shader_hash_u64(total, b.count as uint64);
+            total = shader_hash_u64(total, b.stages as uint64);
+            i = i + 1;
+        }
+        return total;
+    }
+}
+
+
+// Parses and validates a SPIR-V word stream. The module does not retain the
+// input buffer; only derived metadata and deterministic hashes are copied.
+public result.Result<ShaderModule, ShaderDiagnostic> function parse_spirv_words(
+    borrow ptr uint32 words,
+    int word_count
+) {
+    if (word_count < 5) {
+        return result.err(shader_diagnostic(GPU_ERR_SHADER_FORMAT, 1, 0, 0 as uint32));
+    }
+    let uint32 magic = words[0] as uint32;
+    if (magic == SPIRV_MAGIC_SWAPPED) {
+        return result.err(shader_diagnostic(GPU_ERR_SHADER_FORMAT, 3, 0, magic));
+    }
+    if (magic != SPIRV_MAGIC) {
+        return result.err(shader_diagnostic(GPU_ERR_SHADER_FORMAT, 2, 0, magic));
+    }
+    let uint32 version = words[1] as uint32;
+    if (words[4] != (0 as uint32)) {
+        return result.err(shader_diagnostic(GPU_ERR_SHADER_FORMAT, 4, 4, words[4] as uint32));
+    }
+    let uint32 major = (version >> (16 as uint32)) & (255 as uint32);
+    let uint32 minor = (version >> (8 as uint32)) & (255 as uint32);
+    if (major != (1 as uint32) || minor > (6 as uint32)) {
+        return result.err(shader_diagnostic(GPU_ERR_SHADER_FORMAT, 5, 1, version));
+    }
+    let uint32 bound = words[3] as uint32;
+    if (bound == (0 as uint32) || bound > (1048576 as uint32)) {
+        return result.err(shader_diagnostic(GPU_ERR_SHADER_FORMAT, 6, 3, bound));
+    }
+
+    var list.List<ShaderRecord> records = list_new<ShaderRecord>(48);
+
+    var int pos = 5;
+    while (pos < word_count) {
+        let uint32 first = words[pos] as uint32;
+        let int wc = ((first >> (16 as uint32)) & (65535 as uint32)) as int;
+        let uint32 opcode = first & (65535 as uint32);
+        if (wc <= 0 || pos + wc > word_count) {
+            return result.err(shader_diagnostic(
+                GPU_ERR_SHADER_FORMAT, 7, pos, opcode));
+        }
+        if (opcode == (15 as uint32)) {
+            // EntryPoint: execution model, function id, literal name string,
+            // optional interface id list.
+            if (wc < 4) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            let int model = words[pos + 1] as int;
+            let uint32 fn_id = words[pos + 2] as uint32;
+            var uint64 name_hash = 14695981039346656037 as uint64;
+            var int name_length = 0;
+            var bool terminated = false;
+            var int nw = pos + 3;
+            while (nw < pos + wc && !terminated) {
+                let uint32 name_word = words[nw] as uint32;
+                var int byte_index = 0;
+                while (byte_index < 4) {
+                    let int octet = ((name_word >> ((byte_index * 8) as uint32)) & (255 as uint32)) as int;
+                    if (octet == 0) {
+                        terminated = true;
+                        byte_index = 4;
+                    } else {
+                        name_hash = shader_hash_octet(name_hash, octet);
+                        name_length = name_length + 1;
+                        byte_index = byte_index + 1;
+                    }
+                }
+                if (!terminated) {
+                    nw = nw + 1;
+                }
+            }
+            if (!terminated) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 9, pos, opcode));
+            }
+            let uint32 entry_stage = shader_stage_mask_for_model_u32(model);
+            record_add(&records, ShaderRecord {
+                tag: REC_ENTRY,
+                id: fn_id,
+                a: entry_stage,
+                b: model as uint32,
+                c: pos as uint32,
+                d: name_length as uint32,
+                e: 0 as uint32,
+                w: name_hash,
+                flag: false
+            });
+            var int interface_word = nw + 1;
+            while (interface_word < pos + wc) {
+                let uint32 iface_id = words[interface_word] as uint32;
+                record_add(&records, ShaderRecord {
+                    tag: REC_INTERFACE,
+                    id: iface_id,
+                    a: 0 as uint32,
+                    b: entry_stage,
+                    c: 0 as uint32,
+                    d: 0 as uint32,
+                    e: 0 as uint32,
+                    w: 0 as uint64,
+                    flag: false
+                });
+                interface_word = interface_word + 1;
+            }
+        } else if (opcode == (19 as uint32) || opcode == (20 as uint32)
+            || opcode == (26 as uint32)) {
+            if (wc < 2) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_TYPE,
+                id: words[pos + 1] as uint32,
+                a: opcode,
+                b: 0 as uint32,
+                c: 0 as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        } else if (opcode == (21 as uint32) || opcode == (22 as uint32)) {
+            if (wc < 3) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            var uint32 signedness = 0 as uint32;
+            if (wc >= 4) {
+                signedness = words[pos + 3] as uint32;
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_TYPE,
+                id: words[pos + 1] as uint32,
+                a: opcode,
+                b: words[pos + 2] as uint32,
+                c: signedness,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        } else if (opcode == (23 as uint32) || opcode == (24 as uint32)) {
+            if (wc < 4) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_TYPE,
+                id: words[pos + 1] as uint32,
+                a: opcode,
+                b: words[pos + 2] as uint32,
+                c: words[pos + 3] as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        } else if (opcode == (25 as uint32)) {
+            if (wc < 9) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_TYPE,
+                id: words[pos + 1] as uint32,
+                a: opcode,
+                b: words[pos + 2] as uint32,
+                c: words[pos + 8] as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        } else if (opcode == (27 as uint32)) {
+            if (wc < 3) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_TYPE,
+                id: words[pos + 1] as uint32,
+                a: opcode,
+                b: words[pos + 2] as uint32,
+                c: 0 as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        } else if (opcode == (28 as uint32)) {
+            if (wc < 4) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_TYPE,
+                id: words[pos + 1] as uint32,
+                a: opcode,
+                b: words[pos + 2] as uint32,
+                c: words[pos + 3] as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        } else if (opcode == (29 as uint32)) {
+            if (wc < 3) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_TYPE,
+                id: words[pos + 1] as uint32,
+                a: opcode,
+                b: words[pos + 2] as uint32,
+                c: 0 as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        } else if (opcode == (30 as uint32)) {
+            if (wc < 2) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            let uint32 struct_id = words[pos + 1] as uint32;
+            record_add(&records, ShaderRecord {
+                tag: REC_TYPE,
+                id: struct_id,
+                a: opcode,
+                b: (wc - 2) as uint32,
+                c: 0 as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+            var int mi = 2;
+            while (mi < wc) {
+                record_add(&records, ShaderRecord {
+                    tag: REC_MEMBER,
+                    id: struct_id,
+                    a: (mi - 2) as uint32,
+                    b: words[pos + mi] as uint32,
+                    c: 0 as uint32,
+                    d: 0 as uint32,
+                    e: 0 as uint32,
+                    w: 0 as uint64,
+                    flag: false
+                });
+                mi = mi + 1;
+            }
+        } else if (opcode == (32 as uint32)) {
+            if (wc < 4) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_TYPE,
+                id: words[pos + 1] as uint32,
+                a: opcode,
+                b: words[pos + 2] as uint32,
+                c: words[pos + 3] as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        } else if (opcode == (43 as uint32)) {
+            if (wc < 4) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_CONST,
+                id: words[pos + 2] as uint32,
+                a: words[pos + 1] as uint32,
+                b: words[pos + 3] as uint32,
+                c: 0 as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: true
+            });
+        } else if (opcode == (54 as uint32)) {
+            if (wc < 5) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_FUNCTION,
+                id: words[pos + 2] as uint32,
+                a: 0 as uint32,
+                b: 0 as uint32,
+                c: 0 as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        } else if (opcode == (59 as uint32)) {
+            if (wc < 4) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_VAR,
+                id: words[pos + 2] as uint32,
+                a: words[pos + 1] as uint32,
+                b: words[pos + 3] as uint32,
+                c: pos as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        } else if (opcode == (71 as uint32)) {
+            if (wc < 3) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            let uint32 decoration = words[pos + 2] as uint32;
+            let bool needs_value = decoration == (34 as uint32)
+                || decoration == (33 as uint32)
+                || decoration == (30 as uint32)
+                || decoration == (11 as uint32)
+                || decoration == (35 as uint32)
+                || decoration == (6 as uint32)
+                || decoration == (1 as uint32);
+            if (needs_value && wc < 4) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            var uint32 value = 0 as uint32;
+            if (wc >= 4) {
+                value = words[pos + 3] as uint32;
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_DECO,
+                id: words[pos + 1] as uint32,
+                a: decoration,
+                b: value,
+                c: 0 as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        } else if (opcode == (72 as uint32)) {
+            if (wc < 4) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            let uint32 member_decoration = words[pos + 3] as uint32;
+            if (member_decoration == (35 as uint32) && wc < 5) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            var uint32 value = 0 as uint32;
+            if (wc >= 5) {
+                value = words[pos + 4] as uint32;
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_MEMBER_DECO,
+                id: words[pos + 1] as uint32,
+                a: words[pos + 2] as uint32,
+                b: member_decoration,
+                c: value,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
+        }
+        pos = pos + wc;
+    }
+
+    var int entry_count = 0;
+    var int record_total = record_count(&records);
+    var int ri = 0;
+    while (ri < record_total) {
+        let ShaderRecord rec = list_get<ShaderRecord>(&records, ri);
+        if (rec.tag == REC_ENTRY) {
+            entry_count = entry_count + 1;
+        }
+        ri = ri + 1;
+    }
+    if (entry_count <= 0) {
+        return result.err(shader_diagnostic(GPU_ERR_SHADER_FORMAT, 10, 0, 0 as uint32));
+    }
+    ri = 0;
+    while (ri < record_total) {
+        let ShaderRecord entry = list_get<ShaderRecord>(&records, ri);
+        if (entry.tag == REC_ENTRY) {
+            var bool defined = false;
+            var int fi = 0;
+            while (fi < record_total) {
+                let ShaderRecord candidate = list_get<ShaderRecord>(&records, fi);
+                if (candidate.tag == REC_FUNCTION && candidate.id == entry.id) {
+                    defined = true;
+                }
+                fi = fi + 1;
+            }
+            if (!defined) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 11, entry.c as int, entry.id));
+            }
+        }
+        ri = ri + 1;
+    }
+
+    var bool push_present = false;
+    var int push_bytes = 0;
+    var uint32 push_stages = 0 as uint32;
+    var uint32 push_type = 0 as uint32;
+    let int raw_count = record_count(&records);
+    var int vi = 0;
+    while (vi < raw_count) {
+        let ShaderRecord v = list_get<ShaderRecord>(&records, vi);
+        if (v.tag != REC_VAR) {
+            vi = vi + 1;
+            continue;
+        }
+        let uint32 var_id = v.id;
+        let uint32 var_type = v.a;
+        let uint32 storage = v.b;
+        let int var_word = v.c as int;
+        if (storage == (1 as uint32) || storage == (3 as uint32)) {
+            let int loc_index = find_deco(&records, var_id, 30 as uint32);
+            let int builtin_index = find_deco(&records, var_id, 11 as uint32);
+            if (loc_index >= 0 || builtin_index >= 0) {
+                var uint32 location = 0xFFFFFFFF as uint32;
+                if (loc_index >= 0) {
+                    location = list_get<ShaderRecord>(&records, loc_index).b;
+                }
+                var int built_in = -1;
+                if (builtin_index >= 0) {
+                    built_in = list_get<ShaderRecord>(&records, builtin_index).b as int;
+                }
+                var uint32 builtin_word = 0xFFFFFFFF as uint32;
+                if (built_in >= 0) {
+                    builtin_word = built_in as uint32;
+                }
+                let uint32 io_stages = variable_stage_mask(&records, var_id);
+                let int io_components = io_component_count(&records, var_type);
+                record_add(&records, ShaderRecord {
+                    tag: REC_IO,
+                    id: location,
+                    a: builtin_word,
+                    b: storage,
+                    c: io_stages,
+                    d: var_type,
+                    e: io_components as uint32,
+                    w: 0 as uint64,
+                    flag: false
+                });
+            }
+        } else if (storage == (9 as uint32)) {
+            if (push_present) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 15, var_word, var_id));
+            }
+            let uint32 pointee = pointer_pointee(&records, var_type);
+            if (pointee == (0 as uint32)) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 14, var_word, var_id));
+            }
+            let uint64 size = type_byte_size(&records, pointee, 0);
+            if (size == (0 as uint64)) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 14, var_word, var_id));
+            }
+            push_present = true;
+            push_bytes = size as int;
+            push_stages = variable_stage_mask(&records, var_id);
+            push_type = pointee;
+        } else if (storage == (0 as uint32) || storage == (2 as uint32)
+            || storage == (12 as uint32)) {
+            let int set_index = find_deco(&records, var_id, 34 as uint32);
+            let int binding_index = find_deco(&records, var_id, 33 as uint32);
+            if (set_index < 0 || binding_index < 0) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_DESCRIPTOR_BINDING, 13, var_word, var_id));
+            }
+            let uint32 set_value = list_get<ShaderRecord>(&records, set_index).b;
+            let uint32 binding_value = list_get<ShaderRecord>(&records, binding_index).b;
+            var int kind = 0;
+            if (storage == (2 as uint32)) {
+                kind = GPU_DESCRIPTOR_UNIFORM_BUFFER;
+            } else if (storage == (12 as uint32)) {
+                kind = GPU_DESCRIPTOR_STORAGE_BUFFER;
+            } else if (storage == (0 as uint32)) {
+                let uint32 pointee_kind = pointer_pointee(&records, var_type);
+                if (pointee_kind != (0 as uint32)) {
+                    kind = binding_kind_for_value_type(&records, pointee_kind, 0);
+                }
+            }
+            if (kind == 0) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_DESCRIPTOR_TYPE, 14, var_word, var_id));
+            }
+            let uint32 count = binding_array_count(&records, var_type, 0);
+            if (count == (0 as uint32)) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_DESCRIPTOR_BINDING, 14, var_word, var_id));
+            }
+            var bool duplicate = false;
+            var int di = 0;
+            let int current_count = record_count(&records);
+            while (di < current_count) {
+                let ShaderRecord prior = list_get<ShaderRecord>(&records, di);
+                if (prior.tag == REC_BINDING && prior.a == set_value
+                    && prior.b == binding_value) {
+                    duplicate = true;
+                }
+                di = di + 1;
+            }
+            if (duplicate) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_DESCRIPTOR_BINDING, 12, var_word, binding_value));
+            }
+            var bool writable = false;
+            if (kind == GPU_DESCRIPTOR_STORAGE_BUFFER
+                || kind == GPU_DESCRIPTOR_STORAGE_IMAGE) {
+                writable = true;
+            }
+            let uint32 binding_stages = variable_stage_mask(&records, var_id);
+            record_add(&records, ShaderRecord {
+                tag: REC_BINDING,
+                id: var_type,
+                a: set_value,
+                b: binding_value,
+                c: kind as uint32,
+                d: count,
+                e: binding_stages,
+                w: 0 as uint64,
+                flag: writable
+            });
+        }
+        vi = vi + 1;
+    }
+
+    var int binding_count = 0;
+    var int io_count = 0;
+    entry_count = 0;
+    record_total = record_count(&records);
+    var int ci = 0;
+    while (ci < record_total) {
+        let ShaderRecord rec = list_get<ShaderRecord>(&records, ci);
+        if (rec.tag == REC_ENTRY) { entry_count = entry_count + 1; }
+        if (rec.tag == REC_BINDING) { binding_count = binding_count + 1; }
+        if (rec.tag == REC_IO) { io_count = io_count + 1; }
+        ci = ci + 1;
+    }
+    let int binding_room = binding_count < 1 ? 1 : binding_count;
+    let int io_room = io_count < 1 ? 1 : io_count;
+    let int entry_room = entry_count < 1 ? 1 : entry_count;
+    var ptr ShaderEntryPointInfo entry_block = memory.allocate<ShaderEntryPointInfo>(
+        sizeof(ShaderEntryPointInfo) * entry_room);
+    var ptr ShaderBindingInfo binding_block = memory.allocate<ShaderBindingInfo>(
+        sizeof(ShaderBindingInfo) * binding_room);
+    var ptr ShaderIoInfo io_block = memory.allocate<ShaderIoInfo>(
+        sizeof(ShaderIoInfo) * io_room);
+    if (entry_block == nullptr || binding_block == nullptr || io_block == nullptr) {
+        if (entry_block != nullptr) { memory.deallocate(entry_block); }
+        if (binding_block != nullptr) { memory.deallocate(binding_block); }
+        if (io_block != nullptr) { memory.deallocate(io_block); }
+        return result.err(shader_diagnostic(
+            GPU_ERR_OUT_OF_MEMORY, 0, 0, 0 as uint32));
+    }
+    var int ni = 0;
+    var int bi = 0;
+    var int ii = 0;
+    ci = 0;
+    while (ci < record_total) {
+        let ShaderRecord rec = list_get<ShaderRecord>(&records, ci);
+        if (rec.tag == REC_ENTRY) {
+            entry_block[ni] = ShaderEntryPointInfo {
+                execution_model: rec.b as int,
+                stage_mask: rec.a,
+                function_id: rec.id,
+                name_hash: rec.w,
+                name_length: rec.d as int
+            };
+            ni = ni + 1;
+        } else if (rec.tag == REC_BINDING) {
+            binding_block[bi] = ShaderBindingInfo {
+                set: rec.a,
+                binding: rec.b,
+                kind: rec.c as int,
+                count: rec.d,
+                stages: rec.e,
+                writable: rec.flag,
+                type_id: rec.id
+            };
+            bi = bi + 1;
+        } else if (rec.tag == REC_IO) {
+            var int built_in = -1;
+            if (rec.a != (0xFFFFFFFF as uint32)) {
+                built_in = rec.a as int;
+            }
+            io_block[ii] = ShaderIoInfo {
+                location: rec.id,
+                built_in: built_in,
+                storage_class: rec.b as int,
+                stages: rec.c,
+                type_id: rec.d,
+                components: rec.e as int
+            };
+            ii = ii + 1;
+        }
+        ci = ci + 1;
+    }
+    return result.ok(ShaderModule {
+        entries: entry_block,
+        entry_count: entry_count,
+        bindings: binding_block,
+        binding_count: binding_count,
+        ios: io_block,
+        io_count: io_count,
+        header_version: version,
+        id_bound: bound,
+        words_digest: shader_hash_words(words, word_count),
+        word_total: word_count,
+        push_constant_present: push_present,
+        push_constant_bytes: push_bytes,
+        push_constant_stages: push_stages,
+        push_constant_type: push_type
+    });
+}
+
+// Parses a SPIR-V binary held as bytes. The byte count must be a positive
+// multiple of four; words are decoded little-endian.
+public result.Result<ShaderModule, ShaderDiagnostic> function parse_spirv_bytes(
+    borrow ptr list.List<uint8> bytes
+) {
+    let int byte_len = list_len<uint8>(bytes);
+    if (byte_len < 20 || (byte_len % 4) != 0) {
+        return result.err(shader_diagnostic(
+            GPU_ERR_SHADER_FORMAT, 1, 0, byte_len as uint32));
+    }
+    let int word_count = byte_len / 4;
+    var ptr uint32 words = memory.allocate<uint32>(sizeof(uint32) * word_count);
+    if (words == nullptr) {
+        return result.err(shader_diagnostic(
+            GPU_ERR_OUT_OF_MEMORY, 0, 0, 0 as uint32));
+    }
+    var int w = 0;
+    while (w < word_count) {
+        let int base = w * 4;
+        let uint32 b0 = list_get<uint8>(bytes, base) as uint32;
+        let uint32 b1 = list_get<uint8>(bytes, base + 1) as uint32;
+        let uint32 b2 = list_get<uint8>(bytes, base + 2) as uint32;
+        let uint32 b3 = list_get<uint8>(bytes, base + 3) as uint32;
+        words[w] = b0 | (b1 << (8 as uint32)) | (b2 << (16 as uint32))
+            | (b3 << (24 as uint32));
+        w = w + 1;
+    }
+    let result.Result<ShaderModule, ShaderDiagnostic> parsed = parse_spirv_words(words, word_count);
+    memory.deallocate(words);
+    return parsed;
+}
+
+// Loads and validates a SPIR-V file. File IO failures map to
+// `GPU_ERR_SHADER_IO` with the native error code in `detail`.
+public result.Result<ShaderModule, ShaderDiagnostic> function load_shader_module_file(
+    string path
+) {
+    let result.Result<list.List<uint8>, int> loaded = read_bytes(path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> bytes = raw;
+            return parse_spirv_bytes(&bytes);
+        }
+        case Result.Err(int io_error): {
+            return result.err(shader_diagnostic(GPU_ERR_SHADER_IO, io_error, 0, 0 as uint32));
+        }
+    }
+    return result.err(shader_diagnostic(GPU_ERR_SHADER_IO, 0, 0, 0 as uint32));
+}
+
+// Reads GLSL source text for compilation. Returns `GPU_ERR_SHADER_IO` with the
+// native error code in `detail` when the file cannot be read.
+public result.Result<string_owned, ShaderDiagnostic> function load_shader_source(
+    string path
+) {
+    let result.Result<string_owned, int> loaded = read_text(path);
+    switch (loaded) {
+        case Result.Ok(string_owned text): {
+            return result.ok(text);
+        }
+        case Result.Err(int io_error): {
+            return result.err(shader_diagnostic(GPU_ERR_SHADER_IO, io_error, 0, 0 as uint32));
+        }
+    }
+    return result.err(shader_diagnostic(GPU_ERR_SHADER_IO, 0, 0, 0 as uint32));
+}
+
+// Writes GLSL source text to a file so it can be handed to an external
+// compiler. Returns the native IO error code on failure.
+public result.Result<bool, int> function write_shader_source(string path, string text) {
+    return write_text(path, text);
+}
+
+
+// Deterministic shader cache key. The key mixes the SPIR-V words digest, the
+// entry point name hash, the stage mask, the pipeline layout signature and a
+// caller-supplied toolchain tag, so any change to one of those inputs produces
+// a different key and stale cache files cannot be reused.
+public struct ShaderCacheKey {
+    public uint64 key;
+    public uint64 words_hash;
+    public uint64 entry_hash;
+    public uint64 layout_signature;
+    public uint32 stage_mask;
+    public uint64 toolchain_hash;
+}
+
+public ShaderCacheKey function make_shader_cache_key(
+    borrow ptr ShaderModule mod,
+    uint32 stage_mask,
+    string entry_point,
+    uint64 layout_signature,
+    string toolchain_tag
+) {
+    let uint64 words_hash = (*mod).words_hash();
+    let uint64 entry_hash = shader_hash_text(entry_point);
+    let uint64 toolchain_hash = shader_hash_text(toolchain_tag);
+    var uint64 key = 14695981039346656037 as uint64;
+    key = shader_hash_u64(key, 0x5348504B as uint64);
+    key = shader_hash_u64(key, words_hash);
+    key = shader_hash_u64(key, entry_hash);
+    key = shader_hash_u64(key, layout_signature);
+    key = shader_hash_u64(key, stage_mask as uint64);
+    key = shader_hash_u64(key, toolchain_hash);
+    return ShaderCacheKey {
+        key: key,
+        words_hash: words_hash,
+        entry_hash: entry_hash,
+        layout_signature: layout_signature,
+        stage_mask: stage_mask,
+        toolchain_hash: toolchain_hash
+    };
+}
+
+public struct ShaderCacheEntry {
+    public bool found;
+    public bool occupied;
+    public uint64 key;
+    public uint64 words_hash;
+    public uint64 entry_hash;
+    public uint64 layout_signature;
+    public uint32 stage_mask;
+    public uint64 toolchain_hash;
+    public uint64 spirv_hash;
+    public uint32 byte_size;
+}
+
+ShaderCacheEntry function empty_cache_entry() {
+    return ShaderCacheEntry {
+        found: false,
+        occupied: false,
+        key: 0 as uint64,
+        words_hash: 0 as uint64,
+        entry_hash: 0 as uint64,
+        layout_signature: 0 as uint64,
+        stage_mask: 0 as uint32,
+        toolchain_hash: 0 as uint64,
+        spirv_hash: 0 as uint64,
+        byte_size: 0 as uint32
+    };
+}
+
+bool function cache_key_matches(ShaderCacheEntry entry, ShaderCacheKey key) {
+    return entry.occupied && entry.key == key.key
+        && entry.words_hash == key.words_hash
+        && entry.entry_hash == key.entry_hash
+        && entry.layout_signature == key.layout_signature
+        && entry.stage_mask == key.stage_mask
+        && entry.toolchain_hash == key.toolchain_hash;
+}
+
+// In-memory shader artifact cache keyed by `ShaderCacheKey`. Slots are owned
+// metadata; no locks are taken because the cache is a single-owner value.
+public class ShaderCache {
+    private owned ptr ShaderCacheEntry slots;
+    private int capacity;
+    private int entry_count;
+    private int hit_count;
+    private int miss_count;
+    private int insert_count;
+    private int invalidate_count;
+    private bool shut_down;
+
+    public static function create(int capacity) -> result.Result<ShaderCache, int> {
+        if (capacity <= 0 || capacity > 65536) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var ptr ShaderCacheEntry block = memory.allocate<ShaderCacheEntry>(
+            sizeof(ShaderCacheEntry) * capacity);
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < capacity) {
+            block[i] = empty_cache_entry();
+            i = i + 1;
+        }
+        return result.ok(ShaderCache {
+            slots: block,
+            capacity: capacity,
+            entry_count: 0,
+            hit_count: 0,
+            miss_count: 0,
+            insert_count: 0,
+            invalidate_count: 0,
+            shut_down: false
+        });
+    }
+
+    public function capacity() -> int {
+        return self.capacity;
+    }
+
+    public function entry_count() -> int {
+        return self.entry_count;
+    }
+
+    public function hit_count() -> int {
+        return self.hit_count;
+    }
+
+    public function miss_count() -> int {
+        return self.miss_count;
+    }
+
+    public function insert_count() -> int {
+        return self.insert_count;
+    }
+
+    public function invalidate_count() -> int {
+        return self.invalidate_count;
+    }
+
+    public function lookup(ShaderCacheKey key) -> ShaderCacheEntry {
+        if (self.shut_down) {
+            return empty_cache_entry();
+        }
+        var int i = 0;
+        while (i < self.capacity) {
+            let ShaderCacheEntry slot = self.slots[i];
+            if (cache_key_matches(slot, key)) {
+                self.hit_count = self.hit_count + 1;
+                var ShaderCacheEntry found = slot;
+                found.found = true;
+                return found;
+            }
+            i = i + 1;
+        }
+        self.miss_count = self.miss_count + 1;
+        return empty_cache_entry();
+    }
+
+    public function store(
+        ShaderCacheKey key,
+        uint64 spirv_hash,
+        uint32 byte_size
+    ) -> result.Result<bool, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        var int i = 0;
+        while (i < self.capacity) {
+            let ShaderCacheEntry slot = self.slots[i];
+            if (slot.occupied && slot.key == key.key) {
+                if (cache_key_matches(slot, key)
+                    && slot.spirv_hash == spirv_hash
+                    && slot.byte_size == byte_size) {
+                    return result.ok(true);
+                }
+                return result.err(GPU_ERR_SHADER_CACHE);
+            }
+            i = i + 1;
+        }
+        if (self.entry_count >= self.capacity) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        var int target = 0;
+        while (target < self.capacity) {
+            if (!self.slots[target].occupied) {
+                self.slots[target] = ShaderCacheEntry {
+                    found: false,
+                    occupied: true,
+                    key: key.key,
+                    words_hash: key.words_hash,
+                    entry_hash: key.entry_hash,
+                    layout_signature: key.layout_signature,
+                    stage_mask: key.stage_mask,
+                    toolchain_hash: key.toolchain_hash,
+                    spirv_hash: spirv_hash,
+                    byte_size: byte_size
+                };
+                self.entry_count = self.entry_count + 1;
+                self.insert_count = self.insert_count + 1;
+                return result.ok(true);
+            }
+            target = target + 1;
+        }
+        return result.err(GPU_ERR_CAPACITY);
+    }
+
+    public function invalidate(uint64 key) -> bool {
+        if (self.shut_down) {
+            return false;
+        }
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.slots[i].occupied && self.slots[i].key == key) {
+                self.slots[i] = empty_cache_entry();
+                self.entry_count = self.entry_count - 1;
+                self.invalidate_count = self.invalidate_count + 1;
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public function contains(ShaderCacheKey key) -> bool {
+        if (self.shut_down) {
+            return false;
+        }
+        var int i = 0;
+        while (i < self.capacity) {
+            if (cache_key_matches(self.slots[i], key)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public function clear() -> int {
+        if (self.shut_down) {
+            return 0;
+        }
+        let int removed = self.entry_count;
+        var int i = 0;
+        while (i < self.capacity) {
+            self.slots[i] = empty_cache_entry();
+            i = i + 1;
+        }
+        self.entry_count = 0;
+        self.invalidate_count = self.invalidate_count + removed;
+        return removed;
+    }
+
+    public function shutdown() -> int {
+        if (self.shut_down) {
+            return 0;
+        }
+        let int removed = self.clear();
+        self.shut_down = true;
+        return removed;
+    }
+
+    public function is_shutdown() -> bool {
+        return self.shut_down;
+    }
+}
+
+void function cache_append_octet(borrow mut ptr list.List<uint8> out, int value) {
+    list_push<uint8>(out, (value & 255) as uint8);
+}
+
+void function cache_append_u32(borrow mut ptr list.List<uint8> out, uint32 value) {
+    var int i = 0;
+    while (i < 4) {
+        cache_append_octet(out, ((value >> ((i * 8) as uint32)) & (255 as uint32)) as int);
+        i = i + 1;
+    }
+}
+
+void function cache_append_u64(borrow mut ptr list.List<uint8> out, uint64 value) {
+    var int i = 0;
+    while (i < 8) {
+        cache_append_octet(out, ((value >> ((i * 8) as uint64)) & (255 as uint64)) as int);
+        i = i + 1;
+    }
+}
+
+uint32 function cache_read_u32(borrow ptr list.List<uint8> bytes, int offset) {
+    var uint32 value = 0 as uint32;
+    var int i = 0;
+    while (i < 4) {
+        let uint32 part = list_get<uint8>(bytes, offset + i) as uint32;
+        value = value | (part << ((i * 8) as uint32));
+        i = i + 1;
+    }
+    return value;
+}
+
+uint64 function cache_read_u64(borrow ptr list.List<uint8> bytes, int offset) {
+    var uint64 value = 0 as uint64;
+    var int i = 0;
+    while (i < 8) {
+        let uint64 part = list_get<uint8>(bytes, offset + i) as uint64;
+        value = value | (part << ((i * 8) as uint64));
+        i = i + 1;
+    }
+    return value;
+}
+
+uint64 function shader_bytes_hash(borrow ptr list.List<uint8> bytes) {
+    var uint64 h = 14695981039346656037 as uint64;
+    var int i = 0;
+    let int count = list_len<uint8>(bytes);
+    while (i < count) {
+        h = shader_hash_octet(h, list_get<uint8>(bytes, i) as int);
+        i = i + 1;
+    }
+    return h;
+}
+
+// Writes a cache artifact header and payload. The header records the full
+// `ShaderCacheKey` plus the payload digest and byte size; `read_shader_cache_file`
+// rejects any header/payload mismatch before handing bytes back.
+public result.Result<bool, int> function write_shader_cache_file(
+    string path,
+    ShaderCacheKey key,
+    borrow ptr list.List<uint8> spirv_bytes
+) {
+    let int byte_len = list_len<uint8>(spirv_bytes);
+    var list.List<uint8> out = list_new<uint8>(68 + byte_len);
+    cache_append_octet(&out, 78); // N
+    cache_append_octet(&out, 82); // R
+    cache_append_octet(&out, 81); // Q
+    cache_append_octet(&out, 83); // S
+    cache_append_octet(&out, 67); // C
+    cache_append_octet(&out, 65); // A
+    cache_append_octet(&out, 67); // C
+    cache_append_octet(&out, 72); // H
+    cache_append_u32(&out, 1 as uint32);
+    cache_append_u64(&out, key.key);
+    cache_append_u64(&out, key.words_hash);
+    cache_append_u64(&out, key.entry_hash);
+    cache_append_u64(&out, key.layout_signature);
+    cache_append_u64(&out, key.toolchain_hash);
+    cache_append_u32(&out, key.stage_mask);
+    cache_append_u32(&out, byte_len as uint32);
+    cache_append_u64(&out, shader_bytes_hash(spirv_bytes));
+    var int i = 0;
+    while (i < byte_len) {
+        cache_append_octet(&out, list_get<uint8>(spirv_bytes, i) as int);
+        i = i + 1;
+    }
+    switch (write_bytes(path, &out)) {
+        case Result.Ok(int written): { return result.ok(true); }
+        case Result.Err(int code): { return result.err(code); }
+    }
+    return result.err(GPU_ERR_SHADER_CACHE);
+}
+
+// Reads and verifies a cache artifact. Returns `Ok(payload)` only when the
+// header magic/version, every key field and the payload digest all match.
+public result.Result<list.List<uint8>, ShaderDiagnostic> function read_shader_cache_file(
+    string path,
+    ShaderCacheKey expected
+) {
+    let result.Result<list.List<uint8>, int> loaded = read_bytes(path);
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> bytes = raw;
+            let int total = list_len<uint8>(&bytes);
+            if (total < 68) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_CACHE, 18, 0, total as uint32));
+            }
+            let int m0 = list_get<uint8>(&bytes, 0) as int;
+            let int m1 = list_get<uint8>(&bytes, 1) as int;
+            let int m2 = list_get<uint8>(&bytes, 2) as int;
+            let int m3 = list_get<uint8>(&bytes, 3) as int;
+            let int m4 = list_get<uint8>(&bytes, 4) as int;
+            let int m5 = list_get<uint8>(&bytes, 5) as int;
+            let int m6 = list_get<uint8>(&bytes, 6) as int;
+            let int m7 = list_get<uint8>(&bytes, 7) as int;
+            if (m0 != 78 || m1 != 82 || m2 != 81 || m3 != 83
+                || m4 != 67 || m5 != 65 || m6 != 67 || m7 != 72) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_CACHE, 18, 0, 0 as uint32));
+            }
+            if (cache_read_u32(&bytes, 8) != (1 as uint32)) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_CACHE, 18, 8, cache_read_u32(&bytes, 8)));
+            }
+            let uint64 key_value = cache_read_u64(&bytes, 12);
+            let uint64 words_hash = cache_read_u64(&bytes, 20);
+            let uint64 entry_hash = cache_read_u64(&bytes, 28);
+            let uint64 layout_signature = cache_read_u64(&bytes, 36);
+            let uint64 toolchain_hash = cache_read_u64(&bytes, 44);
+            let uint32 stage_mask = cache_read_u32(&bytes, 52);
+            let uint32 payload_size = cache_read_u32(&bytes, 56);
+            let uint64 payload_hash = cache_read_u64(&bytes, 60);
+            if (key_value != expected.key || words_hash != expected.words_hash
+                || entry_hash != expected.entry_hash
+                || layout_signature != expected.layout_signature
+                || stage_mask != expected.stage_mask
+                || toolchain_hash != expected.toolchain_hash) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_CACHE, 19, 12, key_value as uint32));
+            }
+            let int expected_total = 68 + (payload_size as int);
+            if (payload_size == (0 as uint32) || total != expected_total) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_CACHE, 19, 56, payload_size));
+            }
+            var list.List<uint8> payload = list_new<uint8>(payload_size as int);
+            var int i = 0;
+            while (i < (payload_size as int)) {
+                list_push<uint8>(&payload, list_get<uint8>(&bytes, 68 + i));
+                i = i + 1;
+            }
+            if (shader_bytes_hash(&payload) != payload_hash) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_CACHE, 19, 60, payload_hash as uint32));
+            }
+            return result.ok(payload);
+        }
+        case Result.Err(int io_error): {
+            return result.err(shader_diagnostic(
+                GPU_ERR_SHADER_IO, io_error, 0, 0 as uint32));
+        }
+    }
+    return result.err(shader_diagnostic(GPU_ERR_SHADER_IO, 0, 0, 0 as uint32));
+}
+
+// Result of probing the host for an external GLSL compiler. `available` is
+// false when neither `glslc` nor `glslangValidator` could be run; `probe_error`
+// then carries 1 (not found), 2 (permission), 3 (working directory), or
+// 1000 + native code for other failures.
+public struct ShaderToolchain {
+    public bool available;
+    public int kind;
+    public string_owned program;
+    public string_owned version_text;
+    public int probe_error;
+}
+
+public struct ShaderCompileResult {
+    public bool success;
+    public int tool_kind;
+    public int exit_code;
+    public bool has_source_location;
+    public int source_line;
+    public int source_column;
+    public string_owned stdout_text;
+    public string_owned stderr_text;
+}
+
+int function spawn_error_number(process.SpawnError error) {
+    var int code = 0;
+    switch (error) {
+        case SpawnError.ProgramNotFound: { code = 1; }
+        case SpawnError.PermissionDenied: { code = 2; }
+        case SpawnError.InvalidWorkingDirectory: { code = 3; }
+        case SpawnError.IoError(int native): { code = 1000 + native; }
+    }
+    return code;
+}
+
+ShaderToolchain function unavailable_toolchain(int code) {
+    return ShaderToolchain {
+        available: false,
+        kind: SHADER_TOOL_NONE,
+        program: "" + "",
+        version_text: "" + "",
+        probe_error: code
+    };
+}
+
+ShaderToolchain function probe_shader_program(int kind, string program, string version_arg) {
+    let result.Result<process.Command, int> made = Command.new(program);
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            switch (command.arg(version_arg)) {
+                case Result.Ok(bool ok): { }
+                case Result.Err(int code): { return unavailable_toolchain(code); }
+            }
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output result_output): {
+                    if (result_output.exit_code == 0) {
+                        var string_owned version_copy = "" + "";
+                        if (result_output.stdout.length > 0) {
+                            version_copy = result_output.stdout;
+                        } else {
+                            version_copy = result_output.stderr;
+                        }
+                        return ShaderToolchain {
+                            available: true,
+                            kind: kind,
+                            program: "" + program,
+                            version_text: version_copy,
+                            probe_error: 0
+                        };
+                    }
+                    return ShaderToolchain {
+                        available: false,
+                        kind: SHADER_TOOL_NONE,
+                        program: "" + "",
+                        version_text: "" + "",
+                        probe_error: result_output.exit_code
+                    };
+                }
+                case Result.Err(process.SpawnError error): {
+                    return unavailable_toolchain(spawn_error_number(error));
+                }
+            }
+        }
+        case Result.Err(int not_found): {
+            return unavailable_toolchain(not_found);
+        }
+    }
+    return unavailable_toolchain(1);
+}
+
+// Detects `glslc` first, then `glslangValidator`. Detection runs `--version`
+// and never falls back to a built-in compiler; SPIR-V parsing is independent.
+public ShaderToolchain function detect_shader_toolchain() {
+    let ShaderToolchain glslc = probe_shader_program(SHADER_TOOL_GLSLC, "glslc", "--version");
+    if (glslc.available) {
+        return glslc;
+    }
+    let ShaderToolchain glslang = probe_shader_program(SHADER_TOOL_GLSLANG, "glslangValidator", "--version");
+    if (glslang.available) {
+        return glslang;
+    }
+    if (glslc.probe_error != 1) {
+        return unavailable_toolchain(glslc.probe_error);
+    }
+    return unavailable_toolchain(glslang.probe_error);
+}
+
+int function command_push_arg(borrow mut ptr process.Command command, string argument) {
+    switch ((*command).arg(argument)) {
+        case Result.Ok(bool ok): { return 0; }
+        case Result.Err(int code): { return code; }
+    }
+    return 0;
+}
+
+string function glslc_stage_flag(int glsl_stage) {
+    if (glsl_stage == SHADER_GLSL_VERTEX) { return "-fshader-stage=vertex"; }
+    if (glsl_stage == SHADER_GLSL_FRAGMENT) { return "-fshader-stage=fragment"; }
+    return "-fshader-stage=compute";
+}
+
+string function glslang_stage_flag(int glsl_stage) {
+    if (glsl_stage == SHADER_GLSL_VERTEX) { return "vert"; }
+    if (glsl_stage == SHADER_GLSL_FRAGMENT) { return "frag"; }
+    return "comp";
+}
+
+bool function parse_positive_int_range(
+    string text,
+    int start,
+    int end,
+    borrow mut ptr int out_value
+) {
+    if (end <= start) {
+        return false;
+    }
+    var int value = 0;
+    var int i = start;
+    while (i < end) {
+        let int c = text[i] as int;
+        if (c < 48 || c > 57) {
+            return false;
+        }
+        value = value * 10 + (c - 48);
+        i = i + 1;
+    }
+    if (value <= 0) {
+        return false;
+    }
+    *out_value = value;
+    return true;
+}
+
+// Extracts the first `file:line:column:` location from compiler diagnostics.
+// Drive-letter prefixes are skipped because both values between colons must be
+// positive decimal integers.
+public bool function parse_shader_source_location(
+    string text,
+    borrow mut ptr int out_line,
+    borrow mut ptr int out_column
+) {
+    var int line_end = 0;
+    while (line_end < text.length && (text[line_end] as int) != 10) {
+        line_end = line_end + 1;
+    }
+    var int i = 0;
+    while (i < line_end) {
+        if ((text[i] as int) == 58) {
+            var int c2 = i + 1;
+            while (c2 < line_end && (text[c2] as int) != 58) {
+                c2 = c2 + 1;
+            }
+            if (c2 < line_end) {
+                var int line_value = 0;
+                if (parse_positive_int_range(text, i + 1, c2, &line_value)) {
+                    var int c3 = c2 + 1;
+                    while (c3 < line_end && (text[c3] as int) != 58) {
+                        c3 = c3 + 1;
+                    }
+                    if (c3 < line_end) {
+                        var int column_value = 0;
+                        if (parse_positive_int_range(text, c2 + 1, c3, &column_value)) {
+                            *out_line = line_value;
+                            *out_column = column_value;
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Compiles one GLSL file to SPIR-V using the detected external toolchain.
+// When no tool is installed this returns `GPU_ERR_SHADER_TOOLCHAIN` with
+// detail 1; spawn failures use detail 2. A compiler that runs but rejects the
+// source returns `Ok` with `success == false`, the exit code and captured
+// stdout/stderr, plus the first `file:line:column:` location when present.
+// Entry points other than `main` require compiler support and are passed via
+// `-fentry-point=` (glslc) or `-e` (glslangValidator).
+public result.Result<ShaderCompileResult, ShaderDiagnostic> function compile_glsl_file(
+    string source_path,
+    int glsl_stage,
+    string entry_point,
+    string output_path
+) {
+    if (glsl_stage != SHADER_GLSL_VERTEX && glsl_stage != SHADER_GLSL_FRAGMENT
+        && glsl_stage != SHADER_GLSL_COMPUTE) {
+        return result.err(shader_diagnostic(
+            GPU_ERR_INVALID_ARGUMENT, 1, 0, glsl_stage as uint32));
+    }
+    if (source_path.length <= 0 || output_path.length <= 0 || entry_point.length <= 0) {
+        return result.err(shader_diagnostic(
+            GPU_ERR_INVALID_ARGUMENT, 2, 0, 0 as uint32));
+    }
+    let ShaderToolchain tool = detect_shader_toolchain();
+    if (!tool.available) {
+        return result.err(shader_diagnostic(
+            GPU_ERR_SHADER_TOOLCHAIN, 1, 0, tool.probe_error as uint32));
+    }
+    let result.Result<process.Command, int> made = Command.new(tool.program);
+    switch (made) {
+        case Result.Ok(process.Command made_command): {
+            var process.Command command = made_command;
+            var int arg_error = 0;
+            if (tool.kind == SHADER_TOOL_GLSLC) {
+                arg_error = command_push_arg(&command, "--target-env=vulkan1.2");
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, glslc_stage_flag(glsl_stage));
+                }
+                if (arg_error == 0) {
+                    let string_owned entry_arg = "" + "-fentry-point=" + entry_point;
+                    arg_error = command_push_arg(&command, entry_arg);
+                }
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, "-o");
+                }
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, output_path);
+                }
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, source_path);
+                }
+            } else {
+                arg_error = command_push_arg(&command, "-V");
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, "--target-env");
+                }
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, "vulkan1.2");
+                }
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, "-S");
+                }
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, glslang_stage_flag(glsl_stage));
+                }
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, "-e");
+                }
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, entry_point);
+                }
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, "-o");
+                }
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, output_path);
+                }
+                if (arg_error == 0) {
+                    arg_error = command_push_arg(&command, source_path);
+                }
+            }
+            if (arg_error != 0) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_TOOLCHAIN, 2, 0, arg_error as uint32));
+            }
+            let result.Result<process.Output, process.SpawnError> ran = command.run();
+            switch (ran) {
+                case Result.Ok(process.Output out): {
+                    var bool has_location = false;
+                    var int source_line = 0;
+                    var int source_column = 0;
+                    if (out.exit_code != 0) {
+                        has_location = parse_shader_source_location(
+                            out.stderr, &source_line, &source_column);
+                    }
+                    return result.ok(ShaderCompileResult {
+                        success: out.exit_code == 0,
+                        tool_kind: tool.kind,
+                        exit_code: out.exit_code,
+                        has_source_location: has_location,
+                        source_line: source_line,
+                        source_column: source_column,
+                        stdout_text: out.stdout,
+                        stderr_text: out.stderr
+                    });
+                }
+                case Result.Err(process.SpawnError error): {
+                    return result.err(shader_diagnostic(
+                        GPU_ERR_SHADER_TOOLCHAIN, 2, 0,
+                        spawn_error_number(error) as uint32));
+                }
+            }
+        }
+        case Result.Err(int code): {
+            return result.err(shader_diagnostic(
+                GPU_ERR_SHADER_TOOLCHAIN, 2, 0, code as uint32));
+        }
+    }
+    return result.err(shader_diagnostic(
+        GPU_ERR_SHADER_TOOLCHAIN, 2, 0, 0 as uint32));
+}
+
+// Compiles GLSL and parses the produced SPIR-V. Compilation failures map to a
+// `GPU_ERR_SHADER_FORMAT` diagnostic whose `word_index` is the first source
+// line and `id` the column when the compiler reported one (detail 20).
+public result.Result<ShaderModule, ShaderDiagnostic> function compile_glsl_to_module(
+    string source_path,
+    int glsl_stage,
+    string entry_point,
+    string output_path
+) {
+    let result.Result<ShaderCompileResult, ShaderDiagnostic> compiled = compile_glsl_file(
+        source_path, glsl_stage, entry_point, output_path);
+    switch (compiled) {
+        case Result.Ok(ShaderCompileResult report): {
+            if (!report.success) {
+                let int failure_line = report.source_line;
+                let int failure_column = report.source_column;
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 20, failure_line,
+                    failure_column as uint32));
+            }
+            return load_shader_module_file(output_path);
+        }
+        case Result.Err(ShaderDiagnostic problem): {
+            let ShaderDiagnostic d = problem;
+            return result.err(d);
+        }
+    }
+    return result.err(shader_diagnostic(GPU_ERR_SHADER_FORMAT, 20, 0, 0 as uint32));
+}
