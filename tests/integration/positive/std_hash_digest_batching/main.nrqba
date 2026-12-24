@@ -1,0 +1,137 @@
+import hash;
+import list;
+import result;
+import string;
+
+list.List<uint8> function pattern_slice(int start, int count) {
+    var list.List<uint8> part = list.list_new<uint8>(count > 0 ? count : 1);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&part, (((start + i) * 37 + 11) % 256) as uint8);
+        i = i + 1;
+    }
+    return part;
+}
+
+bool function incremental_matches(int chunk_size, int total) {
+    var list.List<uint8> whole = pattern_slice(0, total);
+    var hash.HashDigest once256 = hash.sha256(&whole);
+    var hash.HashDigest once512 = hash.sha512(&whole);
+
+    var hash.Sha256Context c256 = hash.Sha256Context.create();
+    var hash.Sha512Context c512 = hash.Sha512Context.create();
+    var int offset = 0;
+    while (offset < total) {
+        var int take = chunk_size;
+        if (offset + take > total) {
+            take = total - offset;
+        }
+        var list.List<uint8> part = pattern_slice(offset, take);
+        c256.update(&part);
+        c512.update(&part);
+        offset = offset + take;
+    }
+    let hash.HashDigest inc256 = c256.finalize();
+    let hash.HashDigest inc512 = c512.finalize();
+    return hash.digest_compare(&inc256, &once256) &&
+        hash.digest_compare(&inc512, &once512);
+}
+
+int function main() {
+    var int failures = 0;
+
+    let hash.HashDigest abc256 = hash.sha256_string("abc");
+    let string_owned hex256 = hash.digest_hex(&abc256);
+    if (hex256 != "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") { failures = failures + 1; print("fail_hex256"); }
+    if (hex256.length != 64 || hash.digest_hex_length(&abc256) != 64) { failures = failures + 1; print("fail_len256"); }
+
+    let hash.HashDigest abc512 = hash.sha512_string("abc");
+    let string_owned hex512 = hash.digest_hex(&abc512);
+    if (hex512 != "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f") { failures = failures + 1; print("fail_hex512"); }
+    if (hex512.length != 128 || hash.digest_hex_length(&abc512) != 128) { failures = failures + 1; print("fail_len512"); }
+
+    // 4096-byte pattern crosses many SHA-256 and SHA-512 blocks. One-shot,
+    // a single full-list update, and uneven smaller updates must all agree
+    // with the published digests and each other.
+    let string expected256 = "4e441a3533bb2c10cd5649981d395744213e09a336746b5a3458fee4057205ec";
+    let string expected512 = "dfa11c3bc678ff101b886fe62705d84e6c7d7b9dbebea792eba5543ed900fe407079a6960ce85b194056b3dafc67e051fe9f3196e055a348a894b4f739451b4a";
+    var list.List<uint8> whole = pattern_slice(0, 4096);
+    let hash.HashDigest whole256 = hash.sha256(&whole);
+    let hash.HashDigest whole512 = hash.sha512(&whole);
+    let string_owned whole_hex256 = hash.digest_hex(&whole256);
+    let string_owned whole_hex512 = hash.digest_hex(&whole512);
+    if (whole_hex256 != expected256) { failures = failures + 1; print("fail_whole256"); }
+    if (whole_hex512 != expected512) { failures = failures + 1; print("fail_whole512"); }
+    if (whole_hex256.length != 64 || whole_hex512.length != 128) { failures = failures + 1; print("fail_whole_len"); }
+    if (!hash.digest_matches_hex(&whole256, expected256) ||
+        !hash.digest_matches_hex(&whole512, expected512)) { failures = failures + 1; print("fail_whole_matches"); }
+
+    var hash.Sha256Context one256 = hash.Sha256Context.create();
+    one256.update(&whole);
+    let hash.HashDigest one_digest256 = one256.finalize();
+    if (!hash.digest_compare(&one_digest256, &whole256)) { failures = failures + 1; print("fail_full_update256"); }
+    var hash.Sha512Context one512 = hash.Sha512Context.create();
+    one512.update(&whole);
+    let hash.HashDigest one_digest512 = one512.finalize();
+    if (!hash.digest_compare(&one_digest512, &whole512)) { failures = failures + 1; print("fail_full_update512"); }
+
+    var int chunk = 1;
+    while (chunk <= 300) {
+        if (!incremental_matches(chunk, 4096)) { failures = failures + 1; print("fail_chunk"); }
+        chunk = chunk + 37;
+    }
+    if (!incremental_matches(64, 4096) || !incremental_matches(128, 4096) ||
+        !incremental_matches(127, 4096) || !incremental_matches(129, 4096) ||
+        !incremental_matches(4096, 4096)) {
+        failures = failures + 1;
+        print("fail_boundary_chunks");
+    }
+
+    // Every byte value survives the static-pair hex encoder and decoder.
+    var list.List<uint8> range = list.list_new<uint8>(256);
+    var int i = 0;
+    while (i < 256) {
+        list.list_push<uint8>(&range, i as uint8);
+        i = i + 1;
+    }
+    let string_owned encoded = hash.hex_encode(&range);
+    if (encoded.length != 512) { failures = failures + 1; print("fail_hex_len"); }
+    if (!string.starts_with(encoded, "000102030405060708090a0b0c0d0e0f") ||
+        !string.ends_with(encoded, "f0f1f2f3f4f5f6f7f8f9fafbfcfdfeff")) {
+        failures = failures + 1;
+        print("fail_hex_edges");
+    }
+    let result.Result<list.List<uint8>, int> decoded = hash.hex_decode(encoded);
+    switch (decoded) {
+        case Result.Ok(list.List<uint8> bytes): {
+            if (list.list_len<uint8>(&bytes) != 256) {
+                failures = failures + 1;
+                print("fail_roundtrip_len");
+            } else {
+                var int k = 0;
+                while (k < 256) {
+                    if ((list.list_get<uint8>(&bytes, k) as int) != k) {
+                        failures = failures + 1;
+                        print("fail_roundtrip_byte");
+                    }
+                    k = k + 1;
+                }
+            }
+        }
+        case Result.Err(int code): { failures = failures + 1; print("fail_roundtrip_decode"); }
+    }
+    let result.Result<list.List<uint8>, int> empty_decode = hash.hex_decode("");
+    switch (empty_decode) {
+        case Result.Ok(list.List<uint8> bytes): {
+            if (list.list_len<uint8>(&bytes) != 0) { failures = failures + 1; print("fail_empty_decode"); }
+        }
+        case Result.Err(int code): { failures = failures + 1; print("fail_empty_decode_ok"); }
+    }
+
+    print(failures);
+    if (failures == 0) {
+        print("hash_digest_batching_ok");
+        return 0;
+    }
+    return 1;
+}
