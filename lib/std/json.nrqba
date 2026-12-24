@@ -272,6 +272,36 @@ public class JsonDocument {
         }
     }
 
+    // Overwrites the slot that currently holds `old_id` with `new_id`. The
+    // replacement key hashes to the same probe sequence, so the slot keeps its
+    // position and no stale entry is left behind.
+    void function index_replace(
+        int32 obj_id,
+        string key,
+        int32 old_id,
+        int32 new_id
+    ) {
+        let int capacity = list_len<int32>(&self.index_slots);
+        if (capacity < 1) {
+            return;
+        }
+        var int mask = capacity - 1;
+        var int slot = self.key_hash(obj_id, key) & mask;
+        var int probes = 0;
+        while (probes < capacity) {
+            let int32 occupant = list_get<int32>(&self.index_slots, slot);
+            if (occupant == JSON_NONE) {
+                return;
+            }
+            if (occupant == old_id) {
+                list_set<int32>(&self.index_slots, slot, new_id);
+                return;
+            }
+            slot = (slot + 1) & mask;
+            probes = probes + 1;
+        }
+    }
+
     // True when `child_id` is currently attached to `obj_id` under `key`.
     // Checked against the live links, so a slot whose child was removed or
     // replaced never matches.
@@ -369,7 +399,7 @@ public class JsonDocument {
                 list_set<int32>(&self.last_child, obj_id as int, child_id);
             }
             list_set<int32>(&self.parent, child_id as int, obj_id);
-            self.index_put(obj_id, key, child_id);
+            self.index_replace(obj_id, key, existing, child_id);
             return true;
         }
         list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
