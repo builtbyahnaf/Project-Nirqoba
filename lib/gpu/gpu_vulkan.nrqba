@@ -9124,8 +9124,13 @@ public class VulkanGpu {
                 b: 0.0 as float,
                 a: 0.0 as float
             };
+        let vulkan_types.VkClearValue zero_cv = zero_clear_value();
         var vulkan_types.VkClearValue[3] clears =
-            [clear_c, clear_c, clear_d];
+            [zero_cv, zero_cv, zero_cv];
+        clears[0] = clear_c;
+        if (has_depth) {
+            clears[color_count] = clear_d;
+        }
         let int attachment_count = color_count + (has_depth ? 1 : 0);
         var vulkan_types.VkRenderPassBeginInfo begin_info =
             vulkan_types.VkRenderPassBeginInfo {
