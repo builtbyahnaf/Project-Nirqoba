@@ -1,0 +1,11 @@
+[package]
+name = "gpu_vulkan_example"
+version = "1.117.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "gpu_vulkan_example"
+path = "src/main.nrqba"
+
+[dependencies]
+gpu = { path = "../../../../lib/gpu" }
