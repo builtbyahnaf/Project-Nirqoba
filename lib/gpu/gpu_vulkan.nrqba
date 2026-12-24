@@ -2092,6 +2092,73 @@ int function gpu_present_mode_from_vk(int32 mode) {
     return GPU_PRESENT_MODE_INVALID;
 }
 
+struct PlaybackState {
+    bool in_pass;
+    bool pass_swapchain;
+    bool graphics_bound;
+    bool compute_bound;
+    bool viewport_set;
+    bool scissor_set;
+    bool vertex_bound;
+    bool index_bound;
+    int pass_width;
+    int pass_height;
+    RenderTargetLayout pass_layout;
+    bool swap_touched;
+    int swap_image;
+    int32 swap_layout;
+    GpuHandle bound_pipeline;
+    vulkan_types.VkPipelineLayout bound_layout;
+    GpuHandle bound_layout_handle;
+    uint32 bound_push_bytes;
+}
+
+PlaybackState function zero_playback_state() {
+    return PlaybackState {
+        in_pass: false,
+        pass_swapchain: false,
+        graphics_bound: false,
+        compute_bound: false,
+        viewport_set: false,
+        scissor_set: false,
+        vertex_bound: false,
+        index_bound: false,
+        pass_width: 0,
+        pass_height: 0,
+        pass_layout: render_target_layout_default(),
+        swap_touched: false,
+        swap_image: 0,
+        swap_layout: 0 as int32,
+        bound_pipeline: handle_null(),
+        bound_layout: nullptr,
+        bound_layout_handle: handle_null(),
+        bound_push_bytes: 0 as uint32
+    };
+}
+
+CommandOp function zero_command_op_local() {
+    let float z = 0.0 as float;
+    return CommandOp {
+        op: 0,
+        a: handle_null(),
+        b: handle_null(),
+        c: handle_null(),
+        i0: 0,
+        i1: 0,
+        i2: 0,
+        i3: 0,
+        i4: 0,
+        i5: 0,
+        u0: 0 as uint32,
+        u1: 0 as uint32,
+        u2: 0 as uint32,
+        n0: 0 as uint64,
+        n1: 0 as uint64,
+        n2: 0 as uint64,
+        values: [z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z]
+    };
+}
+
 public class VulkanGpu {
     private GpuVkInstance vk_instance;
     private GpuVkDevice vk_device;
@@ -2151,6 +2218,12 @@ public class VulkanGpu {
     private owned ptr int frame_error;
     private owned ptr vulkan_types.VkFramebuffer temp_fbs;
     private owned ptr int temp_fb_counts;
+    private owned ptr int32 playback_overlay_layouts;
+    private owned ptr int playback_overlay_indices;
+    private int playback_overlay_count;
+    private owned ptr int32 frame_touched_pre_layouts;
+    private owned ptr int32 frame_swap_pre_layout;
+    private owned ptr uint8 frame_swap_tracked;
     private GpuHandle frame_swapchain;
     // Fixed-capacity swapchain arrays (up to VULKAN_GPU_MAX_SWAPCHAIN_IMAGES).
     // Recreated swapchains overwrite these in place.
@@ -2735,6 +2808,12 @@ public class VulkanGpu {
             frame_error: nullptr,
             temp_fbs: nullptr,
             temp_fb_counts: nullptr,
+            playback_overlay_layouts: nullptr,
+            playback_overlay_indices: nullptr,
+            playback_overlay_count: 0,
+            frame_touched_pre_layouts: nullptr,
+            frame_swap_pre_layout: nullptr,
+            frame_swap_tracked: nullptr,
             frame_swapchain: handle_null(),
             swap_images: nullptr,
             swap_views: nullptr,
@@ -2781,6 +2860,16 @@ public class VulkanGpu {
                 * GPU_FRAME_MAX_IN_FLIGHT * VULKAN_GPU_MAX_TEMP_FBS);
         self.temp_fb_counts = memory.allocate<int>(
             sizeof(int) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.playback_overlay_layouts = memory.allocate<int32>(
+            sizeof(int32) * VULKAN_GPU_MAX_TOUCHED);
+        self.playback_overlay_indices = memory.allocate<int>(
+            sizeof(int) * VULKAN_GPU_MAX_TOUCHED);
+        self.frame_touched_pre_layouts = memory.allocate<int32>(
+            sizeof(int32) * GPU_FRAME_MAX_IN_FLIGHT * VULKAN_GPU_MAX_TOUCHED);
+        self.frame_swap_pre_layout = memory.allocate<int32>(
+            sizeof(int32) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.frame_swap_tracked = memory.allocate<uint8>(
+            sizeof(uint8) * GPU_FRAME_MAX_IN_FLIGHT);
         self.swap_images = memory.allocate<vulkan_types.VkImage>(
             sizeof(vulkan_types.VkImage) * VULKAN_GPU_MAX_SWAPCHAIN_IMAGES);
         self.swap_views = memory.allocate<vulkan_types.VkImageView>(
@@ -2802,6 +2891,11 @@ public class VulkanGpu {
             || self.frame_touched_counts == nullptr
             || self.frame_error == nullptr
             || self.temp_fbs == nullptr || self.temp_fb_counts == nullptr
+            || self.playback_overlay_layouts == nullptr
+            || self.playback_overlay_indices == nullptr
+            || self.frame_touched_pre_layouts == nullptr
+            || self.frame_swap_pre_layout == nullptr
+            || self.frame_swap_tracked == nullptr
             || self.swap_images == nullptr || self.swap_views == nullptr
             || self.swap_fb_clear == nullptr || self.swap_fb_load == nullptr
             || self.swap_render_sems == nullptr || self.swap_layouts == nullptr) {
@@ -2841,9 +2935,13 @@ public class VulkanGpu {
             self.frame_touched_counts[i] = 0;
             self.frame_error[i] = GPU_OK;
             self.temp_fb_counts[i] = 0;
+            self.frame_swap_pre_layout[i] = 0 as int32;
+            self.frame_swap_tracked[i] = 0 as uint8;
             var int t = 0;
             while (t < VULKAN_GPU_MAX_TOUCHED) {
                 self.frame_touched[i * VULKAN_GPU_MAX_TOUCHED + t] = handle_null();
+                self.frame_touched_pre_layouts[
+                    i * VULKAN_GPU_MAX_TOUCHED + t] = 0 as int32;
                 t = t + 1;
             }
             t = 0;
@@ -2851,6 +2949,17 @@ public class VulkanGpu {
                 self.temp_fbs[i * VULKAN_GPU_MAX_TEMP_FBS + t] = nullptr;
                 t = t + 1;
             }
+            i = i + 1;
+        }
+        self.playback_overlay_count = 0;
+        i = 0;
+        while (i < VULKAN_GPU_MAX_TOUCHED) {
+            self.playback_overlay_layouts[i] = 0 as int32;
+            self.playback_overlay_indices[i] = 0;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < CMD_MAX_PUSH_BYTES) {
             i = i + 1;
         }
         self.frame_pool = VulkanGpu.create_pool_for(
@@ -3346,14 +3455,116 @@ public class VulkanGpu {
         if (handle_is_null(handle)) {
             return GPU_OK;
         }
-        if (self.frame_touched_counts[slot] >= VULKAN_GPU_MAX_TOUCHED) {
+        let int count = self.frame_touched_counts[slot];
+        var int scan = 0;
+        while (scan < count) {
+            if (handle_equal(
+                self.frame_touched[slot * VULKAN_GPU_MAX_TOUCHED + scan],
+                handle)) {
+                return GPU_OK;
+            }
+            scan = scan + 1;
+        }
+        if (count >= VULKAN_GPU_MAX_TOUCHED) {
             return GPU_ERR_CAPACITY;
         }
-        let int flat = slot * VULKAN_GPU_MAX_TOUCHED
-            + self.frame_touched_counts[slot];
+        let int flat = slot * VULKAN_GPU_MAX_TOUCHED + count;
         self.frame_touched[flat] = handle;
-        self.frame_touched_counts[slot] = self.frame_touched_counts[slot] + 1;
+        // Snapshot the image's pre-frame layout so an aborted or failed
+        // frame can restore CPU-side layout tracking exactly.
+        var int32 pre_layout = 0 as int32;
+        let int idx = handle.index as int;
+        if (idx > 0 && idx < self.capacity
+            && self.slots[idx].kind == GPU_KIND_IMAGE) {
+            pre_layout = self.slots[idx].current_layout;
+        }
+        self.frame_touched_pre_layouts[flat] = pre_layout;
+        self.frame_touched_counts[slot] = count + 1;
         return GPU_OK;
+    }
+
+    // Restores CPU-side image layout tracking to the snapshot taken before a
+    // frame slot started touching resources and swapchain images. Called when
+    // a slot aborts, fails before submission, or is waited without submission
+    // so later barriers see the layouts the GPU actually has.
+    private function restore_frame_layouts(int slot) -> void {
+        if (self.frame_touched_pre_layouts != nullptr) {
+            var int i = 0;
+            while (i < self.frame_touched_counts[slot]) {
+                let int flat = slot * VULKAN_GPU_MAX_TOUCHED + i;
+                let GpuHandle h = self.frame_touched[flat];
+                let int idx = h.index as int;
+                if (idx > 0 && idx < self.capacity
+                    && self.slots[idx].kind == GPU_KIND_IMAGE) {
+                    self.slots[idx].current_layout =
+                        self.frame_touched_pre_layouts[flat];
+                }
+                i = i + 1;
+            }
+        }
+        if (self.frame_swap_tracked != nullptr
+            && self.frame_swap_tracked[slot] != (0 as uint8)) {
+            let int image_index = self.frame_image_index[slot];
+            if (image_index >= 0
+                && image_index < VULKAN_GPU_MAX_SWAPCHAIN_IMAGES) {
+                self.swap_layouts[image_index] = self.frame_swap_pre_layout[slot];
+            }
+            self.frame_swap_tracked[slot] = 0 as uint8;
+        }
+    }
+
+    // Playback-only image layout overlay. Barriers and attachment transitions
+    // recorded during one command list update the overlay first and the real
+    // slot layouts only after the whole list replays successfully, so a failed
+    // list cannot leave phantom state behind.
+    private function playback_layout_at(int index) -> int {
+        var int i = 0;
+        while (i < self.playback_overlay_count) {
+            if (self.playback_overlay_indices[i] == index) {
+                return self.playback_overlay_layouts[i] as int;
+            }
+            i = i + 1;
+        }
+        if (index <= 0 || index >= self.capacity) {
+            return GPU_LAYOUT_UNDEFINED;
+        }
+        return self.slots[index].current_layout as int;
+    }
+
+    private function playback_layout_set(int index, int layout) -> int {
+        var int i = 0;
+        while (i < self.playback_overlay_count) {
+            if (self.playback_overlay_indices[i] == index) {
+                self.playback_overlay_layouts[i] = layout as int32;
+                return GPU_OK;
+            }
+            i = i + 1;
+        }
+        if (self.playback_overlay_count >= VULKAN_GPU_MAX_TOUCHED) {
+            return GPU_ERR_CAPACITY;
+        }
+        let int at = self.playback_overlay_count;
+        self.playback_overlay_indices[at] = index;
+        self.playback_overlay_layouts[at] = layout as int32;
+        self.playback_overlay_count = at + 1;
+        return GPU_OK;
+    }
+
+    private function playback_layout_commit() -> void {
+        var int i = 0;
+        while (i < self.playback_overlay_count) {
+            let int index = self.playback_overlay_indices[i];
+            if (index > 0 && index < self.capacity) {
+                self.slots[index].current_layout =
+                    self.playback_overlay_layouts[i];
+            }
+            i = i + 1;
+        }
+        self.playback_layout_discard();
+    }
+
+    private function playback_layout_discard() -> void {
+        self.playback_overlay_count = 0;
     }
 
     private function validate_touched_handles(int slot) -> int {
@@ -3387,6 +3598,7 @@ public class VulkanGpu {
         let vulkan_types.VkResult reset_res = self.vk_device.reset_command_buffer(
             self.frame_cmds[slot], 0 as uint32);
         let bool reset_ok = reset_res == vulkan_types.VK_SUCCESS;
+        self.restore_frame_layouts(slot);
         self.frame_touched_counts[slot] = 0;
         self.frame_has_image[slot] = 0 as uint8;
         self.frame_image_index[slot] = 0;
@@ -3701,6 +3913,9 @@ public class VulkanGpu {
             self.frame_error[slot] = submitted;
             return submitted;
         }
+        if (self.frame_swap_tracked != nullptr) {
+            self.frame_swap_tracked[slot] = 0 as uint8;
+        }
         // The native submission succeeded. Every touched handle is marked
         // referenced by the submitted serial so release/retire waits for it.
         var int mark_err = GPU_OK;
@@ -3845,6 +4060,7 @@ public class VulkanGpu {
             let int ign = self.scheduler.abort_frame();
             return GPU_ERR_FRAME_STATE;
         }
+        let bool had_submitted = self.frame_submitted[slot] != (0 as uint8);
         if (self.frame_has_image[slot] != (0 as uint8)) {
             let int sc_idx = self.frame_swapchain.index as int;
             @Nullable var vulkan_types.VkSemaphore render_sem = nullptr;
@@ -3921,6 +4137,11 @@ public class VulkanGpu {
                     self.frame_cmds[slot], 0 as uint32);
             let bool reset_ok = reset_res == vulkan_types.VK_SUCCESS;
         }
+        if (!had_submitted) {
+            self.restore_frame_layouts(slot);
+        } else if (self.frame_swap_tracked != nullptr) {
+            self.frame_swap_tracked[slot] = 0 as uint8;
+        }
         self.frame_touched_counts[slot] = 0;
         self.frame_error[slot] = GPU_OK;
         self.frame_has_image[slot] = 0 as uint8;
@@ -3953,6 +4174,7 @@ public class VulkanGpu {
             return GPU_ERR_FRAME_STATE;
         }
         if (self.frame_submitted[slot] == (0 as uint8)) {
+            self.restore_frame_layouts(slot);
             self.frame_error[slot] = GPU_OK;
             self.frame_touched_counts[slot] = 0;
             self.frame_has_image[slot] = 0 as uint8;
@@ -3980,6 +4202,9 @@ public class VulkanGpu {
         }
         let uint64 refreshed = self.refresh_completed_timeline();
         let bool refreshed_any = refreshed <= self.completed_timeline;
+        if (self.frame_swap_tracked != nullptr) {
+            self.frame_swap_tracked[slot] = 0 as uint8;
+        }
         self.frame_submitted[slot] = 0 as uint8;
         self.frame_pending_serial[slot] = 0 as uint64;
         self.frame_has_image[slot] = 0 as uint8;
@@ -8521,6 +8746,1104 @@ public class VulkanGpu {
             }
             index = index + 1;
         }
+    }
+
+    // Records a single image layout transition during command list playback.
+    private function record_playback_image_barrier_cmd(
+        vulkan_types.VkCommandBuffer cmd,
+        vulkan_types.VkImage image,
+        int format,
+        uint32 mip_levels,
+        uint32 array_layers,
+        int32 old_native,
+        int32 new_native,
+        uint32 src_stage,
+        uint32 dst_stage,
+        uint32 src_access,
+        uint32 dst_access
+    ) -> void {
+        var vulkan_types.VkImageMemoryBarrier image_barrier =
+            vulkan_types.VkImageMemoryBarrier {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                pNext: nullptr,
+                srcAccessMask: src_access,
+                dstAccessMask: dst_access,
+                oldLayout: old_native,
+                newLayout: new_native,
+                srcQueueFamilyIndex: vulkan_types.VK_QUEUE_FAMILY_IGNORED,
+                dstQueueFamilyIndex: vulkan_types.VK_QUEUE_FAMILY_IGNORED,
+                image: image,
+                subresourceRange: vulkan_types.VkImageSubresourceRange {
+                    aspectMask: vk_aspect_for_format(format) as uint32,
+                    baseMipLevel: 0 as uint32,
+                    levelCount: mip_levels,
+                    baseArrayLayer: 0 as uint32,
+                    layerCount: array_layers
+                }
+            };
+        self.vk_device.cmd_pipeline_barrier(
+            cmd, src_stage, dst_stage, 0 as uint32,
+            0 as uint32, nullptr, 0 as uint32, nullptr,
+            1 as uint32, &image_barrier);
+    }
+
+    private function playback_pass_op(
+        int slot,
+        vulkan_types.VkCommandBuffer cmd,
+        CommandOp op,
+        borrow mut ptr PlaybackState ps
+    ) -> int {
+        if (op.op == CMD_OP_END_PASS) {
+            if (!(*ps).in_pass) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            self.vk_device.cmd_end_render_pass(cmd);
+            if ((*ps).pass_swapchain) {
+                let int image_index = (*ps).swap_image;
+                if (image_index >= 0
+                    && image_index < VULKAN_GPU_MAX_SWAPCHAIN_IMAGES) {
+                    self.swap_layouts[image_index] =
+                        vulkan_types.VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+                }
+            }
+            (*ps).in_pass = false;
+            (*ps).pass_swapchain = false;
+            (*ps).graphics_bound = false;
+            (*ps).compute_bound = false;
+            (*ps).viewport_set = false;
+            (*ps).scissor_set = false;
+            (*ps).vertex_bound = false;
+            (*ps).index_bound = false;
+            (*ps).bound_pipeline = handle_null();
+            (*ps).bound_layout = nullptr;
+            (*ps).bound_layout_handle = handle_null();
+            (*ps).bound_push_bytes = 0 as uint32;
+            (*ps).swap_touched = false;
+            (*ps).swap_image = 0;
+            (*ps).swap_layout = 0 as int32;
+            (*ps).pass_layout = render_target_layout_default();
+            return GPU_OK;
+        }
+        if ((*ps).in_pass) {
+            return GPU_ERR_COMMAND_SEQUENCE;
+        }
+        if (op.op == CMD_OP_BEGIN_SWAPCHAIN_PASS) {
+            if (self.frame_has_image[slot] == (0 as uint8)) {
+                return GPU_ERR_SWAPCHAIN;
+            }
+            let int sc_idx = self.frame_swapchain.index as int;
+            if (self.frame_swapchain.index == (0 as uint32)
+                || sc_idx <= 0 || sc_idx >= self.capacity) {
+                return GPU_ERR_SWAPCHAIN;
+            }
+            let NativeSlot sc_slot = self.slots[sc_idx];
+            if (sc_slot.kind != GPU_KIND_SWAPCHAIN
+                || sc_slot.swapchain == nullptr) {
+                return GPU_ERR_SWAPCHAIN;
+            }
+            let int image_index = self.frame_image_index[slot];
+            if (image_index < 0
+                || image_index >= (sc_slot.swapchain_image_count as int)
+                || image_index >= VULKAN_GPU_MAX_SWAPCHAIN_IMAGES) {
+                return GPU_ERR_SWAPCHAIN;
+            }
+            let int clear_flags = op.i0;
+            if ((clear_flags & (~(CMD_CLEAR_COLOR | CMD_CLEAR_DEPTH))) != 0) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if ((clear_flags & CMD_CLEAR_DEPTH) != 0) {
+                return GPU_ERR_UNSUPPORTED;
+            }
+            let bool clear_pass = (clear_flags & CMD_CLEAR_COLOR) != 0;
+            var vulkan_types.VkRenderPass render_pass = self.swap_rp_load;
+            if (clear_pass) {
+                render_pass = self.swap_rp_clear;
+            }
+            var vulkan_types.VkFramebuffer framebuffer =
+                self.swap_fb_load[image_index];
+            if (clear_pass) {
+                framebuffer = self.swap_fb_clear[image_index];
+            }
+            if (render_pass == nullptr || framebuffer == nullptr) {
+                return GPU_ERR_SWAPCHAIN;
+            }
+            let int sc_w = sc_slot.swapchain_width as int;
+            let int sc_h = sc_slot.swapchain_height as int;
+            if (sc_w <= 0 || sc_h <= 0) {
+                return GPU_ERR_SWAPCHAIN;
+            }
+            if (self.frame_swap_tracked[slot] == (0 as uint8)) {
+                self.frame_swap_pre_layout[slot] =
+                    self.swap_layouts[image_index];
+                self.frame_swap_tracked[slot] = 1 as uint8;
+            }
+            if (!clear_pass) {
+                let int32 old_native = self.swap_layouts[image_index];
+                let uint32 src_access = old_native
+                    == vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED
+                    ? (0 as uint32)
+                    : vulkan_types.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+                self.record_playback_image_barrier_cmd(
+                    cmd, self.swap_images[image_index],
+                    self.presentation.format(), 1 as uint32, 1 as uint32,
+                    old_native,
+                    vulkan_types.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    vulkan_types.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    vulkan_types.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                    src_access,
+                    vulkan_types.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+            }
+            var vulkan_types.VkClearValue clear_val =
+                vulkan_types.VkClearValue {
+                    r: op.values[0],
+                    g: op.values[1],
+                    b: op.values[2],
+                    a: op.values[3]
+                };
+            var vulkan_types.VkRenderPassBeginInfo begin_info =
+                vulkan_types.VkRenderPassBeginInfo {
+                    sType: vulkan_types.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                    pNext: nullptr,
+                    renderPass: render_pass,
+                    framebuffer: framebuffer,
+                    renderArea: vulkan_types.VkRect2D {
+                        offset: vulkan_types.VkOffset2D {
+                            x: 0 as int32,
+                            y: 0 as int32
+                        },
+                        extent: vulkan_types.VkExtent2D {
+                            width: sc_w as uint32,
+                            height: sc_h as uint32
+                        }
+                    },
+                    clearValueCount: 0 as uint32,
+                    pClearValues: nullptr
+                };
+            if (clear_pass) {
+                begin_info.clearValueCount = 1 as uint32;
+                begin_info.pClearValues = &clear_val;
+            }
+            self.vk_device.cmd_begin_render_pass(
+                cmd, &begin_info,
+                vulkan_types.VK_SUBPASS_CONTENTS_INLINE);
+            (*ps).in_pass = true;
+            (*ps).pass_swapchain = true;
+            (*ps).pass_width = sc_w;
+            (*ps).pass_height = sc_h;
+            (*ps).pass_layout = render_target_layout_color(
+                self.presentation.format());
+            (*ps).swap_touched = true;
+            (*ps).swap_image = image_index;
+            (*ps).swap_layout =
+                vulkan_types.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            (*ps).graphics_bound = false;
+            (*ps).compute_bound = false;
+            (*ps).viewport_set = false;
+            (*ps).scissor_set = false;
+            (*ps).vertex_bound = false;
+            (*ps).index_bound = false;
+            (*ps).bound_pipeline = handle_null();
+            (*ps).bound_layout = nullptr;
+            (*ps).bound_layout_handle = handle_null();
+            (*ps).bound_push_bytes = 0 as uint32;
+            return self.touch_frame_handle(slot, self.frame_swapchain);
+        }
+        // Offscreen pass.
+        let int flags = op.i0;
+        if ((flags & (~(CMD_CLEAR_COLOR | CMD_CLEAR_DEPTH))) != 0) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let int c0_status = self.handle_matches_kind(op.a, GPU_KIND_IMAGE);
+        if (c0_status != GPU_OK) { return c0_status; }
+        let int c0_idx = op.a.index as int;
+        let NativeSlot c0 = self.slots[c0_idx];
+        if (c0.image == nullptr || c0.image_view == nullptr
+            || c0.width == (0 as uint32) || c0.height == (0 as uint32)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if ((c0.usage & GPU_IMAGE_USAGE_COLOR_ATTACHMENT) == (0 as uint32)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let int width = c0.width as int;
+        let int height = c0.height as int;
+        var int color_count = 1;
+        var int color0_format = c0.format as int;
+        var int color1_format = 0;
+        var bool has_c1 = false;
+        var int c1_idx = 0;
+        @Nullable var vulkan_types.VkImageView c1_view = nullptr;
+        if (!handle_is_null(op.b)) {
+            let int c1_status = self.handle_matches_kind(op.b, GPU_KIND_IMAGE);
+            if (c1_status != GPU_OK) { return c1_status; }
+            c1_idx = op.b.index as int;
+            let NativeSlot c1 = self.slots[c1_idx];
+            if (c1.image == nullptr || c1.image_view == nullptr) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if ((c1.usage & GPU_IMAGE_USAGE_COLOR_ATTACHMENT) == (0 as uint32)) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if (c1.width != c0.width || c1.height != c0.height) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            has_c1 = true;
+            color_count = 2;
+            color1_format = c1.format as int;
+            c1_view = c1.image_view;
+        }
+        var bool has_depth = false;
+        var int depth_idx = 0;
+        @Nullable var vulkan_types.VkImageView depth_view = nullptr;
+        if (!handle_is_null(op.c)) {
+            let int d_status = self.handle_matches_kind(op.c, GPU_KIND_IMAGE);
+            if (d_status != GPU_OK) { return d_status; }
+            depth_idx = op.c.index as int;
+            let NativeSlot dslot = self.slots[depth_idx];
+            if (dslot.image == nullptr || dslot.image_view == nullptr) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if ((dslot.format as int) != GPU_FORMAT_D32_SFLOAT) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if ((dslot.usage & GPU_IMAGE_USAGE_DEPTH_ATTACHMENT) == (0 as uint32)) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if (dslot.width != c0.width || dslot.height != c0.height) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            has_depth = true;
+            depth_view = dslot.image_view;
+        }
+        if ((flags & CMD_CLEAR_DEPTH) != 0 && !has_depth) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        var RenderTargetLayout layout = render_target_layout_default();
+        layout.color_count = color_count;
+        layout.color_formats[0] = color0_format;
+        if (has_c1) {
+            layout.color_formats[1] = color1_format;
+        }
+        layout.depth_format = has_depth ? GPU_FORMAT_D32_SFLOAT : GPU_FORMAT_UNKNOWN;
+        layout.samples = 1;
+        @Nullable var vulkan_types.VkRenderPass native_rp = nullptr;
+        let int rp_status = self.get_or_create_renderpass(
+            layout, flags, false, &native_rp);
+        if (rp_status != GPU_OK || native_rp == nullptr) {
+            if (rp_status != GPU_OK) { return rp_status; }
+            return GPU_ERR_BACKEND;
+        }
+        let uint32 color_src_stage =
+            vulkan_types.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        let uint32 color_src_access =
+            vulkan_types.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+            | vulkan_types.VK_ACCESS_SHADER_READ_BIT
+            | vulkan_types.VK_ACCESS_SHADER_WRITE_BIT
+            | vulkan_types.VK_ACCESS_TRANSFER_READ_BIT
+            | vulkan_types.VK_ACCESS_TRANSFER_WRITE_BIT;
+        let uint32 color_dst_access =
+            vulkan_types.VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        if ((flags & CMD_CLEAR_COLOR) == 0) {
+            let int32 old_c0 = vk_layout_for(self.playback_layout_at(c0_idx));
+            let uint32 src_acc = old_c0 == vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED
+                ? (0 as uint32)
+                : color_src_access;
+            self.record_playback_image_barrier_cmd(
+                cmd, c0.image, color0_format, c0.mip_levels, c0.array_layers,
+                old_c0, vulkan_types.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                color_src_stage, color_src_stage, src_acc,
+                color_dst_access);
+            if (has_c1) {
+                let NativeSlot c1s = self.slots[c1_idx];
+                let int32 old_c1 = vk_layout_for(self.playback_layout_at(c1_idx));
+                let uint32 src_acc1 = old_c1 == vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED
+                    ? (0 as uint32)
+                    : color_src_access;
+                self.record_playback_image_barrier_cmd(
+                    cmd, c1s.image, color1_format, c1s.mip_levels,
+                    c1s.array_layers, old_c1,
+                    vulkan_types.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                    color_src_stage, color_src_stage, src_acc1,
+                    color_dst_access);
+            }
+        }
+        if (has_depth && (flags & CMD_CLEAR_DEPTH) == 0) {
+            let NativeSlot ds = self.slots[depth_idx];
+            let int32 old_d = vk_layout_for(self.playback_layout_at(depth_idx));
+            let uint32 d_stage =
+                vulkan_types.VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                | vulkan_types.VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+            let uint32 d_access =
+                vulkan_types.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+            let uint32 d_src_access =
+                old_d == vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED
+                ? (0 as uint32)
+                : (vulkan_types.VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
+                    | vulkan_types.VK_ACCESS_SHADER_READ_BIT
+                    | vulkan_types.VK_ACCESS_SHADER_WRITE_BIT
+                    | vulkan_types.VK_ACCESS_TRANSFER_READ_BIT
+                    | vulkan_types.VK_ACCESS_TRANSFER_WRITE_BIT);
+            self.record_playback_image_barrier_cmd(
+                cmd, ds.image, GPU_FORMAT_D32_SFLOAT,
+                ds.mip_levels, ds.array_layers,
+                old_d,
+                vulkan_types.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                d_stage, d_stage, d_src_access, d_access);
+        }
+        let int lay0 = self.playback_layout_set(
+            c0_idx, GPU_LAYOUT_COLOR_ATTACHMENT);
+        if (lay0 != GPU_OK) { return lay0; }
+        if (has_c1) {
+            let int lay1 = self.playback_layout_set(
+                c1_idx, GPU_LAYOUT_COLOR_ATTACHMENT);
+            if (lay1 != GPU_OK) { return lay1; }
+        }
+        if (has_depth) {
+            let int layd = self.playback_layout_set(
+                depth_idx, GPU_LAYOUT_DEPTH_ATTACHMENT);
+            if (layd != GPU_OK) { return layd; }
+        }
+        @Nullable var vulkan_types.VkFramebuffer fb = nullptr;
+        let int fb_status = self.create_temp_framebuffer(
+            slot, native_rp, c0.image_view, c1_view, depth_view,
+            width, height, &fb);
+        if (fb_status != GPU_OK || fb == nullptr) {
+            if (fb_status != GPU_OK) { return fb_status; }
+            return GPU_ERR_BACKEND;
+        }
+        var vulkan_types.VkClearValue clear_c =
+            vulkan_types.VkClearValue {
+                r: op.values[0],
+                g: op.values[1],
+                b: op.values[2],
+                a: op.values[3]
+            };
+        var vulkan_types.VkClearValue clear_d =
+            vulkan_types.VkClearValue {
+                r: op.values[4],
+                g: 0.0 as float,
+                b: 0.0 as float,
+                a: 0.0 as float
+            };
+        var vulkan_types.VkClearValue[3] clears =
+            [clear_c, clear_c, clear_d];
+        let int attachment_count = color_count + (has_depth ? 1 : 0);
+        var vulkan_types.VkRenderPassBeginInfo begin_info =
+            vulkan_types.VkRenderPassBeginInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+                pNext: nullptr,
+                renderPass: native_rp,
+                framebuffer: fb,
+                renderArea: vulkan_types.VkRect2D {
+                    offset: vulkan_types.VkOffset2D {
+                        x: 0 as int32,
+                        y: 0 as int32
+                    },
+                    extent: vulkan_types.VkExtent2D {
+                        width: width as uint32,
+                        height: height as uint32
+                    }
+                },
+                clearValueCount: 0 as uint32,
+                pClearValues: nullptr
+            };
+        if ((flags & (CMD_CLEAR_COLOR | CMD_CLEAR_DEPTH)) != 0) {
+            begin_info.clearValueCount = attachment_count as uint32;
+            begin_info.pClearValues = &clears[0];
+        }
+        self.vk_device.cmd_begin_render_pass(
+            cmd, &begin_info,
+            vulkan_types.VK_SUBPASS_CONTENTS_INLINE);
+        (*ps).in_pass = true;
+        (*ps).pass_swapchain = false;
+        (*ps).pass_width = width;
+        (*ps).pass_height = height;
+        (*ps).pass_layout = layout;
+        (*ps).swap_touched = false;
+        (*ps).swap_image = 0;
+        (*ps).swap_layout = 0 as int32;
+        (*ps).graphics_bound = false;
+        (*ps).compute_bound = false;
+        (*ps).viewport_set = false;
+        (*ps).scissor_set = false;
+        (*ps).vertex_bound = false;
+        (*ps).index_bound = false;
+        (*ps).bound_pipeline = handle_null();
+        (*ps).bound_layout = nullptr;
+        (*ps).bound_layout_handle = handle_null();
+        (*ps).bound_push_bytes = 0 as uint32;
+        var int touched = self.touch_frame_handle(slot, op.a);
+        if (touched != GPU_OK) { return touched; }
+        if (has_c1) {
+            touched = self.touch_frame_handle(slot, op.b);
+            if (touched != GPU_OK) { return touched; }
+        }
+        if (has_depth) {
+            touched = self.touch_frame_handle(slot, op.c);
+            if (touched != GPU_OK) { return touched; }
+        }
+        return GPU_OK;
+    }
+
+    private function playback_draw_op(
+        int slot,
+        vulkan_types.VkCommandBuffer cmd,
+        CommandOp op,
+        borrow ptr CommandList list,
+        borrow mut ptr PlaybackState ps
+    ) -> int {
+        let GpuVkDevice vk = self.vk_device;
+        if (op.op == CMD_OP_BIND_GRAPHICS_PIPELINE) {
+            if (!(*ps).in_pass) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            let int p_status = self.handle_matches_kind(op.a, GPU_KIND_PIPELINE);
+            if (p_status != GPU_OK) { return p_status; }
+            let NativeSlot pslot = self.slots[op.a.index as int];
+            if (pslot.pipeline == nullptr
+                || pslot.pipeline_layout == nullptr
+                || !pslot.is_graphics_pipeline) {
+                return GPU_ERR_PIPELINE_STATE;
+            }
+            var RenderTargetLayout pl = render_target_layout_default();
+            pl.color_count = pslot.color_count as int;
+            pl.color_formats[0] = pslot.color_formats[0] as int;
+            pl.color_formats[1] = pslot.color_formats[1] as int;
+            pl.color_formats[2] = pslot.color_formats[2] as int;
+            pl.color_formats[3] = pslot.color_formats[3] as int;
+            pl.depth_format = pslot.depth_format as int;
+            pl.samples = pslot.samples as int;
+            if (!render_target_layouts_equal(pl, (*ps).pass_layout)) {
+                return GPU_ERR_PIPELINE_TARGET;
+            }
+            vk.cmd_bind_pipeline(
+                cmd, vulkan_types.VK_PIPELINE_BIND_POINT_GRAPHICS,
+                pslot.pipeline);
+            (*ps).graphics_bound = true;
+            (*ps).compute_bound = false;
+            (*ps).viewport_set = false;
+            (*ps).scissor_set = false;
+            (*ps).bound_pipeline = op.a;
+            (*ps).bound_layout = pslot.pipeline_layout;
+            (*ps).bound_layout_handle = pslot.layout_handle;
+            (*ps).bound_push_bytes = pslot.push_bytes;
+            return self.touch_frame_handle(slot, op.a);
+        }
+        if (op.op == CMD_OP_BIND_COMPUTE_PIPELINE) {
+            if ((*ps).in_pass) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            let int p_status = self.handle_matches_kind(op.a, GPU_KIND_PIPELINE);
+            if (p_status != GPU_OK) { return p_status; }
+            let NativeSlot pslot = self.slots[op.a.index as int];
+            if (pslot.pipeline == nullptr
+                || pslot.pipeline_layout == nullptr
+                || pslot.is_graphics_pipeline) {
+                return GPU_ERR_PIPELINE_STATE;
+            }
+            vk.cmd_bind_pipeline(
+                cmd, vulkan_types.VK_PIPELINE_BIND_POINT_COMPUTE,
+                pslot.pipeline);
+            (*ps).compute_bound = true;
+            (*ps).graphics_bound = false;
+            (*ps).bound_pipeline = op.a;
+            (*ps).bound_layout = pslot.pipeline_layout;
+            (*ps).bound_layout_handle = pslot.layout_handle;
+            (*ps).bound_push_bytes = pslot.push_bytes;
+            return self.touch_frame_handle(slot, op.a);
+        }
+        if (op.op == CMD_OP_BIND_DESCRIPTOR_SET) {
+            let bool allowed = ((*ps).in_pass && (*ps).graphics_bound)
+                || (!(*ps).in_pass && (*ps).compute_bound);
+            if (!allowed) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            if (op.u0 != (0 as uint32)) {
+                return GPU_ERR_DESCRIPTOR_BINDING;
+            }
+            if ((*ps).bound_layout == nullptr) {
+                return GPU_ERR_PIPELINE_STATE;
+            }
+            let int s_status = self.handle_matches_kind(
+                op.a, GPU_KIND_DESCRIPTOR_SET);
+            if (s_status != GPU_OK) { return s_status; }
+            let int set_idx = op.a.index as int;
+            let NativeSlot sslot = self.slots[set_idx];
+            if (sslot.descriptor_set == nullptr
+                || !handle_equal(
+                    sslot.layout_handle, (*ps).bound_layout_handle)) {
+                return GPU_ERR_DESCRIPTOR_BINDING;
+            }
+            var vulkan_types.VkDescriptorSet one_set = sslot.descriptor_set;
+            let int32 bind_point = (*ps).in_pass
+                ? vulkan_types.VK_PIPELINE_BIND_POINT_GRAPHICS
+                : vulkan_types.VK_PIPELINE_BIND_POINT_COMPUTE;
+            vk.cmd_bind_descriptor_sets(
+                cmd, bind_point, (*ps).bound_layout,
+                0 as uint32, 1 as uint32, &one_set,
+                0 as uint32, nullptr);
+            var int touched = self.touch_frame_handle(slot, op.a);
+            if (touched != GPU_OK) { return touched; }
+            var int b = 0;
+            while (b < VULKAN_GPU_MAX_DESC_BINDINGS) {
+                let int ref_base =
+                    (set_idx * VULKAN_GPU_MAX_DESC_BINDINGS + b) * 2;
+                let GpuHandle ref_resource = self.set_refs[ref_base];
+                let GpuHandle ref_sampler = self.set_refs[ref_base + 1];
+                if (!handle_is_null(ref_resource)) {
+                    touched = self.touch_frame_handle(slot, ref_resource);
+                    if (touched != GPU_OK) { return touched; }
+                }
+                if (!handle_is_null(ref_sampler)) {
+                    touched = self.touch_frame_handle(slot, ref_sampler);
+                    if (touched != GPU_OK) { return touched; }
+                }
+                b = b + 1;
+            }
+            return GPU_OK;
+        }
+        if (op.op == CMD_OP_PUSH_CONSTANTS) {
+            let bool allowed = ((*ps).in_pass && (*ps).graphics_bound)
+                || (!(*ps).in_pass && (*ps).compute_bound);
+            if (!allowed) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            if (op.i0 <= 0 || op.i0 > CMD_MAX_PUSH_BYTES
+                || (op.i0 % 4) != 0) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if ((*ps).bound_layout == nullptr
+                || (op.i0 as uint32) > (*ps).bound_push_bytes) {
+                return GPU_ERR_PIPELINE_STATE;
+            }
+            if (op.i1 < 0 || op.i1 + op.i0 > (*list).payload_size()) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            var uint8[128] push_local = [0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8, 0 as uint8];
+            var int pi = 0;
+            while (pi < op.i0) {
+                push_local[pi] = (*list).payload_byte(op.i1 + pi);
+                pi = pi + 1;
+            }
+            let uint32 stages = (*ps).graphics_bound
+                ? (vulkan_types.VK_SHADER_STAGE_VERTEX_BIT
+                    | vulkan_types.VK_SHADER_STAGE_FRAGMENT_BIT)
+                : vulkan_types.VK_SHADER_STAGE_COMPUTE_BIT;
+            vk.cmd_push_constants(
+                cmd, (*ps).bound_layout, stages,
+                0 as uint32, op.i0 as uint32,
+                &push_local[0]);
+            return GPU_OK;
+        }
+        if (op.op == CMD_OP_SET_VIEWPORT) {
+            if (!(*ps).in_pass) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            if (!(op.values[2] > (0.0 as float))
+                || !(op.values[3] > (0.0 as float))) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            var vulkan_types.VkViewport vp = vulkan_types.VkViewport {
+                x: op.values[0],
+                y: op.values[1],
+                width: op.values[2],
+                height: op.values[3],
+                minDepth: op.values[4],
+                maxDepth: op.values[5]
+            };
+            vk.cmd_set_viewport(cmd, 0 as uint32, 1 as uint32, &vp);
+            (*ps).viewport_set = true;
+            return GPU_OK;
+        }
+        if (op.op == CMD_OP_SET_SCISSOR) {
+            if (!(*ps).in_pass) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            if (op.i0 < 0 || op.i1 < 0 || op.i2 <= 0 || op.i3 <= 0) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            var vulkan_types.VkRect2D rect = vulkan_types.VkRect2D {
+                offset: vulkan_types.VkOffset2D {
+                    x: op.i0 as int32,
+                    y: op.i1 as int32
+                },
+                extent: vulkan_types.VkExtent2D {
+                    width: op.i2 as uint32,
+                    height: op.i3 as uint32
+                }
+            };
+            vk.cmd_set_scissor(cmd, 0 as uint32, 1 as uint32, &rect);
+            (*ps).scissor_set = true;
+            return GPU_OK;
+        }
+        if (op.op == CMD_OP_BIND_VERTEX_BUFFER) {
+            if (!(*ps).in_pass || !(*ps).graphics_bound) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            if (op.u0 >= (4 as uint32)) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            let int b_status = self.handle_matches_kind(op.a, GPU_KIND_BUFFER);
+            if (b_status != GPU_OK) { return b_status; }
+            let NativeSlot bslot = self.slots[op.a.index as int];
+            if (bslot.buffer == nullptr
+                || (bslot.usage & GPU_BUFFER_USAGE_VERTEX) == (0 as uint32)) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            var vulkan_types.VkBuffer one_buf = bslot.buffer;
+            var uint64 zero_off = 0 as uint64;
+            vk.cmd_bind_vertex_buffers(
+                cmd, op.u0, 1 as uint32, &one_buf, &zero_off);
+            (*ps).vertex_bound = true;
+            (*ps).index_bound = false;
+            return self.touch_frame_handle(slot, op.a);
+        }
+        if (op.op == CMD_OP_BIND_INDEX_BUFFER) {
+            if (!(*ps).in_pass || !(*ps).graphics_bound) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            if (op.i0 != CMD_INDEX_UINT16 && op.i0 != CMD_INDEX_UINT32) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            let int b_status = self.handle_matches_kind(op.a, GPU_KIND_BUFFER);
+            if (b_status != GPU_OK) { return b_status; }
+            let NativeSlot bslot = self.slots[op.a.index as int];
+            if (bslot.buffer == nullptr
+                || (bslot.usage & GPU_BUFFER_USAGE_INDEX) == (0 as uint32)) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            var int32 index_type = 0 as int32;
+            if (op.i0 == CMD_INDEX_UINT32) {
+                index_type = 1 as int32;
+            }
+            vk.cmd_bind_index_buffer(
+                cmd, bslot.buffer, 0 as uint64, index_type);
+            (*ps).index_bound = true;
+            return self.touch_frame_handle(slot, op.a);
+        }
+        if (op.op == CMD_OP_DRAW) {
+            if (!(*ps).in_pass || !(*ps).graphics_bound
+                || !(*ps).viewport_set || !(*ps).scissor_set
+                || !(*ps).vertex_bound) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            if (op.u0 == (0 as uint32) || op.u1 == (0 as uint32)
+                || op.i0 < 0) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            vk.cmd_draw(cmd, op.u0, op.u1, op.u2, op.i0 as uint32);
+            return GPU_OK;
+        }
+        if (op.op == CMD_OP_DRAW_INDEXED) {
+            if (!(*ps).in_pass || !(*ps).graphics_bound
+                || !(*ps).viewport_set || !(*ps).scissor_set
+                || !(*ps).vertex_bound || !(*ps).index_bound) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            if (op.u0 == (0 as uint32) || op.u1 == (0 as uint32)
+                || op.i1 < 0) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            vk.cmd_draw_indexed(
+                cmd, op.u0, op.u1, op.u2,
+                op.i0 as int32, op.i1 as uint32);
+            return GPU_OK;
+        }
+        if (op.op == CMD_OP_DISPATCH) {
+            if ((*ps).in_pass || !(*ps).compute_bound) {
+                return GPU_ERR_COMMAND_SEQUENCE;
+            }
+            if (op.u0 == (0 as uint32) || op.u1 == (0 as uint32)
+                || op.u2 == (0 as uint32)) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            vk.cmd_dispatch(cmd, op.u0, op.u1, op.u2);
+            return GPU_OK;
+        }
+        return GPU_ERR_COMMAND_STATE;
+    }
+
+    private function validate_image_copy_region(
+        GpuHandle image_handle,
+        GpuHandle buffer_handle,
+        uint32 width,
+        uint32 height,
+        uint32 depth,
+        uint64 buffer_offset,
+        bool image_is_source
+    ) -> int {
+        let int img_status = self.handle_matches_kind(
+            image_handle, GPU_KIND_IMAGE);
+        if (img_status != GPU_OK) { return img_status; }
+        let int buf_status = self.handle_matches_kind(
+            buffer_handle, GPU_KIND_BUFFER);
+        if (buf_status != GPU_OK) { return buf_status; }
+        let int img_idx = image_handle.index as int;
+        let int buf_idx = buffer_handle.index as int;
+        let NativeSlot img_slot = self.slots[img_idx];
+        let NativeSlot buf_slot = self.slots[buf_idx];
+        if (img_slot.image == nullptr || buf_slot.buffer == nullptr) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let uint32 img_need = image_is_source
+            ? GPU_IMAGE_USAGE_TRANSFER_SRC
+            : GPU_IMAGE_USAGE_TRANSFER_DST;
+        if ((img_slot.usage & img_need) == (0 as uint32)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let uint32 buf_need = image_is_source
+            ? GPU_BUFFER_USAGE_TRANSFER_DST
+            : GPU_BUFFER_USAGE_TRANSFER_SRC;
+        if ((buf_slot.usage & buf_need) == (0 as uint32)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (width == (0 as uint32) || height == (0 as uint32)
+            || depth == (0 as uint32)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (width > (1048576 as uint32) || height > (1048576 as uint32)
+            || depth > (4096 as uint32)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (width > img_slot.width || height > img_slot.height
+            || depth > img_slot.depth) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let int need_layout = image_is_source
+            ? GPU_LAYOUT_TRANSFER_SRC
+            : GPU_LAYOUT_TRANSFER_DST;
+        let int cur = self.playback_layout_at(img_idx);
+        if (cur != need_layout && cur != GPU_LAYOUT_GENERAL) {
+            return GPU_ERR_SYNC_BARRIER;
+        }
+        let int bpp = format_byte_size(img_slot.format as int);
+        if (bpp <= 0) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let uint64 w64 = width as uint64;
+        let uint64 h64 = height as uint64;
+        let uint64 d64 = depth as uint64;
+        let uint64 bpp64 = bpp as uint64;
+        let uint64 max32 = 0xFFFFFFFF as uint64;
+        if (w64 > max32 / h64) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let uint64 wh = w64 * h64;
+        if (wh > max32 / d64) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let uint64 whd = wh * d64;
+        if (whd > max32 / bpp64) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let uint64 bytes = whd * bpp64;
+        if (buffer_offset > buf_slot.size
+            || bytes > buf_slot.size - buffer_offset) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        return GPU_OK;
+    }
+
+    private function make_image_copy_region(
+        GpuHandle image_handle,
+        uint32 width,
+        uint32 height,
+        uint32 depth,
+        uint64 buffer_offset
+    ) -> vulkan_types.VkBufferImageCopy {
+        let NativeSlot img_slot = self.slots[image_handle.index as int];
+        return vulkan_types.VkBufferImageCopy {
+            bufferOffset: buffer_offset,
+            bufferRowLength: 0 as uint32,
+            bufferImageHeight: 0 as uint32,
+            imageSubresource: vulkan_types.VkImageSubresourceLayers {
+                aspectMask: vk_aspect_for_format(img_slot.format as int) as uint32,
+                mipLevel: 0 as uint32,
+                baseArrayLayer: 0 as uint32,
+                layerCount: 1 as uint32
+            },
+            imageOffset: vulkan_types.VkOffset3D {
+                x: 0 as int32,
+                y: 0 as int32,
+                z: 0 as int32
+            },
+            imageExtent: vulkan_types.VkExtent3D {
+                width: width,
+                height: height,
+                depth: depth
+            }
+        };
+    }
+
+    private function playback_transfer_op(
+        int slot,
+        vulkan_types.VkCommandBuffer cmd,
+        CommandOp op,
+        borrow mut ptr PlaybackState ps
+    ) -> int {
+        if ((*ps).in_pass) {
+            return GPU_ERR_COMMAND_SEQUENCE;
+        }
+        let GpuVkDevice vk = self.vk_device;
+        if (op.op == CMD_OP_COPY_BUFFER) {
+            let int s_status = self.handle_matches_kind(
+                op.a, GPU_KIND_BUFFER);
+            if (s_status != GPU_OK) { return s_status; }
+            let int d_status = self.handle_matches_kind(
+                op.b, GPU_KIND_BUFFER);
+            if (d_status != GPU_OK) { return d_status; }
+            let NativeSlot src = self.slots[op.a.index as int];
+            let NativeSlot dst = self.slots[op.b.index as int];
+            if (src.buffer == nullptr || dst.buffer == nullptr) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if ((src.usage & GPU_BUFFER_USAGE_TRANSFER_SRC) == (0 as uint32)
+                || (dst.usage & GPU_BUFFER_USAGE_TRANSFER_DST) == (0 as uint32)) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if (op.n2 == (0 as uint64)) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if (op.n0 > src.size || op.n2 > src.size - op.n0) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if (op.n1 > dst.size || op.n2 > dst.size - op.n1) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            var vulkan_types.VkBufferCopy region = vulkan_types.VkBufferCopy {
+                srcOffset: op.n0,
+                dstOffset: op.n1,
+                size: op.n2
+            };
+            vk.cmd_copy_buffer(
+                cmd, src.buffer, dst.buffer, 1 as uint32, &region);
+            var int touched = self.touch_frame_handle(slot, op.a);
+            if (touched != GPU_OK) { return touched; }
+            touched = self.touch_frame_handle(slot, op.b);
+            return touched;
+        }
+        if (op.op == CMD_OP_COPY_BUFFER_TO_IMAGE) {
+            let int check = self.validate_image_copy_region(
+                op.b, op.a, op.u0, op.u1, op.u2, op.n0, false);
+            if (check != GPU_OK) { return check; }
+            let NativeSlot src = self.slots[op.a.index as int];
+            let NativeSlot img = self.slots[op.b.index as int];
+            let int32 layout = vk_layout_for(
+                self.playback_layout_at(op.b.index as int));
+            var vulkan_types.VkBufferImageCopy region =
+                self.make_image_copy_region(
+                    op.b, op.u0, op.u1, op.u2, op.n0);
+            vk.cmd_copy_buffer_to_image(
+                cmd, src.buffer, img.image, layout,
+                1 as uint32, &region);
+            var int touched = self.touch_frame_handle(slot, op.a);
+            if (touched != GPU_OK) { return touched; }
+            touched = self.touch_frame_handle(slot, op.b);
+            return touched;
+        }
+        if (op.op == CMD_OP_COPY_IMAGE_TO_BUFFER) {
+            let int check = self.validate_image_copy_region(
+                op.a, op.b, op.u0, op.u1, op.u2, op.n0, true);
+            if (check != GPU_OK) { return check; }
+            let NativeSlot img = self.slots[op.a.index as int];
+            let NativeSlot dst = self.slots[op.b.index as int];
+            let int32 layout = vk_layout_for(
+                self.playback_layout_at(op.a.index as int));
+            var vulkan_types.VkBufferImageCopy region =
+                self.make_image_copy_region(
+                    op.a, op.u0, op.u1, op.u2, op.n0);
+            vk.cmd_copy_image_to_buffer(
+                cmd, img.image, layout, dst.buffer,
+                1 as uint32, &region);
+            var int touched = self.touch_frame_handle(slot, op.a);
+            if (touched != GPU_OK) { return touched; }
+            touched = self.touch_frame_handle(slot, op.b);
+            return touched;
+        }
+        return GPU_ERR_COMMAND_STATE;
+    }
+
+    private function playback_barrier_op(
+        int slot,
+        vulkan_types.VkCommandBuffer cmd,
+        CommandOp op,
+        borrow mut ptr PlaybackState ps
+    ) -> int {
+        if ((*ps).in_pass) {
+            return GPU_ERR_COMMAND_SEQUENCE;
+        }
+        var SyncBarrier b = zero_barrier();
+        b.resource = op.a;
+        b.image = op.i0 != 0;
+        b.src_stage = op.u0;
+        b.dst_stage = op.u1;
+        b.src_access = op.u2;
+        b.dst_access = op.n0 as uint32;
+        b.old_layout = op.i1;
+        b.new_layout = op.i2;
+        b.src_queue = op.i3;
+        b.dst_queue = op.i4;
+        b.queue_transfer = op.i5 != 0;
+        let int shape = validate_barrier_shape(b);
+        if (shape != GPU_OK) {
+            return shape;
+        }
+        if (queue_class_index(b.dst_queue) < 0
+            || queue_class_index(b.src_queue) < 0) {
+            return GPU_ERR_SYNC_BARRIER;
+        }
+        if (b.queue_transfer || b.src_queue != b.dst_queue) {
+            return GPU_ERR_UNSUPPORTED;
+        }
+        var int target_index = 0;
+        var int target_kind = 0;
+        let int resolved = self.resolve_barrier_target(
+            b, &target_index, &target_kind);
+        if (resolved != GPU_OK) {
+            return resolved;
+        }
+        if (target_kind == GPU_KIND_IMAGE) {
+            let int cur = self.playback_layout_at(target_index);
+            if (b.old_layout != GPU_LAYOUT_UNDEFINED
+                && b.old_layout != cur) {
+                return GPU_ERR_SYNC_BARRIER;
+            }
+        }
+        self.record_barrier_command(cmd, b, target_index, target_kind);
+        if (target_kind == GPU_KIND_IMAGE) {
+            let int set_res = self.playback_layout_set(
+                target_index, b.new_layout);
+            if (set_res != GPU_OK) {
+                return set_res;
+            }
+        }
+        return self.touch_frame_handle(slot, b.resource);
+    }
+
+    // Plays back a READY command list into the currently recording frame
+    // slot's native command buffer. Binding validity, target compatibility,
+    // resource usage, copy bounds, and barriers are re-validated during
+    // playback so a command list can never reach Vulkan with invalid state.
+    // Recording allocates nothing and takes no locks; playback reuses
+    // preallocated scratch storage for layout overlay and push payloads.
+    //
+    // On failure the native command buffer may contain partial work: the frame
+    // stays RECORDING with `frame_error[slot]` set and the list is marked
+    // INVALID at the failing op. Callers must abort the frame.
+    public function execute_command_list(
+        borrow ptr CommandList list
+    ) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        if (!self.scheduler.in_frame()) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        let int slot = self.scheduler.current_slot();
+        if (slot < 0 || slot >= GPU_FRAME_MAX_IN_FLIGHT) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        if (self.scheduler.slot_state(slot) != GPU_FRAME_SLOT_RECORDING) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        if (self.frame_error[slot] != GPU_OK) {
+            return self.frame_error[slot];
+        }
+        if ((*list).state() != CMD_STATE_READY) {
+            return GPU_ERR_COMMAND_STATE;
+        }
+        let vulkan_types.VkCommandBuffer cmd = self.frame_cmds[slot];
+        let int pre_touched = self.frame_touched_counts[slot];
+        self.playback_layout_discard();
+        var PlaybackState ps = zero_playback_state();
+        let int count = (*list).op_count();
+        var int i = 0;
+        var int status = GPU_OK;
+        var int fail_op = 0;
+        var int fail_operation = 0;
+        while (i < count) {
+            var CommandOp current = zero_command_op_local();
+            var bool have_op = false;
+            switch ((*list).op_at(i)) {
+                case Result.Ok(CommandOp fetched): {
+                    current = fetched;
+                    have_op = true;
+                }
+                case Result.Err(int err): {
+                    status = err;
+                    fail_op = i;
+                    fail_operation = 0;
+                }
+            }
+            if (status != GPU_OK) {
+                break;
+            }
+            if (!have_op) {
+                status = GPU_ERR_COMMAND_STATE;
+                fail_op = i;
+                fail_operation = 0;
+                break;
+            }
+            let int operation = current.op;
+            var int step = GPU_OK;
+            if (current.op == CMD_OP_BEGIN_SWAPCHAIN_PASS
+                || current.op == CMD_OP_BEGIN_OFFSCREEN_PASS
+                || current.op == CMD_OP_END_PASS) {
+                step = self.playback_pass_op(slot, cmd, current, &ps);
+            } else if (current.op == CMD_OP_COPY_BUFFER
+                || current.op == CMD_OP_COPY_BUFFER_TO_IMAGE
+                || current.op == CMD_OP_COPY_IMAGE_TO_BUFFER) {
+                step = self.playback_transfer_op(slot, cmd, current, &ps);
+            } else if (current.op == CMD_OP_BARRIER) {
+                step = self.playback_barrier_op(slot, cmd, current, &ps);
+            } else if (current.op == CMD_OP_BIND_GRAPHICS_PIPELINE
+                || current.op == CMD_OP_BIND_COMPUTE_PIPELINE
+                || current.op == CMD_OP_BIND_DESCRIPTOR_SET
+                || current.op == CMD_OP_PUSH_CONSTANTS
+                || current.op == CMD_OP_SET_VIEWPORT
+                || current.op == CMD_OP_SET_SCISSOR
+                || current.op == CMD_OP_BIND_VERTEX_BUFFER
+                || current.op == CMD_OP_BIND_INDEX_BUFFER
+                || current.op == CMD_OP_DRAW
+                || current.op == CMD_OP_DRAW_INDEXED
+                || current.op == CMD_OP_DISPATCH) {
+                step = self.playback_draw_op(slot, cmd, current, list, &ps);
+            } else {
+                step = GPU_ERR_COMMAND_STATE;
+            }
+            if (step != GPU_OK) {
+                status = step;
+                fail_op = i;
+                fail_operation = operation;
+                break;
+            }
+            i = i + 1;
+        }
+        if (status == GPU_OK && ps.in_pass) {
+            status = GPU_ERR_COMMAND_SEQUENCE;
+            fail_op = count;
+            fail_operation = CMD_OP_END_PASS;
+        }
+        if (status != GPU_OK) {
+            self.playback_layout_discard();
+            if (self.frame_swap_tracked[slot] != (0 as uint8)) {
+                let int image_index = self.frame_image_index[slot];
+                if (image_index >= 0
+                    && image_index < VULKAN_GPU_MAX_SWAPCHAIN_IMAGES) {
+                    self.swap_layouts[image_index] =
+                        self.frame_swap_pre_layout[slot];
+                }
+                self.frame_swap_tracked[slot] = 0 as uint8;
+            }
+            self.frame_touched_counts[slot] = pre_touched;
+            self.frame_error[slot] = status;
+            (*list).invalidate_at(status, fail_op, fail_operation);
+            return status;
+        }
+        self.playback_layout_commit();
+        return (*list).mark_submitted();
     }
 
     public function shutdown() -> int {
