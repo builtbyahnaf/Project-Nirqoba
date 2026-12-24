@@ -757,6 +757,32 @@ public class Sha512Context {
             self.words[i] = word;
             i = i + 1;
         }
+        self.compress_words();
+    }
+
+    // Compresses one 128-byte block already laid out in memory. `update`
+    // passes list storage directly so full blocks need no staging copy.
+    void function compress_block_from(borrow ptr uint8 block) {
+        var int i = 0;
+        while (i < 16) {
+            let int base = i * 8;
+            var uint64 word = block[base] as uint64;
+            word = word << (56 as uint64);
+            word = word | ((block[base + 1] as uint64) << (48 as uint64));
+            word = word | ((block[base + 2] as uint64) << (40 as uint64));
+            word = word | ((block[base + 3] as uint64) << (32 as uint64));
+            word = word | ((block[base + 4] as uint64) << (24 as uint64));
+            word = word | ((block[base + 5] as uint64) << (16 as uint64));
+            word = word | ((block[base + 6] as uint64) << (8 as uint64));
+            word = word | (block[base + 7] as uint64);
+            self.words[i] = word;
+            i = i + 1;
+        }
+        self.compress_words();
+    }
+
+    void function compress_words() {
+        var int i = 16;
         while (i < 80) {
             let uint64 w15 = self.words[i - 15];
             let uint64 w2 = self.words[i - 2];
@@ -823,6 +849,12 @@ public class Sha512Context {
         let int count = (*data).len;
         var int i = 0;
         while (i < count) {
+            if (self.buffered == 0 && count - i >= 128) {
+                self.compress_block_from(&(*data).items[i]);
+                self.add_length(128 as uint64);
+                i = i + 128;
+                continue;
+            }
             let int room = 128 - self.buffered;
             var int take = count - i;
             if (take > room) {
