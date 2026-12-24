@@ -738,14 +738,26 @@ char function advance_char(string src, borrow mut ptr ParseState st) {
 }
 
 void function skip_ws(string src, borrow mut ptr ParseState st) {
-    while ((*st).pos < (*st).len) {
-        let char c = src[(*st).pos];
-        if (c == ' ' || c == '\t' || c == '\n' || c == '\r') {
-            advance_char(src, st);
+    let int len = (*st).len;
+    var int pos = (*st).pos;
+    var int32 line = (*st).line;
+    var int32 col = (*st).col;
+    while (pos < len) {
+        let char c = src[pos];
+        if (c == ' ' || c == '\t' || c == '\r') {
+            pos = pos + 1;
+            col = col + (1 as int32);
+        } else if (c == '\n') {
+            pos = pos + 1;
+            line = line + (1 as int32);
+            col = 1 as int32;
         } else {
             break;
         }
     }
+    (*st).pos = pos;
+    (*st).line = line;
+    (*st).col = col;
 }
 
 int function parse_hex4(string src, borrow mut ptr ParseState st) {
