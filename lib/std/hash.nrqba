@@ -50,10 +50,7 @@ public string_owned function digest_hex(borrow ptr HashDigest digest) {
     var int i = 0;
     while (i < count) {
         let int value = digest_byte_at(digest, i);
-        let int high = (value >> 4) & 15;
-        let int low = value & 15;
-        append_byte(sb, high < 10 ? (48 + high) : (87 + high));
-        append_byte(sb, low < 10 ? (48 + low) : (87 + low));
+        string_builder.append(sb, hex_pair(value & 255));
         i = i + 1;
     }
     return string_builder.build(sb);
@@ -82,10 +79,7 @@ public string_owned function hex_encode(borrow ptr list.List<uint8> bytes) {
     var int i = 0;
     while (i < count) {
         let int value = ((*bytes).items[i] as int) & 255;
-        let int high = (value >> 4) & 15;
-        let int low = value & 15;
-        append_byte(sb, high < 10 ? (48 + high) : (87 + high));
-        append_byte(sb, low < 10 ? (48 + low) : (87 + low));
+        string_builder.append(sb, hex_pair(value));
         i = i + 1;
     }
     return string_builder.build(sb);
