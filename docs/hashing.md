@@ -243,7 +243,12 @@ There is no hidden global state and no per-update allocation.
 - `create()` returns an empty-input context. Its digest is the standard empty
   digest for the algorithm.
 - `update*` accumulates input and compresses only full blocks. Partial bytes
-  stay in the context block buffer.
+  stay in the context block buffer. `update` batches consecutive full blocks
+  already in the caller's byte list, compresses them directly from list storage
+  without staging copies, and adds their total byte count once.
+- SHA-256 and SHA-512 round constants are static `SHA256_K` / `SHA512_K`
+  tables; rotations are written inline in the block compression loops. This is
+  still portable scalar Nirqoba code with no SHA-NI or runtime dependency.
 - `finalize()` performs FIPS 180-4 padding: append `0x80`, append zero bytes
   until the length field position, then append the big-endian bit length. If
   there is not enough room for the length field, one extra block is compressed.
@@ -479,11 +484,20 @@ Notes:
   on the same machine using raw `results.json` values.
 - In the `1.008-beta` baseline above, the portable SHA-512 path measured higher
   throughput than the portable SHA-256 path. SHA-256 has since been rewritten
-  to native `uint32` state, message-schedule and round arithmetic (the table
-  above predates that change); SHA-512 is untouched and still uses native
-  64-bit wrapping arithmetic with eight more rounds per block. Remaining
-  SHA-256 follow-ups: `update` copies block bytes byte-by-byte, and `sha256_k`
-  is a per-round switch (possibly a 64-entry `uint32` table).
+  to native `uint32` state, message-schedule and round arithmetic, and both
+  algorithms now use static round-constant tables, inline rotations and
+  direct compression of full list blocks. The table above predates those
+  changes and is retained as the historical `1.008-beta` record.
+- `1.102-beta` paired measurements (three recorded sessions, one warmup, shared
+  Windows x64 host) are recorded in
+  `benchmarks/stdlib_perf/results-1.102-beta-windows-x64.json`. Candidate
+  medians in that run improved `digest_hex` by 89.5% (3/3 sessions),
+  one-shot SHA-256 block hashing by 6.8% (3/3), and one-shot SHA-512 block
+  hashing by 10.9% (3/3). Incremental 4 KiB chunk hashing was mixed
+  (`+2.1%` SHA-256, `-4.0%` SHA-512 on a noisy host), so no incremental
+  speedup is claimed from those sessions. `digest_hex` and `hex_encode` format
+  each byte through a static two-digit table, and `digest_hex` walks the eight
+  state words directly for 32- and 64-byte digests.
 - No SHA-NI or other hardware acceleration is used in these numbers.
 
 ---
@@ -498,6 +512,7 @@ The hashing phase adds these integration fixtures under
 | `std_hash_sha256_conformance` | FIPS 180-4 SHA-256 known-answer vectors: empty, `abc`, quick brown fox, two-block and multi-block NIST strings, UTF-8 text, bytes `0..255`, repeated `abc`, 64 zero bytes, block-boundary lengths 55/56/63/64/65/127/128/129 and one million `a` bytes. |
 | `std_hash_sha512_conformance` | SHA-512 known-answer vectors for the same categories, including 128-byte block boundaries 55/56/111/112/127/128/129 and one million `a` bytes. |
 | `std_hash_digest_utils` | `digest_hex`, lengths, `digest_bytes`, `digest_compare`, `digest_matches_hex` case handling, `hex_encode`, `hex_decode` errors and round trips. |
+| `std_hash_digest_batching` | Multi-block one-shot, full-list update and uneven chunked updates for SHA-256/SHA-512 against published 4 KiB pattern digests; exact 64/128-character `digest_hex`; full-range `hex_encode` and `hex_decode` round trips. |
 | `std_hash_incremental` | Uneven chunk splits, empty updates, byte-by-byte input, split UTF-8 string updates and mixed list/string/byte updates. |
 | `std_hash_lifecycle` | Initial empty state, finalize auto-reset, repeated reuse, explicit reset, independent contexts and a 200-round create/finalize cleanup loop. |
 | `std_hash_file` | Empty, small, binary with NUL, 100,000-byte large file vs in-memory hash, buffer sizes 1/2/7/64/4096/0/-5, odd buffers 17/37, Unicode filename/content, identical content under different names, missing-file and directory errors, cleanup. |
