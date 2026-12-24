@@ -4672,6 +4672,10 @@ std::size_t Parser::skip_type_tokens(std::size_t offset) const {
       } else if (peek(offset).kind == TokenKind::Dot &&
                  peek(offset + 1).kind == TokenKind::Identifier) {
         offset += 2;
+      } else if (peek(offset).kind == TokenKind::ColonColon &&
+                 peek(offset + 1).kind == TokenKind::Identifier) {
+        // `T::Item`: an associated-type projection in a declaration's type.
+        offset += 2;
       } else {
         break;
       }
