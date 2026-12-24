@@ -1,0 +1,70 @@
+interface Named {
+    string function name();
+}
+
+interface Container {
+    type Item;
+    int function count();
+    Item function at(int index);
+}
+
+interface Growable : Container, Named {
+    type Tag;
+    Tag function tag_name();
+    Item function first() { return self.at(0); }
+    string function describe() { return self.name(); }
+}
+
+struct IntBag {
+    int a;
+    int b;
+    string label;
+}
+
+impl Container for IntBag {
+    type Item = int;
+    int function count() { return 2; }
+    int function at(int index) {
+        if (index == 0) { return self.a; }
+        return self.b;
+    }
+}
+
+impl Named for IntBag {
+    string function name() { return self.label; }
+}
+
+impl Growable for IntBag {
+    type Item = int;
+    type Tag = string;
+    int function count() { return 2; }
+    int function at(int index) {
+        if (index == 0) { return self.a; }
+        return self.b;
+    }
+    string function name() { return self.label; }
+    string function tag_name() { return "bag"; }
+}
+
+R::Item function first_of<R>(R b) where R: Growable {
+    return b.first();
+}
+
+R::Tag function tag_of<R>(R b) where R: Growable {
+    return b.tag_name();
+}
+
+int function main() {
+    let IntBag bag = IntBag { a: 3, b: 8, label: "label" };
+    print(first_of<IntBag>(bag));
+    print(tag_of<IntBag>(bag));
+    let Named n = bag;
+    print(n.name());
+    let Container c = bag;
+    print(c.count());
+    let Growable g = bag;
+    print(g.count());
+    print(g.describe());
+    print(g.name());
+    return 0;
+}
