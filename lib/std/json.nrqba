@@ -887,54 +887,75 @@ string_owned function parse_raw_string(string src, borrow mut ptr ParseState st)
 }
 
 int32 function parse_number(string src, borrow mut ptr ParseState st, borrow mut ptr JsonDocument doc) {
-    let int start = (*st).pos;
+    let int len = (*st).len;
+    var int pos = (*st).pos;
+    var int32 col = (*st).col;
+    let int start = pos;
     var bool neg = false;
-    if ((*st).pos < (*st).len && src[(*st).pos] == '-') {
+    if (pos < len && src[pos] == '-') {
         neg = true;
-        advance_char(src, st);
+        pos = pos + 1;
+        col = col + (1 as int32);
     }
-    let int digits_start = (*st).pos;
-    if ((*st).pos >= (*st).len || !is_digit(src[(*st).pos])) {
+    let int digits_start = pos;
+    if (pos >= len || !is_digit(src[pos])) {
+        (*st).pos = pos;
+        (*st).col = col;
         fail_at(st, "invalid number literal");
         return JSON_NONE;
     }
-    if (src[(*st).pos] == '0') {
-        advance_char(src, st);
-        if ((*st).pos < (*st).len && is_digit(src[(*st).pos])) {
+    if (src[pos] == '0') {
+        pos = pos + 1;
+        col = col + (1 as int32);
+        if (pos < len && is_digit(src[pos])) {
+            (*st).pos = pos;
+            (*st).col = col;
             fail_at(st, "leading zeros are not permitted in JSON numbers");
             return JSON_NONE;
         }
     } else {
-        while ((*st).pos < (*st).len && is_digit(src[(*st).pos])) {
-            advance_char(src, st);
+        while (pos < len && is_digit(src[pos])) {
+            pos = pos + 1;
+            col = col + (1 as int32);
         }
     }
     var bool is_float = false;
-    if ((*st).pos < (*st).len && src[(*st).pos] == '.') {
+    if (pos < len && src[pos] == '.') {
         is_float = true;
-        advance_char(src, st);
-        if ((*st).pos >= (*st).len || !is_digit(src[(*st).pos])) {
+        pos = pos + 1;
+        col = col + (1 as int32);
+        if (pos >= len || !is_digit(src[pos])) {
+            (*st).pos = pos;
+            (*st).col = col;
             fail_at(st, "expected digit after decimal point");
             return JSON_NONE;
         }
-        while ((*st).pos < (*st).len && is_digit(src[(*st).pos])) {
-            advance_char(src, st);
+        while (pos < len && is_digit(src[pos])) {
+            pos = pos + 1;
+            col = col + (1 as int32);
         }
     }
-    if ((*st).pos < (*st).len && (src[(*st).pos] == 'e' || src[(*st).pos] == 'E')) {
+    if (pos < len && (src[pos] == 'e' || src[pos] == 'E')) {
         is_float = true;
-        advance_char(src, st);
-        if ((*st).pos < (*st).len && (src[(*st).pos] == '+' || src[(*st).pos] == '-')) {
-            advance_char(src, st);
+        pos = pos + 1;
+        col = col + (1 as int32);
+        if (pos < len && (src[pos] == '+' || src[pos] == '-')) {
+            pos = pos + 1;
+            col = col + (1 as int32);
         }
-        if ((*st).pos >= (*st).len || !is_digit(src[(*st).pos])) {
+        if (pos >= len || !is_digit(src[pos])) {
+            (*st).pos = pos;
+            (*st).col = col;
             fail_at(st, "expected digit in exponent");
             return JSON_NONE;
         }
-        while ((*st).pos < (*st).len && is_digit(src[(*st).pos])) {
-            advance_char(src, st);
+        while (pos < len && is_digit(src[pos])) {
+            pos = pos + 1;
+            col = col + (1 as int32);
         }
     }
+    (*st).pos = pos;
+    (*st).col = col;
     // Integer tokens are accumulated straight from the input range, with the
     // same strict int64 range check as string.parse_int, so no owned slice is
     // allocated for them. Out-of-range integers and fractional/exponent forms
@@ -947,11 +968,11 @@ int32 function parse_number(string src, borrow mut ptr ParseState st, borrow mut
         var uint64 acc = 0 as uint64;
         var bool overflow = false;
         var int i = digits_start;
-        while (i < (*st).pos) {
+        while (i < pos) {
             let uint64 d = ((((src[i] as int) & 255) - 48)) as uint64;
             if (acc > max_before || (acc == max_before && d > last_max)) {
                 overflow = true;
-                i = (*st).pos;
+                i = pos;
             } else {
                 acc = acc * (10 as uint64) + d;
                 i = i + 1;
@@ -965,7 +986,7 @@ int32 function parse_number(string src, borrow mut ptr ParseState st, borrow mut
             return (*doc).make_int(exact);
         }
     }
-    let string_owned slice = string.slice(src, start, (*st).pos);
+    let string_owned slice = string.slice(src, start, pos);
     let double val = string.to_float(slice);
     return (*doc).make_number(val);
 }
