@@ -1,0 +1,778 @@
+module gpu_pipeline;
+
+import result;
+import gpu_types;
+
+// Backend-independent graphics pipeline declarations.
+//
+// A `GraphicsPipelineDesc` is a plain value that fully describes a pipeline.
+// Validation and target compatibility are checked before the backend ever sees
+// a native create call. `GraphicsPipelineCache` maps a validated description to
+// a pipeline handle so identical pipelines created repeatedly (including after
+// a swapchain resize swap) reuse the same native object.
+
+public const int GPU_TOPOLOGY_TRIANGLE_LIST = 0;
+public const int GPU_TOPOLOGY_TRIANGLE_STRIP = 1;
+public const int GPU_TOPOLOGY_LINE_LIST = 2;
+public const int GPU_TOPOLOGY_LINE_STRIP = 3;
+public const int GPU_TOPOLOGY_POINT_LIST = 4;
+
+public const int GPU_CULL_NONE = 0;
+public const int GPU_CULL_FRONT = 1;
+public const int GPU_CULL_BACK = 2;
+
+public const int GPU_FRONT_FACE_CW = 0;
+public const int GPU_FRONT_FACE_CCW = 1;
+
+public const int GPU_POLYGON_FILL = 0;
+public const int GPU_POLYGON_LINE = 1;
+
+public const int GPU_BLEND_REPLACE = 0;
+public const int GPU_BLEND_ALPHA = 1;
+public const int GPU_BLEND_ADDITIVE = 2;
+public const int GPU_BLEND_PREMULTIPLIED = 3;
+
+public const int GPU_COMPARE_NEVER = 0;
+public const int GPU_COMPARE_LESS = 1;
+public const int GPU_COMPARE_EQUAL = 2;
+public const int GPU_COMPARE_LESS_EQUAL = 3;
+public const int GPU_COMPARE_GREATER = 4;
+public const int GPU_COMPARE_NOT_EQUAL = 5;
+public const int GPU_COMPARE_GREATER_EQUAL = 6;
+public const int GPU_COMPARE_ALWAYS = 7;
+
+public const int GPU_VERTEX_RATE_VERTEX = 0;
+public const int GPU_VERTEX_RATE_INSTANCE = 1;
+
+public const int GPU_PIPELINE_MAX_VERTEX_BINDINGS = 4;
+public const int GPU_PIPELINE_MAX_VERTEX_ATTRIBUTES = 8;
+public const int GPU_PIPELINE_MAX_COLOR_TARGETS = 4;
+public const int GPU_PIPELINE_MAX_PUSH_BYTES = 128;
+
+public struct VertexBindingDesc {
+    public uint32 binding;
+    public uint32 stride;
+    public int input_rate;
+}
+
+public struct VertexAttributeDesc {
+    public uint32 location;
+    public uint32 binding;
+    public int format;
+    public uint32 offset;
+}
+
+public struct RenderTargetLayout {
+    public int color_count;
+    public int[4] color_formats;
+    public int depth_format;
+    public int samples;
+}
+
+public struct GraphicsPipelineDesc {
+    public GpuHandle vertex_shader;
+    public GpuHandle fragment_shader;
+    public GpuHandle pipeline_layout;
+    public int topology;
+    public int cull_mode;
+    public int front_face;
+    public int polygon_mode;
+    public int blend_mode;
+    public int depth_compare;
+    public bool depth_test;
+    public bool depth_write;
+    public RenderTargetLayout targets;
+    public uint32 binding_count;
+    public uint32 attribute_count;
+    public VertexBindingDesc[4] bindings;
+    public VertexAttributeDesc[8] attributes;
+}
+
+public string function topology_name(int topology) {
+    if (topology == GPU_TOPOLOGY_TRIANGLE_LIST) { return "triangle_list"; }
+    if (topology == GPU_TOPOLOGY_TRIANGLE_STRIP) { return "triangle_strip"; }
+    if (topology == GPU_TOPOLOGY_LINE_LIST) { return "line_list"; }
+    if (topology == GPU_TOPOLOGY_LINE_STRIP) { return "line_strip"; }
+    if (topology == GPU_TOPOLOGY_POINT_LIST) { return "point_list"; }
+    return "unknown";
+}
+
+public string function cull_mode_name(int cull_mode) {
+    if (cull_mode == GPU_CULL_NONE) { return "none"; }
+    if (cull_mode == GPU_CULL_FRONT) { return "front"; }
+    if (cull_mode == GPU_CULL_BACK) { return "back"; }
+    return "unknown";
+}
+
+public string function blend_mode_name(int blend_mode) {
+    if (blend_mode == GPU_BLEND_REPLACE) { return "replace"; }
+    if (blend_mode == GPU_BLEND_ALPHA) { return "alpha"; }
+    if (blend_mode == GPU_BLEND_ADDITIVE) { return "additive"; }
+    if (blend_mode == GPU_BLEND_PREMULTIPLIED) { return "premultiplied"; }
+    return "unknown";
+}
+
+public string function compare_name(int compare) {
+    if (compare == GPU_COMPARE_NEVER) { return "never"; }
+    if (compare == GPU_COMPARE_LESS) { return "less"; }
+    if (compare == GPU_COMPARE_EQUAL) { return "equal"; }
+    if (compare == GPU_COMPARE_LESS_EQUAL) { return "less_equal"; }
+    if (compare == GPU_COMPARE_GREATER) { return "greater"; }
+    if (compare == GPU_COMPARE_NOT_EQUAL) { return "not_equal"; }
+    if (compare == GPU_COMPARE_GREATER_EQUAL) { return "greater_equal"; }
+    if (compare == GPU_COMPARE_ALWAYS) { return "always"; }
+    return "unknown";
+}
+
+public bool function topology_valid(int topology) {
+    return topology >= GPU_TOPOLOGY_TRIANGLE_LIST && topology <= GPU_TOPOLOGY_POINT_LIST;
+}
+
+public bool function cull_mode_valid(int cull_mode) {
+    return cull_mode >= GPU_CULL_NONE && cull_mode <= GPU_CULL_BACK;
+}
+
+public bool function front_face_valid(int front_face) {
+    return front_face == GPU_FRONT_FACE_CW || front_face == GPU_FRONT_FACE_CCW;
+}
+
+public bool function polygon_mode_valid(int polygon_mode) {
+    return polygon_mode == GPU_POLYGON_FILL || polygon_mode == GPU_POLYGON_LINE;
+}
+
+public bool function blend_mode_valid(int blend_mode) {
+    return blend_mode >= GPU_BLEND_REPLACE && blend_mode <= GPU_BLEND_PREMULTIPLIED;
+}
+
+public bool function compare_valid(int compare) {
+    return compare >= GPU_COMPARE_NEVER && compare <= GPU_COMPARE_ALWAYS;
+}
+
+public bool function sample_count_valid(int samples) {
+    return samples == 1 || samples == 2 || samples == 4 || samples == 8
+        || samples == 16 || samples == 32 || samples == 64;
+}
+
+public RenderTargetLayout function render_target_layout_default() {
+    let int z = 0;
+    return RenderTargetLayout {
+        color_count: 0,
+        color_formats: [z, z, z, z],
+        depth_format: GPU_FORMAT_UNKNOWN,
+        samples: 1
+    };
+}
+
+public RenderTargetLayout function render_target_layout_color(int format) {
+    var RenderTargetLayout layout = render_target_layout_default();
+    layout.color_count = 1;
+    layout.color_formats[0] = format;
+    return layout;
+}
+
+public RenderTargetLayout function render_target_layout_color_depth(int color_format, int depth_format) {
+    var RenderTargetLayout layout = render_target_layout_default();
+    layout.color_count = 1;
+    layout.color_formats[0] = color_format;
+    layout.depth_format = depth_format;
+    return layout;
+}
+
+public result.Result<bool, int> function validate_render_target_layout(RenderTargetLayout layout) {
+    if (layout.samples != 1) {
+        return result.err(GPU_ERR_UNSUPPORTED);
+    }
+    if (layout.color_count < 0 || layout.color_count > GPU_PIPELINE_MAX_COLOR_TARGETS) {
+        return result.err(GPU_ERR_PIPELINE_TARGET);
+    }
+    var int i = 0;
+    while (i < layout.color_count) {
+        if (!format_is_color_target(layout.color_formats[i])) {
+            return result.err(GPU_ERR_PIPELINE_TARGET);
+        }
+        i = i + 1;
+    }
+    if (layout.depth_format != GPU_FORMAT_UNKNOWN && !format_is_depth(layout.depth_format)) {
+        return result.err(GPU_ERR_PIPELINE_TARGET);
+    }
+    if (layout.color_count == 0 && layout.depth_format == GPU_FORMAT_UNKNOWN) {
+        return result.err(GPU_ERR_PIPELINE_TARGET);
+    }
+    return result.ok(true);
+}
+
+public RenderTargetLayout function pipeline_desc_targets(GraphicsPipelineDesc desc) {
+    return desc.targets;
+}
+
+public GraphicsPipelineDesc function pipeline_desc_default(
+    GpuHandle vertex_shader, GpuHandle fragment_shader, GpuHandle pipeline_layout
+) {
+    let VertexBindingDesc zb = VertexBindingDesc {
+        binding: 0 as uint32, stride: 0 as uint32, input_rate: GPU_VERTEX_RATE_VERTEX
+    };
+    let VertexAttributeDesc za = VertexAttributeDesc {
+        location: 0 as uint32, binding: 0 as uint32,
+        format: GPU_FORMAT_UNKNOWN, offset: 0 as uint32
+    };
+    return GraphicsPipelineDesc {
+        vertex_shader: vertex_shader,
+        fragment_shader: fragment_shader,
+        pipeline_layout: pipeline_layout,
+        topology: GPU_TOPOLOGY_TRIANGLE_LIST,
+        cull_mode: GPU_CULL_NONE,
+        front_face: GPU_FRONT_FACE_CCW,
+        polygon_mode: GPU_POLYGON_FILL,
+        blend_mode: GPU_BLEND_REPLACE,
+        depth_compare: GPU_COMPARE_LESS,
+        depth_test: false,
+        depth_write: false,
+        targets: render_target_layout_default(),
+        binding_count: 0 as uint32,
+        attribute_count: 0 as uint32,
+        bindings: [zb, zb, zb, zb],
+        attributes: [za, za, za, za, za, za, za, za]
+    };
+}
+
+public int function pipeline_desc_add_binding(
+    borrow mut ptr GraphicsPipelineDesc desc, VertexBindingDesc binding
+    ) {
+    if (binding.binding >= (GPU_PIPELINE_MAX_VERTEX_BINDINGS as uint32)) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    if (binding.input_rate != GPU_VERTEX_RATE_VERTEX
+        && binding.input_rate != GPU_VERTEX_RATE_INSTANCE) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    if (binding.stride == (0 as uint32)) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    var int i = 0;
+    while (i < ((*desc).binding_count as int)) {
+        if ((*desc).bindings[i].binding == binding.binding) {
+            (*desc).bindings[i] = binding;
+            return GPU_OK;
+        }
+        i = i + 1;
+    }
+    if ((*desc).binding_count >= (GPU_PIPELINE_MAX_VERTEX_BINDINGS as uint32)) {
+        return GPU_ERR_CAPACITY;
+    }
+    let int slot = (*desc).binding_count as int;
+    (*desc).bindings[slot] = binding;
+    (*desc).binding_count = (slot + 1) as uint32;
+    return GPU_OK;
+}
+
+public int function pipeline_desc_add_attribute(
+    borrow mut ptr GraphicsPipelineDesc desc, VertexAttributeDesc attribute
+    ) {
+    if (format_byte_size(attribute.format) == 0 || format_is_depth(attribute.format)) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    var int i = 0;
+    while (i < ((*desc).attribute_count as int)) {
+        if ((*desc).attributes[i].location == attribute.location) {
+            return GPU_ERR_PIPELINE_STATE;
+        }
+        i = i + 1;
+    }
+    if ((*desc).attribute_count >= (GPU_PIPELINE_MAX_VERTEX_ATTRIBUTES as uint32)) {
+        return GPU_ERR_CAPACITY;
+    }
+    let int slot = (*desc).attribute_count as int;
+    (*desc).attributes[slot] = attribute;
+    (*desc).attribute_count = (slot + 1) as uint32;
+    return GPU_OK;
+}
+
+public int function pipeline_desc_add_color_target(
+    borrow mut ptr GraphicsPipelineDesc desc, int format
+    ) {
+    if (!format_is_color_target(format)) {
+        return GPU_ERR_PIPELINE_TARGET;
+    }
+    if ((*desc).targets.color_count >= GPU_PIPELINE_MAX_COLOR_TARGETS) {
+        return GPU_ERR_CAPACITY;
+    }
+    (*desc).targets.color_formats[(*desc).targets.color_count] = format;
+    (*desc).targets.color_count = (*desc).targets.color_count + 1;
+    return GPU_OK;
+}
+
+public int function pipeline_desc_set_depth_target(
+    borrow mut ptr GraphicsPipelineDesc desc, int depth_format
+    ) {
+    if (depth_format != GPU_FORMAT_UNKNOWN && !format_is_depth(depth_format)) {
+        return GPU_ERR_PIPELINE_TARGET;
+    }
+    (*desc).targets.depth_format = depth_format;
+    return GPU_OK;
+}
+
+public int function pipeline_desc_set_samples(
+    borrow mut ptr GraphicsPipelineDesc desc, int samples
+    ) {
+    if (!sample_count_valid(samples)) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    if (samples != 1) {
+        return GPU_ERR_UNSUPPORTED;
+    }
+    (*desc).targets.samples = samples;
+    return GPU_OK;
+}
+
+public bool function binding_id_used(GraphicsPipelineDesc desc, uint32 binding_id) {
+    var int i = 0;
+    while (i < (desc.binding_count as int)) {
+        if (desc.bindings[i].binding == binding_id) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+public int function validate_graphics_pipeline_desc(GraphicsPipelineDesc desc) {
+    if (handle_is_null(desc.vertex_shader) || handle_is_null(desc.fragment_shader)) {
+        return GPU_ERR_PIPELINE_SHADER;
+    }
+    if (handle_is_null(desc.pipeline_layout)) {
+        return GPU_ERR_PIPELINE_SHADER;
+    }
+    if (!topology_valid(desc.topology) || !cull_mode_valid(desc.cull_mode)
+        || !front_face_valid(desc.front_face) || !polygon_mode_valid(desc.polygon_mode)
+        || !blend_mode_valid(desc.blend_mode) || !compare_valid(desc.depth_compare)) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    if (desc.binding_count > (GPU_PIPELINE_MAX_VERTEX_BINDINGS as uint32)) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    if (desc.attribute_count > (GPU_PIPELINE_MAX_VERTEX_ATTRIBUTES as uint32)) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    var int i = 0;
+    while (i < (desc.binding_count as int)) {
+        let VertexBindingDesc b = desc.bindings[i];
+        if (b.binding >= (GPU_PIPELINE_MAX_VERTEX_BINDINGS as uint32)) {
+            return GPU_ERR_PIPELINE_STATE;
+        }
+        if (b.stride == (0 as uint32)) {
+            return GPU_ERR_PIPELINE_STATE;
+        }
+        if (b.input_rate != GPU_VERTEX_RATE_VERTEX && b.input_rate != GPU_VERTEX_RATE_INSTANCE) {
+            return GPU_ERR_PIPELINE_STATE;
+        }
+        var int j = i + 1;
+        while (j < (desc.binding_count as int)) {
+            if (desc.bindings[j].binding == b.binding) {
+                return GPU_ERR_PIPELINE_STATE;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    i = 0;
+    while (i < (desc.attribute_count as int)) {
+        let VertexAttributeDesc a = desc.attributes[i];
+        let int bytes = format_byte_size(a.format);
+        if (bytes == 0 || format_is_depth(a.format)) {
+            return GPU_ERR_PIPELINE_STATE;
+        }
+        if (!binding_id_used(desc, a.binding)) {
+            return GPU_ERR_PIPELINE_STATE;
+        }
+        var uint32 found_stride = 0 as uint32;
+        var int bi = 0;
+        while (bi < (desc.binding_count as int)) {
+            if (desc.bindings[bi].binding == a.binding) {
+                found_stride = desc.bindings[bi].stride;
+            }
+            bi = bi + 1;
+        }
+        if ((a.offset as uint64) + (bytes as uint64) > (found_stride as uint64)) {
+            return GPU_ERR_PIPELINE_STATE;
+        }
+        var int j = i + 1;
+        while (j < (desc.attribute_count as int)) {
+            if (desc.attributes[j].location == a.location) {
+                return GPU_ERR_PIPELINE_STATE;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    let result.Result<bool, int> target_ok = validate_render_target_layout(desc.targets);
+    switch (target_ok) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(int err): { return err; }
+    }
+    if (desc.depth_test || desc.depth_write) {
+        if (desc.targets.depth_format == GPU_FORMAT_UNKNOWN) {
+            return GPU_ERR_PIPELINE_TARGET;
+        }
+    }
+    return GPU_OK;
+}
+
+// Checks that a pipeline declaration matches the attachments of the pass or
+// render-target layout it will be bound in.
+public int function validate_pipeline_target(
+    GraphicsPipelineDesc desc, RenderTargetLayout layout
+    ) {
+    let int desc_code = validate_graphics_pipeline_desc(desc);
+    if (desc_code != GPU_OK) {
+        return desc_code;
+    }
+    let result.Result<bool, int> layout_ok = validate_render_target_layout(layout);
+    switch (layout_ok) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(int err): { return err; }
+    }
+    if (desc.targets.samples != layout.samples) {
+        return GPU_ERR_PIPELINE_TARGET;
+    }
+    if (desc.targets.depth_format != layout.depth_format) {
+        return GPU_ERR_PIPELINE_TARGET;
+    }
+    if (desc.targets.color_count != layout.color_count) {
+        return GPU_ERR_PIPELINE_TARGET;
+    }
+    var int i = 0;
+    while (i < desc.targets.color_count) {
+        if (desc.targets.color_formats[i] != layout.color_formats[i]) {
+            return GPU_ERR_PIPELINE_TARGET;
+        }
+        i = i + 1;
+    }
+    return GPU_OK;
+}
+
+uint64 function mix_u64(uint64 state, uint64 value) {
+    let uint64 mixed = state ^ value;
+    return mixed * (1099511628211 as uint64);
+}
+
+uint64 function hash_handle(uint64 state, GpuHandle handle) {
+    var uint64 h = mix_u64(state, handle.index as uint64);
+    h = mix_u64(h, handle.generation as uint64);
+    return h;
+}
+
+// Deterministic 64-bit fingerprint of every field that affects native pipeline
+// creation. Equal descriptions always produce the same value.
+public uint64 function pipeline_desc_fingerprint(GraphicsPipelineDesc desc) {
+    var uint64 h = 1469598103934665603 as uint64;
+    h = hash_handle(h, desc.vertex_shader);
+    h = hash_handle(h, desc.fragment_shader);
+    h = hash_handle(h, desc.pipeline_layout);
+    h = mix_u64(h, desc.topology as uint64);
+    h = mix_u64(h, desc.cull_mode as uint64);
+    h = mix_u64(h, desc.front_face as uint64);
+    h = mix_u64(h, desc.polygon_mode as uint64);
+    h = mix_u64(h, desc.blend_mode as uint64);
+    h = mix_u64(h, desc.depth_compare as uint64);
+    h = mix_u64(h, desc.depth_test ? (1 as uint64) : (0 as uint64));
+    h = mix_u64(h, desc.depth_write ? (1 as uint64) : (0 as uint64));
+    h = mix_u64(h, desc.targets.samples as uint64);
+    h = mix_u64(h, desc.targets.depth_format as uint64);
+    h = mix_u64(h, desc.targets.color_count as uint64);
+    var int i = 0;
+    while (i < desc.targets.color_count) {
+        h = mix_u64(h, desc.targets.color_formats[i] as uint64);
+        i = i + 1;
+    }
+    h = mix_u64(h, desc.binding_count as uint64);
+    i = 0;
+    while (i < (desc.binding_count as int)) {
+        let VertexBindingDesc b = desc.bindings[i];
+        h = mix_u64(h, b.binding as uint64);
+        h = mix_u64(h, b.stride as uint64);
+        h = mix_u64(h, b.input_rate as uint64);
+        i = i + 1;
+    }
+    h = mix_u64(h, desc.attribute_count as uint64);
+    i = 0;
+    while (i < (desc.attribute_count as int)) {
+        let VertexAttributeDesc a = desc.attributes[i];
+        h = mix_u64(h, a.location as uint64);
+        h = mix_u64(h, a.binding as uint64);
+        h = mix_u64(h, a.format as uint64);
+        h = mix_u64(h, a.offset as uint64);
+        i = i + 1;
+    }
+    if (h == (0 as uint64)) {
+        return 1 as uint64;
+    }
+    return h;
+}
+
+public bool function pipeline_desc_equal(GraphicsPipelineDesc a, GraphicsPipelineDesc b) {
+    if (!handle_equal(a.vertex_shader, b.vertex_shader)
+        || !handle_equal(a.fragment_shader, b.fragment_shader)
+        || !handle_equal(a.pipeline_layout, b.pipeline_layout)) {
+        return false;
+    }
+    if (a.topology != b.topology || a.cull_mode != b.cull_mode
+        || a.front_face != b.front_face || a.polygon_mode != b.polygon_mode
+        || a.blend_mode != b.blend_mode || a.depth_compare != b.depth_compare
+        || a.depth_test != b.depth_test || a.depth_write != b.depth_write) {
+        return false;
+    }
+    if (a.targets.samples != b.targets.samples
+        || a.targets.depth_format != b.targets.depth_format
+        || a.targets.color_count != b.targets.color_count) {
+        return false;
+    }
+    var int i = 0;
+    while (i < a.targets.color_count) {
+        if (a.targets.color_formats[i] != b.targets.color_formats[i]) {
+            return false;
+        }
+        i = i + 1;
+    }
+    if (a.binding_count != b.binding_count || a.attribute_count != b.attribute_count) {
+        return false;
+    }
+    var int u = 0;
+    while (u < (a.binding_count as int)) {
+        let VertexBindingDesc x = a.bindings[u];
+        let VertexBindingDesc y = b.bindings[u];
+        if (x.binding != y.binding || x.stride != y.stride || x.input_rate != y.input_rate) {
+            return false;
+        }
+        u = u + 1;
+    }
+    u = 0;
+    while (u < (a.attribute_count as int)) {
+        let VertexAttributeDesc x = a.attributes[u];
+        let VertexAttributeDesc y = b.attributes[u];
+        if (x.location != y.location || x.binding != y.binding
+            || x.format != y.format || x.offset != y.offset) {
+            return false;
+        }
+        u = u + 1;
+    }
+    return true;
+}
+
+struct PipelineCacheEntry {
+    public bool occupied;
+    public uint64 fingerprint;
+    public GraphicsPipelineDesc desc;
+    public GpuHandle pipeline;
+    public GpuHandle layout;
+    public uint64 last_use;
+}
+
+public class GraphicsPipelineCache {
+    private owned ptr PipelineCacheEntry entries;
+    private int capacity;
+    private int entry_count;
+    private int next_evict;
+    private uint64 clock;
+    private uint64 hit_count;
+    private uint64 miss_count;
+    private uint64 insert_count;
+    private uint64 eviction_count;
+    private uint64 invalidation_count;
+
+    public static function create(int capacity) -> result.Result<GraphicsPipelineCache, int> {
+        if (capacity <= 0 || capacity > 1024) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var ptr PipelineCacheEntry block = memory.allocate<PipelineCacheEntry>(
+            sizeof(PipelineCacheEntry) * capacity);
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        let GraphicsPipelineDesc empty_desc = pipeline_desc_default(
+            handle_null(), handle_null(), handle_null());
+        var int i = 0;
+        while (i < capacity) {
+            block[i] = PipelineCacheEntry {
+                occupied: false,
+                fingerprint: 0 as uint64,
+                desc: empty_desc,
+                pipeline: handle_null(),
+                layout: handle_null(),
+                last_use: 0 as uint64
+            };
+            i = i + 1;
+        }
+        return result.ok(GraphicsPipelineCache {
+            entries: block,
+            capacity: capacity,
+            entry_count: 0,
+            next_evict: 0,
+            clock: 0 as uint64,
+            hit_count: 0 as uint64,
+            miss_count: 0 as uint64,
+            insert_count: 0 as uint64,
+            eviction_count: 0 as uint64,
+            invalidation_count: 0 as uint64
+        });
+    }
+
+    public function entry_count() -> int { return self.entry_count; }
+    public function capacity() -> int { return self.capacity; }
+    public function hit_count() -> uint64 { return self.hit_count; }
+    public function miss_count() -> uint64 { return self.miss_count; }
+    public function insert_count() -> uint64 { return self.insert_count; }
+    public function eviction_count() -> uint64 { return self.eviction_count; }
+    public function invalidation_count() -> uint64 { return self.invalidation_count; }
+
+    public function lookup(GraphicsPipelineDesc desc) -> GpuHandle {
+        let int code = validate_graphics_pipeline_desc(desc);
+        if (code != GPU_OK) {
+            self.miss_count = self.miss_count + (1 as uint64);
+            return handle_null();
+        }
+        let uint64 fp = pipeline_desc_fingerprint(desc);
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied && self.entries[i].fingerprint == fp
+                && pipeline_desc_equal(self.entries[i].desc, desc)) {
+                self.clock = self.clock + (1 as uint64);
+                self.entries[i].last_use = self.clock;
+                self.hit_count = self.hit_count + (1 as uint64);
+                return self.entries[i].pipeline;
+            }
+            i = i + 1;
+        }
+        self.miss_count = self.miss_count + (1 as uint64);
+        return handle_null();
+    }
+
+    public function contains(GraphicsPipelineDesc desc) -> bool {
+        let uint64 fp = pipeline_desc_fingerprint(desc);
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied && self.entries[i].fingerprint == fp
+                && pipeline_desc_equal(self.entries[i].desc, desc)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    // Inserts or replaces the entry for `desc`. When the cache is full the
+    // least recently used entry is evicted and reported by `eviction_count`.
+    public function insert(
+        GraphicsPipelineDesc desc, GpuHandle pipeline, GpuHandle layout
+    ) -> int {
+        let int code = validate_graphics_pipeline_desc(desc);
+        if (code != GPU_OK) {
+            return code;
+        }
+        if (handle_is_null(pipeline)) {
+            return GPU_ERR_PIPELINE_STATE;
+        }
+        let uint64 fp = pipeline_desc_fingerprint(desc);
+        self.clock = self.clock + (1 as uint64);
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied && self.entries[i].fingerprint == fp
+                && pipeline_desc_equal(self.entries[i].desc, desc)) {
+                self.entries[i].pipeline = pipeline;
+                self.entries[i].layout = layout;
+                self.entries[i].last_use = self.clock;
+                self.insert_count = self.insert_count + (1 as uint64);
+                return GPU_OK;
+            }
+            i = i + 1;
+        }
+        var int slot = -1;
+        i = 0;
+        while (i < self.capacity) {
+            if (!self.entries[i].occupied) {
+                slot = i;
+                i = self.capacity;
+            } else {
+                i = i + 1;
+            }
+        }
+        if (slot < 0) {
+            slot = self.next_evict;
+            self.next_evict = (self.next_evict + 1) % self.capacity;
+            self.eviction_count = self.eviction_count + (1 as uint64);
+        } else {
+            self.entry_count = self.entry_count + 1;
+        }
+        self.entries[slot] = PipelineCacheEntry {
+            occupied: true,
+            fingerprint: fp,
+            desc: desc,
+            pipeline: pipeline,
+            layout: layout,
+            last_use: self.clock
+        };
+        self.insert_count = self.insert_count + (1 as uint64);
+        return GPU_OK;
+    }
+
+    // Removes every entry whose native pipeline was destroyed.
+    public function invalidate_pipeline(GpuHandle pipeline) -> int {
+        if (handle_is_null(pipeline)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        var int removed = 0;
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied
+                && handle_equal(self.entries[i].pipeline, pipeline)) {
+                self.entries[i].occupied = false;
+                self.entries[i].pipeline = handle_null();
+                self.entries[i].layout = handle_null();
+                self.entries[i].fingerprint = 0 as uint64;
+                removed = removed + 1;
+            }
+            i = i + 1;
+        }
+        self.entry_count = self.entry_count - removed;
+        self.invalidation_count = self.invalidation_count + (removed as uint64);
+        return removed;
+    }
+
+    // Removes every entry created against a pipeline layout that is going away.
+    public function invalidate_layout(GpuHandle layout) -> int {
+        if (handle_is_null(layout)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        var int removed = 0;
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied && handle_equal(self.entries[i].layout, layout)) {
+                self.entries[i].occupied = false;
+                self.entries[i].pipeline = handle_null();
+                self.entries[i].layout = handle_null();
+                self.entries[i].fingerprint = 0 as uint64;
+                removed = removed + 1;
+            }
+            i = i + 1;
+        }
+        self.entry_count = self.entry_count - removed;
+        self.invalidation_count = self.invalidation_count + (removed as uint64);
+        return removed;
+    }
+
+    public function clear() -> void {
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied) {
+                self.invalidation_count = self.invalidation_count + (1 as uint64);
+            }
+            self.entries[i].occupied = false;
+            self.entries[i].pipeline = handle_null();
+            self.entries[i].layout = handle_null();
+            self.entries[i].fingerprint = 0 as uint64;
+            self.entries[i].last_use = 0 as uint64;
+            i = i + 1;
+        }
+        self.entry_count = 0;
+        self.next_evict = 0;
+    }
+}

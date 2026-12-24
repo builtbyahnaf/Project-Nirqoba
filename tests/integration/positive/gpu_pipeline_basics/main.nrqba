@@ -1,0 +1,95 @@
+import result;
+import gpu_types;
+import gpu_pipeline;
+
+int function main() {
+    let GpuHandle vs = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+    let GpuHandle fs = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+    let GpuHandle layout = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+    var GraphicsPipelineDesc desc = pipeline_desc_default(vs, fs, layout);
+    print(validate_graphics_pipeline_desc(desc));
+    print(pipeline_desc_add_color_target(&desc, GPU_FORMAT_RGBA8_UNORM));
+    print(validate_graphics_pipeline_desc(desc));
+    print(pipeline_desc_set_samples(&desc, 4));
+    print(pipeline_desc_set_samples(&desc, 3));
+    print(desc.targets.samples);
+    let VertexBindingDesc binding = VertexBindingDesc {
+        binding: 0 as uint32, stride: 32 as uint32, input_rate: GPU_VERTEX_RATE_VERTEX
+    };
+    print(pipeline_desc_add_binding(&desc, binding));
+    let VertexAttributeDesc pos = VertexAttributeDesc {
+        location: 0 as uint32, binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT, offset: 0 as uint32
+    };
+    print(pipeline_desc_add_attribute(&desc, pos));
+    print(validate_graphics_pipeline_desc(desc));
+    let VertexAttributeDesc dup = VertexAttributeDesc {
+        location: 0 as uint32, binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM, offset: 16 as uint32
+    };
+    print(pipeline_desc_add_attribute(&desc, dup));
+    let VertexAttributeDesc bad_offset = VertexAttributeDesc {
+        location: 1 as uint32, binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT, offset: 24 as uint32
+    };
+    print(pipeline_desc_add_attribute(&desc, bad_offset));
+    print(validate_graphics_pipeline_desc(desc));
+    let VertexAttributeDesc col = VertexAttributeDesc {
+        location: 1 as uint32, binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM, offset: 16 as uint32
+    };
+    var GraphicsPipelineDesc desc2 = pipeline_desc_default(vs, fs, layout);
+    let int ignore1 = pipeline_desc_add_color_target(&desc2, GPU_FORMAT_RGBA8_UNORM);
+    let int ignore2 = pipeline_desc_add_binding(&desc2, binding);
+    let int ignore3 = pipeline_desc_add_attribute(&desc2, pos);
+    let int ignore4 = pipeline_desc_add_attribute(&desc2, col);
+    print(validate_graphics_pipeline_desc(desc2));
+    print(pipeline_desc_fingerprint(desc2) == pipeline_desc_fingerprint(desc2));
+    desc2.depth_test = true;
+    print(validate_graphics_pipeline_desc(desc2));
+    print(pipeline_desc_set_depth_target(&desc2, GPU_FORMAT_D32_SFLOAT));
+    print(validate_graphics_pipeline_desc(desc2));
+    let RenderTargetLayout target = render_target_layout_color_depth(
+        GPU_FORMAT_RGBA8_UNORM, GPU_FORMAT_D32_SFLOAT);
+    print(validate_pipeline_target(desc2, target));
+    let RenderTargetLayout mismatch = render_target_layout_color(GPU_FORMAT_RGBA8_UNORM);
+    print(validate_pipeline_target(desc2, mismatch));
+    let int target_code = validate_pipeline_target(desc, target);
+    print(target_code);
+    let RenderTargetLayout msaa_target = RenderTargetLayout {
+        color_count: 1, color_formats: [GPU_FORMAT_RGBA8_UNORM, 0, 0, 0],
+        depth_format: GPU_FORMAT_UNKNOWN, samples: 2
+    };
+    switch (validate_render_target_layout(msaa_target)) {
+        case Result.Ok(bool ok): { print("msaa_ok"); }
+        case Result.Err(int err): { print(err); }
+    }
+
+    switch (GraphicsPipelineCache.create(2)) {
+        case Result.Ok(GraphicsPipelineCache cache): {
+            print(cache.entry_count());
+            print(handle_is_null(cache.lookup(desc2)));
+            let GpuHandle p1 = GpuHandle { index: 10 as uint32, generation: 1 as uint32 };
+            let GpuHandle p2 = GpuHandle { index: 11 as uint32, generation: 1 as uint32 };
+            let GpuHandle p3 = GpuHandle { index: 12 as uint32, generation: 1 as uint32 };
+            print(cache.insert(desc2, p1, layout));
+            print(cache.lookup(desc2).index);
+            print(cache.contains(desc2));
+            var GraphicsPipelineDesc other = desc2;
+            other.cull_mode = GPU_CULL_BACK;
+            print(cache.insert(other, p2, layout));
+            var GraphicsPipelineDesc third = desc2;
+            third.blend_mode = GPU_BLEND_ALPHA;
+            print(cache.insert(third, p3, layout));
+            print(cache.entry_count());
+            print(cache.eviction_count());
+            print(cache.invalidate_pipeline(p1));
+            print(cache.entry_count());
+            print(cache.invalidate_layout(layout));
+            print(cache.entry_count());
+            print(cache.entry_count() == 0);
+        }
+        case Result.Err(int err): { print("cache_err"); return 1; }
+    }
+    return 0;
+}
