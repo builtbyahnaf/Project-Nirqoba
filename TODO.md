@@ -1052,3 +1052,26 @@ Windows x64 for library packages and path dependencies.
 - **Validation scope:** covered by the `dotted_package_imports` integration
   fixture and manual scratch projects on Windows x64; Linux/macOS parity was
   not re-run for this change.
+
+## GPU foundation (`1.117-beta`) limitations
+
+**Status:** backend-independent GPU vocabulary, descriptors, lifetime,
+synchronization, render graph, assets, shader tooling and a headless-capable
+Vulkan compute backend were validated on Windows x64 in `1.117-beta`.
+Graphics execution and presentation were delivered separately in `1.125-beta`.
+
+- **Platform scope:** the Vulkan backend was validated on Windows x64 only.
+  Linux x86_64 builds were not run for this layer. The core modules are CPU
+  code and backend-independent, but driver/queue behavior on Linux is untested.
+- **Presentation in `1.117-beta`:** `lib/gpu` did not expose surfaces,
+  swapchains or presentation; the native Win32 surface/swapchain path existed
+  only in the legacy `lib/vulkan` and `lib/win32` modules.
+- **Validation layers:** unavailable in the build environment, so correctness
+  relies on explicit CPU-side validation and the fixtures rather than
+  `VK_LAYER_KHRONOS_validation` runs.
+- **Shader compilation:** no GLSL/HLSL compiler is bundled. Callers provide
+  SPIR-V binaries produced by an external tool.
+- **Device loss and fault injection:** not tested on hardware.
+- **Backend allocation strategy:** resources use straightforward device
+  allocations and host-visible staging paths; no allocator suballocation or
+  memory-budget manager is claimed.
