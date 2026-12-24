@@ -131,8 +131,8 @@ public class JsonDocument {
     // binary floating-point value).
     public int32 function make_int(int64 value) {
         let int32 id = self.alloc_node(JSON_NUMBER, false, value as double, "");
-        list_set<int>(&self.int_vals, id as int, value as int);
-        list_set<bool>(&self.num_is_int, id as int, true);
+        self.int_vals.items[id as int] = value as int;
+        self.num_is_int.items[id as int] = true;
         return id;
     }
 
@@ -160,7 +160,7 @@ public class JsonDocument {
         if (child_id == parent_id) {
             return false;
         }
-        if (list_get<int32>(&self.parent, child_id as int) != JSON_NONE) {
+        if (self.parent.items[child_id as int] != JSON_NONE) {
             return false;
         }
         var int32 ancestor = parent_id;
@@ -168,7 +168,7 @@ public class JsonDocument {
             if (ancestor == child_id) {
                 return false;
             }
-            ancestor = list_get<int32>(&self.parent, ancestor as int);
+            ancestor = self.parent.items[ancestor as int];
         }
         return true;
     }
@@ -177,22 +177,19 @@ public class JsonDocument {
     // slice when full. Returns false when the child storage could not grow; the
     // document is left unchanged in that case.
     bool function append_child(int32 owner_id, int32 child_id) {
-        let int32 count = list_get<int32>(&self.child_count, owner_id as int);
-        var int32 offset = list_get<int32>(&self.child_offset, owner_id as int);
-        var int32 capacity = list_get<int32>(&self.child_capacity, owner_id as int);
+        let int32 count = self.child_count.items[owner_id as int];
+        var int32 offset = self.child_offset.items[owner_id as int];
+        var int32 capacity = self.child_capacity.items[owner_id as int];
         if (count >= capacity) {
             var int32 bigger = capacity * (2 as int32);
             if (bigger < (4 as int32)) {
                 bigger = 4 as int32;
             }
-            let int32 new_offset = list_len<int32>(&self.child_order) as int32;
+            let int32 new_offset = self.child_order.len as int32;
             var bool grown = true;
             var int32 k = 0 as int32;
             while (k < count) {
-                let int32 existing = list_get<int32>(
-                    &self.child_order,
-                    (offset + k) as int
-                );
+                let int32 existing = self.child_order.items[(offset + k) as int];
                 if (!list_push<int32>(&self.child_order, existing)) {
                     grown = false;
                     break;
@@ -212,17 +209,13 @@ public class JsonDocument {
             }
             offset = new_offset;
             capacity = bigger;
-            list_set<int32>(&self.child_offset, owner_id as int, offset);
-            list_set<int32>(&self.child_capacity, owner_id as int, capacity);
+            self.child_offset.items[owner_id as int] = offset;
+            self.child_capacity.items[owner_id as int] = capacity;
         }
-        list_set<int32>(&self.child_order, (offset + count) as int, child_id);
-        list_set<int32>(&self.child_pos, child_id as int, count);
-        list_set<int32>(&self.parent, child_id as int, owner_id);
-        list_set<int32>(
-            &self.child_count,
-            owner_id as int,
-            count + (1 as int32)
-        );
+        self.child_order.items[(offset + count) as int] = child_id;
+        self.child_pos.items[child_id as int] = count;
+        self.parent.items[child_id as int] = owner_id;
+        self.child_count.items[owner_id as int] = count + (1 as int32);
         return true;
     }
 
@@ -233,12 +226,12 @@ public class JsonDocument {
         int32 new_id,
         int32 pos
     ) {
-        let int32 offset = list_get<int32>(&self.child_offset, owner_id as int);
-        list_set<int32>(&self.child_order, (offset + pos) as int, new_id);
-        list_set<int32>(&self.child_pos, new_id as int, pos);
-        list_set<int32>(&self.parent, new_id as int, owner_id);
-        list_set<int32>(&self.parent, old_id as int, JSON_NONE);
-        list_set<int32>(&self.child_pos, old_id as int, 0 as int32);
+        let int32 offset = self.child_offset.items[owner_id as int];
+        self.child_order.items[(offset + pos) as int] = new_id;
+        self.child_pos.items[new_id as int] = pos;
+        self.parent.items[new_id as int] = owner_id;
+        self.parent.items[old_id as int] = JSON_NONE;
+        self.child_pos.items[old_id as int] = 0 as int32;
     }
 
     // Hash of an object handle and key for the entry index. The object handle
