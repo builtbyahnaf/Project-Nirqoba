@@ -2849,7 +2849,8 @@ bool TypeChecker::try_check_impl_method_call(CallExpr& call,
     const auto method_it = iface->method_index.find(method_name);
     if (method_it == iface->method_index.end()) continue;
     const FunctionDecl& signature = *iface->methods[method_it->second];
-    if (resolve_aggregate_type(signature.return_type()) != expected_value_type_)
+    if (resolve_interface_member_type(signature.return_type(), *iface,
+                                      entry.second) != expected_value_type_)
       continue;
     const auto concrete = entry.second.methods.find(method_name);
     if (concrete == entry.second.methods.end()) continue;
