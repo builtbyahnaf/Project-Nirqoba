@@ -1,0 +1,19 @@
+import sequence;
+
+int function main() {
+    let sequence.Range r = sequence.range(1, 2, 4);
+    print(sequence.sum_sequence<sequence.Range>(r));
+    print(sequence.first_element<sequence.Range, int>(r, -1));
+    print(sequence.is_empty<sequence.Range>(r));
+    let sequence.Range empty = sequence.range(0, 1, 0);
+    print(sequence.first_element<sequence.Range, int>(empty, -9));
+    print(sequence.is_empty<sequence.Range>(empty));
+    let sequence.Triple<int> ti = sequence.Triple<int> { first: 4, second: 5, third: 6 };
+    print(sequence.sum_sequence<sequence.Triple<int>>(ti));
+    print(sequence.first_element<sequence.Triple<int>, int>(ti, -1));
+    let sequence.Triple<string> ts = sequence.Triple<string> { first: "alpha", second: "beta", third: "gamma" };
+    print(sequence.first_element<sequence.Triple<string>, string>(ts, "none"));
+    let sequence.Sequence s = r;
+    print(s.count());
+    return 0;
+}
