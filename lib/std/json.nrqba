@@ -1306,6 +1306,14 @@ void function append_indent(borrow mut ptr byte sb, int32 spaces) {
     }
 }
 
+// True when `value` is neither NaN nor an infinity. Both non-finite kinds
+// produce NaN when subtracted from themselves, whereas finite values yield
+// zero. This avoids formatting the number to text just to inspect it.
+bool function double_is_finite(double value) {
+    let double difference = value - value;
+    return difference == 0.0;
+}
+
 void function write_node(
     borrow mut ptr byte sb,
     borrow mut ptr JsonDocument doc,
@@ -1331,12 +1339,13 @@ void function write_node(
             string_builder.append(sb, string.from_int((*doc).as_int(node_id) as int));
             return;
         }
-        let string_owned number_text = string.from_float((*doc).as_number(node_id));
+        let double number = (*doc).as_number(node_id);
         // RFC 8259 has no NaN or Infinity. Non-finite values serialize as null
         // so the output is always valid JSON. Use try_stringify to detect them.
-        if (string.contains(number_text, "inf") || string.contains(number_text, "nan")) {
+        if (!double_is_finite(number)) {
             string_builder.append(sb, "null");
         } else {
+            let string_owned number_text = string.from_float(number);
             string_builder.append(sb, number_text);
         }
         return;
