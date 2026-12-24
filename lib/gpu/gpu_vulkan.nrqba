@@ -8229,7 +8229,7 @@ public class VulkanGpu {
     private function create_view_native(
         vulkan_types.VkImage image,
         int32 image_type,
-        int32 format,
+        int gpu_format,
         uint32 mip_levels,
         uint32 array_layers,
         borrow mut ptr vulkan_types.VkImageView out_view
@@ -8237,13 +8237,14 @@ public class VulkanGpu {
         var view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_2D;
         if (image_type == vulkan_types.VK_IMAGE_TYPE_1D) { view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_1D; }
         if (image_type == vulkan_types.VK_IMAGE_TYPE_3D) { view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_3D; }
+        let int32 vk_format = format_to_vulkan(gpu_format) as int32;
         var vulkan_types.VkImageViewCreateInfo view_info = vulkan_types.VkImageViewCreateInfo {
             sType: vulkan_types.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
             pNext: nullptr,
             flags: 0 as uint32,
             image: image,
             viewType: view_type,
-            format: format,
+            format: vk_format,
             components: vulkan_types.VkComponentMapping {
                 r: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
                 g: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
@@ -8251,7 +8252,7 @@ public class VulkanGpu {
                 a: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY
             },
             subresourceRange: vulkan_types.VkImageSubresourceRange {
-                aspectMask: vk_aspect_for_format(format as int) as uint32,
+                aspectMask: vk_aspect_for_format(gpu_format) as uint32,
                 baseMipLevel: 0 as uint32,
                 levelCount: mip_levels,
                 baseArrayLayer: 0 as uint32,
@@ -8380,7 +8381,7 @@ public class VulkanGpu {
         }
         @Nullable var vulkan_types.VkImageView default_view = nullptr;
         let vulkan_types.VkResult made_view = self.create_view_native(
-            raw_image, image_type, vk_format, desc.mip_levels, desc.array_layers,
+            raw_image, image_type, desc.format, desc.mip_levels, desc.array_layers,
             &default_view);
         if (made_view != vulkan_types.VK_SUCCESS || default_view == nullptr) {
             self.vk_device.free_memory(memory);
@@ -8430,14 +8431,13 @@ public class VulkanGpu {
             case Result.Err(int err): { return result.err(err); }
         }
         @Nullable var vulkan_types.VkImageView view = nullptr;
-        let int32 vk_format = format_to_vulkan(image_slot.format as int) as int32;
         var image_type = vulkan_types.VK_IMAGE_TYPE_2D;
         if (image_slot.depth > (1 as uint32)) {
             image_type = vulkan_types.VK_IMAGE_TYPE_3D;
         }
         let vulkan_types.VkResult made_view = self.create_view_native(
-            image_slot.image, image_type, vk_format, image_slot.mip_levels,
-            image_slot.array_layers, &view);
+            image_slot.image, image_type, image_slot.format as int,
+            image_slot.mip_levels, image_slot.array_layers, &view);
         if (made_view != vulkan_types.VK_SUCCESS || view == nullptr) {
             let bool ignored = match self.registry.release(handle) {
                 Result.Ok(bool ok) => ok,
