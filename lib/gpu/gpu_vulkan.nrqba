@@ -2148,6 +2148,7 @@ public class VulkanGpu {
     private owned ptr uint64 frame_pending_serial;
     private owned ptr GpuHandle frame_touched;
     private owned ptr int frame_touched_counts;
+    private owned ptr int frame_error;
     private owned ptr vulkan_types.VkFramebuffer temp_fbs;
     private owned ptr int temp_fb_counts;
     private GpuHandle frame_swapchain;
@@ -2731,6 +2732,7 @@ public class VulkanGpu {
             frame_pending_serial: nullptr,
             frame_touched: nullptr,
             frame_touched_counts: nullptr,
+            frame_error: nullptr,
             temp_fbs: nullptr,
             temp_fb_counts: nullptr,
             frame_swapchain: handle_null(),
@@ -2772,6 +2774,8 @@ public class VulkanGpu {
             sizeof(GpuHandle) * GPU_FRAME_MAX_IN_FLIGHT * VULKAN_GPU_MAX_TOUCHED);
         self.frame_touched_counts = memory.allocate<int>(
             sizeof(int) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.frame_error = memory.allocate<int>(
+            sizeof(int) * GPU_FRAME_MAX_IN_FLIGHT);
         self.temp_fbs = memory.allocate<vulkan_types.VkFramebuffer>(
             sizeof(vulkan_types.VkFramebuffer)
                 * GPU_FRAME_MAX_IN_FLIGHT * VULKAN_GPU_MAX_TEMP_FBS);
@@ -2796,6 +2800,7 @@ public class VulkanGpu {
             || self.frame_pending_serial == nullptr
             || self.frame_touched == nullptr
             || self.frame_touched_counts == nullptr
+            || self.frame_error == nullptr
             || self.temp_fbs == nullptr || self.temp_fb_counts == nullptr
             || self.swap_images == nullptr || self.swap_views == nullptr
             || self.swap_fb_clear == nullptr || self.swap_fb_load == nullptr
@@ -2834,6 +2839,7 @@ public class VulkanGpu {
             self.frame_image_index[i] = 0;
             self.frame_pending_serial[i] = 0 as uint64;
             self.frame_touched_counts[i] = 0;
+            self.frame_error[i] = GPU_OK;
             self.temp_fb_counts[i] = 0;
             var int t = 0;
             while (t < VULKAN_GPU_MAX_TOUCHED) {
@@ -3276,9 +3282,16 @@ public class VulkanGpu {
             || self.vk_device.pfn_create_swapchain == nullptr) {
             return GPU_ERR_UNSUPPORTED;
         }
-        return self.rebuild_swapchain(
+        let int built = self.rebuild_swapchain(
             swapchain, slot.surface_handle, width, height,
             format, present_mode, image_count);
+        if (built == GPU_OK && self.scheduler.has_pending_resize()) {
+            let int resolved = self.scheduler.resolve_resize();
+            if (resolved != GPU_OK) {
+                return resolved;
+            }
+        }
+        return built;
     }
 
     // Resizes an existing swapchain, preserving its format, present mode,
@@ -3306,11 +3319,982 @@ public class VulkanGpu {
             || self.vk_device.pfn_create_swapchain == nullptr) {
             return GPU_ERR_UNSUPPORTED;
         }
-        return self.rebuild_swapchain(
+        let int built = self.rebuild_swapchain(
             swapchain, slot.surface_handle, width, height,
             surface_format_to_gpu(slot.swapchain_format),
             slot.swapchain_present_mode as int,
             slot.swapchain_image_count as int);
+        if (built == GPU_OK && self.scheduler.has_pending_resize()) {
+            let int resolved = self.scheduler.resolve_resize();
+            if (resolved != GPU_OK) {
+                return resolved;
+            }
+        }
+        return built;
+    }
+
+    // ---- Frame lifecycle ------------------------------------------------
+    //
+    // A frame alternates between recording into a per-slot command buffer and
+    // submitting it on the graphics queue with the internal timeline
+    // semaphore, a per-slot fence, the acquired image's binary semaphore, and
+    // the swapchain image's render semaphore. Up to `frames_in_flight` slots
+    // may be recorded and pending at once; a slot's native resources are
+    // reused only after its fence has been waited.
+
+    private function touch_frame_handle(int slot, GpuHandle handle) -> int {
+        if (handle_is_null(handle)) {
+            return GPU_OK;
+        }
+        if (self.frame_touched_counts[slot] >= VULKAN_GPU_MAX_TOUCHED) {
+            return GPU_ERR_CAPACITY;
+        }
+        let int flat = slot * VULKAN_GPU_MAX_TOUCHED
+            + self.frame_touched_counts[slot];
+        self.frame_touched[flat] = handle;
+        self.frame_touched_counts[slot] = self.frame_touched_counts[slot] + 1;
+        return GPU_OK;
+    }
+
+    private function validate_touched_handles(int slot) -> int {
+        var int i = 0;
+        while (i < self.frame_touched_counts[slot]) {
+            let GpuHandle h = self.frame_touched[
+                slot * VULKAN_GPU_MAX_TOUCHED + i];
+            let int status = self.registry.handle_status(h);
+            if (status != GPU_OK) {
+                return status;
+            }
+            switch (self.registry.info(h)) {
+                case Result.Ok(ResourceInfo info): {
+                    if (info.state != GPU_STATE_READY
+                        && info.state != GPU_STATE_IN_USE) {
+                        return GPU_ERR_USE_AFTER_RELEASE;
+                    }
+                }
+                case Result.Err(int err): { return err; }
+            }
+            i = i + 1;
+        }
+        return GPU_OK;
+    }
+
+    // Aborts the currently recording slot without submitting its command
+    // buffer: the native command buffer is reset best-effort, per-slot
+    // framebuffers and frame-bound resources are released, and the scheduler
+    // slot returns to idle.
+    private function abort_recording_slot(int slot) -> void {
+        let vulkan_types.VkResult reset_res = self.vk_device.reset_command_buffer(
+            self.frame_cmds[slot], 0 as uint32);
+        let bool reset_ok = reset_res == vulkan_types.VK_SUCCESS;
+        self.frame_touched_counts[slot] = 0;
+        self.frame_has_image[slot] = 0 as uint8;
+        self.frame_image_index[slot] = 0;
+        self.destroy_slot_temp_framebuffers(slot);
+        let int released = self.frame_resources.release_slot(slot);
+        let bool released_ok = released >= 0;
+        let int aborted = self.scheduler.abort_frame();
+        let bool aborted_ok = aborted == GPU_OK;
+    }
+
+    private function fail_frame_slot(int slot, int code) -> void {
+        self.frame_error[slot] = code;
+        self.abort_recording_slot(slot);
+    }
+
+    // Submits the slot's command buffer with the internal timeline semaphore,
+    // an optional acquire semaphore (waited at color-attachment output), and
+    // an optional swapchain render semaphore (signaled on completion). The
+    // slot's fence is used for completion tracking and must be unsignaled.
+    private function submit_frame_cmd(
+        int slot,
+        vulkan_types.VkCommandBuffer cmd,
+        vulkan_types.VkSemaphore acquire_sem,
+        vulkan_types.VkSemaphore render_sem,
+        borrow mut ptr uint64 out_serial
+    ) -> int {
+        if (self.timeline == nullptr || self.queue_graphics == nullptr) {
+            return GPU_ERR_BACKEND;
+        }
+        let uint64 serial = self.timeline_counter + (1 as uint64);
+        var vulkan_types.VkSemaphore[2] wait_sems = [
+            self.timeline, self.timeline
+        ];
+        var uint64[2] wait_values = [self.timeline_counter, 0 as uint64];
+        var uint32[2] wait_stages = [
+            vulkan_types.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+            vulkan_types.VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+        ];
+        var uint32 wait_count = 1 as uint32;
+        if (acquire_sem != nullptr) {
+            wait_sems[1] = acquire_sem;
+            wait_count = 2 as uint32;
+        }
+        var vulkan_types.VkSemaphore[2] signal_sems = [
+            self.timeline, self.timeline
+        ];
+        var uint64[2] signal_values = [serial, 0 as uint64];
+        var uint32 signal_count = 1 as uint32;
+        if (render_sem != nullptr) {
+            signal_sems[1] = render_sem;
+            signal_count = 2 as uint32;
+        }
+        var vulkan_types.VkTimelineSemaphoreSubmitInfo timeline_info =
+            vulkan_types.VkTimelineSemaphoreSubmitInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO,
+                pNext: nullptr,
+                waitSemaphoreValueCount: wait_count,
+                pWaitSemaphoreValues: &wait_values[0],
+                signalSemaphoreValueCount: signal_count,
+                pSignalSemaphoreValues: &signal_values[0]
+            };
+        var ptr void timeline_next = &timeline_info as ptr void;
+        var vulkan_types.VkCommandBuffer[1] cmd_list = [cmd];
+        var vulkan_types.VkSubmitInfo submit = vulkan_types.VkSubmitInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_SUBMIT_INFO,
+            pNext: timeline_next,
+            waitSemaphoreCount: wait_count,
+            pWaitSemaphores: &wait_sems[0],
+            pWaitDstStageMask: &wait_stages[0],
+            commandBufferCount: 1 as uint32,
+            pCommandBuffers: &cmd_list[0],
+            signalSemaphoreCount: signal_count,
+            pSignalSemaphores: &signal_sems[0]
+        };
+        let vulkan_types.VkResult res = self.vk_device.queue_submit(
+            self.queue_graphics, 1 as uint32, &submit,
+            self.frame_fences[slot]);
+        if (res != vulkan_types.VK_SUCCESS) {
+            return self.note_device_result(res);
+        }
+        self.timeline_counter = serial;
+        self.frame_pending_serial[slot] = serial;
+        self.frame_submitted[slot] = 1 as uint8;
+        (*out_serial) = serial;
+        return GPU_OK;
+    }
+
+    // Begins a frame in the next free slot: waits the slot's previous
+    // submission, resets the slot's fence and command buffer, and acquires a
+    // swapchain image when a swapchain is active. Headless frames skip image
+    // acquisition. A minimized or out-of-date swapchain blocks frame start
+    // until it is recreated.
+    public function begin_frame() -> result.Result<int, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (self.device_lost) {
+            return result.err(GPU_ERR_BACKEND);
+        }
+        let bool has_swapchain = !handle_is_null(self.frame_swapchain);
+        if (has_swapchain) {
+            let int pstate = self.presentation.state();
+            if (pstate == GPU_SWAPCHAIN_MINIMIZED) {
+                return result.err(GPU_ERR_SWAPCHAIN_MINIMIZED);
+            }
+            if (pstate == GPU_SWAPCHAIN_OUT_OF_DATE) {
+                return result.err(GPU_ERR_SWAPCHAIN_OUT_OF_DATE);
+            }
+            if (pstate == GPU_SWAPCHAIN_LOST
+                || pstate == GPU_SWAPCHAIN_DESTROYED) {
+                return result.err(GPU_ERR_SWAPCHAIN);
+            }
+        }
+        let int next_slot = self.scheduler.next_slot();
+        if (next_slot >= 0 && next_slot < GPU_FRAME_MAX_IN_FLIGHT
+            && self.frame_submitted[next_slot] != (0 as uint8)) {
+            let int waited = self.wait_slot(next_slot);
+            if (waited != GPU_OK) {
+                return result.err(waited);
+            }
+        }
+        var int slot = 0;
+        switch (self.scheduler.begin_frame()) {
+            case Result.Ok(int chosen): { slot = chosen; }
+            case Result.Err(int err): { return result.err(err); }
+        }
+        self.frame_error[slot] = GPU_OK;
+        self.frame_touched_counts[slot] = 0;
+        let GpuVkDevice vk = self.vk_device;
+        let vulkan_types.VkCommandBuffer cmd = self.frame_cmds[slot];
+        if (cmd == nullptr || self.frame_fences[slot] == nullptr) {
+            self.fail_frame_slot(slot, GPU_ERR_BACKEND);
+            return result.err(GPU_ERR_BACKEND);
+        }
+        var vulkan_types.VkFence one_fence = self.frame_fences[slot];
+        let vulkan_types.VkResult fence_res =
+            vk.reset_fences(1 as uint32, &one_fence);
+        if (fence_res != vulkan_types.VK_SUCCESS) {
+            let int code = self.note_device_result(fence_res);
+            self.fail_frame_slot(slot, code);
+            return result.err(code);
+        }
+        let vulkan_types.VkResult reset_res =
+            vk.reset_command_buffer(cmd, 0 as uint32);
+        if (reset_res != vulkan_types.VK_SUCCESS) {
+            let int code = self.note_device_result(reset_res);
+            self.fail_frame_slot(slot, code);
+            return result.err(code);
+        }
+        var vulkan_types.VkCommandBufferBeginInfo begin_info =
+            vulkan_types.VkCommandBufferBeginInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                pNext: nullptr,
+                flags: vulkan_types.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+                pInheritanceInfo: nullptr
+            };
+        let vulkan_types.VkResult begin_res =
+            vk.begin_command_buffer(cmd, &begin_info);
+        if (begin_res != vulkan_types.VK_SUCCESS) {
+            let int code = self.note_device_result(begin_res);
+            self.fail_frame_slot(slot, code);
+            return result.err(code);
+        }
+        if (!has_swapchain) {
+            return result.ok(slot);
+        }
+        let int sc_idx = self.frame_swapchain.index as int;
+        if (sc_idx <= 0 || sc_idx >= self.capacity) {
+            self.fail_frame_slot(slot, GPU_ERR_SWAPCHAIN);
+            return result.err(GPU_ERR_SWAPCHAIN);
+        }
+        let NativeSlot sc_slot = self.slots[sc_idx];
+        if (sc_slot.kind != GPU_KIND_SWAPCHAIN
+            || sc_slot.swapchain == nullptr) {
+            self.presentation.mark_lost();
+            self.fail_frame_slot(slot, GPU_ERR_SWAPCHAIN);
+            return result.err(GPU_ERR_SWAPCHAIN);
+        }
+        let vulkan_types.VkSemaphore acquire_sem = self.frame_acquire_sems[slot];
+        if (acquire_sem == nullptr) {
+            self.fail_frame_slot(slot, GPU_ERR_BACKEND);
+            return result.err(GPU_ERR_BACKEND);
+        }
+        var uint32 acquired = 0 as uint32;
+        let vulkan_types.VkResult acq_res = vk.acquire_next_image(
+            sc_slot.swapchain, vulkan_types.VK_WAIT_INFINITE,
+            acquire_sem, nullptr, &acquired);
+        let bool acq_ok = acq_res == vulkan_types.VK_SUCCESS
+            || acq_res == vulkan_types.VK_SUBOPTIMAL_KHR as vulkan_types.VkResult;
+        if (acq_ok) {
+            self.frame_has_image[slot] = 1 as uint8;
+            self.frame_image_index[slot] = acquired as int;
+            let int touched_sw = self.touch_frame_handle(
+                slot, self.frame_swapchain);
+            if (touched_sw != GPU_OK) {
+                self.frame_has_image[slot] = 0 as uint8;
+                self.frame_image_index[slot] = 0;
+                self.presentation.on_acquire_result(GPU_ERR_SWAPCHAIN);
+                self.presentation.mark_lost();
+                self.fail_frame_slot(slot, touched_sw);
+                return result.err(touched_sw);
+            }
+            let int recorded = self.presentation.on_acquire_success(
+                acquired as int);
+            if (recorded == GPU_ERR_SWAPCHAIN_SUBOPTIMAL) {
+                return result.ok(slot);
+            }
+            if (recorded != GPU_OK) {
+                self.presentation.mark_lost();
+                self.fail_frame_slot(slot, recorded);
+                return result.err(recorded);
+            }
+            if (acq_res == vulkan_types.VK_SUBOPTIMAL_KHR as vulkan_types.VkResult) {
+                let int sub = self.presentation.on_acquire_result(
+                    GPU_ERR_SWAPCHAIN_SUBOPTIMAL);
+                let bool sub_ok = sub == GPU_ERR_SWAPCHAIN_SUBOPTIMAL;
+            }
+            return result.ok(slot);
+        }
+        if (acq_res == vulkan_types.VK_ERROR_OUT_OF_DATE_KHR as vulkan_types.VkResult) {
+            let int rec = self.presentation.on_acquire_result(
+                GPU_ERR_SWAPCHAIN_OUT_OF_DATE);
+            let bool rec_ok = rec == GPU_ERR_SWAPCHAIN_OUT_OF_DATE;
+            self.fail_frame_slot(slot, GPU_ERR_SWAPCHAIN_OUT_OF_DATE);
+            return result.err(GPU_ERR_SWAPCHAIN_OUT_OF_DATE);
+        }
+        if (acq_res == vulkan_types.VK_ERROR_DEVICE_LOST as vulkan_types.VkResult) {
+            self.device_lost = true;
+            self.presentation.mark_lost();
+            self.fail_frame_slot(slot, GPU_ERR_BACKEND);
+            return result.err(GPU_ERR_BACKEND);
+        }
+        self.presentation.mark_lost();
+        self.fail_frame_slot(slot, GPU_ERR_SWAPCHAIN);
+        return result.err(GPU_ERR_SWAPCHAIN);
+    }
+
+    // Ends recording for the current frame, validates every touched handle,
+    // validates the frame's tracked resources, and submits the command buffer.
+    // On any error the frame stays open and must be aborted with
+    // `abort_frame`; the failure code is stored and returned again by
+    // `end_frame` until the frame is aborted.
+    public function end_frame() -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        if (!self.scheduler.in_frame()) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        let int slot = self.scheduler.current_slot();
+        if (slot < 0 || slot >= GPU_FRAME_MAX_IN_FLIGHT) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        if (self.scheduler.slot_state(slot) != GPU_FRAME_SLOT_RECORDING) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        if (self.frame_error[slot] != GPU_OK) {
+            return self.frame_error[slot];
+        }
+        let GpuVkDevice vk = self.vk_device;
+        let vulkan_types.VkCommandBuffer cmd = self.frame_cmds[slot];
+        let vulkan_types.VkResult end_res = vk.end_command_buffer(cmd);
+        if (end_res != vulkan_types.VK_SUCCESS) {
+            let int code = self.note_device_result(end_res);
+            self.frame_error[slot] = code;
+            return code;
+        }
+        let int touched_ok = self.validate_touched_handles(slot);
+        if (touched_ok != GPU_OK) {
+            self.frame_error[slot] = touched_ok;
+            return touched_ok;
+        }
+        var int t = 0;
+        while (t < self.frame_touched_counts[slot]) {
+            let GpuHandle th = self.frame_touched[
+                slot * VULKAN_GPU_MAX_TOUCHED + t];
+            let int bound = self.frame_resources.bind_resource(slot, th);
+            if (bound != GPU_OK) {
+                self.frame_error[slot] = bound;
+                return bound;
+            }
+            t = t + 1;
+        }
+        @Nullable var vulkan_types.VkSemaphore acquire_sem = nullptr;
+        @Nullable var vulkan_types.VkSemaphore render_sem = nullptr;
+        if (self.frame_has_image[slot] != (0 as uint8)) {
+            acquire_sem = self.frame_acquire_sems[slot];
+            let int sc_idx = self.frame_swapchain.index as int;
+            if (sc_idx > 0 && sc_idx < self.capacity) {
+                let NativeSlot sc_slot = self.slots[sc_idx];
+                if (sc_slot.kind == GPU_KIND_SWAPCHAIN
+                    && sc_slot.swapchain != nullptr) {
+                    let int image_index = self.frame_image_index[slot];
+                    if (image_index >= 0
+                        && image_index < VULKAN_GPU_MAX_SWAPCHAIN_IMAGES) {
+                        render_sem = self.swap_render_sems[image_index];
+                    }
+                }
+            }
+            if (acquire_sem == nullptr || render_sem == nullptr) {
+                self.frame_error[slot] = GPU_ERR_SWAPCHAIN;
+                return GPU_ERR_SWAPCHAIN;
+            }
+        }
+        var uint64 serial = 0 as uint64;
+        let int submitted = self.submit_frame_cmd(
+            slot, cmd, acquire_sem, render_sem, &serial);
+        if (submitted != GPU_OK) {
+            self.frame_error[slot] = submitted;
+            return submitted;
+        }
+        // The native submission succeeded. Every touched handle is marked
+        // referenced by the submitted serial so release/retire waits for it.
+        var int mark_err = GPU_OK;
+        var int m = 0;
+        while (m < self.frame_touched_counts[slot]) {
+            let GpuHandle mh = self.frame_touched[
+                slot * VULKAN_GPU_MAX_TOUCHED + m];
+            if (!handle_is_null(mh)) {
+                let int marked = self.mark_handle_in_use(mh, serial);
+                if (marked != GPU_OK && mark_err == GPU_OK) {
+                    mark_err = marked;
+                }
+            }
+            m = m + 1;
+        }
+        self.frame_error[slot] = mark_err;
+        let int ended = self.scheduler.end_frame();
+        if (ended != GPU_OK) {
+            return ended;
+        }
+        return mark_err;
+    }
+
+    // Presents the given submitted slot's acquired swapchain image. Maps
+    // VK_SUCCESS/VK_SUBOPTIMAL_KHR/VK_ERROR_OUT_OF_DATE_KHR to
+    // GPU_OK/GPU_ERR_SWAPCHAIN_SUBOPTIMAL/GPU_ERR_SWAPCHAIN_OUT_OF_DATE and
+    // updates the presentation lifecycle state. The slot transitions to
+    // presented regardless of the present result so its fence can be waited.
+    public function present_frame_slot(int slot) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        if (slot < 0 || slot >= self.scheduler.frames_in_flight()) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (self.scheduler.slot_state(slot) != GPU_FRAME_SLOT_SUBMITTED) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        if (self.frame_submitted[slot] == (0 as uint8)) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        let int code = self.present_slot_native(slot);
+        let int done = self.scheduler.present_frame(slot);
+        self.frame_has_image[slot] = 0 as uint8;
+        self.frame_image_index[slot] = 0;
+        if (done != GPU_OK && code == GPU_OK) {
+            return done;
+        }
+        return code;
+    }
+
+    // Presents the most recently ended frame slot.
+    public function present_frame() -> int {
+        return self.present_frame_slot(self.scheduler.current_slot());
+    }
+
+    // Presents one slot without the scheduler state transition. Used by the
+    // abort path, which has already submitted an empty command buffer to
+    // release the acquired image back to the presentation engine.
+    private function present_slot_native(int slot) -> int {
+        if (self.frame_submitted[slot] == (0 as uint8)
+            || self.frame_has_image[slot] == (0 as uint8)) {
+            return GPU_ERR_SWAPCHAIN;
+        }
+        let int sc_idx = self.frame_swapchain.index as int;
+        if (sc_idx <= 0 || sc_idx >= self.capacity) {
+            self.presentation.mark_lost();
+            return GPU_ERR_SWAPCHAIN;
+        }
+        let NativeSlot sc_slot = self.slots[sc_idx];
+        if (sc_slot.kind != GPU_KIND_SWAPCHAIN
+            || sc_slot.swapchain == nullptr) {
+            self.presentation.mark_lost();
+            return GPU_ERR_SWAPCHAIN;
+        }
+        let int image_index = self.frame_image_index[slot];
+        if (image_index < 0
+            || image_index >= (sc_slot.swapchain_image_count as int)
+            || image_index >= VULKAN_GPU_MAX_SWAPCHAIN_IMAGES) {
+            self.presentation.mark_lost();
+            return GPU_ERR_SWAPCHAIN;
+        }
+        let vulkan_types.VkSemaphore render_sem =
+            self.swap_render_sems[image_index];
+        if (render_sem == nullptr) {
+            self.presentation.mark_lost();
+            return GPU_ERR_SWAPCHAIN;
+        }
+        var vulkan_types.VkSemaphore[1] wait_sems = [render_sem];
+        var vulkan_types.VkSwapchainKHR[1] swapchains = [sc_slot.swapchain];
+        var uint32 image_index_u = image_index as uint32;
+        var vulkan_types.VkPresentInfoKHR info = vulkan_types.VkPresentInfoKHR {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+            pNext: nullptr,
+            waitSemaphoreCount: 1 as uint32,
+            pWaitSemaphores: &wait_sems[0],
+            swapchainCount: 1 as uint32,
+            pSwapchains: &swapchains[0],
+            pImageIndices: &image_index_u,
+            pResults: nullptr
+        };
+        let vulkan_types.VkResult res = self.vk_device.queue_present(
+            self.queue_graphics, &info);
+        var int code = GPU_ERR_SWAPCHAIN;
+        if (res == vulkan_types.VK_SUCCESS) {
+            code = GPU_OK;
+        } else if (res == vulkan_types.VK_SUBOPTIMAL_KHR as vulkan_types.VkResult) {
+            code = GPU_ERR_SWAPCHAIN_SUBOPTIMAL;
+        } else if (res == vulkan_types.VK_ERROR_OUT_OF_DATE_KHR as vulkan_types.VkResult) {
+            code = GPU_ERR_SWAPCHAIN_OUT_OF_DATE;
+        } else if (res == vulkan_types.VK_ERROR_DEVICE_LOST as vulkan_types.VkResult) {
+            self.device_lost = true;
+            self.presentation.mark_lost();
+            return GPU_ERR_BACKEND;
+        } else {
+            self.presentation.mark_lost();
+        }
+        let int mapped = self.presentation.on_present_result(code);
+        return mapped;
+    }
+
+    // Aborts the currently recording frame. If an image had been acquired,
+    // an empty command buffer is submitted to consume the acquire semaphore
+    // and signal the image's render semaphore, then the image is presented
+    // back so it is not leaked from the swapchain. The slot always returns to
+    // idle; the presentation outcome is recorded in the presentation state.
+    public function abort_frame() -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        if (!self.scheduler.in_frame()) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        let int slot = self.scheduler.current_slot();
+        if (slot < 0 || slot >= GPU_FRAME_MAX_IN_FLIGHT) {
+            let int ign = self.scheduler.abort_frame();
+            return GPU_ERR_FRAME_STATE;
+        }
+        if (self.frame_has_image[slot] != (0 as uint8)) {
+            let int sc_idx = self.frame_swapchain.index as int;
+            @Nullable var vulkan_types.VkSemaphore render_sem = nullptr;
+            if (sc_idx > 0 && sc_idx < self.capacity) {
+                let NativeSlot sc_slot = self.slots[sc_idx];
+                if (sc_slot.kind == GPU_KIND_SWAPCHAIN
+                    && sc_slot.swapchain != nullptr) {
+                    let int image_index = self.frame_image_index[slot];
+                    if (image_index >= 0
+                        && image_index < VULKAN_GPU_MAX_SWAPCHAIN_IMAGES) {
+                        render_sem = self.swap_render_sems[image_index];
+                    }
+                }
+            }
+            if (render_sem == nullptr
+                || self.frame_acquire_sems[slot] == nullptr
+                || self.frame_submitted[slot] != (0 as uint8)) {
+                self.presentation.mark_lost();
+            } else {
+                let GpuVkDevice vk = self.vk_device;
+                let vulkan_types.VkCommandBuffer cmd = self.frame_cmds[slot];
+                var vulkan_types.VkFence one_fence = self.frame_fences[slot];
+                let vulkan_types.VkResult fence_res =
+                    vk.reset_fences(1 as uint32, &one_fence);
+                var int ready = GPU_OK;
+                if (fence_res != vulkan_types.VK_SUCCESS) {
+                    ready = self.note_device_result(fence_res);
+                }
+                if (ready == GPU_OK) {
+                    let vulkan_types.VkResult reset_res =
+                        vk.reset_command_buffer(cmd, 0 as uint32);
+                    if (reset_res != vulkan_types.VK_SUCCESS) {
+                        ready = self.note_device_result(reset_res);
+                    }
+                }
+                if (ready == GPU_OK) {
+                    var vulkan_types.VkCommandBufferBeginInfo begin_info =
+                        vulkan_types.VkCommandBufferBeginInfo {
+                            sType: vulkan_types.VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+                            pNext: nullptr,
+                            flags: vulkan_types.VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+                            pInheritanceInfo: nullptr
+                        };
+                    let vulkan_types.VkResult begin_res =
+                        vk.begin_command_buffer(cmd, &begin_info);
+                    if (begin_res != vulkan_types.VK_SUCCESS) {
+                        ready = self.note_device_result(begin_res);
+                    }
+                }
+                if (ready == GPU_OK) {
+                    let vulkan_types.VkResult end_res =
+                        vk.end_command_buffer(cmd);
+                    if (end_res != vulkan_types.VK_SUCCESS) {
+                        ready = self.note_device_result(end_res);
+                    }
+                }
+                if (ready == GPU_OK) {
+                    var uint64 serial = 0 as uint64;
+                    ready = self.submit_frame_cmd(
+                        slot, cmd, self.frame_acquire_sems[slot],
+                        render_sem, &serial);
+                }
+                if (ready != GPU_OK) {
+                    self.presentation.mark_lost();
+                } else {
+                    let int presented = self.present_slot_native(slot);
+                    let bool presented_ok = presented == GPU_OK
+                        || presented == GPU_ERR_SWAPCHAIN_SUBOPTIMAL;
+                }
+            }
+        } else {
+            let vulkan_types.VkResult reset_res =
+                self.vk_device.reset_command_buffer(
+                    self.frame_cmds[slot], 0 as uint32);
+            let bool reset_ok = reset_res == vulkan_types.VK_SUCCESS;
+        }
+        self.frame_touched_counts[slot] = 0;
+        self.frame_error[slot] = GPU_OK;
+        self.frame_has_image[slot] = 0 as uint8;
+        self.frame_image_index[slot] = 0;
+        self.destroy_slot_temp_framebuffers(slot);
+        let int released = self.frame_resources.release_slot(slot);
+        let bool released_ok = released >= 0;
+        let int aborted = self.scheduler.abort_frame();
+        return aborted;
+    }
+
+    // Waits for a submitted slot's fence and releases its per-slot
+    // resources. A slot with no submitted work is cleaned up immediately.
+    public function wait_slot(int slot) -> int {
+        return self.wait_slot_timeout(slot, vulkan_types.VK_WAIT_INFINITE);
+    }
+
+    public function wait_slot_timeout(int slot, uint64 timeout_ns) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        if (slot < 0 || slot >= GPU_FRAME_MAX_IN_FLIGHT) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (self.scheduler.in_frame()
+            && self.scheduler.current_slot() == slot) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        if (self.frame_submitted[slot] == (0 as uint8)) {
+            self.frame_error[slot] = GPU_OK;
+            self.frame_touched_counts[slot] = 0;
+            self.frame_has_image[slot] = 0 as uint8;
+            self.frame_image_index[slot] = 0;
+            self.frame_pending_serial[slot] = 0 as uint64;
+            self.destroy_slot_temp_framebuffers(slot);
+            let int released = self.frame_resources.release_slot(slot);
+            let bool released_ok = released >= 0;
+            if (self.scheduler.slot_is_in_flight(slot)) {
+                return self.scheduler.mark_slot_waited(slot);
+            }
+            return GPU_OK;
+        }
+        if (self.frame_fences[slot] == nullptr) {
+            return GPU_ERR_BACKEND;
+        }
+        var vulkan_types.VkFence one_fence = self.frame_fences[slot];
+        let vulkan_types.VkResult wait_res = self.vk_device.wait_for_fences(
+            1 as uint32, &one_fence, 1 as uint32, timeout_ns);
+        if (wait_res == vulkan_types.VK_TIMEOUT as vulkan_types.VkResult) {
+            return GPU_ERR_IN_FLIGHT;
+        }
+        if (wait_res != vulkan_types.VK_SUCCESS) {
+            return self.note_device_result(wait_res);
+        }
+        let uint64 refreshed = self.refresh_completed_timeline();
+        let bool refreshed_any = refreshed <= self.completed_timeline;
+        self.frame_submitted[slot] = 0 as uint8;
+        self.frame_pending_serial[slot] = 0 as uint64;
+        self.frame_has_image[slot] = 0 as uint8;
+        self.frame_image_index[slot] = 0;
+        self.frame_error[slot] = GPU_OK;
+        self.frame_touched_counts[slot] = 0;
+        self.destroy_slot_temp_framebuffers(slot);
+        let int released = self.frame_resources.release_slot(slot);
+        let bool released_ok = released >= 0;
+        if (self.scheduler.slot_is_in_flight(slot)) {
+            let int marked = self.scheduler.mark_slot_waited(slot);
+            if (marked != GPU_OK) {
+                return marked;
+            }
+        }
+        return GPU_OK;
+    }
+
+    // Waits every slot that has submitted or in-flight work and returns the
+    // first error encountered, if any.
+    public function wait_all_frames() -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        var int first_err = GPU_OK;
+        var int s = 0;
+        while (s < GPU_FRAME_MAX_IN_FLIGHT) {
+            if (self.frame_submitted[s] != (0 as uint8)
+                || self.scheduler.slot_is_in_flight(s)) {
+                let int waited = self.wait_slot(s);
+                if (waited != GPU_OK && first_err == GPU_OK) {
+                    first_err = waited;
+                }
+            }
+            s = s + 1;
+        }
+        return first_err;
+    }
+
+    // Records a window resize. The presentation state reports
+    // out-of-date (or minimized for a zero dimension), and frame start is
+    // blocked until the swapchain is recreated/resized (which resolves the
+    // pending resize) or the resize is cancelled. Returns the presentation
+    // status: GPU_OK when the surface extent is unchanged,
+    // GPU_ERR_SWAPCHAIN_OUT_OF_DATE when a swapchain rebuild is needed.
+    public function request_resize(int width, int height) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        let int recorded = self.presentation.on_resize(width, height);
+        let int pending = self.scheduler.request_resize(width, height);
+        if (pending != GPU_OK) {
+            return pending;
+        }
+        return recorded;
+    }
+
+    // Reconfigures the number of frames in flight. Requires no recording or
+    // in-flight frames and no resources bound to any slot.
+    public function set_frames_in_flight(int count) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        if (self.scheduler.in_frame()
+            || self.scheduler.in_flight_count() > 0) {
+            return GPU_ERR_FRAME_IN_FLIGHT;
+        }
+        var int s = 0;
+        while (s < GPU_FRAME_MAX_IN_FLIGHT) {
+            if (self.frame_submitted[s] != (0 as uint8)) {
+                return GPU_ERR_FRAME_IN_FLIGHT;
+            }
+            s = s + 1;
+        }
+        let int res = self.frame_resources.set_frames_in_flight(count);
+        if (res != GPU_OK) {
+            return res;
+        }
+        return self.scheduler.set_frames_in_flight(count);
+    }
+
+    // Binds a resource to the current recording slot so it is tracked and
+    // released when the slot is waited (or aborted). Deduplicated per slot.
+    public function bind_frame_resource(GpuHandle handle) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        if (!self.scheduler.in_frame()) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        let int status = self.registry.handle_status(handle);
+        if (status != GPU_OK) {
+            return status;
+        }
+        return self.frame_resources.bind_resource(
+            self.scheduler.current_slot(), handle);
+    }
+
+    // Binds a framelocal object to the current recording slot.
+    public function bind_frame_local(GpuHandle handle) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        if (!self.scheduler.in_frame()) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        let int status = self.registry.handle_status(handle);
+        if (status != GPU_OK) {
+            return status;
+        }
+        return self.frame_resources.bind_framelocal(
+            self.scheduler.current_slot(), handle);
+    }
+
+    // ---- Frame, presentation, and pipeline cache accessors ----------------
+
+    public function current_frame_slot() -> int {
+        return self.scheduler.current_slot();
+    }
+
+    public function in_frame() -> bool {
+        return self.scheduler.in_frame();
+    }
+
+    public function frames_in_flight() -> int {
+        return self.scheduler.frames_in_flight();
+    }
+
+    public function frame_in_flight_count() -> int {
+        return self.scheduler.in_flight_count();
+    }
+
+    public function frame_begun_count() -> uint64 {
+        return self.scheduler.begun_count();
+    }
+
+    public function frame_submitted_count() -> uint64 {
+        return self.scheduler.submitted_count();
+    }
+
+    public function frame_presented_count() -> uint64 {
+        return self.scheduler.presented_count();
+    }
+
+    public function frame_aborted_count() -> uint64 {
+        return self.scheduler.aborted_count();
+    }
+
+    public function frame_waited_count() -> uint64 {
+        return self.scheduler.waited_count();
+    }
+
+    public function frame_reusable_count() -> uint64 {
+        return self.scheduler.reusable_count();
+    }
+
+    public function frame_resize_count() -> uint64 {
+        return self.scheduler.resize_count();
+    }
+
+    public function frame_last_error() -> int {
+        return self.scheduler.last_error();
+    }
+
+    public function frame_diagnostic() -> FrameDiagnostic {
+        return self.scheduler.diagnostic();
+    }
+
+    public function frame_slot_state(int slot) -> int {
+        return self.scheduler.slot_state(slot);
+    }
+
+    public function frame_slot_in_flight(int slot) -> bool {
+        return self.scheduler.slot_is_in_flight(slot);
+    }
+
+    public function frame_slot_was_waited(int slot) -> bool {
+        return self.scheduler.slot_was_waited(slot);
+    }
+
+    public function frame_slot_serial(int slot) -> uint64 {
+        if (slot < 0 || slot >= GPU_FRAME_MAX_IN_FLIGHT) {
+            return 0 as uint64;
+        }
+        return self.frame_pending_serial[slot];
+    }
+
+    public function frame_slot_error(int slot) -> int {
+        if (slot < 0 || slot >= GPU_FRAME_MAX_IN_FLIGHT) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        return self.frame_error[slot];
+    }
+
+    public function frame_swapchain_handle() -> GpuHandle {
+        return self.frame_swapchain;
+    }
+
+    public function frame_resource_capacity() -> int {
+        return self.frame_resources.capacity();
+    }
+
+    public function frame_resource_count(int slot) -> int {
+        return self.frame_resources.resource_count(slot);
+    }
+
+    public function frame_resource_at(
+        int slot, int index
+    ) -> result.Result<GpuHandle, int> {
+        return self.frame_resources.resource_at(slot, index);
+    }
+
+    public function frame_local_count(int slot) -> int {
+        return self.frame_resources.framelocal_count(slot);
+    }
+
+    public function frame_local_at(
+        int slot, int index
+    ) -> result.Result<GpuHandle, int> {
+        return self.frame_resources.framelocal_at(slot, index);
+    }
+
+    public function presentation_state() -> int {
+        return self.presentation.state();
+    }
+
+    public function presentation_width() -> int {
+        return self.presentation.width();
+    }
+
+    public function presentation_height() -> int {
+        return self.presentation.height();
+    }
+
+    public function presentation_format() -> int {
+        return self.presentation.format();
+    }
+
+    public function presentation_present_mode() -> int {
+        return self.presentation.present_mode();
+    }
+
+    public function presentation_image_count() -> int {
+        return self.presentation.image_count();
+    }
+
+    public function presentation_has_acquired() -> bool {
+        return self.presentation.has_acquired();
+    }
+
+    public function presentation_acquire_count() -> uint64 {
+        return self.presentation.acquire_count();
+    }
+
+    public function presentation_present_count() -> uint64 {
+        return self.presentation.present_count();
+    }
+
+    public function presentation_recreate_count() -> uint64 {
+        return self.presentation.recreate_count();
+    }
+
+    public function presentation_out_of_date_count() -> uint64 {
+        return self.presentation.out_of_date_count();
+    }
+
+    public function presentation_suboptimal_count() -> uint64 {
+        return self.presentation.suboptimal_count();
+    }
+
+    public function presentation_minimized_count() -> uint64 {
+        return self.presentation.minimized_count();
+    }
+
+    public function presentation_needs_recreate() -> bool {
+        return self.presentation.needs_recreate();
+    }
+
+    public function pipeline_cache_entries() -> int {
+        return self.pipeline_cache.entry_count();
+    }
+
+    public function pipeline_cache_hit_count() -> uint64 {
+        return self.pipeline_cache.hit_count();
+    }
+
+    public function pipeline_cache_miss_count() -> uint64 {
+        return self.pipeline_cache.miss_count();
+    }
+
+    public function pipeline_cache_insert_count() -> uint64 {
+        return self.pipeline_cache.insert_count();
+    }
+
+    public function pipeline_cache_eviction_count() -> uint64 {
+        return self.pipeline_cache.eviction_count();
+    }
+
+    public function pipeline_cache_invalidation_count() -> uint64 {
+        return self.pipeline_cache.invalidation_count();
     }
 
     // Destroys the active swapchain's image views, framebuffers, and render
@@ -3420,6 +4404,17 @@ public class VulkanGpu {
         }
         if (self.presentation.has_acquired()) {
             return GPU_ERR_FRAME_IN_FLIGHT;
+        }
+        // No frame may still be recording, and no submitted frame may still
+        // reference the old swapchain's images, views, framebuffers, or
+        // render semaphores.
+        let int frames_done = self.wait_all_frames();
+        if (frames_done != GPU_OK) {
+            return frames_done;
+        }
+        let int idle_done = self.wait_idle();
+        if (idle_done != GPU_OK) {
+            return idle_done;
         }
         let NativeSlot surface_slot = self.slots[surface.index as int];
         if (surface_slot.kind != GPU_KIND_SURFACE || surface_slot.surface == nullptr) {
