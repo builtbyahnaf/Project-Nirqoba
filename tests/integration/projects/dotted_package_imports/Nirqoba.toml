@@ -1,0 +1,13 @@
+# Dotted package imports: a dependency's submodules resolve by their
+# package-qualified names (`pkg.alpha`), the root package stays importable as
+# `pkg`, and an unimported submodule is never loaded.
+[package]
+name = "dotted_package_imports"
+version = "0.1.0"
+
+[bin]
+name = "dotted_package_imports"
+path = "src/main.nrqba"
+
+[dependencies]
+pkg = { path = "deps/pkg" }

@@ -1,0 +1,10 @@
+import pkg as p;
+import pkg.alpha as a;
+
+int function main() {
+    let point = a.Point { x: 4 };
+    print(a.value());
+    print(p.root_value());
+    print(point.x);
+    return 0;
+}

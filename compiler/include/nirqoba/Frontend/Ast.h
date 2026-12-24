@@ -1479,22 +1479,37 @@ class ModuleDecl {
 class ImportDecl {
  public:
   ImportDecl(std::string module_name, std::string item_name, std::string alias,
-             SourceLocation location, bool is_path_import = false)
+             SourceLocation location, bool is_path_import = false,
+             std::string dotted_path = "")
       : module_name_(std::move(module_name)), item_name_(std::move(item_name)),
         alias_(std::move(alias)), location_(std::move(location)),
-        is_path_import_(is_path_import) {}
+        is_path_import_(is_path_import),
+        dotted_path_(dotted_path.empty() ? module_name_ : std::move(dotted_path)) {}
 
+  // The first segment of the written import path. For a legacy selective
+  // import (`import module.item;`) this is the module; for a dotted package
+  // import it is the package root.
   const std::string& module_name() const { return module_name_; }
+  // The portion after the first dot for the legacy selective-import spelling.
   const std::string& item_name() const { return item_name_; }
+  // The complete written path, e.g. `nirqoba_graphics.render`. The resolver
+  // promotes this to a whole-module import when an exact mapping exists for
+  // the full dotted name.
+  const std::string& dotted_path() const { return dotted_path_; }
   const std::string& alias() const { return alias_; }
   const std::string& resolved_module() const { return resolved_module_; }
   const SourceLocation& location() const { return location_; }
 
-  bool is_selective() const { return !item_name_.empty(); }
+  bool is_selective() const { return !item_name_.empty() && !resolved_as_module_; }
   bool is_aliased() const { return !alias_.empty(); }
   bool is_path_import() const { return is_path_import_; }
+  bool is_dotted() const { return dotted_path_.find('.') != std::string::npos; }
+  bool resolved_as_module() const { return resolved_as_module_; }
   bool has_resolved_module() const { return !resolved_module_.empty(); }
   void set_resolved_module(std::string name) { resolved_module_ = std::move(name); }
+  // The resolver found an exact module mapping for the full dotted path, so
+  // the import names a module rather than a symbol inside its first segment.
+  void mark_module_import() { resolved_as_module_ = true; }
 
  private:
   std::string module_name_;
@@ -1503,6 +1518,8 @@ class ImportDecl {
   std::string resolved_module_;
   SourceLocation location_;
   bool is_path_import_ = false;
+  bool resolved_as_module_ = false;
+  std::string dotted_path_;
 };
 
 // One compile-time integer parameter of a generic function, written

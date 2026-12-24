@@ -51,6 +51,42 @@ fs::path canonical_root(const Manifest& manifest) {
   return ec ? manifest.root : canonical;
 }
 
+// A library directory's sibling `.nrqba` files are its package submodules:
+// `lib/nirqoba_graphics/core.nrqba` is reachable as `nirqoba_graphics.core`
+// when the library publishes `nirqoba_graphics`. Mappings are sorted by file
+// name so the graph is deterministic and independent of directory iteration.
+void add_submodule_mappings(const string& package_name,
+                            const fs::path& library,
+                            vector<ProjectModule>& modules) {
+  const fs::path directory = library.parent_path();
+  if (!fs::is_directory(directory)) return;
+  vector<fs::path> files;
+  error_code ec;
+  for (const auto& entry : fs::directory_iterator(directory, ec)) {
+    if (ec) break;
+    const fs::path file = entry.path();
+    error_code file_ec;
+    if (!fs::is_regular_file(file, file_ec)) continue;
+    if (file.extension() != ".nrqba") continue;
+    if (file == library) continue;
+    files.push_back(file);
+  }
+  sort(files.begin(), files.end());
+  for (const fs::path& file : files) {
+    const string stem = file.stem().string();
+    if (stem.empty() || stem == package_name) continue;
+    bool exists = false;
+    for (const ProjectModule& module : modules) {
+      if (module.name == package_name + "." + stem && module.file == file) {
+        exists = true;
+        break;
+      }
+    }
+    if (!exists)
+      modules.push_back(ProjectModule{package_name + "." + stem, file});
+  }
+}
+
 class GraphLoader {
  public:
   GraphLoader(DiagnosticEngine& diagnostics, ProjectGraph& graph)
@@ -98,19 +134,24 @@ class GraphLoader {
       graph_.lib_entry = lib_entry;
       // A project's own library is importable under the name it publishes, so
       // its test programs reach it exactly as a consumer would.
-      graph_.modules.push_back(
-          ProjectModule{lib_module_name(manifest), lib_entry});
+      const string published = lib_module_name(manifest);
+      graph_.modules.push_back(ProjectModule{published, lib_entry});
+      add_submodule_mappings(published, lib_entry, graph_.modules);
     }
 
+    // A library-only project needs no `src/` tree: its library and tests are
+    // the whole project. A project with a binary (or neither section) still
+    // needs somewhere for its source modules to live.
     const fs::path source_root = manifest.root / "src";
-    if (!fs::is_directory(source_root)) {
+    if (fs::is_directory(source_root)) {
+      collect_module_directories(source_root, 0, graph_.module_search_paths);
+    } else if (!graph_.has_lib) {
       diagnostics_.error(diag::kMissingEntryPoint, SourceLocation{},
                          "project '" + manifest.package_name +
                              "' has no 'src' directory beside '" +
                              manifest.manifest_path().string() + "'");
       return false;
     }
-    collect_module_directories(source_root, 0, graph_.module_search_paths);
 
     vector<fs::path> chain{canonical_root(manifest)};
     vector<string> names{manifest.package_name};
@@ -195,6 +236,7 @@ class GraphLoader {
         return false;
       }
       graph_.modules.push_back(ProjectModule{published, library});
+      add_submodule_mappings(published, library, graph_.modules);
       loaded_.push_back(dependency_root);
       append_unique(graph_.link_libs, dependency_manifest.link_libs);
       append_all(graph_.link_args, dependency_manifest.link_args);

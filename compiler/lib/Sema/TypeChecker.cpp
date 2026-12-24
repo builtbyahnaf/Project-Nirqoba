@@ -3508,15 +3508,17 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   // resolve uniformly in `impl` blocks, function signatures, struct fields, and
   // function bodies while enforcing duplicate-alias diagnostics and replacing
   // the default filename-stem binding in the importing file's local scope.
-  auto import_default_stem = [](const string& raw_path) -> string {
-    string s = raw_path;
+  auto import_default_stem = [](const ImportDecl& import) -> string {
+    string s = import.is_dotted() ? import.dotted_path() : import.module_name();
     const string ext = ".nrqba";
     if (s.size() > ext.size() &&
         s.compare(s.size() - ext.size(), ext.size(), ext) == 0) {
       s.resize(s.size() - ext.size());
     }
-    const size_t slash = s.find_last_of("/\\");
-    return slash == string::npos ? s : s.substr(slash + 1);
+    // A dotted package import binds its final segment (`nirqoba_graphics.render`
+    // -> `render`); a path import binds the file stem after the last separator.
+    const size_t separator = s.find_last_of("/\\.");
+    return separator == string::npos ? s : s.substr(separator + 1);
   };
   for (const auto& unit : modules) {
     if (!unit || !unit->ast) continue;
@@ -3528,7 +3530,7 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       const string canonical = imp->has_resolved_module()
                                    ? imp->resolved_module()
                                    : imp->module_name();
-      const string stem = import_default_stem(imp->module_name());
+      const string stem = import_default_stem(*imp);
       auto& unqualified = module_unqualified_imports_[unit->name];
       if (std::find(unqualified.begin(), unqualified.end(), canonical) ==
           unqualified.end()) {

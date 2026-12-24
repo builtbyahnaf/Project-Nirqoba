@@ -1,0 +1,5 @@
+module unused;
+
+// This file is deliberately unparseable. It proves a dotted package import
+// resolves only the submodules it names, never every sibling in the package.
+this is not valid nirqoba at all

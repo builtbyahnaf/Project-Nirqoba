@@ -1,0 +1,9 @@
+module alpha;
+
+public struct Point {
+    public int x;
+}
+
+int function value() {
+    return 11;
+}

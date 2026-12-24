@@ -146,7 +146,14 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
 
     const auto& imports = it->second->ast->imports();
     for (const auto& imp : imports) {
-      const string& target_mod = imp->module_name();
+      // A dotted import is a package submodule when the full dotted spelling
+      // has an exact module mapping; otherwise it keeps the legacy meaning of
+      // a selective import from the first segment.
+      const bool submodule_import =
+          imp->is_dotted() && !imp->is_path_import() &&
+          module_mappings_.count(imp->dotted_path()) != 0;
+      const string target_mod =
+          submodule_import ? imp->dotted_path() : imp->module_name();
 
       const filesystem::path target_file =
           find_module_file(target_mod, it->second->file_path);
@@ -191,10 +198,12 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
         queue.push_back(loaded_name);
       }
       // A dependency exposes the name its `[dependencies]` key gave it, so
-      // the file it names has to declare that name. Check already-loaded files
-      // too: the first import may have reached the file by its path, and the
-      // mapped name must still agree with the declaration.
+      // the file it names has to declare that name. A dotted submodule mapping
+      // gives its file a package-qualified identity instead (the leaf has
+      // already been checked against the declaration while loading), and may
+      // legitimately find the file already loaded under a plain module name.
       if (module_mappings_.count(target_mod) != 0 &&
+          target_mod.find('.') == string::npos &&
           loaded_name != target_mod) {
         diagnostics_.error(
             diag::kImportConflict, imp->location(),
@@ -204,6 +213,7 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
         return partial_modules();
       }
       imp->set_resolved_module(loaded_name);
+      if (submodule_import) imp->mark_module_import();
       auto& edges = dependency_edges_[current_name];
       if (find(edges.begin(), edges.end(), loaded_name) == edges.end()) {
         edges.push_back(loaded_name);
@@ -345,6 +355,28 @@ bool ModuleResolver::load_module(const filesystem::path& file_path, bool is_root
     mod_name = file_path.stem().string();
   }
 
+  // A dotted module mapping gives the file its canonical, package-qualified
+  // identity (`nirqoba_graphics.render`), because a `module` declaration
+  // cannot contain dots. The leaf must agree with the declaration so a
+  // mismatched mapping is reported instead of silently renaming the module.
+  if (!import_hint.empty() && import_hint.find('.') != string::npos) {
+    if (module_mappings_.count(import_hint) != 0) {
+      const string leaf =
+          import_hint.substr(import_hint.find_last_of('.') + 1);
+      if (mod_name != leaf) {
+        diagnostics_.error(
+            diag::kImportConflict, SourceLocation{},
+            "submodule mapping '" + import_hint +
+                "' names '" + file_path.string() +
+                "', which declares module '" + mod_name +
+                "'; the final segment of a submodule name must match the "
+                "module declaration");
+        return false;
+      }
+      mod_name = import_hint;
+    }
+  }
+
   // Two distinct source files (for example `dir_a/util.nrqba` and
   // `dir_b/util.nrqba` imported under separate aliases) may share the same
   // filename stem or short module name. Assign a deterministic unique
@@ -483,7 +515,7 @@ bool ModuleResolver::dfs_sort(const string& module_name,
         if (mod_it != loaded_modules_.end() && mod_it->second->ast) {
           for (const auto& imp : mod_it->second->ast->imports()) {
             if ((imp->has_resolved_module() && imp->resolved_module() == dep) ||
-                imp->module_name() == dep) {
+                imp->module_name() == dep || imp->dotted_path() == dep) {
               loc = imp->location();
               break;
             }

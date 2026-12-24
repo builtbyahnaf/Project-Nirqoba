@@ -2421,16 +2421,36 @@ unique_ptr<ImportDecl> Parser::parse_import() {
   // binds the imported namespace to a concise local alias.
   const bool is_path_import = mod_tok.kind == TokenKind::StringLiteral;
   string module_name = is_path_import ? mod_tok.string_value : mod_tok.text;
+  string dotted_path = module_name;
   string item_name;
   string alias;
 
+  // A dotted import path may be a legacy selective import
+  // (`import module.item;`) or a package submodule
+  // (`import package.submodule as alias;`). The parser preserves every
+  // segment: the resolver decides which spelling it is by checking for an
+  // exact mapping of the full dotted path before falling back to a selective
+  // import of the first segment.
   if (match(TokenKind::Dot)) {
     if (!check(TokenKind::Identifier)) {
       error_at(peek(), diag::kExpectedToken, "expected member name after '.' in import");
       synchronize();
       return nullptr;
     }
-    item_name = advance().text;
+    string rest = advance().text;
+    dotted_path += "." + rest;
+    while (match(TokenKind::Dot)) {
+      if (!check(TokenKind::Identifier)) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected member name after '.' in import");
+        synchronize();
+        return nullptr;
+      }
+      const string segment = advance().text;
+      rest += "." + segment;
+      dotted_path += "." + segment;
+    }
+    item_name = rest;
   }
 
   if (match(TokenKind::KwAs)) {
@@ -2444,7 +2464,7 @@ unique_ptr<ImportDecl> Parser::parse_import() {
 
   expect(TokenKind::Semicolon, "after import statement");
   return make_unique<ImportDecl>(move(module_name), move(item_name), move(alias),
-                                 kw.location, is_path_import);
+                                 kw.location, is_path_import, move(dotted_path));
 }
 
 bool Parser::generic_argument_starts_value(size_t offset) const {

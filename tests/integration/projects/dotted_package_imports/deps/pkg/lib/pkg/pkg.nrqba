@@ -1,0 +1,5 @@
+module pkg;
+
+int function root_value() {
+    return 7;
+}

@@ -1028,3 +1028,27 @@ closures. Linux/concurrency work and macOS were left untouched.
   per-invocation ownership check is added.
 - **Platform validation:** only Windows x64 was validated for this phase; no
   Linux or macOS closure-lifetime validation is claimed.
+
+## Dotted package imports and submodule mappings
+
+**Status:** compiler and project-graph support is implemented and validated on
+Windows x64 for library packages and path dependencies.
+
+- **Syntax:** a dotted package import resolves to a whole-module import when
+  the full dotted spelling has an exact module mapping (for example
+  `import nirqoba_graphics.render as ngr;` or `import nirqoba_graphics.render;`).
+  A two-segment dotted import without an exact mapping keeps the legacy
+  selective-import meaning (`import module.item;`).
+- **Canonical identity:** a mapped submodule file receives the dotted mapping
+  key as its canonical module identity even though a `module` declaration
+  cannot contain dots; the declaration's leaf name must match the mapping's
+  final segment.
+- **Project graph:** sibling `.nrqba` files beside a project's library entry
+  point are registered as `<lib-name>.<stem>` mappings for the project itself
+  and for each path dependency, deterministically sorted. Only imported
+  submodules are loaded, so unrelated siblings are never parsed or compiled.
+- **Library-only projects:** a project with `[lib]` and no `src/` directory
+  now loads without the former missing-`src` error.
+- **Validation scope:** covered by the `dotted_package_imports` integration
+  fixture and manual scratch projects on Windows x64; Linux/macOS parity was
+  not re-run for this change.

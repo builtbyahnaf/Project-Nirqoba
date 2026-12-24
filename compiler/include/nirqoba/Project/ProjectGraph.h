@@ -34,7 +34,9 @@ struct ProjectGraph {
   bool has_lib = false;
   std::filesystem::path lib_entry;
   // `import <name>;` resolves to `file` for each entry, ahead of the search
-  // paths: a dependency is named, not discovered.
+  // paths: a dependency is named, not discovered. A library's sibling modules
+  // are also registered under dotted names (`package.module`), so
+  // `import package.module as alias;` names one file directly.
   std::vector<ProjectModule> modules;
   // Every directory under the project's and its dependencies' `src/` trees. A
   // module in a subdirectory is reached by its own file name.

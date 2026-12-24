@@ -13,8 +13,11 @@ class Printer {
       out_ << "  module @" << program.module_decl()->name() << "\n";
     }
     for (const auto& imp : program.imports()) {
-      out_ << "  import @" << imp->module_name();
-      if (imp->is_selective()) out_ << "." << imp->item_name();
+      if (imp->is_selective()) {
+        out_ << "  import @" << imp->module_name() << "." << imp->item_name();
+      } else {
+        out_ << "  import @" << imp->dotted_path();
+      }
       if (imp->is_aliased()) out_ << " as " << imp->alias();
       out_ << "\n";
     }
