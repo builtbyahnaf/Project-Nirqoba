@@ -13956,11 +13956,73 @@ bool TypeChecker::validate_declared_bounds(
       valid = false;
       continue;
     }
-    if (find_interface(bound.trait_name) == nullptr) {
-      diagnostics_.error(diag::kUndefinedName, bound.location,
-                         "unknown interface or trait '" + bound.trait_name +
-                             "' in the 'where' clause of '" + owner_name + "'");
+    const InterfaceInfo* iface = find_interface(bound.trait_name);
+    if (iface == nullptr) {
+      const auto templ = interface_templates_.find(bound.trait_name);
+      if (templ == interface_templates_.end()) {
+        diagnostics_.error(diag::kUndefinedName, bound.location,
+                           "unknown interface or trait '" + bound.trait_name +
+                               "' in the 'where' clause of '" + owner_name + "'");
+        valid = false;
+        continue;
+      }
+      if (bound.interface_arguments.size() !=
+          templ->second.type_parameters.size()) {
+        diagnostics_.error(
+            diag::kTypeMismatch, bound.location,
+            "interface '" + bound.trait_name + "' expects " +
+                to_string(templ->second.type_parameters.size()) +
+                " type argument(s) in the 'where' clause of '" + owner_name +
+                "', found " + to_string(bound.interface_arguments.size()));
+        valid = false;
+      }
+      const InterfaceInfo& contract = templ->second;
+      std::unordered_set<std::string> seen_bindings;
+      for (const auto& binding : bound.associated_bindings) {
+        if (contract.associated_origin.count(binding.first) == 0) {
+          diagnostics_.error(
+              diag::kUndefinedName, bound.location,
+              "'" + binding.first + "' is not an associated type of interface '" +
+                  bound.trait_name + "' in the 'where' clause of '" + owner_name +
+                  "'");
+          valid = false;
+        } else if (!seen_bindings.insert(binding.first).second) {
+          diagnostics_.error(
+              diag::kDuplicateName, bound.location,
+              "associated type '" + binding.first +
+                  "' is constrained more than once on '" + bound.type_parameter +
+                  "' in the 'where' clause of '" + owner_name + "'");
+          valid = false;
+        }
+      }
+      continue;
+    }
+    if (!bound.interface_arguments.empty()) {
+      diagnostics_.error(diag::kTypeMismatch, bound.location,
+                         "interface '" + bound.trait_name +
+                             "' takes no type arguments, but " +
+                             to_string(bound.interface_arguments.size()) +
+                             " were given in the 'where' clause of '" +
+                             owner_name + "'");
       valid = false;
+    }
+    std::unordered_set<std::string> seen_bindings;
+    for (const auto& binding : bound.associated_bindings) {
+      if (iface->associated_origin.count(binding.first) == 0) {
+        diagnostics_.error(
+            diag::kUndefinedName, bound.location,
+            "'" + binding.first + "' is not an associated type of interface '" +
+                bound.trait_name + "' in the 'where' clause of '" + owner_name +
+                "'");
+        valid = false;
+      } else if (!seen_bindings.insert(binding.first).second) {
+        diagnostics_.error(
+            diag::kDuplicateName, bound.location,
+            "associated type '" + binding.first +
+                "' is constrained more than once on '" + bound.type_parameter +
+                "' in the 'where' clause of '" + owner_name + "'");
+        valid = false;
+      }
     }
   }
   return valid;
@@ -13973,6 +14035,9 @@ bool TypeChecker::verify_declared_bounds(
     const std::vector<Type>& type_arguments, const SourceLocation& location,
     bool report) {
   bool satisfied = true;
+  TypeSubstitution owner_substitution;
+  for (size_t i = 0; i < type_parameters.size() && i < type_arguments.size(); ++i)
+    owner_substitution.emplace(type_parameters[i], type_arguments[i]);
   for (const TypeBound& bound : bounds) {
     const auto parameter = std::find(type_parameters.begin(),
                                      type_parameters.end(), bound.type_parameter);
@@ -13980,7 +14045,38 @@ bool TypeChecker::verify_declared_bounds(
     // when the declaration was registered; there is nothing to check here.
     if (parameter == type_parameters.end()) continue;
     const InterfaceInfo* iface = find_interface(bound.trait_name);
-    if (iface == nullptr) continue;
+    std::string bound_display = bound.trait_name;
+    if (iface == nullptr) {
+      const auto templ = interface_templates_.find(bound.trait_name);
+      if (templ == interface_templates_.end()) continue;
+      if (bound.interface_arguments.size() !=
+          templ->second.type_parameters.size())
+        continue;  // already diagnosed at declaration
+      std::vector<Type> concrete_args;
+      concrete_args.reserve(bound.interface_arguments.size());
+      for (const Type& argument : bound.interface_arguments) {
+        Type substituted = substitute_type_variables(argument, owner_substitution);
+        substituted = resolve_aggregate_type(substituted);
+        concrete_args.push_back(substituted);
+      }
+      iface = instantiate_interface(
+          Type::generic_type(bound.trait_name, concrete_args));
+      if (iface == nullptr) {
+        satisfied = false;
+        if (report) {
+          diagnostics_.error(
+              diag::kTypeMismatch, location,
+              owner_label + " '" + owner_name +
+                  "' requires '" + bound.type_parameter + "' to implement '" +
+                  bound_display + "', but that interface instance cannot be "
+                  "instantiated");
+        }
+        continue;
+      }
+      bound_display = iface->name;
+    } else if (!bound.interface_arguments.empty()) {
+      continue;  // already diagnosed at declaration
+    }
     const size_t index = static_cast<size_t>(parameter - type_parameters.begin());
     if (index >= type_arguments.size()) continue;
     const Type& concrete = type_arguments[index];
@@ -13988,16 +14084,87 @@ bool TypeChecker::verify_declared_bounds(
     // own name rather than from a layout spelling.
     const std::string target =
         concrete.is_struct() ? concrete.struct_name() : concrete.to_string();
-    if (implements_interface(iface->name, target)) continue;
-    satisfied = false;
-    if (report) {
-      diagnostics_.error(
-          diag::kTypeMismatch, location,
-          owner_label + " '" + owner_name +
-              "' requires the type argument for '" + bound.type_parameter +
-              "' to implement '" + iface->name + "', but no 'impl " +
-              iface->name + " for " + target + "' exists; the instantiation "
-              "cannot proceed");
+    if (!implements_interface(iface->name, target)) {
+      satisfied = false;
+      if (report) {
+        diagnostics_.error(
+            diag::kTypeMismatch, location,
+            owner_label + " '" + owner_name +
+                "' requires the type argument for '" + bound.type_parameter +
+                "' to implement '" + bound_display + "', but no 'impl " +
+                bound_display + " for " + target + "' exists; the instantiation "
+                "cannot proceed");
+      }
+      continue;
+    }
+    // Associated-type equality constraints: `where T: Iterator<Item = int>`
+    // requires the implementation's binding to be exactly `int`.
+    for (const auto& binding : bound.associated_bindings) {
+      if (iface->associated_origin.count(binding.first) == 0) continue;
+      const Type expected = resolve_aggregate_type(
+          substitute_type_variables(binding.second, owner_substitution));
+      vector<std::pair<std::string, Type>> candidates;
+      for (const auto& entry : impls_) {
+        const ImplInfo& info = entry.second;
+        if (info.target_name != target) continue;
+        if (!interface_extends(info.interface_name, iface->name)) continue;
+        const auto found = info.associated_bindings.find(binding.first);
+        if (found == info.associated_bindings.end()) continue;
+        candidates.emplace_back(info.interface_name,
+                                resolve_aggregate_type(found->second));
+      }
+      if (candidates.empty()) {
+        satisfied = false;
+        if (report) {
+          diagnostics_.error(
+              diag::kTypeMismatch, location,
+              owner_label + " '" + owner_name + "' requires '" +
+                  bound.type_parameter + "' to bind associated type '" +
+                  binding.first + "' of '" + iface->name + "' to '" +
+                  expected.to_string() + "', but no implementation provides a "
+                  "binding for it");
+        }
+        continue;
+      }
+      std::sort(candidates.begin(), candidates.end(),
+                [](const auto& left, const auto& right) {
+                  if (left.first != right.first) return left.first < right.first;
+                  return left.second.to_string() < right.second.to_string();
+                });
+      const std::string expected_text = expected.to_string();
+      bool matches = false;
+      bool ambiguous = false;
+      for (const auto& candidate : candidates) {
+        const std::string actual_text = candidate.second.to_string();
+        if (actual_text == expected_text) {
+          matches = true;
+          break;
+        }
+        if (candidate.second.to_string() != candidates.front().second.to_string())
+          ambiguous = true;
+      }
+      if (matches) continue;
+      satisfied = false;
+      if (report) {
+        if (ambiguous) {
+          diagnostics_.error(
+              diag::kTypeMismatch, location,
+              owner_label + " '" + owner_name + "' requires '" +
+                  bound.type_parameter + "' to bind associated type '" +
+                  binding.first + "' of '" + iface->name + "' to '" +
+                  expected_text + "', but implementations bind it to conflicting "
+                  "types");
+        } else {
+          diagnostics_.error(
+              diag::kTypeMismatch, location,
+              owner_label + " '" + owner_name + "' requires '" +
+                  bound.type_parameter + "' to bind associated type '" +
+                  binding.first + "' of '" + iface->name + "' to '" +
+                  expected_text + "', but '" + candidates.front().first +
+                  "' binds it to '" + candidates.front().second.to_string() +
+                  "'");
+        }
+      }
     }
   }
   return satisfied;
