@@ -2760,6 +2760,76 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
   return resolve_aggregate_type(method.return_type());
 }
 
+bool TypeChecker::try_check_bound_method_call(CallExpr& call,
+                                              const Type& receiver_type,
+                                              const std::string& target,
+                                              const std::string& method_name,
+                                              Type& result) {
+  const std::vector<std::string> bound_interfaces =
+      bound_interfaces_for_current(target);
+  if (bound_interfaces.empty()) return false;
+  std::vector<std::pair<std::string, const FunctionDecl*>> bound_methods;
+  for (const std::string& written : bound_interfaces) {
+    const InterfaceInfo* bound_iface = find_interface(written);
+    if (bound_iface == nullptr) continue;
+    if (bound_iface->method_index.count(method_name) == 0) continue;
+    const ImplInfo* implementation = find_impl_info(bound_iface->name, target);
+    if (implementation == nullptr) continue;
+    const auto concrete = implementation->methods.find(method_name);
+    if (concrete == implementation->methods.end()) continue;
+    bool duplicate = false;
+    for (const auto& existing : bound_methods)
+      if (existing.first == bound_iface->name) duplicate = true;
+    if (!duplicate)
+      bound_methods.emplace_back(bound_iface->name, concrete->second);
+  }
+  if (bound_methods.empty()) return false;
+  if (bound_methods.size() == 1) {
+    result = check_method_call(call, receiver_type,
+                               *bound_methods.front().second);
+    return true;
+  }
+  std::sort(bound_methods.begin(), bound_methods.end(),
+            [](const auto& left, const auto& right) {
+              return left.first < right.first;
+            });
+  const std::pair<std::string, const FunctionDecl*>* chosen = nullptr;
+  for (const auto& candidate : bound_methods) {
+    bool dominates_all = true;
+    for (const auto& other : bound_methods) {
+      if (other.first == candidate.first) continue;
+      if (!interface_extends(candidate.first, other.first)) {
+        dominates_all = false;
+        break;
+      }
+    }
+    if (!dominates_all) continue;
+    if (chosen != nullptr) {
+      chosen = nullptr;  // two unrelated or mutually-derived bounds
+      break;
+    }
+    chosen = &candidate;
+  }
+  if (chosen != nullptr) {
+    result = check_method_call(call, receiver_type, *chosen->second);
+    return true;
+  }
+  std::string names;
+  for (const auto& entry : bound_methods) {
+    if (!names.empty()) names += ", ";
+    names += "'" + entry.first + "'";
+  }
+  diagnostics_.error(
+      diag::kTypeMismatch, call.location(),
+      "call to '" + method_name + "' on '" + target +
+          "' is ambiguous: its 'where' bounds (" + names +
+          ") all provide the method and none is more specific than the others");
+  for (const ExprPtr& argument : call.arguments())
+    check_expression(const_cast<Expr&>(*argument));
+  result = Type::error();
+  return true;
+}
+
 bool TypeChecker::try_check_impl_method_call(CallExpr& call,
                                              const Type& receiver_type,
                                              const std::string& target,
@@ -18347,6 +18417,17 @@ Type TypeChecker::check_call(CallExpr& call) {
           check_expression(const_cast<Expr&>(*argument));
         return Type::void_type();
       }
+      // A call written inside a monomorphized generic body uses the method
+      // supplied through its `where` bound, even when the concrete type has
+      // another impl with the same method name. This keeps resolution
+      // deterministic and lets a derived interface choose its own override.
+      {
+        Type bound_result;
+        if (try_check_bound_method_call(call, receiver_type,
+                                        method_owner.struct_name(),
+                                        call.callee(), bound_result))
+          return bound_result;
+      }
       // Two impls may provide the same method name for one type, as `Into<int>`
       // and `Into<double>` do. The destination's type is what names the one the
       // call means, so it decides before the type's plain method table does.
@@ -19209,6 +19290,10 @@ Type TypeChecker::check_call(CallExpr& call) {
           auto receiver_expr = make_unique<NameExpr>(call.location(), receiver);
           receiver_expr->set_type(symbol->type);
           call.set_receiver(std::move(receiver_expr));
+          Type bound_result;
+          if (try_check_bound_method_call(call, owner, owner.struct_name(),
+                                          member, bound_result))
+            return bound_result;
           Type impl_result;
           if (try_check_impl_method_call(call, owner, owner.struct_name(),
                                          member, impl_result))
