@@ -47,6 +47,24 @@ int function digest_byte_at(borrow ptr HashDigest digest, int index) {
 public string_owned function digest_hex(borrow ptr HashDigest digest) {
     let int count = digest_length(digest);
     var sb = string_builder.new();
+    if (count == 32 || count == 64) {
+        // Walk the eight state words directly so the common cases avoid a
+        // division, modulo and variable shift for every byte.
+        let int width = (count == 32) ? 4 : 8;
+        var int w = 0;
+        while (w < 8) {
+            let uint64 word = (*digest).words[w];
+            var int shift = (width - 1) * 8;
+            while (shift >= 0) {
+                let int value = ((word >> (shift as uint64)) &
+                    (255 as uint64)) as int;
+                string_builder.append(sb, hex_pair(value));
+                shift = shift - 8;
+            }
+            w = w + 1;
+        }
+        return string_builder.build(sb);
+    }
     var int i = 0;
     while (i < count) {
         let int value = digest_byte_at(digest, i);
