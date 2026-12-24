@@ -1,0 +1,27 @@
+interface A {
+    type Item;
+    Item function a();
+}
+
+interface B : A {
+    Item function b();
+}
+
+struct T {
+    int x;
+}
+
+impl A for T {
+    type Item = int;
+    int function a() { return self.x; }
+}
+
+impl B for T {
+    type Item = string;
+    string function a() { return "s"; }
+    string function b() { return "b"; }
+}
+
+int function main() {
+    return 0;
+}
