@@ -2009,7 +2009,8 @@ void TypeChecker::check_impls(Program& program) {
       const FunctionDecl& body = *implemented->second;
       const Type want_return = resolve_aggregate_type(signature->return_type());
       const Type got_return = resolve_aggregate_type(body.return_type());
-      if (want_return != got_return) {
+      if (want_return.is_valid() && got_return.is_valid() &&
+          want_return != got_return) {
         diagnostics_.error(diag::kTypeMismatch, body.location(),
                            "'" + body.name() + "' implements '" + signature->name() +
                                "' as returning '" + got_return.to_string() +
@@ -2031,7 +2032,8 @@ void TypeChecker::check_impls(Program& program) {
       for (std::size_t i = 0; i < want.size(); ++i) {
         const Type want_type = resolve_aggregate_type(want[i].type);
         const Type got_type = resolve_aggregate_type(got[i + 1].type);
-        if (want_type != got_type) {
+        if (want_type.is_valid() && got_type.is_valid() &&
+            want_type != got_type) {
           diagnostics_.error(diag::kTypeMismatch, got[i + 1].location,
                              "parameter " + std::to_string(i + 1) + " of '" +
                                  body.name() + "' is '" + got_type.to_string() +
@@ -2048,6 +2050,33 @@ void TypeChecker::check_impls(Program& program) {
       }
     }
 
+    // The impl wrote its method signatures in the interface's vocabulary
+    // (`Self::Item`, `Container::Item`). Replace those projections with the
+    // concrete bindings now, so later body checking and lowering (which no
+    // longer know which impl block the method came from) see ordinary types.
+    if (error_bindings.empty()) {
+      for (const auto& entry : info.methods) {
+        FunctionDecl* method = const_cast<FunctionDecl*>(entry.second);
+        if (method == nullptr || method->is_generic()) continue;
+        method->set_return_type(
+            resolve_interface_member_type(method->return_type(), *iface, info));
+        for (Parameter& parameter : method->parameters()) {
+          if (parameter.name == "self") continue;
+          parameter.type = resolve_interface_member_type(parameter.type, *iface,
+                                                         info);
+        }
+      }
+    }
+    // Every method of this impl block (including materialized defaults) keeps
+    // the binding table so its body can resolve `Self::Item`.
+    {
+      auto body_bindings =
+          std::make_shared<const std::unordered_map<std::string, Type>>(overrides);
+      for (const auto& entry : info.methods)
+        associated_bindings_by_function_[entry.second] = body_bindings;
+    }
+
+    active_associated_bindings_ = saved_active_bindings;
     impls_[key] = info;
     // The methods are also the type's own: `circle.area()` resolves statically to
     // the same body the vtable entry points at. For an enum target this table is
