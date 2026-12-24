@@ -1422,8 +1422,7 @@ void function write_node(
 bool function node_is_serializable(borrow mut ptr JsonDocument doc, int32 node_id) {
     let int32 k = (*doc).kind(node_id);
     if (k == JSON_NUMBER && !(*doc).is_integer(node_id)) {
-        let string_owned number_text = string.from_float((*doc).as_number(node_id));
-        if (string.contains(number_text, "inf") || string.contains(number_text, "nan")) {
+        if (!double_is_finite((*doc).as_number(node_id))) {
             return false;
         }
     }
