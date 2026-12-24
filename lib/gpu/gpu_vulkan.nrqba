@@ -1951,6 +1951,16 @@ struct RenderPassCacheEntry {
     vulkan_types.VkRenderPass render_pass;
 }
 
+// Matches the 40-byte Win32 `VkWin32SurfaceCreateInfoKHR` layout.
+@repr(C)
+public struct GpuWin32SurfaceCreateInfo {
+    public vulkan_types.VkStructureType sType;
+    public ptr void pNext;
+    public vulkan_types.VkFlags flags;
+    public ptr void hinstance;
+    public ptr void hwnd;
+}
+
 struct RingCommand {
     int class_index;
     int slot;
@@ -2046,6 +2056,27 @@ int32 function vk_aspect_for_format(int format) {
     return vulkan_types.VK_IMAGE_ASPECT_COLOR_BIT as int32;
 }
 
+int function surface_format_to_gpu(int32 vk_format) {
+    if (vk_format == vulkan_types.VK_FORMAT_B8G8R8A8_UNORM) { return GPU_FORMAT_BGRA8_UNORM; }
+    if (vk_format == vulkan_types.VK_FORMAT_B8G8R8A8_SRGB) { return GPU_FORMAT_BGRA8_SRGB; }
+    if (vk_format == vulkan_types.VK_FORMAT_R8G8B8A8_UNORM) { return GPU_FORMAT_RGBA8_UNORM; }
+    if (vk_format == vulkan_types.VK_FORMAT_R8G8B8A8_SRGB) { return GPU_FORMAT_RGBA8_SRGB; }
+    return GPU_FORMAT_UNKNOWN;
+}
+
+int32 function vk_present_mode_for(int mode) {
+    if (mode == GPU_PRESENT_MODE_IMMEDIATE) { return vulkan_types.VK_PRESENT_MODE_IMMEDIATE_KHR; }
+    if (mode == GPU_PRESENT_MODE_MAILBOX) { return vulkan_types.VK_PRESENT_MODE_MAILBOX_KHR; }
+    return vulkan_types.VK_PRESENT_MODE_FIFO_KHR;
+}
+
+int function gpu_present_mode_from_vk(int32 mode) {
+    if (mode == vulkan_types.VK_PRESENT_MODE_IMMEDIATE_KHR) { return GPU_PRESENT_MODE_IMMEDIATE; }
+    if (mode == vulkan_types.VK_PRESENT_MODE_MAILBOX_KHR) { return GPU_PRESENT_MODE_MAILBOX; }
+    if (mode == vulkan_types.VK_PRESENT_MODE_FIFO_KHR) { return GPU_PRESENT_MODE_FIFO; }
+    return GPU_PRESENT_MODE_INVALID;
+}
+
 public class VulkanGpu {
     private GpuVkInstance vk_instance;
     private GpuVkDevice vk_device;
@@ -2105,12 +2136,14 @@ public class VulkanGpu {
     private owned ptr vulkan_types.VkFramebuffer temp_fbs;
     private owned ptr int temp_fb_counts;
     private GpuHandle frame_swapchain;
-    private owned ptr vulkan_types.VkImage swap_images;
-    private owned ptr vulkan_types.VkImageView swap_views;
-    private owned ptr vulkan_types.VkFramebuffer swap_fb_clear;
-    private owned ptr vulkan_types.VkFramebuffer swap_fb_load;
-    private owned ptr vulkan_types.VkSemaphore swap_render_sems;
-    private owned ptr int32 swap_layouts;
+    // Raw arrays (ptr void) so a swapchain can be recreated with fresh
+    // storage. CDMM does not free raw pointers; shutdown releases them.
+    private ptr void swap_images;
+    private ptr void swap_views;
+    private ptr void swap_fb_clear;
+    private ptr void swap_fb_load;
+    private ptr void swap_render_sems;
+    private ptr void swap_layouts;
     private vulkan_types.VkRenderPass swap_rp_clear;
     private vulkan_types.VkRenderPass swap_rp_load;
 
@@ -2888,6 +2921,204 @@ public class VulkanGpu {
     public function supports_presentation() -> bool {
         return self.has_surface_ext && self.has_win32_surface_ext
             && self.has_swapchain_ext;
+    }
+
+    // Creates a Win32 presentation surface for an existing `HWND` and returns
+    // a registry handle of kind `GPU_KIND_SURFACE`. Returns
+    // `GPU_ERR_UNSUPPORTED` when the instance lacks the surface extensions.
+    public function create_win32_surface(
+        ptr void hinstance,
+        ptr void hwnd
+    ) -> result.Result<GpuHandle, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (self.device_lost) {
+            return result.err(GPU_ERR_BACKEND);
+        }
+        if (!self.has_surface_ext || !self.has_win32_surface_ext
+            || self.vk_instance.pfn_create_win32_surface == nullptr) {
+            return result.err(GPU_ERR_UNSUPPORTED);
+        }
+        if (hwnd == nullptr) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var GpuHandle handle = handle_null();
+        switch (self.registry.create_object(GPU_KIND_SURFACE)) {
+            case Result.Ok(GpuHandle made): { handle = made; }
+            case Result.Err(int err): { return result.err(err); }
+        }
+        var GpuWin32SurfaceCreateInfo info = GpuWin32SurfaceCreateInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR,
+            pNext: nullptr,
+            flags: 0 as uint32,
+            hinstance: hinstance,
+            hwnd: hwnd
+        };
+        @Nullable var vulkan_types.VkSurfaceKHR native_surface = nullptr;
+        var ptr void info_raw = &info as ptr void;
+        let vulkan_types.VkResult made =
+            self.vk_instance.create_win32_surface(info_raw, &native_surface);
+        if (made != vulkan_types.VK_SUCCESS || native_surface == nullptr) {
+            self.drop_registry_handle(handle);
+            if (made == vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult) {
+                return result.err(GPU_ERR_UNSUPPORTED);
+            }
+            return result.err(GPU_ERR_SURFACE);
+        }
+        var NativeSlot ns = zero_native_slot();
+        ns.kind = GPU_KIND_SURFACE;
+        ns.surface = native_surface;
+        ns.self_handle = GpuHandle { index: handle.index, generation: handle.generation };
+        self.slots[handle.index as int] = ns;
+        return result.ok(GpuHandle { index: handle.index, generation: handle.generation });
+    }
+
+    // Queries the surface's presentation capability, extent limits, formats,
+    // and present modes into a backend-independent `SurfaceCaps` snapshot.
+    public function surface_caps(
+        GpuHandle surface_handle
+    ) -> result.Result<SurfaceCaps, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (self.device_lost) {
+            return result.err(GPU_ERR_BACKEND);
+        }
+        let int status = self.handle_matches_kind(surface_handle, GPU_KIND_SURFACE);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        if (!self.has_surface_ext || self.physical_device == nullptr) {
+            return result.err(GPU_ERR_UNSUPPORTED);
+        }
+        let NativeSlot slot = self.slots[surface_handle.index as int];
+        if (slot.surface == nullptr) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        var SurfaceCaps caps = zero_surface_caps();
+        var uint32 supported = 0 as uint32;
+        let vulkan_types.VkResult support_res = self.vk_instance.get_surface_support(
+            self.physical_device, self.qfam_graphics as uint32,
+            slot.surface, &supported);
+        if (support_res != vulkan_types.VK_SUCCESS) {
+            return result.err(GPU_ERR_SURFACE);
+        }
+        caps.supported = true;
+        caps.present_supported = supported != (0 as uint32);
+        var vulkan_types.VkSurfaceCapabilitiesKHR raw_caps =
+            vulkan_types.VkSurfaceCapabilitiesKHR {
+                minImageCount: 0 as uint32,
+                maxImageCount: 0 as uint32,
+                currentExtent: vulkan_types.VkExtent2D {
+                    width: 0 as uint32, height: 0 as uint32
+                },
+                minImageExtent: vulkan_types.VkExtent2D {
+                    width: 0 as uint32, height: 0 as uint32
+                },
+                maxImageExtent: vulkan_types.VkExtent2D {
+                    width: 0 as uint32, height: 0 as uint32
+                },
+                maxImageArrayLayers: 0 as uint32,
+                supportedTransforms: 0 as uint32,
+                currentTransform: 0 as uint32,
+                supportedCompositeAlpha: 0 as uint32,
+                supportedUsageFlags: 0 as uint32
+            };
+        let vulkan_types.VkResult cap_res = self.vk_instance.get_surface_capabilities(
+            self.physical_device, slot.surface, &raw_caps);
+        if (cap_res != vulkan_types.VK_SUCCESS) {
+            return result.err(GPU_ERR_SURFACE);
+        }
+        let uint32 unspecified = 0xFFFFFFFF as uint32;
+        caps.current_width = raw_caps.currentExtent.width == unspecified
+            ? 0 : (raw_caps.currentExtent.width as int);
+        caps.current_height = raw_caps.currentExtent.height == unspecified
+            ? 0 : (raw_caps.currentExtent.height as int);
+        caps.min_width = raw_caps.minImageExtent.width as int;
+        caps.min_height = raw_caps.minImageExtent.height as int;
+        caps.max_width = raw_caps.maxImageExtent.width as int;
+        caps.max_height = raw_caps.maxImageExtent.height as int;
+        caps.min_image_count = raw_caps.minImageCount as int;
+        caps.max_image_count = raw_caps.maxImageCount as int;
+        var uint32 usage = 0 as uint32;
+        if ((raw_caps.supportedUsageFlags
+            & vulkan_types.VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != (0 as uint32)) {
+            usage = usage | GPU_IMAGE_USAGE_COLOR_ATTACHMENT;
+        }
+        if ((raw_caps.supportedUsageFlags
+            & vulkan_types.VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != (0 as uint32)) {
+            usage = usage | GPU_IMAGE_USAGE_TRANSFER_SRC;
+        }
+        if ((raw_caps.supportedUsageFlags
+            & vulkan_types.VK_IMAGE_USAGE_TRANSFER_DST_BIT) != (0 as uint32)) {
+            usage = usage | GPU_IMAGE_USAGE_TRANSFER_DST;
+        }
+        caps.usage_flags = usage;
+
+        var uint32 format_count = 0 as uint32;
+        let vulkan_types.VkResult fmt_q = self.vk_instance.get_surface_formats(
+            self.physical_device, slot.surface, &format_count, nullptr);
+        if (fmt_q != vulkan_types.VK_SUCCESS && fmt_q != vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult) {
+            if (format_count == (0 as uint32)) {
+                return result.ok(caps);
+            }
+        }
+        if (format_count > (0 as uint32)) {
+            var ptr vulkan_types.VkSurfaceFormatKHR formats =
+                memory.allocate<vulkan_types.VkSurfaceFormatKHR>(
+                    sizeof(vulkan_types.VkSurfaceFormatKHR)
+                        * (format_count as int));
+            if (formats == nullptr) {
+                return result.err(GPU_ERR_OUT_OF_MEMORY);
+            }
+            var uint32 filled = format_count;
+            let vulkan_types.VkResult fmt_res = self.vk_instance.get_surface_formats(
+                self.physical_device, slot.surface, &filled, formats);
+            if (fmt_res == vulkan_types.VK_SUCCESS
+                || fmt_res == vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult) {
+                var uint32 fi = 0 as uint32;
+                while (fi < filled && caps.format_count < GPU_SURFACE_MAX_FORMATS) {
+                    let int mapped = surface_format_to_gpu(formats[fi as int].format);
+                    if (mapped != GPU_FORMAT_UNKNOWN
+                        && !surface_caps_has_format(caps, mapped)) {
+                        caps.formats[caps.format_count] = mapped;
+                        caps.format_count = caps.format_count + 1;
+                    }
+                    fi = fi + (1 as uint32);
+                }
+            }
+            memory.deallocate(formats);
+        }
+
+        var uint32 mode_count = 0 as uint32;
+        let vulkan_types.VkResult mode_q = self.vk_instance.get_surface_present_modes(
+            self.physical_device, slot.surface, &mode_count, nullptr);
+        if (mode_q == vulkan_types.VK_SUCCESS && mode_count > (0 as uint32)) {
+            var ptr int32 modes = memory.allocate<int32>(
+                sizeof(int32) * (mode_count as int));
+            if (modes == nullptr) {
+                return result.err(GPU_ERR_OUT_OF_MEMORY);
+            }
+            var uint32 filled = mode_count;
+            let vulkan_types.VkResult mode_res =
+                self.vk_instance.get_surface_present_modes(
+                    self.physical_device, slot.surface, &filled, modes);
+            if (mode_res == vulkan_types.VK_SUCCESS) {
+                var uint32 mi = 0 as uint32;
+                while (mi < filled && caps.present_mode_count < GPU_SURFACE_MAX_PRESENT_MODES) {
+                    let int mapped = gpu_present_mode_from_vk(modes[mi as int]);
+                    if (mapped != GPU_PRESENT_MODE_INVALID
+                        && !surface_caps_has_present_mode(caps, mapped)) {
+                        caps.present_modes[caps.present_mode_count] = mapped;
+                        caps.present_mode_count = caps.present_mode_count + 1;
+                    }
+                    mi = mi + (1 as uint32);
+                }
+            }
+            memory.deallocate(modes);
+        }
+        return result.ok(caps);
     }
 
     public function adapter_info() -> GpuAdapterInfo {
@@ -5838,6 +6069,10 @@ public class VulkanGpu {
                     && !handle_is_null(other.parent)) {
                     return true;
                 }
+                if (handle_equal(other.surface_handle, target)
+                    && !handle_is_null(other.surface_handle)) {
+                    return true;
+                }
                 if (other.kind == GPU_KIND_DESCRIPTOR_SET
                     && self.has_descriptor_ref(j, target)) {
                     return true;
@@ -6036,6 +6271,10 @@ public class VulkanGpu {
             }
         }
         self.destroy_all_temp_framebuffers();
+        // Swapchains (and their views, framebuffers, and semaphores) must go
+        // before the surfaces whose windows they present to.
+        self.destroy_all_of_kind(GPU_KIND_SWAPCHAIN);
+        self.destroy_all_of_kind(GPU_KIND_SURFACE);
         // Destroy in dependency order: sets before their pools, views before
         // images, pipelines before shaders and layouts, pools before layouts.
         self.destroy_all_of_kind(GPU_KIND_DESCRIPTOR_SET);
@@ -6180,6 +6419,8 @@ public class VulkanGpu {
             self.vk_device.destroy_descriptor_pool(slot.descriptor_pool);
         } else if (slot.kind == GPU_KIND_DESCRIPTOR_LAYOUT && slot.descriptor_layout != nullptr) {
             self.vk_device.destroy_descriptor_set_layout(slot.descriptor_layout);
+        } else if (slot.kind == GPU_KIND_SURFACE && slot.surface != nullptr) {
+            self.vk_instance.destroy_surface(slot.surface);
         }
         self.slots[index] = zero_native_slot();
     }
