@@ -313,6 +313,28 @@ public class Sha256Context {
             self.words[i] = word;
             i = i + 1;
         }
+        self.compress_words();
+    }
+
+    // Compresses one 64-byte block already laid out in memory. `update`
+    // passes list storage directly so full blocks need no staging copy.
+    void function compress_block_from(borrow ptr uint8 block) {
+        var int i = 0;
+        while (i < 16) {
+            let int base = i * 4;
+            var uint32 word = block[base] as uint32;
+            word = word << (24 as uint32);
+            word = word | ((block[base + 1] as uint32) << (16 as uint32));
+            word = word | ((block[base + 2] as uint32) << (8 as uint32));
+            word = word | (block[base + 3] as uint32);
+            self.words[i] = word;
+            i = i + 1;
+        }
+        self.compress_words();
+    }
+
+    void function compress_words() {
+        var int i = 16;
         while (i < 64) {
             let uint32 w15 = self.words[i - 15];
             let uint32 w2 = self.words[i - 2];
@@ -371,6 +393,12 @@ public class Sha256Context {
         let int count = (*data).len;
         var int i = 0;
         while (i < count) {
+            if (self.buffered == 0 && count - i >= 64) {
+                self.compress_block_from(&(*data).items[i]);
+                self.total_lo = self.total_lo + (64 as uint64);
+                i = i + 64;
+                continue;
+            }
             let int room = 64 - self.buffered;
             var int take = count - i;
             if (take > room) {
