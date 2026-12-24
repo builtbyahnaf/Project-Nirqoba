@@ -1,0 +1,532 @@
+import hash;
+import json;
+import list;
+import result;
+import string;
+import time;
+
+// Standard-library hot-path benchmark for JSON, checked serialization and
+// SHA-256/SHA-512. Every workload emits one timing in microseconds and one
+// checksum so the runner can reject a binary that skipped work. Each measured
+// workload performs an untimed warmup first.
+
+void function emit(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+string_owned function key_name(int index) {
+    return "k" + string.from_int(index);
+}
+
+string_owned function build_small_object() {
+    return "" + "{\"id\":42,\"name\":\"widget\",\"ok\":true,\"tags\":[\"a\",\"b\"]}";
+}
+
+string_owned function build_small_array() {
+    return "" + "[1,2,3,4,true,false,null,\"text\"]";
+}
+
+string_owned function build_wide_object(int count) {
+    var sb = string_builder.new();
+    string_builder.append(sb, "{");
+    var int i = 0;
+    while (i < count) {
+        if (i > 0) {
+            string_builder.append(sb, ",");
+        }
+        string_builder.append(sb, "\"");
+        string_builder.append(sb, key_name(i));
+        string_builder.append(sb, "\":");
+        string_builder.append(sb, string.from_int(i));
+        i = i + 1;
+    }
+    string_builder.append(sb, "}");
+    return string_builder.build(sb);
+}
+
+string_owned function build_escaped_text() {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < 24) {
+        string_builder.append(sb, "plain text ");
+        string_builder.append(sb, string.from_int(i));
+        string_builder.append(sb, " quote=\" slash=\\ newline=\n tab=\t caf\xc3\xa9; ");
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+int64 function measure_small_object_parse(string src, int rounds) {
+    let int unused_warm = measure_small_object_parse_once(src);
+    let int64 t0 = time.monotonic_us();
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (measure_small_object_parse_once(src) as int64);
+        r = r + 1;
+    }
+    emit("json_small_object_parse_us", time.monotonic_us() - t0);
+    emit("json_small_object_parse_checksum", checksum);
+    return checksum;
+}
+
+int function measure_small_object_parse_once(string src) {
+    switch (json.parse(src)) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            return (doc.node_count() as int) + (doc.len(doc.root()) as int);
+        }
+        case Result.Err(json.JsonError e): { return 0 - 1; }
+    }
+    return 0 - 1;
+}
+
+int function measure_small_array_parse_once(string src) {
+    switch (json.parse(src)) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            return (doc.node_count() as int) + (doc.len(doc.root()) as int);
+        }
+        case Result.Err(json.JsonError e): { return 0 - 1; }
+    }
+    return 0 - 1;
+}
+
+int64 function measure_small_array_parse(string src, int rounds) {
+    let int unused_warm = measure_small_array_parse_once(src);
+    let int64 t0 = time.monotonic_us();
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (measure_small_array_parse_once(src) as int64);
+        r = r + 1;
+    }
+    emit("json_small_array_parse_us", time.monotonic_us() - t0);
+    emit("json_small_array_parse_checksum", checksum);
+    return checksum;
+}
+
+int function measure_wide_parse_once(string src) {
+    switch (json.parse(src)) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument doc = d;
+            let int32 r = doc.root();
+            return (doc.node_count() as int) + (doc.as_int(doc.get(r, "k511")) as int);
+        }
+        case Result.Err(json.JsonError e): { return 0 - 1; }
+    }
+    return 0 - 1;
+}
+
+int64 function measure_wide_parse(string src, int rounds) {
+    let int unused_warm = measure_wide_parse_once(src);
+    let int64 t0 = time.monotonic_us();
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        checksum = checksum + (measure_wide_parse_once(src) as int64);
+        r = r + 1;
+    }
+    emit("json_wide_parse_us", time.monotonic_us() - t0);
+    emit("json_wide_parse_checksum", checksum);
+    return checksum;
+}
+
+int64 function at_checksum(borrow ptr json.JsonDocument doc, int32 root, int entries, int rounds) {
+    var int64 sum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        var int i = 0;
+        while (i < entries) {
+            let int32 slot = ((i * 73 + 11) % entries) as int32;
+            let int32 node = doc.at(root, slot);
+            sum = sum + (doc.as_int(node) as int64);
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    return sum;
+}
+
+int64 function key_at_checksum(borrow ptr json.JsonDocument doc, int32 root, int entries, int rounds) {
+    var int64 sum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        var int i = 0;
+        while (i < entries) {
+            let int32 slot = ((i * 73 + 11) % entries) as int32;
+            let string key = doc.key_at(root, slot);
+            sum = sum + (key.length as int64);
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    return sum;
+}
+
+int64 function value_at_checksum(borrow ptr json.JsonDocument doc, int32 root, int entries, int rounds) {
+    var int64 sum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        var int i = 0;
+        while (i < entries) {
+            let int32 slot = ((i * 73 + 11) % entries) as int32;
+            let int32 node = doc.value_at(root, slot);
+            if (!doc.is_number(node)) {
+                sum = sum - (1000000 as int64);
+            }
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    return sum;
+}
+
+void function measure_index_access(borrow mut ptr json.JsonDocument doc, int entries, int rounds) {
+    let int32 root = doc.root();
+    let int64 warm_at = at_checksum(doc, root, entries, 1);
+    let int64 t0 = time.monotonic_us();
+    let int64 checksum_at = at_checksum(doc, root, entries, rounds);
+    emit("json_at_us", time.monotonic_us() - t0);
+    emit("json_at_checksum", checksum_at + warm_at - warm_at);
+
+    let int64 warm_key = key_at_checksum(doc, root, entries, 1);
+    let int64 t_next = time.monotonic_us();
+    let int64 checksum_key = key_at_checksum(doc, root, entries, rounds);
+    emit("json_key_at_us", time.monotonic_us() - t_next);
+    emit("json_key_at_checksum", checksum_key + warm_key - warm_key);
+
+    let int64 warm_value = value_at_checksum(doc, root, entries, 1);
+    let int64 t2 = time.monotonic_us();
+    let int64 checksum_value = value_at_checksum(doc, root, entries, rounds);
+    emit("json_value_at_us", time.monotonic_us() - t2);
+    emit("json_value_at_checksum", checksum_value + warm_value - warm_value);
+}
+
+int64 function array_at_checksum(borrow ptr json.JsonDocument doc, int32 root, int entries, int rounds) {
+    var int64 sum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        var int i = 0;
+        while (i < entries) {
+            let int32 slot = ((i * 97 + 5) % entries) as int32;
+            sum = sum + (doc.as_int(doc.at(root, slot)) as int64);
+            i = i + 1;
+        }
+        r = r + 1;
+    }
+    return sum;
+}
+
+void function measure_array_access(borrow mut ptr json.JsonDocument doc, int entries, int rounds) {
+    let int32 root = doc.root();
+    let int64 warm = array_at_checksum(doc, root, entries, 1);
+    let int64 t0 = time.monotonic_us();
+    let int64 checksum = array_at_checksum(doc, root, entries, rounds);
+    emit("json_array_at_us", time.monotonic_us() - t0);
+    emit("json_array_at_checksum", checksum + warm - warm);
+}
+
+void function mutate_once(borrow mut ptr json.JsonDocument doc, int32 root, int entries) {
+    var int i = 0;
+    while (i < entries) {
+        let int slot = (i * 37 + 3) % entries;
+        doc.object_remove(root, key_name(slot));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < entries) {
+        let int slot = (i * 37 + 3) % entries;
+        doc.object_set(root, key_name(slot), doc.make_int(slot as int64));
+        i = i + 1;
+    }
+    i = 0;
+    while (i < 128) {
+        let int slot = (i * 53 + 7) % entries;
+        doc.object_set(root, key_name(slot), doc.make_int((slot + 1) as int64));
+        i = i + 1;
+    }
+}
+
+int64 function mutation_score(borrow ptr json.JsonDocument doc, int32 root, int entries) {
+    var int64 sum = 0 as int64;
+    var int i = 0;
+    while (i < entries) {
+        let int32 node = doc.get(root, key_name(i));
+        if (node == json.JSON_NONE) {
+            sum = sum - (1000000 as int64);
+        } else {
+            sum = sum + doc.as_int(node);
+        }
+        i = i + 1;
+    }
+    return sum + (doc.len(root) as int64);
+}
+
+void function measure_mutation(borrow mut ptr json.JsonDocument doc, int entries, int rounds) {
+    let int32 root = doc.root();
+    mutate_once(doc, root, entries);
+    let int64 t0 = time.monotonic_us();
+    var int r = 0;
+    while (r < rounds) {
+        mutate_once(doc, root, entries);
+        r = r + 1;
+    }
+    let int64 checksum = mutation_score(doc, root, entries);
+    emit("json_mutation_us", time.monotonic_us() - t0);
+    emit("json_mutation_checksum", checksum);
+}
+
+void function measure_numeric_serialization(borrow mut ptr json.JsonDocument numeric_doc, int rounds) {
+    let string_owned warm = json.stringify(numeric_doc);
+    let int warm_len = warm.length;
+    let int64 t0 = time.monotonic_us();
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let string_owned out = json.stringify(numeric_doc);
+        checksum = checksum + (out.length as int64);
+        r = r + 1;
+    }
+    emit("json_numeric_stringify_us", time.monotonic_us() - t0);
+    emit("json_numeric_stringify_checksum", checksum + (warm_len as int64) - (warm_len as int64));
+}
+
+void function measure_escaped_serialization(borrow mut ptr json.JsonDocument text_doc, int rounds) {
+    let string_owned warm = json.stringify(text_doc);
+    let int warm_len = warm.length;
+    let int64 t0 = time.monotonic_us();
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let string_owned out = json.stringify(text_doc);
+        checksum = checksum + (out.length as int64);
+        r = r + 1;
+    }
+    emit("json_escaped_stringify_us", time.monotonic_us() - t0);
+    emit("json_escaped_stringify_checksum", checksum + (warm_len as int64) - (warm_len as int64));
+}
+
+void function measure_checked_serialization(borrow mut ptr json.JsonDocument valid_doc, int rounds) {
+    var int64 warm_sum = 0 as int64;
+    switch (json.try_stringify(valid_doc)) {
+        case Result.Ok(string_owned out): { warm_sum = out.length as int64; }
+        case Result.Err(json.JsonError e): { warm_sum = 0 - 1 as int64; }
+    }
+    let int64 t0 = time.monotonic_us();
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        switch (json.try_stringify(valid_doc)) {
+            case Result.Ok(string_owned out): { checksum = checksum + (out.length as int64); }
+            case Result.Err(json.JsonError e): { checksum = checksum - (1 as int64); }
+        }
+        r = r + 1;
+    }
+    emit("json_try_stringify_valid_us", time.monotonic_us() - t0);
+    emit("json_try_stringify_valid_checksum", checksum + warm_sum - warm_sum);
+}
+
+void function measure_checked_invalid(borrow mut ptr json.JsonDocument invalid_doc, int rounds) {
+    var int warm_sum = 0;
+    switch (json.try_stringify(invalid_doc)) {
+        case Result.Ok(string_owned out): { warm_sum = 1; }
+        case Result.Err(json.JsonError e): { warm_sum = 0; }
+    }
+    let int64 t0 = time.monotonic_us();
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        switch (json.try_stringify(invalid_doc)) {
+            case Result.Ok(string_owned out): { checksum = checksum - (1 as int64); }
+            case Result.Err(json.JsonError e): { checksum = checksum + (e.line as int64) + (e.column as int64) + (e.message.length as int64); }
+        }
+        r = r + 1;
+    }
+    emit("json_try_stringify_invalid_us", time.monotonic_us() - t0);
+    emit("json_try_stringify_invalid_checksum", checksum);
+}
+
+void function measure_hash_one_shot(int count, int rounds) {
+    var list.List<uint8> data = list.list_new<uint8>(count);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&data, ((i * 37 + 11) % 256) as uint8);
+        i = i + 1;
+    }
+    let hash.HashDigest warm256 = hash.sha256(&data);
+    let int64 t0 = time.monotonic_us();
+    var int64 sum256 = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        sum256 = sum256 + (hash.sha256(&data).byte_length as int64);
+        r = r + 1;
+    }
+    emit("sha256_blocks_us", time.monotonic_us() - t0);
+    emit("sha256_blocks_checksum", sum256);
+
+    let hash.HashDigest warm512 = hash.sha512(&data);
+    let int64 t_next = time.monotonic_us();
+    var int64 sum512 = 0 as int64;
+    r = 0;
+    while (r < rounds) {
+        sum512 = sum512 + (hash.sha512(&data).byte_length as int64);
+        r = r + 1;
+    }
+    emit("sha512_blocks_us", time.monotonic_us() - t_next);
+    emit("sha512_blocks_checksum", sum512);
+}
+
+void function measure_hash_incremental(int chunk_count, int chunk_size, int rounds) {
+    var list.List<uint8> chunk = list.list_new<uint8>(chunk_size);
+    var int i = 0;
+    while (i < chunk_size) {
+        list.list_push<uint8>(&chunk, ((i * 37 + 11) % 256) as uint8);
+        i = i + 1;
+    }
+    var int64 warm_sum = 0 as int64;
+    {
+        var hash.Sha256Context warm = hash.Sha256Context.create();
+        var int w = 0;
+        while (w < chunk_count) {
+            warm.update(&chunk);
+            w = w + 1;
+        }
+        warm_sum = warm.finalize().byte_length as int64;
+    }
+    let int64 t0 = time.monotonic_us();
+    var int64 sum256 = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        var hash.Sha256Context ctx = hash.Sha256Context.create();
+        var int c = 0;
+        while (c < chunk_count) {
+            ctx.update(&chunk);
+            c = c + 1;
+        }
+        sum256 = sum256 + (ctx.finalize().byte_length as int64);
+        r = r + 1;
+    }
+    emit("sha256_incremental_us", time.monotonic_us() - t0);
+    emit("sha256_incremental_checksum", sum256);
+
+    var int64 warm_sum512 = 0 as int64;
+    {
+        var hash.Sha512Context warm = hash.Sha512Context.create();
+        var int w = 0;
+        while (w < chunk_count) {
+            warm.update(&chunk);
+            w = w + 1;
+        }
+        warm_sum512 = warm.finalize().byte_length as int64;
+    }
+    let int64 t_next = time.monotonic_us();
+    var int64 sum512 = 0 as int64;
+    r = 0;
+    while (r < rounds) {
+        var hash.Sha512Context ctx = hash.Sha512Context.create();
+        var int c = 0;
+        while (c < chunk_count) {
+            ctx.update(&chunk);
+            c = c + 1;
+        }
+        sum512 = sum512 + (ctx.finalize().byte_length as int64);
+        r = r + 1;
+    }
+    emit("sha512_incremental_us", time.monotonic_us() - t_next);
+    emit("sha512_incremental_checksum", sum512);
+}
+
+void function measure_digest_hex(int rounds) {
+    let hash.HashDigest digest = hash.sha256_string("nirqoba");
+    let string_owned warm = hash.digest_hex(&digest);
+    let int warm_len = warm.length;
+    let int64 t0 = time.monotonic_us();
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let string_owned out = hash.digest_hex(&digest);
+        checksum = checksum + (out.length as int64);
+        r = r + 1;
+    }
+    emit("hash_digest_hex_us", time.monotonic_us() - t0);
+    emit("hash_digest_hex_checksum", checksum + (warm_len as int64) - (warm_len as int64));
+}
+
+int function main() {
+    let string_owned small_object = build_small_object();
+    let string_owned small_array = build_small_array();
+    let string_owned wide_json = build_wide_object(512);
+    let string_owned escaped_text = build_escaped_text();
+
+    let int64 unused_small_object = measure_small_object_parse(small_object, 10000);
+    let int64 unused_small_array = measure_small_array_parse(small_array, 10000);
+    let int64 unused_wide_parse = measure_wide_parse(wide_json, 12);
+
+    var json.JsonDocument wide = json.JsonDocument.create();
+    let int32 wide_root = wide.make_object();
+    wide.set_root(wide_root);
+    var int i = 0;
+    while (i < 512) {
+        wide.object_set(wide_root, key_name(i), wide.make_int(i as int64));
+        i = i + 1;
+    }
+    measure_index_access(&wide, 512, 128);
+
+    var json.JsonDocument arr = json.JsonDocument.create();
+    let int32 arr_root = arr.make_array();
+    arr.set_root(arr_root);
+    i = 0;
+    while (i < 1024) {
+        arr.array_push(arr_root, arr.make_int(i as int64));
+        i = i + 1;
+    }
+    measure_array_access(&arr, 1024, 64);
+
+    var json.JsonDocument churn = json.JsonDocument.create();
+    let int32 churn_root = churn.make_object();
+    churn.set_root(churn_root);
+    i = 0;
+    while (i < 512) {
+        churn.object_set(churn_root, key_name(i), churn.make_int(i as int64));
+        i = i + 1;
+    }
+    measure_mutation(&churn, 512, 24);
+
+    var json.JsonDocument numeric_doc = json.JsonDocument.create();
+    let int32 numeric_root = numeric_doc.make_array();
+    numeric_doc.set_root(numeric_root);
+    i = 0;
+    while (i < 1000) {
+        if (i % 3 == 0) {
+            numeric_doc.array_push(numeric_root, numeric_doc.make_int((i * 1234567) as int64));
+        } else {
+            numeric_doc.array_push(numeric_root, numeric_doc.make_number((i as double) + 0.125));
+        }
+        i = i + 1;
+    }
+    measure_numeric_serialization(&numeric_doc, 256);
+
+    var json.JsonDocument text_doc = json.JsonDocument.create();
+    let int32 text_root = text_doc.make_object();
+    text_doc.set_root(text_root);
+    i = 0;
+    while (i < 40) {
+        text_doc.object_set(text_root, key_name(i), text_doc.make_string(escaped_text));
+        i = i + 1;
+    }
+    measure_escaped_serialization(&text_doc, 32);
+
+    measure_checked_serialization(&numeric_doc, 256);
+    let int32 nan_node = numeric_doc.make_number(string.to_float("nan"));
+    numeric_doc.array_push(numeric_root, nan_node);
+    measure_checked_invalid(&numeric_doc, 128);
+
+    measure_hash_one_shot(262144, 24);
+    measure_hash_incremental(64, 4096, 16);
+    measure_digest_hex(4000);
+
+    emit("stdlib_perf_done", 1 as int64);
+    return 0;
+}
