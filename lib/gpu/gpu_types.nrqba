@@ -218,6 +218,16 @@ public bool function format_is_depth(int format) {
     return format == GPU_FORMAT_D32_SFLOAT;
 }
 
+public bool function format_is_color_target(int format) {
+    return format == GPU_FORMAT_RGBA8_UNORM || format == GPU_FORMAT_RGBA8_SRGB
+        || format == GPU_FORMAT_BGRA8_UNORM;
+}
+
+public bool function format_is_storage_capable(int format) {
+    return format == GPU_FORMAT_R32_UINT || format == GPU_FORMAT_R32_SFLOAT
+        || format == GPU_FORMAT_RGBA32_SFLOAT;
+}
+
 public bool function format_is_srgb(int format) {
     return format == GPU_FORMAT_RGBA8_SRGB;
 }

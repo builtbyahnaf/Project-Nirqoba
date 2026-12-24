@@ -1,0 +1,1203 @@
+module gpu_graph;
+
+import result;
+import gpu_types;
+import gpu_sync;
+
+// Render graph: declarations, dependency inference, execution order, barrier
+// planning, lifetime analysis, and transient aliasing.
+//
+// A graph is built by adding resources and passes, then declaring the reads
+// and writes each pass performs. Compilation validates declarations, infers
+// RAW/WAR/WAW edges per resource in declaration order, adds any explicit pass
+// dependencies, topologically orders passes deterministically (lowest pass id
+// first among ready passes), then replays accesses through a `SyncTracker` to
+// plan exact stage/access/layout/queue barriers. Compilation never talks to a
+// backend; the compiled `RenderGraphPlan` is pure CPU metadata.
+
+public const int GRAPH_PASS_GRAPHICS = 1;
+public const int GRAPH_PASS_COMPUTE = 2;
+public const int GRAPH_PASS_TRANSFER = 3;
+
+public const int GRAPH_ACCESS_READ = 1;
+public const int GRAPH_ACCESS_WRITE = 2;
+
+public const int GRAPH_EDGE_EXPLICIT = 0;
+public const int GRAPH_EDGE_RAW = 1;
+public const int GRAPH_EDGE_WAR = 2;
+public const int GRAPH_EDGE_WAW = 3;
+
+public struct GraphResource {
+    public GpuHandle handle;
+    public bool image;
+    public bool transient;
+    public int format;
+    public uint32 usage;
+    public uint64 size;
+    public int alias_group;
+    // Optional external producer state. When `initial_stage` is non-zero the
+    // resource is treated as already produced before the graph starts, so the
+    // first pass synchronizes against that state instead of first use.
+    public int initial_layout;
+    public uint32 initial_stage;
+    public uint32 initial_access;
+    public int initial_queue;
+}
+
+public struct GraphPass {
+    public int kind;
+    public int queue;
+}
+
+public struct GraphAccess {
+    public uint32 pass;
+    public uint32 resource;
+    public int mode;
+    public int layout;
+    public uint32 stage;
+    public uint32 access;
+}
+
+public struct GraphEdge {
+    public uint32 from_pass;
+    public uint32 to_pass;
+    public uint32 resource;
+    public int kind;
+}
+
+public struct GraphDiagnostic {
+    public int code;
+    public uint32 pass;
+    public uint32 resource;
+    public uint32 related_pass;
+    public int detail;
+}
+
+public struct ResourceLifetime {
+    public uint32 resource_id;
+    public GpuHandle handle;
+    public bool image;
+    public bool transient;
+    public int first_use_step;
+    public int last_use_step;
+    public int lifetime_length;
+    public int access_count;
+    public int read_count;
+    public int write_count;
+    public int alias_group;
+    public int alias_slot;
+    public int alias_resource;
+}
+
+public GraphDiagnostic function zero_diagnostic() {
+    return GraphDiagnostic {
+        code: GPU_OK,
+        pass: 0 as uint32,
+        resource: 0 as uint32,
+        related_pass: 0 as uint32,
+        detail: 0
+    };
+}
+
+public bool function graph_pass_kind_valid(int kind) {
+    return kind == GRAPH_PASS_GRAPHICS || kind == GRAPH_PASS_COMPUTE
+        || kind == GRAPH_PASS_TRANSFER;
+}
+
+public bool function graph_resource_valid(GraphResource desc) {
+    if (handle_is_null(desc.handle)) {
+        return false;
+    }
+    if (desc.size == (0 as uint64)) {
+        return false;
+    }
+    if (desc.image) {
+        if ((desc.usage & GPU_IMAGE_USAGE_ALL) == (0 as uint32)) {
+            return false;
+        }
+        if ((desc.usage & (~GPU_IMAGE_USAGE_ALL)) != (0 as uint32)) {
+            return false;
+        }
+        if (format_byte_size(desc.format) <= 0) {
+            return false;
+        }
+        if (!image_format_supports_usage(desc.format, desc.usage)) {
+            return false;
+        }
+        if (!layout_valid(desc.initial_layout)) {
+            return false;
+        }
+    } else {
+        if (desc.format != GPU_FORMAT_UNKNOWN) {
+            return false;
+        }
+        if (desc.initial_layout != GPU_LAYOUT_UNDEFINED) {
+            return false;
+        }
+        if ((desc.usage & GPU_BUFFER_USAGE_ALL) == (0 as uint32)) {
+            return false;
+        }
+        if ((desc.usage & (~GPU_BUFFER_USAGE_ALL)) != (0 as uint32)) {
+            return false;
+        }
+    }
+    if (desc.initial_stage != (0 as uint32)) {
+        if (!stage_valid(desc.initial_stage) || !access_valid(desc.initial_access)) {
+            return false;
+        }
+        if (!queue_valid(desc.initial_queue)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Checks that an access's stage/access/layout pairing is coherent with the
+// resource kind and that the resource was created with the needed usage bit.
+public int function validate_graph_access(GraphResource resource, GraphAccess access) {
+    if (access.mode != GRAPH_ACCESS_READ && access.mode != GRAPH_ACCESS_WRITE) {
+        return GPU_ERR_GRAPH_INVALID_PASS;
+    }
+    if (!stage_valid(access.stage) || !access_valid(access.access)) {
+        return GPU_ERR_GRAPH_INVALID_PASS;
+    }
+    let bool writes = access_is_write(access.access);
+    if (access.mode == GRAPH_ACCESS_WRITE && !writes) {
+        return GPU_ERR_GRAPH_INVALID_PASS;
+    }
+    if (access.mode == GRAPH_ACCESS_READ && writes) {
+        return GPU_ERR_GRAPH_INVALID_PASS;
+    }
+    if (!resource.image) {
+        if (access.layout != GPU_LAYOUT_UNDEFINED) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+        if ((access.access & (GPU_ACCESS_COLOR_WRITE | GPU_ACCESS_DEPTH_WRITE)) != (0 as uint32)) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+        if (access.mode == GRAPH_ACCESS_WRITE) {
+            if ((access.access & GPU_ACCESS_SHADER_WRITE) != (0 as uint32)
+                && (resource.usage & GPU_BUFFER_USAGE_STORAGE) == (0 as uint32)) {
+                return GPU_ERR_GRAPH_INVALID_PASS;
+            }
+            if ((access.access & GPU_ACCESS_TRANSFER_WRITE) != (0 as uint32)
+                && (resource.usage & GPU_BUFFER_USAGE_TRANSFER_DST) == (0 as uint32)) {
+                return GPU_ERR_GRAPH_INVALID_PASS;
+            }
+        } else {
+            if ((access.access & GPU_ACCESS_SHADER_READ) != (0 as uint32)
+                && (resource.usage & (GPU_BUFFER_USAGE_UNIFORM
+                    | GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_VERTEX
+                    | GPU_BUFFER_USAGE_INDEX)) == (0 as uint32)) {
+                return GPU_ERR_GRAPH_INVALID_PASS;
+            }
+            if ((access.access & GPU_ACCESS_TRANSFER_READ) != (0 as uint32)
+                && (resource.usage & GPU_BUFFER_USAGE_TRANSFER_SRC) == (0 as uint32)) {
+                return GPU_ERR_GRAPH_INVALID_PASS;
+            }
+        }
+        return GPU_OK;
+    }
+
+    if (access.layout == GPU_LAYOUT_UNDEFINED || !layout_valid(access.layout)) {
+        return GPU_ERR_GRAPH_INVALID_PASS;
+    }
+    if ((access.access & GPU_ACCESS_COLOR_WRITE) != (0 as uint32)) {
+        if (access.layout != GPU_LAYOUT_COLOR_ATTACHMENT) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+        if ((resource.usage & GPU_IMAGE_USAGE_COLOR_ATTACHMENT) == (0 as uint32)) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+        if (!format_is_color_target(resource.format)) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+    }
+    if ((access.access & GPU_ACCESS_DEPTH_WRITE) != (0 as uint32)) {
+        if (access.layout != GPU_LAYOUT_DEPTH_ATTACHMENT) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+        if ((resource.usage & GPU_IMAGE_USAGE_DEPTH_ATTACHMENT) == (0 as uint32)) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+        if (!format_is_depth(resource.format)) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+    }
+    if ((access.access & GPU_ACCESS_SHADER_WRITE) != (0 as uint32)) {
+        if (access.layout != GPU_LAYOUT_GENERAL) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+        if ((resource.usage & GPU_IMAGE_USAGE_STORAGE) == (0 as uint32)) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+        if (!format_is_storage_capable(resource.format)) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+    }
+    if ((access.access & GPU_ACCESS_SHADER_READ) != (0 as uint32)) {
+        if (access.layout != GPU_LAYOUT_SHADER_READ_ONLY
+            && access.layout != GPU_LAYOUT_GENERAL) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+        if ((resource.usage & (GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_STORAGE)) == (0 as uint32)) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+    }
+    if ((access.access & GPU_ACCESS_TRANSFER_READ) != (0 as uint32)) {
+        if (access.layout != GPU_LAYOUT_TRANSFER_SRC) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+        if ((resource.usage & GPU_IMAGE_USAGE_TRANSFER_SRC) == (0 as uint32)) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+    }
+    if ((access.access & GPU_ACCESS_TRANSFER_WRITE) != (0 as uint32)) {
+        if (access.layout != GPU_LAYOUT_TRANSFER_DST) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+        if ((resource.usage & GPU_IMAGE_USAGE_TRANSFER_DST) == (0 as uint32)) {
+            return GPU_ERR_GRAPH_INVALID_PASS;
+        }
+    }
+    return GPU_OK;
+}
+
+public class RenderGraphPlan {
+    owned ptr GraphPass passes;
+    owned ptr uint32 pass_order;
+    int pass_count;
+    owned ptr GraphEdge edges;
+    int edge_count;
+    owned ptr SyncBarrier barriers;
+    int barrier_count;
+    owned ptr ResourceLifetime lifetimes;
+    int lifetime_count;
+    owned ptr int hazard_counts;
+    int aliased_resource_count;
+    int alias_slot_count;
+    uint64 plan_signature;
+
+    public static function create(
+        int pass_capacity,
+        int edge_capacity,
+        int barrier_capacity,
+        int resource_capacity
+    ) -> result.Result<RenderGraphPlan, int> {
+        if (pass_capacity < 1 || edge_capacity < 1 || barrier_capacity < 1
+            || resource_capacity < 1) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var ptr GraphPass ordered = memory.allocate<GraphPass>(
+            sizeof(GraphPass) * pass_capacity
+        );
+        var ptr uint32 order_block = memory.allocate<uint32>(
+            sizeof(uint32) * pass_capacity
+        );
+        var ptr GraphEdge edge_block = memory.allocate<GraphEdge>(
+            sizeof(GraphEdge) * edge_capacity
+        );
+        var ptr SyncBarrier barrier_block = memory.allocate<SyncBarrier>(
+            sizeof(SyncBarrier) * barrier_capacity
+        );
+        var ptr ResourceLifetime lifetime_block = memory.allocate<ResourceLifetime>(
+            sizeof(ResourceLifetime) * resource_capacity
+        );
+        var ptr int hazard_block = memory.allocate<int>(sizeof(int) * 8);
+        if (ordered == nullptr || order_block == nullptr || edge_block == nullptr
+            || barrier_block == nullptr || lifetime_block == nullptr
+            || hazard_block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < 8) {
+            hazard_block[i] = 0;
+            i = i + 1;
+        }
+        return result.ok(RenderGraphPlan {
+            passes: ordered,
+            pass_order: order_block,
+            pass_count: 0,
+            edges: edge_block,
+            edge_count: 0,
+            barriers: barrier_block,
+            barrier_count: 0,
+            lifetimes: lifetime_block,
+            lifetime_count: 0,
+            hazard_counts: hazard_block,
+            aliased_resource_count: 0,
+            alias_slot_count: 0,
+            plan_signature: 0 as uint64
+        });
+    }
+
+    public function pass_count() -> int {
+        return self.pass_count;
+    }
+
+    public function pass_id_at(int index) -> result.Result<uint32, int> {
+        if (index < 0 || index >= self.pass_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        let uint32 id = self.pass_order[index];
+        return result.ok(id);
+    }
+
+    public function pass_at(int index) -> result.Result<GraphPass, int> {
+        if (index < 0 || index >= self.pass_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        let GraphPass p = self.passes[index];
+        return result.ok(GraphPass { kind: p.kind, queue: p.queue });
+    }
+
+    public function edge_count() -> int {
+        return self.edge_count;
+    }
+
+    public function edge_at(int index) -> result.Result<GraphEdge, int> {
+        if (index < 0 || index >= self.edge_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        let GraphEdge e = self.edges[index];
+        return result.ok(GraphEdge {
+            from_pass: e.from_pass,
+            to_pass: e.to_pass,
+            resource: e.resource,
+            kind: e.kind
+        });
+    }
+
+    public function barrier_count() -> int {
+        return self.barrier_count;
+    }
+
+    public function barrier_at(int index) -> result.Result<SyncBarrier, int> {
+        if (index < 0 || index >= self.barrier_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        let SyncBarrier b = self.barriers[index];
+        return result.ok(SyncBarrier {
+            resource: GpuHandle { index: b.resource.index, generation: b.resource.generation },
+            from_step: b.from_step,
+            to_step: b.to_step,
+            image: b.image,
+            src_stage: b.src_stage,
+            dst_stage: b.dst_stage,
+            src_access: b.src_access,
+            dst_access: b.dst_access,
+            old_layout: b.old_layout,
+            new_layout: b.new_layout,
+            src_queue: b.src_queue,
+            dst_queue: b.dst_queue,
+            queue_transfer: b.queue_transfer,
+            hazard: b.hazard
+        });
+    }
+
+    public function lifetime_count() -> int {
+        return self.lifetime_count;
+    }
+
+    public function lifetime_at(int index) -> result.Result<ResourceLifetime, int> {
+        if (index < 0 || index >= self.lifetime_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        let ResourceLifetime l = self.lifetimes[index];
+        return result.ok(ResourceLifetime {
+            resource_id: l.resource_id,
+            handle: GpuHandle { index: l.handle.index, generation: l.handle.generation },
+            image: l.image,
+            transient: l.transient,
+            first_use_step: l.first_use_step,
+            last_use_step: l.last_use_step,
+            lifetime_length: l.lifetime_length,
+            access_count: l.access_count,
+            read_count: l.read_count,
+            write_count: l.write_count,
+            alias_group: l.alias_group,
+            alias_slot: l.alias_slot,
+            alias_resource: l.alias_resource
+        });
+    }
+
+    public function aliased_resource_count() -> int {
+        return self.aliased_resource_count;
+    }
+
+    public function alias_slot_count() -> int {
+        return self.alias_slot_count;
+    }
+
+    public function hazard_count(int hazard) -> int {
+        if (hazard < 0 || hazard >= 8) {
+            return 0;
+        }
+        let int count = self.hazard_counts[hazard];
+        return count;
+    }
+
+    public function plan_signature() -> uint64 {
+        let uint64 sig = self.plan_signature;
+        return sig;
+    }
+}
+
+public class RenderGraph {
+    owned ptr GraphResource resources;
+    int resource_capacity;
+    int resource_count;
+    owned ptr uint32 resource_used;
+    owned ptr GraphPass passes;
+    int pass_capacity;
+    int pass_count;
+    owned ptr uint32 pass_used;
+    owned ptr GraphAccess accesses;
+    int access_capacity;
+    int access_count;
+    owned ptr GraphEdge explicit_deps;
+    int dep_capacity;
+    int dep_count;
+    owned ptr uint32 cycle_nodes;
+    int cycle_count;
+    GraphDiagnostic diagnostic;
+    int compile_count;
+
+    public static function create(
+        int resource_capacity,
+        int pass_capacity,
+        int access_capacity,
+        int dependency_capacity
+    ) -> result.Result<RenderGraph, int> {
+        if (resource_capacity < 1 || pass_capacity < 1 || access_capacity < 1
+            || dependency_capacity < 1) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (resource_capacity > 65535 || pass_capacity > 65535
+            || access_capacity > 1048576 || dependency_capacity > 1048576) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        var ptr GraphResource res_block = memory.allocate<GraphResource>(
+            sizeof(GraphResource) * resource_capacity
+        );
+        var ptr uint32 res_used_block = memory.allocate<uint32>(
+            sizeof(uint32) * resource_capacity
+        );
+        var ptr GraphPass pass_block = memory.allocate<GraphPass>(
+            sizeof(GraphPass) * pass_capacity
+        );
+        var ptr uint32 pass_used_block = memory.allocate<uint32>(
+            sizeof(uint32) * pass_capacity
+        );
+        var ptr GraphAccess access_block = memory.allocate<GraphAccess>(
+            sizeof(GraphAccess) * access_capacity
+        );
+        var ptr GraphEdge dep_block = memory.allocate<GraphEdge>(
+            sizeof(GraphEdge) * dependency_capacity
+        );
+        var ptr uint32 cycle_block = memory.allocate<uint32>(
+            sizeof(uint32) * pass_capacity
+        );
+        if (res_block == nullptr || res_used_block == nullptr
+            || pass_block == nullptr || pass_used_block == nullptr
+            || access_block == nullptr || dep_block == nullptr
+            || cycle_block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < resource_capacity) {
+            res_used_block[i] = 0 as uint32;
+            i = i + 1;
+        }
+        i = 0;
+        while (i < pass_capacity) {
+            pass_used_block[i] = 0 as uint32;
+            cycle_block[i] = 0 as uint32;
+            i = i + 1;
+        }
+        return result.ok(RenderGraph {
+            resources: res_block,
+            resource_capacity: resource_capacity,
+            resource_count: 0,
+            resource_used: res_used_block,
+            passes: pass_block,
+            pass_capacity: pass_capacity,
+            pass_count: 0,
+            pass_used: pass_used_block,
+            accesses: access_block,
+            access_capacity: access_capacity,
+            access_count: 0,
+            explicit_deps: dep_block,
+            dep_capacity: dependency_capacity,
+            dep_count: 0,
+            cycle_nodes: cycle_block,
+            cycle_count: 0,
+            diagnostic: zero_diagnostic(),
+            compile_count: 0
+        });
+    }
+
+    private function set_diagnostic(int code, uint32 pass_id, uint32 resource_id, uint32 related, int detail) {
+        self.diagnostic = GraphDiagnostic {
+            code: code,
+            pass: pass_id,
+            resource: resource_id,
+            related_pass: related,
+            detail: detail
+        };
+        self.cycle_count = 0;
+    }
+
+    public function diagnostic() -> GraphDiagnostic {
+        let GraphDiagnostic d = self.diagnostic;
+        return GraphDiagnostic {
+            code: d.code,
+            pass: d.pass,
+            resource: d.resource,
+            related_pass: d.related_pass,
+            detail: d.detail
+        };
+    }
+
+    public function cycle_count() -> int {
+        return self.cycle_count;
+    }
+
+    public function cycle_pass_at(int index) -> result.Result<uint32, int> {
+        if (index < 0 || index >= self.cycle_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        let uint32 node = self.cycle_nodes[index];
+        return result.ok(node);
+    }
+
+    public function add_resource(GraphResource desc) -> result.Result<uint32, int> {
+        if (!graph_resource_valid(desc)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (self.resource_count >= self.resource_capacity) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        var int i = 0;
+        while (i < self.resource_count) {
+            if (handle_equal(self.resources[i].handle, desc.handle)) {
+                return result.err(GPU_ERR_INVALID_ARGUMENT);
+            }
+            i = i + 1;
+        }
+        let int id = self.resource_count;
+        self.resources[id] = desc;
+        self.resource_used[id] = 0 as uint32;
+        self.resource_count = self.resource_count + 1;
+        return result.ok(id as uint32);
+    }
+
+    public function add_pass(GraphPass desc) -> result.Result<uint32, int> {
+        if (!graph_pass_kind_valid(desc.kind) || !queue_valid(desc.queue)) {
+            return result.err(GPU_ERR_GRAPH_INVALID_PASS);
+        }
+        if (self.pass_count >= self.pass_capacity) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        let int id = self.pass_count;
+        self.passes[id] = desc;
+        self.pass_used[id] = 0 as uint32;
+        self.pass_count = self.pass_count + 1;
+        return result.ok(id as uint32);
+    }
+
+    private function find_pass_access(uint32 pass_id, uint32 resource_id) -> int {
+        var int i = 0;
+        while (i < self.access_count) {
+            if (self.accesses[i].pass == pass_id
+                && self.accesses[i].resource == resource_id) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    private function add_access(GraphAccess access) -> result.Result<bool, int> {
+        if (access.pass as int >= self.pass_count) {
+            return result.err(GPU_ERR_GRAPH_INVALID_PASS);
+        }
+        if (access.resource as int >= self.resource_count) {
+            return result.err(GPU_ERR_GRAPH_UNDEFINED);
+        }
+        if (self.find_pass_access(access.pass, access.resource) >= 0) {
+            return result.err(GPU_ERR_GRAPH_INVALID_PASS);
+        }
+        if (self.access_count >= self.access_capacity) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        let GraphResource resource = self.resources[access.resource as int];
+        let int status = validate_graph_access(resource, access);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        self.accesses[self.access_count] = access;
+        self.access_count = self.access_count + 1;
+        self.pass_used[access.pass as int] = 1 as uint32;
+        self.resource_used[access.resource as int] = 1 as uint32;
+        return result.ok(true);
+    }
+
+    public function pass_read(
+        uint32 pass_id,
+        uint32 resource_id,
+        int layout,
+        uint32 stage,
+        uint32 access
+    ) -> result.Result<bool, int> {
+        return self.add_access(GraphAccess {
+            pass: pass_id,
+            resource: resource_id,
+            mode: GRAPH_ACCESS_READ,
+            layout: layout,
+            stage: stage,
+            access: access
+        });
+    }
+
+    public function pass_write(
+        uint32 pass_id,
+        uint32 resource_id,
+        int layout,
+        uint32 stage,
+        uint32 access
+    ) -> result.Result<bool, int> {
+        return self.add_access(GraphAccess {
+            pass: pass_id,
+            resource: resource_id,
+            mode: GRAPH_ACCESS_WRITE,
+            layout: layout,
+            stage: stage,
+            access: access
+        });
+    }
+
+    public function add_dependency(
+        uint32 before_pass,
+        uint32 after_pass
+    ) -> result.Result<bool, int> {
+        if (before_pass as int >= self.pass_count
+            || after_pass as int >= self.pass_count) {
+            return result.err(GPU_ERR_GRAPH_INVALID_PASS);
+        }
+        if (before_pass == after_pass) {
+            return result.err(GPU_ERR_GRAPH_CYCLE);
+        }
+        if (self.dep_count >= self.dep_capacity) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        self.explicit_deps[self.dep_count] = GraphEdge {
+            from_pass: before_pass,
+            to_pass: after_pass,
+            resource: 0 as uint32,
+            kind: GRAPH_EDGE_EXPLICIT
+        };
+        self.dep_count = self.dep_count + 1;
+        return result.ok(true);
+    }
+
+    public function compile() -> result.Result<RenderGraphPlan, int> {
+        if (self.resource_count == 0 || self.pass_count == 0 || self.access_count == 0) {
+            self.set_diagnostic(GPU_ERR_GRAPH_INVALID_PASS, 0 as uint32, 0 as uint32, 0 as uint32, 0);
+            return result.err(GPU_ERR_GRAPH_INVALID_PASS);
+        }
+        var int i = 0;
+        while (i < self.resource_count) {
+            if (self.resource_used[i] == (0 as uint32)) {
+                self.set_diagnostic(GPU_ERR_GRAPH_UNDEFINED, 0 as uint32, i as uint32, 0 as uint32, 0);
+                return result.err(GPU_ERR_GRAPH_UNDEFINED);
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < self.pass_count) {
+            if (self.pass_used[i] == (0 as uint32)) {
+                self.set_diagnostic(GPU_ERR_GRAPH_INVALID_PASS, i as uint32, 0 as uint32, 0 as uint32, 0);
+                return result.err(GPU_ERR_GRAPH_INVALID_PASS);
+            }
+            i = i + 1;
+        }
+
+        var int barrier_cap = self.access_count;
+        if (barrier_cap < 1) {
+            barrier_cap = 1;
+        }
+        let int edge_cap = self.access_count + self.dep_count + 2;
+        let result.Result<RenderGraphPlan, int> plan_made = RenderGraphPlan.create(
+            self.pass_count, edge_cap, barrier_cap, self.resource_count
+        );
+        var int tracker_capacity = self.resource_count + 4;
+        i = 0;
+        while (i < self.resource_count) {
+            let int handle_index = self.resources[i].handle.index as int;
+            if (handle_index + 1 > tracker_capacity) {
+                tracker_capacity = handle_index + 1;
+            }
+            i = i + 1;
+        }
+        switch (plan_made) {
+            case Result.Ok(RenderGraphPlan plan): {
+                let result.Result<SyncTracker, int> tracker_made = SyncTracker.create(tracker_capacity);
+                switch (tracker_made) {
+                    case Result.Ok(SyncTracker tracker): {
+                        return self.compile_with(plan, tracker);
+                    }
+                    case Result.Err(int err): {
+                        self.set_diagnostic(err, 0 as uint32, 0 as uint32, 0 as uint32, 0);
+                        return result.err(err);
+                    }
+                }
+            }
+            case Result.Err(int err): {
+                self.set_diagnostic(err, 0 as uint32, 0 as uint32, 0 as uint32, 0);
+                return result.err(err);
+            }
+        }
+        return result.err(GPU_ERR_GRAPH_INVALID_PASS);
+    }
+
+    private function compile_with(
+        RenderGraphPlan plan,
+        SyncTracker tracker
+    ) -> result.Result<RenderGraphPlan, int> {
+        // ---- Build automatic hazard edges in declaration order ----
+        var int edge_cursor = 0;
+        var int i = 0;
+        while (i < self.resource_count) {
+            var uint32 previous_pass = 0 as uint32;
+            var int previous_mode = 0;
+            var int has_previous = 0;
+            var int p = 0;
+            while (p < self.pass_count) {
+                let int access_index = self.find_pass_access(p as uint32, i as uint32);
+                if (access_index >= 0) {
+                    let GraphAccess current = self.accesses[access_index];
+                    if (has_previous != 0) {
+                        var int edge_kind = GRAPH_EDGE_EXPLICIT;
+                        var int make_edge = 0;
+                        let bool prev_write = previous_mode == GRAPH_ACCESS_WRITE;
+                        let bool cur_write = current.mode == GRAPH_ACCESS_WRITE;
+                        if (prev_write && cur_write) {
+                            edge_kind = GRAPH_EDGE_WAW;
+                            make_edge = 1;
+                        } else if (prev_write && !cur_write) {
+                            edge_kind = GRAPH_EDGE_RAW;
+                            make_edge = 1;
+                        } else if (!prev_write && cur_write) {
+                            edge_kind = GRAPH_EDGE_WAR;
+                            make_edge = 1;
+                        }
+                        if (make_edge != 0) {
+                            let int edge_cap = self.access_count + self.dep_count + 2;
+                            if (edge_cursor >= edge_cap) {
+                                self.set_diagnostic(GPU_ERR_CAPACITY, previous_pass, i as uint32, current.pass, 0);
+                                return result.err(GPU_ERR_CAPACITY);
+                            }
+                            plan.edges[edge_cursor] = GraphEdge {
+                                from_pass: previous_pass,
+                                to_pass: current.pass,
+                                resource: i as uint32,
+                                kind: edge_kind
+                            };
+                            edge_cursor = edge_cursor + 1;
+                        }
+                    }
+                    previous_pass = current.pass;
+                    previous_mode = current.mode;
+                    has_previous = 1;
+                }
+                p = p + 1;
+            }
+            i = i + 1;
+        }
+        i = 0;
+        while (i < self.dep_count) {
+            let GraphEdge dep = self.explicit_deps[i];
+            let int edge_cap = self.access_count + self.dep_count + 2;
+            if (edge_cursor >= edge_cap) {
+                self.set_diagnostic(GPU_ERR_CAPACITY, dep.from_pass, 0 as uint32, dep.to_pass, 0);
+                return result.err(GPU_ERR_CAPACITY);
+            }
+            plan.edges[edge_cursor] = GraphEdge {
+                from_pass: dep.from_pass,
+                to_pass: dep.to_pass,
+                resource: 0 as uint32,
+                kind: GRAPH_EDGE_EXPLICIT
+            };
+            edge_cursor = edge_cursor + 1;
+            i = i + 1;
+        }
+        plan.edge_count = edge_cursor;
+
+        // ---- Deterministic topological order (Kahn, smallest pass id) ----
+        var ptr uint32 indegree = memory.allocate<uint32>(
+            sizeof(uint32) * self.pass_count
+        );
+        var ptr uint32 emitted = memory.allocate<uint32>(
+            sizeof(uint32) * self.pass_count
+        );
+        if (indegree == nullptr || emitted == nullptr) {
+            self.set_diagnostic(GPU_ERR_OUT_OF_MEMORY, 0 as uint32, 0 as uint32, 0 as uint32, 0);
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        i = 0;
+        while (i < self.pass_count) {
+            indegree[i] = 0 as uint32;
+            emitted[i] = 0 as uint32;
+            i = i + 1;
+        }
+        var int e = 0;
+        while (e < plan.edge_count) {
+            let GraphEdge edge = plan.edges[e];
+            indegree[edge.to_pass as int] = indegree[edge.to_pass as int] + (1 as uint32);
+            e = e + 1;
+        }
+        var int ordered_count = 0;
+        var int emit_guard = 0;
+        while (ordered_count < self.pass_count && emit_guard <= self.pass_count) {
+            var int chosen = -1;
+            var int candidate = 0;
+            while (candidate < self.pass_count) {
+                if (emitted[candidate] == (0 as uint32)
+                    && indegree[candidate] == (0 as uint32)) {
+                    chosen = candidate;
+                    candidate = self.pass_count;
+                } else {
+                    candidate = candidate + 1;
+                }
+            }
+            if (chosen < 0) {
+                emit_guard = self.pass_count + 1;
+            } else {
+                emitted[chosen] = 1 as uint32;
+                plan.pass_order[ordered_count] = chosen as uint32;
+                plan.passes[ordered_count] = self.passes[chosen];
+                ordered_count = ordered_count + 1;
+                e = 0;
+                while (e < plan.edge_count) {
+                    let GraphEdge edge = plan.edges[e];
+                    if (edge.from_pass as int == chosen
+                        && emitted[edge.to_pass as int] == (0 as uint32)) {
+                        if (indegree[edge.to_pass as int] > (0 as uint32)) {
+                            indegree[edge.to_pass as int] = indegree[edge.to_pass as int] - (1 as uint32);
+                        }
+                    }
+                    e = e + 1;
+                }
+                emit_guard = emit_guard + 1;
+            }
+        }
+        if (ordered_count < self.pass_count) {
+            var int cycle_len = 0;
+            var int first_cycle = -1;
+            i = 0;
+            while (i < self.pass_count) {
+                if (emitted[i] == (0 as uint32)) {
+                    self.cycle_nodes[cycle_len] = i as uint32;
+                    if (first_cycle < 0) {
+                        first_cycle = i;
+                    }
+                    cycle_len = cycle_len + 1;
+                }
+                i = i + 1;
+            }
+            var uint32 first_id = 0 as uint32;
+            if (first_cycle >= 0) {
+                first_id = first_cycle as uint32;
+            }
+            self.set_diagnostic(GPU_ERR_GRAPH_CYCLE, first_id, 0 as uint32, 0 as uint32, cycle_len);
+            self.cycle_count = cycle_len;
+            return result.err(GPU_ERR_GRAPH_CYCLE);
+        }
+        plan.pass_count = ordered_count;
+
+        // ---- Seed external producer state ----
+        i = 0;
+        while (i < self.resource_count) {
+            let GraphResource resource = self.resources[i];
+            if (resource.initial_stage != (0 as uint32)) {
+                let AccessDesc seed = AccessDesc {
+                    resource: GpuHandle { index: resource.handle.index, generation: resource.handle.generation },
+                    image: resource.image,
+                    layout: resource.image ? resource.initial_layout : GPU_LAYOUT_UNDEFINED,
+                    stage: resource.initial_stage,
+                    access: resource.initial_access,
+                    queue: resource.initial_queue,
+                    step: 0
+                };
+                switch (tracker.plan_access(seed)) {
+                    case Result.Ok(SyncTransition t): { }
+                    case Result.Err(int err): {
+                        self.set_diagnostic(GPU_ERR_SYNC_BARRIER, 0 as uint32, i as uint32, 0 as uint32, err);
+                        return result.err(GPU_ERR_SYNC_BARRIER);
+                    }
+                }
+            }
+            i = i + 1;
+        }
+
+        // ---- Lifetimes + barrier planning in execution order ----
+        var ptr uint32 first_use = memory.allocate<uint32>(sizeof(uint32) * self.resource_count);
+        var ptr uint32 last_use = memory.allocate<uint32>(sizeof(uint32) * self.resource_count);
+        var ptr uint32 access_cnt = memory.allocate<uint32>(sizeof(uint32) * self.resource_count);
+        var ptr uint32 read_cnt = memory.allocate<uint32>(sizeof(uint32) * self.resource_count);
+        var ptr uint32 write_cnt = memory.allocate<uint32>(sizeof(uint32) * self.resource_count);
+        if (first_use == nullptr || last_use == nullptr || access_cnt == nullptr
+            || read_cnt == nullptr || write_cnt == nullptr) {
+            self.set_diagnostic(GPU_ERR_OUT_OF_MEMORY, 0 as uint32, 0 as uint32, 0 as uint32, 0);
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        i = 0;
+        while (i < self.resource_count) {
+            first_use[i] = 0 as uint32;
+            last_use[i] = 0 as uint32;
+            access_cnt[i] = 0 as uint32;
+            read_cnt[i] = 0 as uint32;
+            write_cnt[i] = 0 as uint32;
+            i = i + 1;
+        }
+
+        let int barrier_cap = self.access_count < 1 ? 1 : self.access_count;
+        var int barrier_cursor = 0;
+        i = 0;
+        while (i < 8) {
+            plan.hazard_counts[i] = 0;
+            i = i + 1;
+        }
+        var int order_index = 0;
+        while (order_index < self.pass_count) {
+            let int pass_id = plan.pass_order[order_index] as int;
+            let GraphPass pass_desc = self.passes[pass_id];
+            let int step_number = order_index + 1;
+            var int a = 0;
+            while (a < self.access_count) {
+                let GraphAccess acc = self.accesses[a];
+                if (acc.pass as int == pass_id) {
+                    let GraphResource resource = self.resources[acc.resource as int];
+                    var int desired_layout = GPU_LAYOUT_UNDEFINED;
+                    if (resource.image) {
+                        desired_layout = acc.layout;
+                    }
+                    let AccessDesc desc = AccessDesc {
+                        resource: GpuHandle { index: resource.handle.index, generation: resource.handle.generation },
+                        image: resource.image,
+                        layout: desired_layout,
+                        stage: acc.stage,
+                        access: acc.access,
+                        queue: pass_desc.queue,
+                        step: step_number
+                    };
+                    switch (tracker.plan_access(desc)) {
+                        case Result.Ok(SyncTransition transition): {
+                            if (transition.barrier_needed) {
+                                if (barrier_cursor >= barrier_cap) {
+                                    self.set_diagnostic(GPU_ERR_CAPACITY, pass_id as uint32, acc.resource, 0 as uint32, 0);
+                                    return result.err(GPU_ERR_CAPACITY);
+                                }
+                                plan.barriers[barrier_cursor] = transition.barrier;
+                                barrier_cursor = barrier_cursor + 1;
+                                if (transition.hazard >= 0 && transition.hazard < 8) {
+                                    plan.hazard_counts[transition.hazard] = plan.hazard_counts[transition.hazard] + 1;
+                                }
+                            }
+                        }
+                        case Result.Err(int err): {
+                            self.set_diagnostic(GPU_ERR_GRAPH_HAZARD, pass_id as uint32, acc.resource, 0 as uint32, err);
+                            return result.err(GPU_ERR_GRAPH_HAZARD);
+                        }
+                    }
+                    let int rid = acc.resource as int;
+                    if (first_use[rid] == (0 as uint32)) {
+                        first_use[rid] = step_number as uint32;
+                    }
+                    last_use[rid] = step_number as uint32;
+                    access_cnt[rid] = access_cnt[rid] + (1 as uint32);
+                    if (acc.mode == GRAPH_ACCESS_WRITE) {
+                        write_cnt[rid] = write_cnt[rid] + (1 as uint32);
+                    } else {
+                        read_cnt[rid] = read_cnt[rid] + (1 as uint32);
+                    }
+                }
+                a = a + 1;
+            }
+            order_index = order_index + 1;
+        }
+        plan.barrier_count = barrier_cursor;
+
+        // ---- Lifetimes ----
+        i = 0;
+        while (i < self.resource_count) {
+            let GraphResource resource = self.resources[i];
+            let int first = first_use[i] as int;
+            let int last = last_use[i] as int;
+            var int span = 0;
+            if (last > 0) {
+                span = last - first + 1;
+            }
+            plan.lifetimes[i] = ResourceLifetime {
+                resource_id: i as uint32,
+                handle: GpuHandle { index: resource.handle.index, generation: resource.handle.generation },
+                image: resource.image,
+                transient: resource.transient,
+                first_use_step: first,
+                last_use_step: last,
+                lifetime_length: span,
+                access_count: access_cnt[i] as int,
+                read_count: read_cnt[i] as int,
+                write_count: write_cnt[i] as int,
+                alias_group: resource.alias_group,
+                alias_slot: -1,
+                alias_resource: -1
+            };
+            i = i + 1;
+        }
+        plan.lifetime_count = self.resource_count;
+
+        // ---- Safe transient aliasing via interval coloring ----
+        var ptr int slot_free_at = memory.allocate<int>(sizeof(int) * 64);
+        var ptr int slot_kind = memory.allocate<int>(sizeof(int) * 64);
+        var ptr int slot_format = memory.allocate<int>(sizeof(int) * 64);
+        var ptr int slot_group = memory.allocate<int>(sizeof(int) * 64);
+        var ptr int slot_members = memory.allocate<int>(sizeof(int) * 64);
+        var ptr int slot_first_res = memory.allocate<int>(sizeof(int) * 64);
+        var ptr uint64 slot_size = memory.allocate<uint64>(sizeof(uint64) * 64);
+        if (slot_free_at == nullptr || slot_kind == nullptr || slot_format == nullptr
+            || slot_group == nullptr || slot_members == nullptr
+            || slot_first_res == nullptr || slot_size == nullptr) {
+            self.set_diagnostic(GPU_ERR_OUT_OF_MEMORY, 0 as uint32, 0 as uint32, 0 as uint32, 0);
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        i = 0;
+        while (i < 64) {
+            slot_free_at[i] = 0;
+            slot_kind[i] = 0;
+            slot_format[i] = 0;
+            slot_group[i] = 0;
+            slot_members[i] = 0;
+            slot_first_res[i] = -1;
+            slot_size[i] = 0 as uint64;
+            i = i + 1;
+        }
+        var int slot_count = 0;
+        var int aliased_count = 0;
+        var int sweep = 1;
+        while (sweep <= plan.pass_count) {
+            var int rid = 0;
+            while (rid < self.resource_count) {
+                if (plan.lifetimes[rid].transient
+                    && plan.lifetimes[rid].alias_group > 0
+                    && plan.lifetimes[rid].first_use_step == sweep) {
+                    let GraphResource resource = self.resources[rid];
+                    var int found = -1;
+                    var int s = 0;
+                    while (s < slot_count) {
+                        if (found < 0
+                            && slot_free_at[s] < sweep
+                            && slot_kind[s] == (resource.image ? 1 : 0)
+                            && slot_format[s] == resource.format
+                            && slot_group[s] == resource.alias_group
+                            && slot_size[s] == resource.size) {
+                            found = s;
+                        }
+                        s = s + 1;
+                    }
+                    if (found < 0 && slot_count < 64) {
+                        found = slot_count;
+                        slot_kind[found] = resource.image ? 1 : 0;
+                        slot_format[found] = resource.format;
+                        slot_group[found] = resource.alias_group;
+                        slot_members[found] = 0;
+                        slot_free_at[found] = 0;
+                        slot_first_res[found] = -1;
+                        slot_size[found] = resource.size;
+                        slot_count = slot_count + 1;
+                    }
+                    if (found >= 0) {
+                        plan.lifetimes[rid].alias_slot = found;
+                        if (slot_members[found] > 0) {
+                            plan.lifetimes[rid].alias_resource = slot_first_res[found];
+                            aliased_count = aliased_count + 1;
+                        } else {
+                            slot_first_res[found] = rid;
+                        }
+                        slot_members[found] = slot_members[found] + 1;
+                        let int last_step = plan.lifetimes[rid].last_use_step;
+                        if (last_step > slot_free_at[found]) {
+                            slot_free_at[found] = last_step;
+                        }
+                    }
+                }
+                rid = rid + 1;
+            }
+            sweep = sweep + 1;
+        }
+        plan.aliased_resource_count = aliased_count;
+        plan.alias_slot_count = slot_count;
+
+        // ---- Stable plan signature ----
+        var uint64 sig = 14695981039346656037 as uint64;
+        i = 0;
+        while (i < plan.pass_count) {
+            let GraphPass p = plan.passes[i];
+            sig = fnv_mix(sig, p.kind as uint64);
+            sig = fnv_mix(sig, p.queue as uint64);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < plan.edge_count) {
+            let GraphEdge edge = plan.edges[i];
+            sig = fnv_mix(sig, edge.from_pass as uint64);
+            sig = fnv_mix(sig, edge.to_pass as uint64);
+            sig = fnv_mix(sig, edge.resource as uint64);
+            sig = fnv_mix(sig, edge.kind as uint64);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < plan.barrier_count) {
+            let SyncBarrier b = plan.barriers[i];
+            sig = fnv_mix(sig, b.resource.index as uint64);
+            sig = fnv_mix(sig, b.to_step as uint64);
+            sig = fnv_mix(sig, b.src_stage as uint64);
+            sig = fnv_mix(sig, b.dst_stage as uint64);
+            sig = fnv_mix(sig, b.old_layout as uint64);
+            sig = fnv_mix(sig, b.new_layout as uint64);
+            sig = fnv_mix(sig, b.hazard as uint64);
+            i = i + 1;
+        }
+        i = 0;
+        while (i < plan.lifetime_count) {
+            let ResourceLifetime l = plan.lifetimes[i];
+            sig = fnv_mix(sig, l.first_use_step as uint64);
+            sig = fnv_mix(sig, l.last_use_step as uint64);
+            sig = fnv_mix(sig, l.alias_slot as uint64);
+            i = i + 1;
+        }
+        plan.plan_signature = sig;
+
+        self.diagnostic = zero_diagnostic();
+        self.compile_count = self.compile_count + 1;
+        return result.ok(plan);
+    }
+
+    public function compile_count() -> int {
+        return self.compile_count;
+    }
+}
+
+uint64 function fnv_mix(uint64 state, uint64 value) {
+    var uint64 h = state;
+    h = (h ^ (value & (0xFF as uint64))) * (1099511628211 as uint64);
+    h = (h ^ ((value >> (8 as uint64)) & (0xFF as uint64))) * (1099511628211 as uint64);
+    h = (h ^ ((value >> (16 as uint64)) & (0xFF as uint64))) * (1099511628211 as uint64);
+    h = (h ^ ((value >> (24 as uint64)) & (0xFF as uint64))) * (1099511628211 as uint64);
+    h = (h ^ ((value >> (32 as uint64)) & (0xFF as uint64))) * (1099511628211 as uint64);
+    h = (h ^ ((value >> (40 as uint64)) & (0xFF as uint64))) * (1099511628211 as uint64);
+    h = (h ^ ((value >> (48 as uint64)) & (0xFF as uint64))) * (1099511628211 as uint64);
+    h = (h ^ ((value >> (56 as uint64)) & (0xFF as uint64))) * (1099511628211 as uint64);
+    return h;
+}

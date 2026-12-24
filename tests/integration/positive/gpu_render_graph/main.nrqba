@@ -1,0 +1,503 @@
+import result;
+import gpu_types;
+import gpu_sync;
+import gpu_graph;
+
+GraphResource function buffer_resource(uint32 index, uint32 generation, uint64 size, uint32 usage, bool transient, int group) {
+    return GraphResource {
+        handle: GpuHandle { index: index, generation: generation },
+        image: false,
+        transient: transient,
+        format: GPU_FORMAT_UNKNOWN,
+        usage: usage,
+        size: size,
+        alias_group: group,
+        initial_layout: GPU_LAYOUT_UNDEFINED,
+        initial_stage: 0 as uint32,
+        initial_access: 0 as uint32,
+        initial_queue: 0
+    };
+}
+
+GraphResource function image_resource(uint32 index, uint32 generation, int format, uint32 width, uint32 height, uint32 usage, bool transient, int group) {
+    let ImageDesc desc = ImageDesc {
+        width: width,
+        height: height,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 1 as uint32,
+        format: format,
+        usage: usage,
+        samples: 1 as uint32
+    };
+    return GraphResource {
+        handle: GpuHandle { index: index, generation: generation },
+        image: true,
+        transient: transient,
+        format: format,
+        usage: usage,
+        size: image_byte_size(desc),
+        alias_group: group,
+        initial_layout: GPU_LAYOUT_UNDEFINED,
+        initial_stage: 0 as uint32,
+        initial_access: 0 as uint32,
+        initial_queue: 0
+    };
+}
+
+uint32 function id_of(result.Result<uint32, int> value) {
+    return match value {
+        Result.Ok(uint32 v) => v,
+        Result.Err(int err) => 0 as uint32
+    };
+}
+
+int function err_of_u32(result.Result<uint32, int> value) {
+    return match value {
+        Result.Ok(uint32 v) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_bool(result.Result<bool, int> value) {
+    return match value {
+        Result.Ok(bool ok) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_graph(result.Result<RenderGraph, int> value) {
+    return match value {
+        Result.Ok(RenderGraph graph) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_plan(result.Result<RenderGraphPlan, int> value) {
+    return match value {
+        Result.Ok(RenderGraphPlan plan) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_lifetime(result.Result<ResourceLifetime, int> value) {
+    return match value {
+        Result.Ok(ResourceLifetime l) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_u32_result(result.Result<uint32, int> value) {
+    return match value {
+        Result.Ok(uint32 v) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function emit_plan(RenderGraphPlan plan) {
+    var int i = 0;
+    print(plan.pass_count());
+    while (i < plan.pass_count()) {
+        print(match plan.pass_id_at(i) {
+            Result.Ok(uint32 id) => id as int,
+            Result.Err(int err) => -1
+        });
+        i = i + 1;
+    }
+    print(plan.edge_count());
+    i = 0;
+    while (i < plan.edge_count()) {
+        switch (plan.edge_at(i)) {
+            case Result.Ok(GraphEdge e): {
+                print(e.from_pass);
+                print(e.to_pass);
+                print(e.resource);
+                print(e.kind);
+            }
+            case Result.Err(int err): { print(err); }
+        }
+        i = i + 1;
+    }
+    print(plan.barrier_count());
+    i = 0;
+    while (i < plan.barrier_count()) {
+        switch (plan.barrier_at(i)) {
+            case Result.Ok(SyncBarrier b): {
+                print(b.resource.index);
+                print(b.from_step);
+                print(b.to_step);
+                print(b.image);
+                print(b.src_stage);
+                print(b.dst_stage);
+                print(b.src_access);
+                print(b.dst_access);
+                print(b.old_layout);
+                print(b.new_layout);
+                print(b.src_queue);
+                print(b.dst_queue);
+                print(b.queue_transfer);
+                print(b.hazard);
+            }
+            case Result.Err(int err): { print(err); }
+        }
+        i = i + 1;
+    }
+    print(plan.lifetime_count());
+    i = 0;
+    while (i < plan.lifetime_count()) {
+        switch (plan.lifetime_at(i)) {
+            case Result.Ok(ResourceLifetime l): {
+                print(l.resource_id);
+                print(l.handle.index);
+                print(l.image);
+                print(l.transient);
+                print(l.first_use_step);
+                print(l.last_use_step);
+                print(l.lifetime_length);
+                print(l.access_count);
+                print(l.read_count);
+                print(l.write_count);
+                print(l.alias_group);
+                print(l.alias_slot);
+                print(l.alias_resource);
+            }
+            case Result.Err(int err): { print(err); }
+        }
+        i = i + 1;
+    }
+    print(plan.aliased_resource_count());
+    print(plan.alias_slot_count());
+    print(plan.hazard_count(0));
+    print(plan.hazard_count(1));
+    print(plan.hazard_count(2));
+    print(plan.hazard_count(3));
+    print(plan.hazard_count(4));
+    print(plan.hazard_count(5));
+    print(plan.hazard_count(6));
+    return 0;
+}
+
+int function test_pipeline() {
+    let result.Result<RenderGraph, int> made = RenderGraph.create(8, 8, 32, 8);
+    switch (made) {
+        case Result.Ok(RenderGraph graph): {
+            let result.Result<uint32, int> r0_made = graph.add_resource(buffer_resource(1 as uint32, 1 as uint32, 256 as uint64, GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_TRANSFER_SRC | GPU_BUFFER_USAGE_TRANSFER_DST | GPU_BUFFER_USAGE_UNIFORM, false, 0));
+            let result.Result<uint32, int> r1_made = graph.add_resource(image_resource(2 as uint32, 1 as uint32, GPU_FORMAT_R32_SFLOAT, 8 as uint32, 8 as uint32, GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_STORAGE | GPU_IMAGE_USAGE_TRANSFER_SRC | GPU_IMAGE_USAGE_TRANSFER_DST, true, 1));
+            let result.Result<uint32, int> r2_made = graph.add_resource(image_resource(3 as uint32, 1 as uint32, GPU_FORMAT_R32_SFLOAT, 8 as uint32, 8 as uint32, GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_STORAGE | GPU_IMAGE_USAGE_TRANSFER_SRC | GPU_IMAGE_USAGE_TRANSFER_DST, true, 1));
+            let result.Result<uint32, int> r3_made = graph.add_resource(image_resource(4 as uint32, 1 as uint32, GPU_FORMAT_RGBA8_UNORM, 8 as uint32, 8 as uint32, GPU_IMAGE_USAGE_COLOR_ATTACHMENT | GPU_IMAGE_USAGE_TRANSFER_SRC | GPU_IMAGE_USAGE_SAMPLED, true, 1));
+            print(err_of_u32(r0_made) + err_of_u32(r1_made) + err_of_u32(r2_made) + err_of_u32(r3_made));
+
+            let result.Result<uint32, int> p0_made = graph.add_pass(GraphPass { kind: GRAPH_PASS_TRANSFER, queue: GPU_QUEUE_GRAPHICS });
+            let result.Result<uint32, int> p1_made = graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_GRAPHICS });
+            let result.Result<uint32, int> p2_made = graph.add_pass(GraphPass { kind: GRAPH_PASS_GRAPHICS, queue: GPU_QUEUE_GRAPHICS });
+            let result.Result<uint32, int> p3_made = graph.add_pass(GraphPass { kind: GRAPH_PASS_TRANSFER, queue: GPU_QUEUE_TRANSFER });
+            let result.Result<uint32, int> p4_made = graph.add_pass(GraphPass { kind: GRAPH_PASS_GRAPHICS, queue: GPU_QUEUE_GRAPHICS });
+            print(err_of_u32(p0_made) + err_of_u32(p1_made) + err_of_u32(p2_made) + err_of_u32(p3_made) + err_of_u32(p4_made));
+
+            // p0 transfer: initializes buffer and an image.
+            print(err_of_bool(graph.pass_write(0 as uint32, 0 as uint32, GPU_LAYOUT_UNDEFINED, GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_WRITE)));
+            print(err_of_bool(graph.pass_write(0 as uint32, 1 as uint32, GPU_LAYOUT_TRANSFER_DST, GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_WRITE)));
+            // p1 compute: reads buffer, writes image in GENERAL.
+            print(err_of_bool(graph.pass_read(1 as uint32, 0 as uint32, GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ)));
+            print(err_of_bool(graph.pass_write(1 as uint32, 1 as uint32, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE)));
+            // p2 graphics: samples image, writes color target.
+            print(err_of_bool(graph.pass_read(2 as uint32, 1 as uint32, GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ)));
+            print(err_of_bool(graph.pass_write(2 as uint32, 3 as uint32, GPU_LAYOUT_COLOR_ATTACHMENT, GPU_STAGE_COLOR_ATTACHMENT, GPU_ACCESS_COLOR_WRITE)));
+            // p3 transfer on transfer queue: reads buffer, writes second image.
+            print(err_of_bool(graph.pass_read(3 as uint32, 0 as uint32, GPU_LAYOUT_UNDEFINED, GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_READ)));
+            print(err_of_bool(graph.pass_write(3 as uint32, 2 as uint32, GPU_LAYOUT_TRANSFER_DST, GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_WRITE)));
+            // p4 graphics: samples second image and copies color target out.
+            print(err_of_bool(graph.pass_read(4 as uint32, 2 as uint32, GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ)));
+            print(err_of_bool(graph.pass_read(4 as uint32, 3 as uint32, GPU_LAYOUT_TRANSFER_SRC, GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_READ)));
+            // Reject duplicate access on the same pass/resource.
+            print(err_of_bool(graph.pass_read(4 as uint32, 2 as uint32, GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ)));
+
+            // Explicit dependency changes topological order.
+            print(err_of_bool(graph.add_dependency(3 as uint32, 1 as uint32)));
+            print(err_of_bool(graph.add_dependency(3 as uint32, 3 as uint32)));
+
+            let result.Result<RenderGraphPlan, int> plan_made = graph.compile();
+            switch (plan_made) {
+                case Result.Ok(RenderGraphPlan plan): {
+                    let uint64 first_signature = plan.plan_signature();
+                    let int e = emit_plan(plan);
+                    let result.Result<RenderGraphPlan, int> second = graph.compile();
+                    switch (second) {
+                        case Result.Ok(RenderGraphPlan again): {
+                            print(again.plan_signature() == first_signature);
+                            print(graph.compile_count());
+                        }
+                        case Result.Err(int err): { print(err); }
+                    }
+                    let GraphDiagnostic diag = graph.diagnostic();
+                    print(diag.code);
+                    return 0;
+                }
+                case Result.Err(int err): {
+                    print(err);
+                    let GraphDiagnostic diag = graph.diagnostic();
+                    print(diag.code);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function test_aliasing_and_external_state() {
+    let result.Result<RenderGraph, int> made = RenderGraph.create(8, 8, 32, 8);
+    switch (made) {
+        case Result.Ok(RenderGraph graph): {
+            // Two transient images with disjoint lifetimes and compatible shape.
+            let result.Result<uint32, int> ta = graph.add_resource(image_resource(10 as uint32, 1 as uint32, GPU_FORMAT_R32_SFLOAT, 8 as uint32, 8 as uint32, GPU_IMAGE_USAGE_STORAGE | GPU_IMAGE_USAGE_TRANSFER_DST, true, 5));
+            let result.Result<uint32, int> tb = graph.add_resource(image_resource(11 as uint32, 1 as uint32, GPU_FORMAT_R32_SFLOAT, 8 as uint32, 8 as uint32, GPU_IMAGE_USAGE_STORAGE | GPU_IMAGE_USAGE_TRANSFER_DST, true, 5));
+            // Overlaps tb's lifetime and has matching shape -> a third slot.
+            let result.Result<uint32, int> tc = graph.add_resource(image_resource(12 as uint32, 1 as uint32, GPU_FORMAT_R32_SFLOAT, 8 as uint32, 8 as uint32, GPU_IMAGE_USAGE_STORAGE | GPU_IMAGE_USAGE_TRANSFER_DST, true, 5));
+            // Different alias group -> never aliases the others.
+            let result.Result<uint32, int> td = graph.add_resource(image_resource(13 as uint32, 1 as uint32, GPU_FORMAT_R32_SFLOAT, 8 as uint32, 8 as uint32, GPU_IMAGE_USAGE_STORAGE | GPU_IMAGE_USAGE_TRANSFER_DST, true, 6));
+            // Non-transient resource never aliases.
+            let result.Result<uint32, int> te = graph.add_resource(image_resource(14 as uint32, 1 as uint32, GPU_FORMAT_R32_SFLOAT, 8 as uint32, 8 as uint32, GPU_IMAGE_USAGE_STORAGE | GPU_IMAGE_USAGE_TRANSFER_DST, false, 5));
+            // External buffer with pre-existing producer state.
+            var GraphResource external = buffer_resource(20 as uint32, 2 as uint32, 128 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0);
+            external.initial_stage = GPU_STAGE_COMPUTE;
+            external.initial_access = GPU_ACCESS_SHADER_WRITE;
+            external.initial_queue = GPU_QUEUE_COMPUTE;
+            let result.Result<uint32, int> ext = graph.add_resource(external);
+            print(err_of_u32(ta) + err_of_u32(tb) + err_of_u32(tc) + err_of_u32(td) + err_of_u32(te) + err_of_u32(ext));
+
+            // pass0 writes ta, tc, external (reads ext? write ext via compute)
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_GRAPHICS });
+            // pass1 writes tb, tc (overlap tc) and reads external
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_GRAPHICS });
+            // pass2 reads tb, writes td, reads te
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_GRAPHICS });
+            // pass3 writes tb again? To make tb end before tc? Simplify lifetimes:
+            // Existing accesses: p0 uses ta,tc,ext; p1 uses tb,tc,ext; p2 uses tb,td,te.
+            // ta lifetime [1,1], tb [2,3], tc [1,2] overlaps tb at 2, td [3,3], te [3,3].
+            let result.Result<bool, int> w0a = graph.pass_write(0 as uint32, 0 as uint32, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE);
+            let result.Result<bool, int> w0b = graph.pass_write(0 as uint32, 2 as uint32, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE);
+            let result.Result<bool, int> w0c = graph.pass_write(0 as uint32, 5 as uint32, GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE);
+            let result.Result<bool, int> w1a = graph.pass_write(1 as uint32, 1 as uint32, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE);
+            let result.Result<bool, int> w1b = graph.pass_write(1 as uint32, 2 as uint32, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE);
+            let result.Result<bool, int> r1c = graph.pass_read(1 as uint32, 5 as uint32, GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ);
+            let result.Result<bool, int> r2a = graph.pass_read(2 as uint32, 1 as uint32, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ);
+            let result.Result<bool, int> w2b = graph.pass_write(2 as uint32, 3 as uint32, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE);
+            let result.Result<bool, int> r2c = graph.pass_read(2 as uint32, 4 as uint32, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ);
+            print(err_of_bool(w0a) + err_of_bool(w0b) + err_of_bool(w0c) + err_of_bool(w1a) + err_of_bool(w1b) + err_of_bool(r1c) + err_of_bool(r2a) + err_of_bool(w2b) + err_of_bool(r2c));
+
+            let result.Result<RenderGraphPlan, int> plan_made = graph.compile();
+            switch (plan_made) {
+                case Result.Ok(RenderGraphPlan plan): {
+                    // External resource first access should produce a queue
+                    // transfer barrier from its declared producer state.
+                    var int bi = 0;
+                    while (bi < plan.barrier_count()) {
+                        switch (plan.barrier_at(bi)) {
+                            case Result.Ok(SyncBarrier b): {
+                                if (b.resource.index == (20 as uint32)) {
+                                    print(b.resource.index);
+                                    print(b.src_queue);
+                                    print(b.dst_queue);
+                                    print(b.queue_transfer);
+                                    print(b.hazard);
+                                }
+                            }
+                            case Result.Err(int err): { print(err); }
+                        }
+                        bi = bi + 1;
+                    }
+                    let int e = emit_plan(plan);
+                    return 0;
+                }
+                case Result.Err(int err): {
+                    print(err);
+                    let GraphDiagnostic diag = graph.diagnostic();
+                    print(diag.code);
+                    print(diag.pass);
+                    print(diag.resource);
+                    print(diag.detail);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function test_cycle_diagnostics() {
+    let result.Result<RenderGraph, int> made = RenderGraph.create(4, 4, 8, 4);
+    switch (made) {
+        case Result.Ok(RenderGraph graph): {
+            let result.Result<uint32, int> r = graph.add_resource(buffer_resource(30 as uint32, 1 as uint32, 64 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0));
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            graph.pass_write(0 as uint32, id_of(r), GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE);
+            graph.pass_read(1 as uint32, id_of(r), GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ);
+            graph.pass_read(2 as uint32, id_of(r), GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ);
+            // Cycle between pass 1 and pass 2 (pass 0 has a real RAW into pass 1).
+            graph.add_dependency(1 as uint32, 2 as uint32);
+            graph.add_dependency(2 as uint32, 1 as uint32);
+            let result.Result<RenderGraphPlan, int> plan_made = graph.compile();
+            switch (plan_made) {
+                case Result.Ok(RenderGraphPlan plan): {
+                    print(-1);
+                    return 1;
+                }
+                case Result.Err(int err): {
+                    print(err);
+                    let GraphDiagnostic diag = graph.diagnostic();
+                    print(diag.code);
+                    print(diag.pass);
+                    print(diag.detail);
+                    print(graph.cycle_count());
+                    switch (graph.cycle_pass_at(0)) {
+                        case Result.Ok(uint32 node): { print(node); }
+                        case Result.Err(int e2): { print(e2); }
+                    }
+                    switch (graph.cycle_pass_at(1)) {
+                        case Result.Ok(uint32 node): { print(node); }
+                        case Result.Err(int e2): { print(e2); }
+                    }
+                    print(match graph.cycle_pass_at(2) {
+                        Result.Ok(uint32 node) => node as int,
+                        Result.Err(int e2) => e2
+                    });
+                    return 0;
+                }
+            }
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function test_invalid_graphs() {
+    // Unused resource -> GPU_ERR_GRAPH_UNDEFINED (17)
+    let result.Result<RenderGraph, int> made1 = RenderGraph.create(4, 4, 8, 4);
+    switch (made1) {
+        case Result.Ok(RenderGraph graph): {
+            let result.Result<uint32, int> used = graph.add_resource(buffer_resource(40 as uint32, 1 as uint32, 64 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0));
+            graph.add_resource(buffer_resource(49 as uint32, 1 as uint32, 64 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0));
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            graph.pass_write(0 as uint32, id_of(used), GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE);
+            let result.Result<RenderGraphPlan, int> plan_made = graph.compile();
+            print(err_of_plan(plan_made));
+            let GraphDiagnostic d = graph.diagnostic();
+            print(d.code);
+            print(d.resource);
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    // No accesses at all is also rejected.
+    let result.Result<RenderGraph, int> made_empty = RenderGraph.create(4, 4, 8, 4);
+    switch (made_empty) {
+        case Result.Ok(RenderGraph graph): {
+            graph.add_resource(buffer_resource(50 as uint32, 1 as uint32, 64 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0));
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            print(err_of_plan(graph.compile()));
+            let GraphDiagnostic d = graph.diagnostic();
+            print(d.code);
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    // Unused pass -> GPU_ERR_GRAPH_INVALID_PASS (18)
+    let result.Result<RenderGraph, int> made2 = RenderGraph.create(4, 4, 8, 4);
+    switch (made2) {
+        case Result.Ok(RenderGraph graph): {
+            let result.Result<uint32, int> r = graph.add_resource(buffer_resource(41 as uint32, 1 as uint32, 64 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0));
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            graph.pass_write(0 as uint32, id_of(r), GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE);
+            print(err_of_plan(graph.compile()));
+            let GraphDiagnostic d = graph.diagnostic();
+            print(d.code);
+            print(d.pass);
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    // Invalid access declarations.
+    let result.Result<RenderGraph, int> made3 = RenderGraph.create(4, 4, 8, 4);
+    switch (made3) {
+        case Result.Ok(RenderGraph graph): {
+            let result.Result<uint32, int> img = graph.add_resource(image_resource(42 as uint32, 1 as uint32, GPU_FORMAT_RGBA8_UNORM, 4 as uint32, 4 as uint32, GPU_IMAGE_USAGE_COLOR_ATTACHMENT | GPU_IMAGE_USAGE_SAMPLED, false, 0));
+            let result.Result<uint32, int> buf = graph.add_resource(buffer_resource(43 as uint32, 1 as uint32, 64 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0));
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            print(err_of_bool(graph.pass_write(0 as uint32, 9 as uint32, GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE)));
+            print(err_of_bool(graph.pass_write(9 as uint32, id_of(buf), GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE)));
+            print(err_of_bool(graph.pass_write(0 as uint32, id_of(buf), GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE)));
+            print(err_of_bool(graph.pass_write(0 as uint32, id_of(buf), GPU_LAYOUT_UNDEFINED, 0 as uint32, GPU_ACCESS_SHADER_WRITE)));
+            print(err_of_bool(graph.pass_write(0 as uint32, id_of(buf), GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ)));
+            print(err_of_bool(graph.pass_write(0 as uint32, id_of(img), GPU_LAYOUT_GENERAL, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE)));
+            print(err_of_bool(graph.pass_write(0 as uint32, id_of(img), GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_COLOR_ATTACHMENT, GPU_ACCESS_COLOR_WRITE)));
+            print(err_of_bool(graph.pass_read(0 as uint32, id_of(img), GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ)));
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    // Invalid resource descriptors.
+    let result.Result<RenderGraph, int> made4 = RenderGraph.create(4, 4, 8, 4);
+    switch (made4) {
+        case Result.Ok(RenderGraph graph): {
+            let result.Result<uint32, int> bad_null = graph.add_resource(buffer_resource(0 as uint32, 1 as uint32, 64 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0));
+            let result.Result<uint32, int> bad_size = graph.add_resource(buffer_resource(44 as uint32, 1 as uint32, 0 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0));
+            let result.Result<uint32, int> bad_usage = graph.add_resource(buffer_resource(45 as uint32, 1 as uint32, 64 as uint64, 0 as uint32, false, 0));
+            let result.Result<uint32, int> bad_format = graph.add_resource(image_resource(46 as uint32, 1 as uint32, GPU_FORMAT_UNKNOWN, 4 as uint32, 4 as uint32, GPU_IMAGE_USAGE_SAMPLED, false, 0));
+            print(err_of_u32(bad_null));
+            print(err_of_u32(bad_size));
+            print(err_of_u32(bad_usage));
+            print(err_of_u32(bad_format));
+            // Duplicate handle rejected.
+            let result.Result<uint32, int> first = graph.add_resource(buffer_resource(47 as uint32, 1 as uint32, 64 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0));
+            let result.Result<uint32, int> dup = graph.add_resource(buffer_resource(47 as uint32, 1 as uint32, 64 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0));
+            print(err_of_u32(first));
+            print(err_of_u32(dup));
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            print(err_of_bool(graph.add_dependency(0 as uint32, 1 as uint32)));
+            print(err_of_bool(graph.add_dependency(0 as uint32, 0 as uint32)));
+            print(err_of_bool(graph.add_dependency(1 as uint32, 2 as uint32)));
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    // Same pass touching same resource twice rejected even if modes differ.
+    let result.Result<RenderGraph, int> made5 = RenderGraph.create(4, 4, 8, 4);
+    switch (made5) {
+        case Result.Ok(RenderGraph graph): {
+            let result.Result<uint32, int> r = graph.add_resource(buffer_resource(48 as uint32, 1 as uint32, 64 as uint64, GPU_BUFFER_USAGE_STORAGE, false, 0));
+            graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            print(err_of_bool(graph.pass_write(0 as uint32, id_of(r), GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE)));
+            print(err_of_bool(graph.pass_read(0 as uint32, id_of(r), GPU_LAYOUT_UNDEFINED, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ)));
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    // Invalid pass kind and queue.
+    let result.Result<RenderGraph, int> made6 = RenderGraph.create(4, 4, 8, 4);
+    switch (made6) {
+        case Result.Ok(RenderGraph graph): {
+            print(err_of_u32(graph.add_pass(GraphPass { kind: 99, queue: GPU_QUEUE_COMPUTE })));
+            print(err_of_u32(graph.add_pass(GraphPass { kind: GRAPH_PASS_COMPUTE, queue: 99 })));
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    return 0;
+}
+
+int function main() {
+    let int a = test_pipeline();
+    let int b = test_aliasing_and_external_state();
+    let int c = test_cycle_diagnostics();
+    let int d = test_invalid_graphs();
+    return a + b + c + d;
+}
