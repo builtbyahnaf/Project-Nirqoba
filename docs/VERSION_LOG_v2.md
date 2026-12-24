@@ -12,6 +12,114 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.103-beta
+
+### Summary of Changes (since `1.102-beta`)
+
+Release label `1.102-beta` -> `1.103-beta`. This pass delivers advanced
+interfaces and associated types across syntax, AST/type representation,
+Sema/constraint resolution, generic instantiation, TIR/MLIR lowering,
+diagnostics and the standard library. The feature is additive: existing
+interface and generic programs remain compatible, and the new behavior is
+validated by compiling and executing programs rather than parser-only or
+Sema-only checks.
+
+### Changes in the release
+
+- **Syntax and type model (`compiler/include/nirqoba/Frontend/Ast.h`,
+  `compiler/include/nirqoba/Common/Type.h`, `compiler/lib/Common/Type.cpp`,
+  `compiler/lib/Frontend/Parser.cpp`):** interface declarations accept
+  associated types (`type Item;`), composition lists
+  (`interface Growable : Container, Named`), method default bodies and
+  `where` associated-type equality constraints (`where C: Container<Item = T>`,
+  `where P: Producer<T, Out = T>`). Impl blocks accept bindings
+  (`type Item = int;`) and associated projections parse through `::`
+  (`Self::Item`, `Container::Item`, `Box<T>::Item`). The type system carries a
+  dedicated `AssociatedType` kind with owner/member accessors, equality,
+  formatting and mangling.
+- **Interface composition and defaults (`compiler/lib/Sema/TypeChecker.cpp`):**
+  superinterfaces are flattened with inherited methods and associated types
+  before the interface's own, including transitive/diamond composition and
+  cycle/unknown-superinterface/conflict diagnostics. Vtables follow the same
+  flattened order so superinterface upcasts reuse the prefix. Subinterface
+  `impl` blocks must supply the flattened contract (missing inherited methods
+  are diagnosed unless a default fills them), re-bind inherited associated
+  types, and agree with a direct superinterface impl binding for the same
+  target. Interface methods with bodies are materialized into impls that omit
+  them, with binding substitution and an inserted receiver; explicit methods
+  override defaults.
+- **Associated-type resolution and bounds:** impl method signatures are
+  checked against the interface with projections substituted from the binding;
+  validated signatures are concretized so body checking and lowering see the
+  concrete types. `Self::Item` resolves in impl method bodies and locals via
+  per-function binding tables. Generic impl top-level blocks (`impl<T> Container
+  for Box<T> { type Item = T; ... }`) substitute and validate bindings per
+  instantiation, including default materialization. Generic substitution
+  rewrites projections (`T::Item` with `T = IntList` -> `IntList::Item`).
+  Equality bounds validate concrete impl bindings after type-variable
+  substitution, including nested/self-referential constraints such as
+  `where N: Node<Next = N>`. Projection-typed generic function returns and
+  parameters resolve through the bound; bound method selection prefers the
+  unique most-derived interface, otherwise reports deterministic ambiguity.
+  Concrete impl method selection similarly prefers a subinterface impl over its
+  superinterface impl.
+- **TIR/MLIR lowering (`compiler/include/nirqoba/TIR/Builder.h`,
+  `compiler/lib/TIR/Builder.cpp`):** interface vtable method slots are keyed by
+  `(declaring interface, method)` in a program-global slot map, so methods added
+  by one interface cannot shift other interfaces' slots. Subinterface vtables
+  and upcasts reuse the same slots; prefix vtables remain registered for alias
+  targets. All module units lower into one TIR module, keeping dispatch indices
+  consistent across modules; cross-module dynamic dispatch, upcasts and
+  coercions were exercised.
+- **Diagnostics and error recovery:** focused single diagnostics are emitted
+  for missing, extra, duplicate, cyclic and conflicting associated-type
+  bindings; duplicate interface associated-type declarations; unknown
+  associated constraints; composition cycles, unknown superinterfaces,
+  conflicting inherited associated types and incomplete subinterface impls;
+  unsatisfied equality bounds; ambiguous unrelated bounds; and dynamic
+  interface projection calls (parameter or return) that erase the concrete
+  type. Error bindings are recorded as error types so follow-up method
+  signature checks do not cascade, and malformed method comparisons skip
+  invalid types.
+- **Standard library (`lib/std/collections/sequence.nrqba`):** added a small
+  `Sequence` interface with associated `Item`, concrete implementations for
+  two unrelated containers (`Range` and generic `Triple<T>`) and reusable
+  algorithms (`sum_sequence` with `Item = int`, `first_element` with
+  `Item = T`, and unbound `is_empty`). No existing standard-library module was
+  rewritten.
+- **Fixtures and docs:** added 27 fixtures under `tests/integration/positive`
+  and `tests/integration/negative` covering positive behavior, diagnostics,
+  cross-module interaction, compatibility regression and composition/default/
+  binding interaction. Updated `docs/SYNTAX_GUIDELINES.md` part 12,
+  `docs/generics.md`, `TODO.md` and this log. The focused fixture set also
+  includes the existing `interface_dynamic_dispatch`,
+  `generic_interface_dispatch`, `generic_impl_interface_template` and
+  `generic_function_bound_dispatch` regressions.
+
+### Validation
+
+- **Windows x64:** `nirqoba.exe` rebuilt from the passing working tree;
+  focused integration run selected `31` fixtures (the `27` new fixtures plus
+  the `4` existing interface/generic regressions) and passed `31/31` with `0`
+  failed and `0` skipped.
+- **Coverage highlights:** positive fixtures exercise generic functions and
+  methods over associated types, projection return types, `Self::Item` locals,
+  recursive self-equality bounds, generic impl bindings, interface composition
+  with defaults and upcasts, cross-module vtables/upcasts/slots, the standard
+  library `sequence` demo, and an interaction fixture combining composition,
+  defaults, generic impls, equality bounds and dynamic upcasts. Negative
+  fixtures pin missing/extra/duplicate/cyclic/conflicting bindings, composition
+  cycles/unknown supers/conflicting inherited associated types/incomplete
+  subimpls, unknown/unsatisfied/ambiguous bounds, erasure diagnostics and
+  duplicate interface declarations. The compatibility fixture and four existing
+  regression fixtures pass unchanged.
+- **Native Linux x86_64:** not performed for this extension. No native Linux
+  toolchain or WSL distribution was available in the validation environment;
+  Windows x64 is the validated platform for this pass. Existing Linux/macOS
+  caveats in `TODO.md` remain.
+
+---
+
 ## Version 1.102-beta
 
 ### Summary of Changes (since `1.1-stable`)
