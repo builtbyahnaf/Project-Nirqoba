@@ -1,0 +1,785 @@
+module gpu_command;
+
+import result;
+import gpu_types;
+import gpu_sync;
+
+// Backend-independent command recording.
+//
+// A `CommandList` records a validated sequence of GPU operations into a flat
+// command buffer owned by the CPU layer. The backend translates the recorded
+// ops into native calls at submission time. Recording performs no allocation
+// after `create` and takes no locks: ops and push-constant bytes are written
+// into preallocated blocks.
+
+public const int CMD_STATE_NEW = 0;
+public const int CMD_STATE_RECORDING = 1;
+public const int CMD_STATE_READY = 2;
+public const int CMD_STATE_SUBMITTED = 3;
+public const int CMD_STATE_COMPLETE = 4;
+public const int CMD_STATE_INVALID = 5;
+
+public const int CMD_OP_BEGIN_SWAPCHAIN_PASS = 1;
+public const int CMD_OP_BEGIN_OFFSCREEN_PASS = 2;
+public const int CMD_OP_END_PASS = 3;
+public const int CMD_OP_BIND_GRAPHICS_PIPELINE = 4;
+public const int CMD_OP_BIND_COMPUTE_PIPELINE = 5;
+public const int CMD_OP_BIND_DESCRIPTOR_SET = 6;
+public const int CMD_OP_PUSH_CONSTANTS = 7;
+public const int CMD_OP_SET_VIEWPORT = 8;
+public const int CMD_OP_SET_SCISSOR = 9;
+public const int CMD_OP_BIND_VERTEX_BUFFER = 10;
+public const int CMD_OP_BIND_INDEX_BUFFER = 11;
+public const int CMD_OP_DRAW = 12;
+public const int CMD_OP_DRAW_INDEXED = 13;
+public const int CMD_OP_DISPATCH = 14;
+public const int CMD_OP_COPY_BUFFER = 15;
+public const int CMD_OP_COPY_BUFFER_TO_IMAGE = 16;
+public const int CMD_OP_COPY_IMAGE_TO_BUFFER = 17;
+public const int CMD_OP_BARRIER = 18;
+
+public const int CMD_CLEAR_COLOR = 1;
+public const int CMD_CLEAR_DEPTH = 2;
+
+public const int CMD_INDEX_UINT16 = 0;
+public const int CMD_INDEX_UINT32 = 1;
+
+public const int CMD_MAX_PUSH_BYTES = 128;
+public const int CMD_MAX_DESCRIPTOR_SETS = 4;
+
+// One recorded operation. Only the fields relevant to `op` are meaningful.
+public struct CommandOp {
+    public int op;
+    public GpuHandle a;
+    public GpuHandle b;
+    public GpuHandle c;
+    public int i0;
+    public int i1;
+    public int i2;
+    public int i3;
+    public int i4;
+    public int i5;
+    public uint32 u0;
+    public uint32 u1;
+    public uint32 u2;
+    public uint64 n0;
+    public uint64 n1;
+    public uint64 n2;
+    public float[16] values;
+}
+
+public struct CommandDiagnostic {
+    public int code;
+    public int state;
+    public int op_count;
+    public int error_op;
+    public int operation;
+}
+
+CommandOp function zero_op() {
+    let float z = 0.0 as float;
+    return CommandOp {
+        op: 0,
+        a: handle_null(),
+        b: handle_null(),
+        c: handle_null(),
+        i0: 0,
+        i1: 0,
+        i2: 0,
+        i3: 0,
+        i4: 0,
+        i5: 0,
+        u0: 0 as uint32,
+        u1: 0 as uint32,
+        u2: 0 as uint32,
+        n0: 0 as uint64,
+        n1: 0 as uint64,
+        n2: 0 as uint64,
+        values: [z, z, z, z, z, z, z, z, z, z, z, z, z, z, z, z]
+    };
+}
+
+public string function command_state_name(int state) {
+    if (state == CMD_STATE_NEW) { return "new"; }
+    if (state == CMD_STATE_RECORDING) { return "recording"; }
+    if (state == CMD_STATE_READY) { return "ready"; }
+    if (state == CMD_STATE_SUBMITTED) { return "submitted"; }
+    if (state == CMD_STATE_COMPLETE) { return "complete"; }
+    if (state == CMD_STATE_INVALID) { return "invalid"; }
+    return "unknown";
+}
+
+public string function command_op_name(int op) {
+    if (op == CMD_OP_BEGIN_SWAPCHAIN_PASS) { return "begin_swapchain_pass"; }
+    if (op == CMD_OP_BEGIN_OFFSCREEN_PASS) { return "begin_offscreen_pass"; }
+    if (op == CMD_OP_END_PASS) { return "end_pass"; }
+    if (op == CMD_OP_BIND_GRAPHICS_PIPELINE) { return "bind_graphics_pipeline"; }
+    if (op == CMD_OP_BIND_COMPUTE_PIPELINE) { return "bind_compute_pipeline"; }
+    if (op == CMD_OP_BIND_DESCRIPTOR_SET) { return "bind_descriptor_set"; }
+    if (op == CMD_OP_PUSH_CONSTANTS) { return "push_constants"; }
+    if (op == CMD_OP_SET_VIEWPORT) { return "set_viewport"; }
+    if (op == CMD_OP_SET_SCISSOR) { return "set_scissor"; }
+    if (op == CMD_OP_BIND_VERTEX_BUFFER) { return "bind_vertex_buffer"; }
+    if (op == CMD_OP_BIND_INDEX_BUFFER) { return "bind_index_buffer"; }
+    if (op == CMD_OP_DRAW) { return "draw"; }
+    if (op == CMD_OP_DRAW_INDEXED) { return "draw_indexed"; }
+    if (op == CMD_OP_DISPATCH) { return "dispatch"; }
+    if (op == CMD_OP_COPY_BUFFER) { return "copy_buffer"; }
+    if (op == CMD_OP_COPY_BUFFER_TO_IMAGE) { return "copy_buffer_to_image"; }
+    if (op == CMD_OP_COPY_IMAGE_TO_BUFFER) { return "copy_image_to_buffer"; }
+    if (op == CMD_OP_BARRIER) { return "barrier"; }
+    return "unknown";
+}
+
+public class CommandList {
+    private owned ptr CommandOp ops;
+    private owned ptr uint8 payload;
+    private int op_capacity;
+    private int payload_capacity;
+    private int op_count;
+    private int payload_count;
+    private int state;
+    private bool pass_active;
+    private bool pass_swapchain;
+    private bool graphics_bound;
+    private bool compute_bound;
+    private bool viewport_set;
+    private bool scissor_set;
+    private bool vertex_bound;
+    private bool index_bound;
+    private uint32 descriptor_mask;
+    private uint32 pass_id;
+    private int last_error;
+    private int error_op;
+    private int error_operation;
+
+    public static function create(int capacity) -> result.Result<CommandList, int> {
+        if (capacity <= 0 || capacity > 4096) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var ptr CommandOp block = memory.allocate<CommandOp>(sizeof(CommandOp) * capacity);
+        var int payload_cap = capacity * CMD_MAX_PUSH_BYTES;
+        var ptr uint8 bytes = memory.allocate<uint8>(payload_cap);
+        if (block == nullptr || bytes == nullptr) {
+            if (block != nullptr) { memory.deallocate(block); }
+            if (bytes != nullptr) { memory.deallocate(bytes); }
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        return result.ok(CommandList {
+            ops: block,
+            payload: bytes,
+            op_capacity: capacity,
+            payload_capacity: payload_cap,
+            op_count: 0,
+            payload_count: 0,
+            state: CMD_STATE_NEW,
+            pass_active: false,
+            pass_swapchain: false,
+            graphics_bound: false,
+            compute_bound: false,
+            viewport_set: false,
+            scissor_set: false,
+            vertex_bound: false,
+            index_bound: false,
+            descriptor_mask: 0 as uint32,
+            pass_id: 0 as uint32,
+            last_error: GPU_OK,
+            error_op: -1,
+            error_operation: 0
+        });
+    }
+
+    private function clear_recording_state() -> void {
+        self.op_count = 0;
+        self.payload_count = 0;
+        self.pass_active = false;
+        self.pass_swapchain = false;
+        self.graphics_bound = false;
+        self.compute_bound = false;
+        self.viewport_set = false;
+        self.scissor_set = false;
+        self.vertex_bound = false;
+        self.index_bound = false;
+        self.descriptor_mask = 0 as uint32;
+        self.last_error = GPU_OK;
+        self.error_op = -1;
+        self.error_operation = 0;
+    }
+
+    private function fail(int code, int operation) -> int {
+        self.last_error = code;
+        self.error_op = self.op_count;
+        self.error_operation = operation;
+        return code;
+    }
+
+    private function push_op(CommandOp op) -> int {
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.op_count >= self.op_capacity) {
+            return self.fail(GPU_ERR_CAPACITY, op.op);
+        }
+        self.ops[self.op_count] = op;
+        self.op_count = self.op_count + 1;
+        return GPU_OK;
+    }
+
+    public function state() -> int { return self.state; }
+    public function op_count() -> int { return self.op_count; }
+    public function payload_size() -> int { return self.payload_count; }
+    public function pass_active() -> bool { return self.pass_active; }
+    public function pass_is_swapchain() -> bool { return self.pass_swapchain; }
+    public function last_error() -> int { return self.last_error; }
+    public function error_op_index() -> int { return self.error_op; }
+    public function error_operation() -> int { return self.error_operation; }
+    public function set_pass_id(uint32 pass_id) -> void { self.pass_id = pass_id; }
+    public function pass_id() -> uint32 { return self.pass_id; }
+    public function is_empty() -> bool { return self.op_count == 0; }
+    public function full() -> bool { return self.op_count >= self.op_capacity; }
+    public function capacity() -> int { return self.op_capacity; }
+
+    public function diagnostic() -> CommandDiagnostic {
+        return CommandDiagnostic {
+            code: self.last_error,
+            state: self.state,
+            op_count: self.op_count,
+            error_op: self.error_op,
+            operation: self.error_operation
+        };
+    }
+
+    public function op_at(int index) -> result.Result<CommandOp, int> {
+        if (index < 0 || index >= self.op_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(self.ops[index]);
+    }
+
+    public function payload_offset(CommandOp op) -> int {
+        return op.i1;
+    }
+
+    public function payload_byte(int offset) -> uint8 {
+        if (offset < 0 || offset >= self.payload_count) {
+            return 0 as uint8;
+        }
+        return self.payload[offset];
+    }
+
+    public function begin() -> int {
+        if (self.state != CMD_STATE_NEW && self.state != CMD_STATE_COMPLETE) {
+            return self.fail(GPU_ERR_COMMAND_STATE, 0);
+        }
+        self.clear_recording_state();
+        self.state = CMD_STATE_RECORDING;
+        return GPU_OK;
+    }
+
+    public function end() -> int {
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, 0);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, CMD_OP_END_PASS);
+        }
+        if (self.compute_bound && !self.graphics_bound) {
+            // Compute work is allowed to finish with its pipeline bound.
+        }
+        self.state = CMD_STATE_READY;
+        return GPU_OK;
+    }
+
+    public function reset() -> int {
+        if (self.state == CMD_STATE_SUBMITTED) {
+            return self.fail(GPU_ERR_IN_FLIGHT, 0);
+        }
+        self.clear_recording_state();
+        self.state = CMD_STATE_NEW;
+        return GPU_OK;
+    }
+
+    public function mark_submitted() -> int {
+        if (self.state != CMD_STATE_READY) {
+            return self.fail(GPU_ERR_COMMAND_STATE, 0);
+        }
+        self.state = CMD_STATE_SUBMITTED;
+        return GPU_OK;
+    }
+
+    public function mark_complete() -> int {
+        if (self.state != CMD_STATE_SUBMITTED) {
+            return self.fail(GPU_ERR_COMMAND_STATE, 0);
+        }
+        self.state = CMD_STATE_COMPLETE;
+        return GPU_OK;
+    }
+
+    public function invalidate(int code) -> void {
+        self.state = CMD_STATE_INVALID;
+        self.last_error = code;
+        self.error_operation = 0;
+        self.error_op = self.op_count;
+    }
+
+    private function op_begin_swapchain(CommandOp op) -> int {
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        self.pass_active = true;
+        self.pass_swapchain = true;
+        self.graphics_bound = false;
+        self.compute_bound = false;
+        self.viewport_set = false;
+        self.scissor_set = false;
+        self.vertex_bound = false;
+        self.index_bound = false;
+        self.descriptor_mask = 0 as uint32;
+        return self.push_op(op);
+    }
+
+    public function begin_swapchain_pass(
+        float r, float g, float b, float a,
+        float depth, int clear_flags
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_BEGIN_SWAPCHAIN_PASS;
+        op.i0 = clear_flags;
+        op.values[0] = r;
+        op.values[1] = g;
+        op.values[2] = b;
+        op.values[3] = a;
+        op.values[4] = depth;
+        return self.op_begin_swapchain(op);
+    }
+
+    public function begin_offscreen_pass(
+        GpuHandle color0, GpuHandle color1, GpuHandle depth,
+        float r, float g, float b, float a,
+        float clear_depth, int clear_flags
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_BEGIN_OFFSCREEN_PASS;
+        op.a = color0;
+        op.b = color1;
+        op.c = depth;
+        op.i0 = clear_flags;
+        op.values[0] = r;
+        op.values[1] = g;
+        op.values[2] = b;
+        op.values[3] = a;
+        op.values[4] = clear_depth;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(color0)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        if ((clear_flags & (~(CMD_CLEAR_COLOR | CMD_CLEAR_DEPTH))) != 0) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        self.pass_active = true;
+        self.pass_swapchain = false;
+        self.graphics_bound = false;
+        self.compute_bound = false;
+        self.viewport_set = false;
+        self.scissor_set = false;
+        self.vertex_bound = false;
+        self.index_bound = false;
+        self.descriptor_mask = 0 as uint32;
+        return self.push_op(op);
+    }
+
+    public function end_pass() -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_END_PASS;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (!self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        self.pass_active = false;
+        self.pass_swapchain = false;
+        self.graphics_bound = false;
+        self.viewport_set = false;
+        self.scissor_set = false;
+        self.vertex_bound = false;
+        self.index_bound = false;
+        self.descriptor_mask = 0 as uint32;
+        return self.push_op(op);
+    }
+
+    public function bind_graphics_pipeline(GpuHandle pipeline) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_BIND_GRAPHICS_PIPELINE;
+        op.a = pipeline;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (!self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(pipeline)) {
+            return self.fail(GPU_ERR_INVALID_HANDLE, op.op);
+        }
+        let int res = self.push_op(op);
+        if (res == GPU_OK) {
+            self.graphics_bound = true;
+            self.compute_bound = false;
+            self.viewport_set = false;
+            self.scissor_set = false;
+            self.descriptor_mask = 0 as uint32;
+        }
+        return res;
+    }
+
+    public function bind_compute_pipeline(GpuHandle pipeline) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_BIND_COMPUTE_PIPELINE;
+        op.a = pipeline;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(pipeline)) {
+            return self.fail(GPU_ERR_INVALID_HANDLE, op.op);
+        }
+        let int res = self.push_op(op);
+        if (res == GPU_OK) {
+            self.compute_bound = true;
+            self.graphics_bound = false;
+            self.descriptor_mask = 0 as uint32;
+        }
+        return res;
+    }
+
+    public function bind_descriptor_set(GpuHandle set, uint32 set_index) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_BIND_DESCRIPTOR_SET;
+        op.a = set;
+        op.u0 = set_index;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (!self.graphics_bound && !self.compute_bound) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if ((self.graphics_bound && !self.pass_active) || (self.compute_bound && self.pass_active)) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(set) || set_index >= (CMD_MAX_DESCRIPTOR_SETS as uint32)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        let int res = self.push_op(op);
+        if (res == GPU_OK) {
+            self.descriptor_mask = self.descriptor_mask | ((1 as uint32) << set_index);
+        }
+        return res;
+    }
+
+    public function push_constants(borrow ptr uint8 data, int bytes) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_PUSH_CONSTANTS;
+        op.i0 = bytes;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (!self.graphics_bound && !self.compute_bound) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (data == nullptr || bytes <= 0 || bytes > CMD_MAX_PUSH_BYTES
+            || (bytes % 4) != 0) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        if (self.payload_count + bytes > self.payload_capacity) {
+            return self.fail(GPU_ERR_CAPACITY, op.op);
+        }
+        op.i1 = self.payload_count;
+        let int res = self.push_op(op);
+        if (res != GPU_OK) {
+            return res;
+        }
+        var int i = 0;
+        while (i < bytes) {
+            self.payload[self.payload_count + i] = data[i];
+            i = i + 1;
+        }
+        self.payload_count = self.payload_count + bytes;
+        return GPU_OK;
+    }
+
+    public function set_viewport(ViewportDesc viewport) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_SET_VIEWPORT;
+        op.values[0] = viewport.x;
+        op.values[1] = viewport.y;
+        op.values[2] = viewport.width;
+        op.values[3] = viewport.height;
+        op.values[4] = viewport.min_depth;
+        op.values[5] = viewport.max_depth;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (!self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (!(viewport.width > 0.0 as float) || !(viewport.height > 0.0 as float)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        let int res = self.push_op(op);
+        if (res == GPU_OK) {
+            self.viewport_set = true;
+        }
+        return res;
+    }
+
+    public function set_scissor(int x, int y, int width, int height) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_SET_SCISSOR;
+        op.i0 = x;
+        op.i1 = y;
+        op.i2 = width;
+        op.i3 = height;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (!self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (x < 0 || y < 0 || width <= 0 || height <= 0) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        let int res = self.push_op(op);
+        if (res == GPU_OK) {
+            self.scissor_set = true;
+        }
+        return res;
+    }
+
+    public function bind_vertex_buffer(GpuHandle buffer, uint32 binding) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_BIND_VERTEX_BUFFER;
+        op.a = buffer;
+        op.u0 = binding;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (!self.pass_active || !self.graphics_bound) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(buffer) || binding >= (4 as uint32)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        let int res = self.push_op(op);
+        if (res == GPU_OK) {
+            self.vertex_bound = true;
+            self.index_bound = false;
+        }
+        return res;
+    }
+
+    public function bind_index_buffer(GpuHandle buffer, int index_type) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_BIND_INDEX_BUFFER;
+        op.a = buffer;
+        op.i0 = index_type;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (!self.pass_active || !self.graphics_bound) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(buffer)
+            || (index_type != CMD_INDEX_UINT16 && index_type != CMD_INDEX_UINT32)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        let int res = self.push_op(op);
+        if (res == GPU_OK) {
+            self.index_bound = true;
+        }
+        return res;
+    }
+
+    private function graphics_draw_state_ok(int op_code, bool indexed) -> int {
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op_code);
+        }
+        if (!self.pass_active || !self.graphics_bound) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op_code);
+        }
+        if (!self.viewport_set || !self.scissor_set) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op_code);
+        }
+        if (!self.vertex_bound) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op_code);
+        }
+        if (indexed && !self.index_bound) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op_code);
+        }
+        return GPU_OK;
+    }
+
+    public function draw(
+        uint32 vertex_count, uint32 instance_count,
+        uint32 first_vertex, uint32 first_instance
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_DRAW;
+        op.u0 = vertex_count;
+        op.u1 = instance_count;
+        op.u2 = first_vertex;
+        op.i0 = first_instance as int;
+        let int ok = self.graphics_draw_state_ok(op.op, false);
+        if (ok != GPU_OK) { return ok; }
+        if (vertex_count == (0 as uint32) || instance_count == (0 as uint32)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function draw_indexed(
+        uint32 index_count, uint32 instance_count, uint32 first_index,
+        int vertex_offset, uint32 first_instance
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_DRAW_INDEXED;
+        op.u0 = index_count;
+        op.u1 = instance_count;
+        op.u2 = first_index;
+        op.i0 = vertex_offset;
+        op.i1 = first_instance as int;
+        let int ok = self.graphics_draw_state_ok(op.op, true);
+        if (ok != GPU_OK) { return ok; }
+        if (index_count == (0 as uint32) || instance_count == (0 as uint32)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function dispatch(uint32 x, uint32 y, uint32 z) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_DISPATCH;
+        op.u0 = x;
+        op.u1 = y;
+        op.u2 = z;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active || !self.compute_bound) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (x == (0 as uint32) || y == (0 as uint32) || z == (0 as uint32)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function copy_buffer(
+        GpuHandle src, GpuHandle dst,
+        uint64 src_offset, uint64 dst_offset, uint64 size
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_COPY_BUFFER;
+        op.a = src;
+        op.b = dst;
+        op.n0 = src_offset;
+        op.n1 = dst_offset;
+        op.n2 = size;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(src) || handle_is_null(dst) || size == (0 as uint64)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function copy_buffer_to_image(
+        GpuHandle buffer, GpuHandle image,
+        uint32 width, uint32 height, uint32 depth, uint64 buffer_offset
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_COPY_BUFFER_TO_IMAGE;
+        op.a = buffer;
+        op.b = image;
+        op.u0 = width;
+        op.u1 = height;
+        op.u2 = depth;
+        op.n0 = buffer_offset;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(buffer) || handle_is_null(image)
+            || width == (0 as uint32) || height == (0 as uint32) || depth == (0 as uint32)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function copy_image_to_buffer(
+        GpuHandle image, GpuHandle buffer,
+        uint32 width, uint32 height, uint32 depth, uint64 buffer_offset
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_COPY_IMAGE_TO_BUFFER;
+        op.a = image;
+        op.b = buffer;
+        op.u0 = width;
+        op.u1 = height;
+        op.u2 = depth;
+        op.n0 = buffer_offset;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(image) || handle_is_null(buffer)
+            || width == (0 as uint32) || height == (0 as uint32) || depth == (0 as uint32)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function barrier(SyncBarrier barrier) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_BARRIER;
+        op.a = barrier.resource;
+        op.i0 = barrier.image ? 1 : 0;
+        op.i1 = barrier.old_layout;
+        op.i2 = barrier.new_layout;
+        op.u0 = barrier.src_stage;
+        op.u1 = barrier.dst_stage;
+        op.u2 = barrier.src_access;
+        op.n0 = barrier.dst_access as uint64;
+        op.i3 = barrier.src_queue;
+        op.i4 = barrier.dst_queue;
+        op.i5 = barrier.queue_transfer ? 1 : 0;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        let int shape = validate_barrier_shape(barrier);
+        if (shape != GPU_OK) {
+            return self.fail(shape, op.op);
+        }
+        return self.push_op(op);
+    }
+}

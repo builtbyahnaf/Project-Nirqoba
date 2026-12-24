@@ -1,0 +1,76 @@
+import result;
+import gpu_types;
+import gpu_command;
+
+int function main() {
+    let GpuHandle vbuf = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+    let GpuHandle ibuf = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+    let GpuHandle gpipeline = GpuHandle { index: 4 as uint32, generation: 1 as uint32 };
+    let GpuHandle cpipeline = GpuHandle { index: 5 as uint32, generation: 1 as uint32 };
+    let ViewportDesc vp = ViewportDesc {
+        x: 0.0 as float, y: 0.0 as float,
+        width: 64.0 as float, height: 64.0 as float,
+        min_depth: 0.0 as float, max_depth: 1.0 as float
+    };
+    let result.Result<CommandList, int> made = CommandList.create(32);
+    switch (made) {
+        case Result.Ok(CommandList list): {
+            print(list.state());
+            print(list.begin());
+            print(list.end());
+            print(list.begin());
+            print(list.reset());
+            print(list.begin());
+            print(list.draw(3 as uint32, 1 as uint32, 0 as uint32, 0 as uint32));
+            print(list.set_viewport(vp));
+            print(list.bind_graphics_pipeline(gpipeline));
+            print(list.begin_swapchain_pass(
+                0.0 as float, 0.0 as float, 0.0 as float, 1.0 as float,
+                1.0 as float, CMD_CLEAR_COLOR));
+            print(list.bind_graphics_pipeline(gpipeline));
+            print(list.draw(3 as uint32, 1 as uint32, 0 as uint32, 0 as uint32));
+            print(list.set_viewport(vp));
+            print(list.set_scissor(0, 0, 64, 64));
+            print(list.draw(3 as uint32, 1 as uint32, 0 as uint32, 0 as uint32));
+            print(list.bind_vertex_buffer(vbuf, 0 as uint32));
+            print(list.draw(3 as uint32, 1 as uint32, 0 as uint32, 0 as uint32));
+            print(list.bind_index_buffer(ibuf, CMD_INDEX_UINT32));
+            print(list.draw_indexed(3 as uint32, 1 as uint32, 0 as uint32, 0, 0 as uint32));
+            print(list.end_pass());
+            print(list.end());
+            print(list.op_count());
+            print(list.end());
+            print(list.mark_submitted());
+            print(list.reset());
+            print(list.mark_complete());
+            print(list.reset());
+            print(list.state());
+            print(list.begin());
+            print(list.dispatch(1 as uint32, 1 as uint32, 1 as uint32));
+            print(list.bind_compute_pipeline(cpipeline));
+            var ptr uint8 push = memory.allocate<uint8>(4);
+            if (push == nullptr) { return 1; }
+            push[0] = 7 as uint8;
+            push[1] = 0 as uint8;
+            push[2] = 0 as uint8;
+            push[3] = 0 as uint8;
+            print(list.push_constants(push, 4));
+            memory.deallocate(push);
+            print(list.dispatch(2 as uint32, 3 as uint32, 4 as uint32));
+            print(list.end());
+            print(list.op_count());
+            print(list.payload_size());
+            let int diag_code = list.diagnostic().code;
+            print(diag_code);
+            switch (list.op_at(1)) {
+                case Result.Ok(CommandOp op): { print(command_op_name(op.op)); }
+                case Result.Err(int err): { print("op_err"); }
+            }
+        }
+        case Result.Err(int err): {
+            print("create_err");
+            return 1;
+        }
+    }
+    return 0;
+}
