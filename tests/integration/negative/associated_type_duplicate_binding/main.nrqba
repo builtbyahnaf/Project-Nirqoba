@@ -1,0 +1,18 @@
+interface Container {
+    type Item;
+    Item function first();
+}
+
+struct Box {
+    int value;
+}
+
+impl Container for Box {
+    type Item = int;
+    type Item = string;
+    int function first() { return self.value; }
+}
+
+int function main() {
+    return 0;
+}
