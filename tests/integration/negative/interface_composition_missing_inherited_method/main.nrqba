@@ -1,0 +1,19 @@
+interface A {
+    int function a();
+}
+
+interface B : A {
+    int function b();
+}
+
+struct T {
+    int x;
+}
+
+impl B for T {
+    int function b() { return self.x; }
+}
+
+int function main() {
+    return 0;
+}
