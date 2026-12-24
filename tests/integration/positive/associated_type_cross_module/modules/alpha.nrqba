@@ -1,0 +1,47 @@
+module alpha;
+
+public interface Container {
+    type Item;
+    int function size();
+    Item function get(int index);
+}
+
+public interface Named {
+    string function label();
+}
+
+public interface Growable : Container, Named {
+    void function push(Container::Item value);
+    Item function first() { return self.get(0); }
+}
+
+public struct IntList {
+    public int count;
+    public int first_value;
+}
+
+impl Container for IntList {
+    type Item = int;
+    int function size() { return self.count; }
+    int function get(int index) { return self.first_value; }
+}
+
+impl Named for IntList {
+    string function label() { return "intlist"; }
+}
+
+impl Growable for IntList {
+    type Item = int;
+    int function size() { return self.count; }
+    int function get(int index) { return self.first_value; }
+    string function label() { return "grow"; }
+    void function push(Container::Item value) { self.first_value = value; }
+}
+
+public R::Item function first_of<R>(R r) where R: Container {
+    return r.get(0);
+}
+
+public int function size_of<R>(R r) where R: Container {
+    return r.size();
+}

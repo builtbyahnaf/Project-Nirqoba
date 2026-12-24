@@ -1,0 +1,21 @@
+import alpha;
+import beta;
+
+int function main() {
+    let alpha.IntList list = alpha.IntList { count: 2, first_value: 9 };
+    print(alpha.first_of<alpha.IntList>(list));
+    print(alpha.size_of<alpha.IntList>(list));
+    let alpha.Container c = list;
+    print(c.size());
+    let alpha.Named n = list;
+    print(n.label());
+    let alpha.Growable g = list;
+    print(g.size());
+    print(g.label());
+    let beta.Ticker ticker = beta.Ticker { n: 3 };
+    print(ticker.next());
+    print(ticker.current());
+    let beta.Counter counter = ticker;
+    print(counter.current());
+    return 0;
+}

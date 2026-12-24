@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "module_paths": ["modules"],
+  "expect_exit": 0,
+  "expect_stdout": "9\n2\n2\nintlist\n2\ngrow\n4\n4\n4\n"
+}

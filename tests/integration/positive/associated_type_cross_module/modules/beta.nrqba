@@ -1,0 +1,17 @@
+module beta;
+
+public interface Counter {
+    type Count;
+    int function next();
+    int function current();
+}
+
+public struct Ticker {
+    public int n;
+}
+
+impl Counter for Ticker {
+    type Count = int;
+    int function next() { self.n = self.n + 1; return self.n; }
+    int function current() { return self.n; }
+}
