@@ -3779,7 +3779,7 @@ public class VulkanGpu {
         let bool clear_depth = (key_clear & CMD_CLEAR_DEPTH) != 0;
         if (swapchain) {
             var vulkan_types.VkAttachmentDescription d = zero_attachment_desc();
-            d.format = layout.color_formats[0] as int32;
+            d.format = format_to_vulkan(layout.color_formats[0]) as int32;
             d.samples = vulkan_types.VK_SAMPLE_COUNT_1_BIT;
             d.loadOp = clear_color
                 ? vulkan_types.VK_ATTACHMENT_LOAD_OP_CLEAR
@@ -3802,7 +3802,7 @@ public class VulkanGpu {
             var int ci = 0;
             while (ci < layout.color_count) {
                 var vulkan_types.VkAttachmentDescription d = zero_attachment_desc();
-                d.format = layout.color_formats[ci] as int32;
+                d.format = format_to_vulkan(layout.color_formats[ci]) as int32;
                 d.samples = vulkan_types.VK_SAMPLE_COUNT_1_BIT;
                 d.loadOp = clear_color
                     ? vulkan_types.VK_ATTACHMENT_LOAD_OP_CLEAR
@@ -3825,7 +3825,7 @@ public class VulkanGpu {
             color_att_count = layout.color_count;
             if (layout.depth_format != GPU_FORMAT_UNKNOWN) {
                 var vulkan_types.VkAttachmentDescription dd = zero_attachment_desc();
-                dd.format = layout.depth_format as int32;
+                dd.format = format_to_vulkan(layout.depth_format) as int32;
                 dd.samples = vulkan_types.VK_SAMPLE_COUNT_1_BIT;
                 dd.loadOp = clear_depth
                     ? vulkan_types.VK_ATTACHMENT_LOAD_OP_CLEAR
@@ -6225,6 +6225,412 @@ public class VulkanGpu {
         ns.self_handle = GpuHandle { index: handle.index, generation: handle.generation };
         self.slots[handle.index as int] = ns;
         return result.ok(GpuHandle { index: handle.index, generation: handle.generation });
+    }
+
+    // Creates (or reuses from the pipeline cache) a graphics pipeline for the
+    // supplied declaration. The pipeline is built against the canonical render
+    // pass for its target layout and declares one 128-byte vertex/fragment push
+    // constant range plus the layout's single descriptor set.
+    public function create_graphics_pipeline(
+        GraphicsPipelineDesc desc
+    ) -> result.Result<GpuHandle, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (self.device_lost) {
+            return result.err(GPU_ERR_BACKEND);
+        }
+        let int desc_code = validate_graphics_pipeline_desc(desc);
+        if (desc_code != GPU_OK) {
+            return result.err(desc_code);
+        }
+        let int vertex_status = self.handle_matches_kind(
+            desc.vertex_shader, GPU_KIND_SHADER);
+        if (vertex_status != GPU_OK) {
+            return result.err(vertex_status);
+        }
+        let int fragment_status = self.handle_matches_kind(
+            desc.fragment_shader, GPU_KIND_SHADER);
+        if (fragment_status != GPU_OK) {
+            return result.err(fragment_status);
+        }
+        let int layout_status = self.handle_matches_kind(
+            desc.pipeline_layout, GPU_KIND_DESCRIPTOR_LAYOUT);
+        if (layout_status != GPU_OK) {
+            return result.err(layout_status);
+        }
+        let GpuHandle cached = self.pipeline_cache.lookup(desc);
+        if (!handle_is_null(cached)) {
+            let int cached_status = self.registry.handle_status(cached);
+            if (cached_status == GPU_OK
+                && (cached.index as int) > 0
+                && (cached.index as int) < self.capacity
+                && self.slots[cached.index as int].kind == GPU_KIND_PIPELINE) {
+                return result.ok(GpuHandle {
+                    index: cached.index, generation: cached.generation
+                });
+            }
+        }
+        let NativeSlot vslot = self.slots[desc.vertex_shader.index as int];
+        let NativeSlot fslot = self.slots[desc.fragment_shader.index as int];
+        let NativeSlot layout_slot =
+            self.slots[desc.pipeline_layout.index as int];
+        if (vslot.shader_module == nullptr || fslot.shader_module == nullptr
+            || layout_slot.descriptor_layout == nullptr) {
+            return result.err(GPU_ERR_PIPELINE_SHADER);
+        }
+        @Nullable var vulkan_types.VkRenderPass render_pass = nullptr;
+        let int rp_status = self.get_or_create_renderpass(
+            desc.targets, 0, false, &render_pass);
+        if (rp_status != GPU_OK || render_pass == nullptr) {
+            if (rp_status != GPU_OK) {
+                return result.err(rp_status);
+            }
+            return result.err(GPU_ERR_BACKEND);
+        }
+        var vulkan_types.VkDescriptorSetLayout native_set =
+            layout_slot.descriptor_layout;
+        var ptr void set_layouts_ptr = (&native_set) as ptr void;
+        var vulkan_types.VkPushConstantRange push_range =
+            vulkan_types.VkPushConstantRange {
+                stageFlags: vulkan_types.VK_SHADER_STAGE_VERTEX_BIT
+                    | vulkan_types.VK_SHADER_STAGE_FRAGMENT_BIT,
+                offset: 0 as uint32,
+                size: GPU_PIPELINE_MAX_PUSH_BYTES as uint32
+            };
+        var vulkan_types.VkPipelineLayoutCreateInfo layout_info =
+            vulkan_types.VkPipelineLayoutCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                setLayoutCount: 1 as uint32,
+                pSetLayouts: set_layouts_ptr,
+                pushConstantRangeCount: 1 as uint32,
+                pPushConstantRanges: &push_range
+            };
+        @Nullable var vulkan_types.VkPipelineLayout native_layout = nullptr;
+        let vulkan_types.VkResult made_layout =
+            self.vk_device.create_pipeline_layout(&layout_info, &native_layout);
+        if (made_layout != vulkan_types.VK_SUCCESS
+            || native_layout == nullptr) {
+            return result.err(self.note_device_result(made_layout));
+        }
+        var vulkan_types.VkPipelineShaderStageCreateInfo[2] stages = [
+            vulkan_types.VkPipelineShaderStageCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                stage: vulkan_types.VK_SHADER_STAGE_VERTEX_BIT,
+                shader_module: vslot.shader_module,
+                pName: "main" as vulkan_types.CStr,
+                pSpecializationInfo: nullptr
+            },
+            vulkan_types.VkPipelineShaderStageCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                stage: vulkan_types.VK_SHADER_STAGE_FRAGMENT_BIT,
+                shader_module: fslot.shader_module,
+                pName: "main" as vulkan_types.CStr,
+                pSpecializationInfo: nullptr
+            }
+        ];
+        let vulkan_types.VkVertexInputBindingDescription zero_binding =
+            vulkan_types.VkVertexInputBindingDescription {
+                binding: 0 as uint32,
+                stride: 0 as uint32,
+                inputRate: 0 as int32
+            };
+        var vulkan_types.VkVertexInputBindingDescription[4] vbindings = [
+            zero_binding, zero_binding, zero_binding, zero_binding
+        ];
+        var int bi = 0;
+        while (bi < (desc.binding_count as int)) {
+            vbindings[bi] = vulkan_types.VkVertexInputBindingDescription {
+                binding: desc.bindings[bi].binding,
+                stride: desc.bindings[bi].stride,
+                inputRate: desc.bindings[bi].input_rate as int32
+            };
+            bi = bi + 1;
+        }
+        let vulkan_types.VkVertexInputAttributeDescription zero_attribute =
+            vulkan_types.VkVertexInputAttributeDescription {
+                location: 0 as uint32,
+                binding: 0 as uint32,
+                format: 0 as int32,
+                offset: 0 as uint32
+            };
+        var vulkan_types.VkVertexInputAttributeDescription[8] vattributes = [
+            zero_attribute, zero_attribute, zero_attribute, zero_attribute,
+            zero_attribute, zero_attribute, zero_attribute, zero_attribute
+        ];
+        var int ai = 0;
+        while (ai < (desc.attribute_count as int)) {
+            vattributes[ai] = vulkan_types.VkVertexInputAttributeDescription {
+                location: desc.attributes[ai].location,
+                binding: desc.attributes[ai].binding,
+                format: format_to_vulkan(desc.attributes[ai].format) as int32,
+                offset: desc.attributes[ai].offset
+            };
+            ai = ai + 1;
+        }
+        var vulkan_types.VkPipelineVertexInputStateCreateInfo vertex_input =
+            vulkan_types.VkPipelineVertexInputStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                vertexBindingDescriptionCount: desc.binding_count,
+                pVertexBindingDescriptions: &vbindings[0],
+                vertexAttributeDescriptionCount: desc.attribute_count,
+                pVertexAttributeDescriptions: &vattributes[0]
+            };
+        var int32 vk_topology = vulkan_types.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
+        if (desc.topology == GPU_TOPOLOGY_TRIANGLE_STRIP) {
+            vk_topology = vulkan_types.VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
+        } else if (desc.topology == GPU_TOPOLOGY_LINE_LIST) {
+            vk_topology = vulkan_types.VK_PRIMITIVE_TOPOLOGY_LINE_LIST;
+        } else if (desc.topology == GPU_TOPOLOGY_LINE_STRIP) {
+            vk_topology = vulkan_types.VK_PRIMITIVE_TOPOLOGY_LINE_STRIP;
+        } else if (desc.topology == GPU_TOPOLOGY_POINT_LIST) {
+            vk_topology = vulkan_types.VK_PRIMITIVE_TOPOLOGY_POINT_LIST;
+        }
+        var vulkan_types.VkPipelineInputAssemblyStateCreateInfo input_asm =
+            vulkan_types.VkPipelineInputAssemblyStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                topology: vk_topology,
+                primitiveRestartEnable: vulkan_types.VK_FALSE
+            };
+        var vulkan_types.VkPipelineViewportStateCreateInfo viewport_state =
+            vulkan_types.VkPipelineViewportStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                viewportCount: 1 as uint32,
+                pViewports: nullptr,
+                scissorCount: 1 as uint32,
+                pScissors: nullptr
+            };
+        var uint32 vk_cull = vulkan_types.VK_CULL_MODE_NONE;
+        if (desc.cull_mode == GPU_CULL_FRONT) {
+            vk_cull = vulkan_types.VK_CULL_MODE_FRONT_BIT;
+        } else if (desc.cull_mode == GPU_CULL_BACK) {
+            vk_cull = vulkan_types.VK_CULL_MODE_BACK_BIT;
+        }
+        var int32 vk_front = vulkan_types.VK_FRONT_FACE_COUNTER_CLOCKWISE;
+        if (desc.front_face == GPU_FRONT_FACE_CW) {
+            vk_front = vulkan_types.VK_FRONT_FACE_CLOCKWISE;
+        }
+        var int32 vk_polygon = vulkan_types.VK_POLYGON_MODE_FILL;
+        if (desc.polygon_mode == GPU_POLYGON_LINE) {
+            vk_polygon = vulkan_types.VK_POLYGON_MODE_LINE;
+        }
+        var vulkan_types.VkPipelineRasterizationStateCreateInfo raster =
+            vulkan_types.VkPipelineRasterizationStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                depthClampEnable: vulkan_types.VK_FALSE,
+                rasterizerDiscardEnable: vulkan_types.VK_FALSE,
+                polygonMode: vk_polygon,
+                cullMode: vk_cull,
+                frontFace: vk_front,
+                depthBiasEnable: vulkan_types.VK_FALSE,
+                depthBiasConstantFactor: 0.0 as float,
+                depthBiasClamp: 0.0 as float,
+                depthBiasSlopeFactor: 0.0 as float,
+                lineWidth: 1.0 as float
+            };
+        var vulkan_types.VkPipelineMultisampleStateCreateInfo multisample =
+            vulkan_types.VkPipelineMultisampleStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                rasterizationSamples: vulkan_types.VK_SAMPLE_COUNT_1_BIT,
+                sampleShadingEnable: vulkan_types.VK_FALSE,
+                minSampleShading: 1.0 as float,
+                pSampleMask: nullptr,
+                alphaToCoverageEnable: vulkan_types.VK_FALSE,
+                alphaToOneEnable: vulkan_types.VK_FALSE
+            };
+        var vulkan_types.VkStencilOpState stencil_default =
+            vulkan_types.VkStencilOpState {
+                failOp: vulkan_types.VK_STENCIL_OP_KEEP,
+                passOp: vulkan_types.VK_STENCIL_OP_KEEP,
+                depthFailOp: vulkan_types.VK_STENCIL_OP_KEEP,
+                compareOp: vulkan_types.VK_COMPARE_OP_ALWAYS,
+                compareMask: 0 as uint32,
+                writeMask: 0 as uint32,
+                reference: 0 as uint32
+            };
+        var vulkan_types.VkPipelineDepthStencilStateCreateInfo depth_state =
+            vulkan_types.VkPipelineDepthStencilStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                depthTestEnable: desc.depth_test
+                    ? vulkan_types.VK_TRUE : vulkan_types.VK_FALSE,
+                depthWriteEnable: desc.depth_write
+                    ? vulkan_types.VK_TRUE : vulkan_types.VK_FALSE,
+                depthCompareOp: desc.depth_compare as int32,
+                depthBoundsTestEnable: vulkan_types.VK_FALSE,
+                stencilTestEnable: vulkan_types.VK_FALSE,
+                front: stencil_default,
+                back: stencil_default,
+                minDepthBounds: 0.0 as float,
+                maxDepthBounds: 1.0 as float
+            };
+        var ptr void depth_state_ptr = (&depth_state) as ptr void;
+        var vulkan_types.VkPipelineColorBlendAttachmentState blend_att =
+            vulkan_types.VkPipelineColorBlendAttachmentState {
+                blendEnable: vulkan_types.VK_FALSE,
+                srcColorBlendFactor: vulkan_types.VK_BLEND_FACTOR_ONE,
+                dstColorBlendFactor: vulkan_types.VK_BLEND_FACTOR_ZERO,
+                colorBlendOp: vulkan_types.VK_BLEND_OP_ADD,
+                srcAlphaBlendFactor: vulkan_types.VK_BLEND_FACTOR_ONE,
+                dstAlphaBlendFactor: vulkan_types.VK_BLEND_FACTOR_ZERO,
+                alphaBlendOp: vulkan_types.VK_BLEND_OP_ADD,
+                colorWriteMask: vulkan_types.VK_COLOR_COMPONENT_ALL
+            };
+        if (desc.blend_mode == GPU_BLEND_ALPHA) {
+            blend_att.blendEnable = vulkan_types.VK_TRUE;
+            blend_att.srcColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
+            blend_att.dstColorBlendFactor =
+                vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            blend_att.srcAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
+            blend_att.dstAlphaBlendFactor =
+                vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        } else if (desc.blend_mode == GPU_BLEND_ADDITIVE) {
+            blend_att.blendEnable = vulkan_types.VK_TRUE;
+            blend_att.srcColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
+            blend_att.dstColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
+            blend_att.srcAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
+            blend_att.dstAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
+        } else if (desc.blend_mode == GPU_BLEND_PREMULTIPLIED) {
+            blend_att.blendEnable = vulkan_types.VK_TRUE;
+            blend_att.srcColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
+            blend_att.dstColorBlendFactor =
+                vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            blend_att.srcAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
+            blend_att.dstAlphaBlendFactor =
+                vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        }
+        let int color_target_count = desc.targets.color_count;
+        var vulkan_types.VkPipelineColorBlendAttachmentState[4] blend_atts = [
+            blend_att, blend_att, blend_att, blend_att
+        ];
+        var int ci = 0;
+        while (ci < color_target_count) {
+            blend_atts[ci] = blend_att;
+            ci = ci + 1;
+        }
+        let float bz = 0.0 as float;
+        var vulkan_types.VkPipelineColorBlendStateCreateInfo color_blend =
+            vulkan_types.VkPipelineColorBlendStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                logicOpEnable: vulkan_types.VK_FALSE,
+                logicOp: vulkan_types.VK_LOGIC_OP_COPY,
+                attachmentCount: color_target_count as uint32,
+                pAttachments: &blend_atts[0],
+                blendConstants: [bz, bz, bz, bz]
+            };
+        var int32[2] dyn_states = [
+            vulkan_types.VK_DYNAMIC_STATE_VIEWPORT,
+            vulkan_types.VK_DYNAMIC_STATE_SCISSOR
+        ];
+        var vulkan_types.VkPipelineDynamicStateCreateInfo dyn_state =
+            vulkan_types.VkPipelineDynamicStateCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                dynamicStateCount: 2 as uint32,
+                pDynamicStates: &dyn_states[0]
+            };
+        var vulkan_types.VkGraphicsPipelineCreateInfo gp_info =
+            vulkan_types.VkGraphicsPipelineCreateInfo {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                stageCount: 2 as uint32,
+                pStages: &stages[0],
+                pVertexInputState: &vertex_input,
+                pInputAssemblyState: &input_asm,
+                pTessellationState: nullptr,
+                pViewportState: &viewport_state,
+                pRasterizationState: &raster,
+                pMultisampleState: &multisample,
+                pDepthStencilState: depth_state_ptr,
+                pColorBlendState: &color_blend,
+                pDynamicState: &dyn_state,
+                layout: native_layout,
+                renderPass: render_pass,
+                subpass: 0 as uint32,
+                basePipelineHandle: nullptr,
+                basePipelineIndex: (0 - 1) as int32
+            };
+        @Nullable var vulkan_types.VkPipeline native_pipeline = nullptr;
+        let vulkan_types.VkResult made_pipeline =
+            self.vk_device.create_graphics_pipelines(
+                1 as uint32, &gp_info, &native_pipeline);
+        if (made_pipeline != vulkan_types.VK_SUCCESS
+            || native_pipeline == nullptr) {
+            self.vk_device.destroy_pipeline_layout(native_layout);
+            return result.err(self.note_device_result(made_pipeline));
+        }
+        var GpuHandle handle = handle_null();
+        switch (self.registry.create_object(GPU_KIND_PIPELINE)) {
+            case Result.Ok(GpuHandle made): { handle = made; }
+            case Result.Err(int err): {
+                self.vk_device.destroy_pipeline(native_pipeline);
+                self.vk_device.destroy_pipeline_layout(native_layout);
+                return result.err(err);
+            }
+        }
+        var NativeSlot ns = zero_native_slot();
+        ns.kind = GPU_KIND_PIPELINE;
+        ns.pipeline = native_pipeline;
+        ns.pipeline_layout = native_layout;
+        ns.layout_handle = GpuHandle {
+            index: desc.pipeline_layout.index,
+            generation: desc.pipeline_layout.generation
+        };
+        ns.shader_handle = GpuHandle {
+            index: desc.vertex_shader.index,
+            generation: desc.vertex_shader.generation
+        };
+        ns.fragment_shader = GpuHandle {
+            index: desc.fragment_shader.index,
+            generation: desc.fragment_shader.generation
+        };
+        ns.push_bytes = GPU_PIPELINE_MAX_PUSH_BYTES as uint32;
+        ns.is_graphics_pipeline = true;
+        ns.color_count = desc.targets.color_count as int32;
+        var int cf = 0;
+        while (cf < 4) {
+            ns.color_formats[cf] = desc.targets.color_formats[cf];
+            cf = cf + 1;
+        }
+        ns.depth_format = desc.targets.depth_format as int32;
+        ns.samples = desc.targets.samples as int32;
+        ns.self_handle = GpuHandle {
+            index: handle.index, generation: handle.generation
+        };
+        self.slots[handle.index as int] = ns;
+        let int inserted = self.pipeline_cache.insert(
+            desc, GpuHandle { index: handle.index, generation: handle.generation },
+            desc.pipeline_layout);
+        if (inserted != GPU_OK) {
+            self.vk_device.destroy_pipeline(native_pipeline);
+            self.vk_device.destroy_pipeline_layout(native_layout);
+            self.drop_registry_handle(handle);
+            return result.err(inserted);
+        }
+        return result.ok(GpuHandle {
+            index: handle.index, generation: handle.generation
+        });
     }
 
     private function mark_set_references(GpuHandle set_handle, uint64 serial) -> int {
