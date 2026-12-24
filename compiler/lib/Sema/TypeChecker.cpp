@@ -2818,6 +2818,9 @@ bool TypeChecker::check(Program& program) {
   structs_.clear();
   type_aliases_.clear();
   generic_structs_.clear();
+  bound_interfaces_by_body_.clear();
+  associated_bindings_by_function_.clear();
+  registered_interface_programs_.clear();
   current_module_ = program.module_name();
   checked_module_ = current_module_;
   entry_module_ = current_module_;
@@ -3187,6 +3190,9 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   structs_.clear();
   type_aliases_.clear();
   generic_structs_.clear();
+  bound_interfaces_by_body_.clear();
+  associated_bindings_by_function_.clear();
+  registered_interface_programs_.clear();
   enums_.clear();
   generic_enums_.clear();
   adts_.clear();
@@ -3811,6 +3817,11 @@ void TypeChecker::check_function(FunctionDecl& function) {
   // its instance and checks it before the call itself is typed. The caller's
   // function-level state is saved here and restored on the way out.
   FunctionStateGuard guard(*this);
+  // A method body cloned from an `impl` block keeps that block's associated-type
+  // bindings, so `Self::Item` resolves to the concrete binding in locals too.
+  if (const auto associated = associated_bindings_by_function_.find(&function);
+      associated != associated_bindings_by_function_.end())
+    active_associated_bindings_ = associated->second.get();
   // The body is written in its own module, even when a call site in another
   // module monomorphizes it: the members of that module stay visible here, and
   // the caller's module does not.
@@ -16386,6 +16397,7 @@ TypeChecker::FunctionStateSnapshot TypeChecker::capture_function_state() const {
   state.active_closures = active_closures_;
   state.current_module = current_module_;
   state.checking_comptime_function = checking_comptime_function_;
+  state.active_associated_bindings = active_associated_bindings_;
   return state;
 }
 
@@ -16423,6 +16435,7 @@ void TypeChecker::restore_function_state(FunctionStateSnapshot& state) {
   active_closures_ = std::move(state.active_closures);
   current_module_ = std::move(state.current_module);
   checking_comptime_function_ = state.checking_comptime_function;
+  active_associated_bindings_ = state.active_associated_bindings;
 }
 
 Type TypeChecker::check_array_literal(ArrayLiteralExpr& expr) {
