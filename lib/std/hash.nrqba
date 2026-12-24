@@ -182,10 +182,6 @@ public bool function digest_matches_hex(
 const uint64 MASK32 = 0xFFFFFFFF;
 const uint64 MASK64 = 0xFFFFFFFFFFFFFFFF;
 
-uint32 function sha256_rotr(uint32 value, uint32 count) {
-    return (value >> count) | (value << ((32 as uint32) - count));
-}
-
 // FIPS 180-4 SHA-256 round constants (first 32 bits of the cube roots of the
 // first 64 primes). A static table replaces the per-round switch lookup.
 const uint32[64] SHA256_K = [
@@ -320,11 +316,11 @@ public class Sha256Context {
         while (i < 64) {
             let uint32 w15 = self.words[i - 15];
             let uint32 w2 = self.words[i - 2];
-            let uint32 s0 = sha256_rotr(w15, 7 as uint32) ^
-                sha256_rotr(w15, 18 as uint32) ^
+            let uint32 s0 = ((w15 >> (7 as uint32)) | (w15 << (25 as uint32))) ^
+                ((w15 >> (18 as uint32)) | (w15 << (14 as uint32))) ^
                 (w15 >> (3 as uint32));
-            let uint32 s1 = sha256_rotr(w2, 17 as uint32) ^
-                sha256_rotr(w2, 19 as uint32) ^
+            let uint32 s1 = ((w2 >> (17 as uint32)) | (w2 << (15 as uint32))) ^
+                ((w2 >> (19 as uint32)) | (w2 << (13 as uint32))) ^
                 (w2 >> (10 as uint32));
             self.words[i] = self.words[i - 16] + s0 + self.words[i - 7] + s1;
             i = i + 1;
@@ -339,14 +335,14 @@ public class Sha256Context {
         var uint32 h = self.h7;
         var int round = 0;
         while (round < 64) {
-            let uint32 s1 = sha256_rotr(e, 6 as uint32) ^
-                sha256_rotr(e, 11 as uint32) ^
-                sha256_rotr(e, 25 as uint32);
+            let uint32 s1 = ((e >> (6 as uint32)) | (e << (26 as uint32))) ^
+                ((e >> (11 as uint32)) | (e << (21 as uint32))) ^
+                ((e >> (25 as uint32)) | (e << (7 as uint32)));
             let uint32 ch = (e & f) ^ ((e ^ (0xFFFFFFFF as uint32)) & g);
             let uint32 temp1 = h + s1 + ch + SHA256_K[round] + self.words[round];
-            let uint32 s0 = sha256_rotr(a, 2 as uint32) ^
-                sha256_rotr(a, 13 as uint32) ^
-                sha256_rotr(a, 22 as uint32);
+            let uint32 s0 = ((a >> (2 as uint32)) | (a << (30 as uint32))) ^
+                ((a >> (13 as uint32)) | (a << (19 as uint32))) ^
+                ((a >> (22 as uint32)) | (a << (10 as uint32)));
             let uint32 maj = (a & b) ^ (a & c) ^ (b & c);
             let uint32 temp2 = s0 + maj;
             h = g;
