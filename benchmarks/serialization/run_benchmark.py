@@ -53,7 +53,7 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    compiler = Path(args.compiler)
+    compiler = Path(args.compiler).resolve()
     if not compiler.exists():
         print(f"compiler not found: {compiler}", file=sys.stderr)
         return 1
