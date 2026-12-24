@@ -2077,6 +2077,9 @@ public class VulkanGpu {
     private uint32 push_constant_limit;
     private bool device_lost;
     private bool shut_down;
+    private bool has_surface_ext;
+    private bool has_win32_surface_ext;
+    private bool has_swapchain_ext;
 
     public static function create(int capacity) -> result.Result<VulkanGpu, int> {
         if (capacity < 32 || capacity > 4096) {
@@ -2107,11 +2110,18 @@ public class VulkanGpu {
             sType: vulkan_types.VK_STRUCTURE_TYPE_APPLICATION_INFO,
             pNext: nullptr,
             pApplicationName: "NirqobaGPU" as vulkan_types.CStr,
-            applicationVersion: vulkan_types.vk_make_api_version(0 as uint32, 1 as uint32, 117 as uint32, 0 as uint32),
+            applicationVersion: vulkan_types.vk_make_api_version(0 as uint32, 1 as uint32, 125 as uint32, 0 as uint32),
             pEngineName: "Nirqoba" as vulkan_types.CStr,
-            engineVersion: vulkan_types.vk_make_api_version(0 as uint32, 1 as uint32, 117 as uint32, 0 as uint32),
+            engineVersion: vulkan_types.vk_make_api_version(0 as uint32, 1 as uint32, 125 as uint32, 0 as uint32),
             apiVersion: vulkan_types.vk_make_api_version(0 as uint32, 1 as uint32, 2 as uint32, 0 as uint32)
         };
+        // Surface presentation is opportunistic. Request the surface extensions
+        // at instance creation and fall back to a zero-extension headless
+        // instance when the platform or loader cannot provide them.
+        var vulkan_types.CStr[2] inst_ext_names = [
+            "VK_KHR_surface" as vulkan_types.CStr,
+            "VK_KHR_win32_surface" as vulkan_types.CStr
+        ];
         var vulkan_types.VkInstanceCreateInfo inst_info = vulkan_types.VkInstanceCreateInfo {
             sType: vulkan_types.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
             pNext: nullptr,
@@ -2119,11 +2129,22 @@ public class VulkanGpu {
             pApplicationInfo: &app_info,
             enabledLayerCount: 0 as uint32,
             ppEnabledLayerNames: nullptr,
-            enabledExtensionCount: 0 as uint32,
-            ppEnabledExtensionNames: nullptr
+            enabledExtensionCount: 2 as uint32,
+            ppEnabledExtensionNames: &inst_ext_names[0]
         };
         @Nullable var vulkan_types.VkInstance raw_instance = nullptr;
-        let vulkan_types.VkResult inst_res = fn_create_instance(&inst_info, nullptr, &raw_instance);
+        var vulkan_types.VkResult inst_res = fn_create_instance(&inst_info, nullptr, &raw_instance);
+        var bool has_surface_ext = false;
+        var bool has_win32_surface_ext = false;
+        if (inst_res == vulkan_types.VK_SUCCESS && raw_instance != nullptr) {
+            has_surface_ext = true;
+            has_win32_surface_ext = true;
+        } else {
+            raw_instance = nullptr;
+            inst_info.enabledExtensionCount = 0 as uint32;
+            inst_info.ppEnabledExtensionNames = nullptr;
+            inst_res = fn_create_instance(&inst_info, nullptr, &raw_instance);
+        }
         if (inst_res != vulkan_types.VK_SUCCESS || raw_instance == nullptr) {
             return result.err(GPU_ERR_BACKEND);
         }
@@ -2133,6 +2154,15 @@ public class VulkanGpu {
                 vk_inst.destroy_instance(raw_instance);
             }
             return result.err(GPU_ERR_BACKEND);
+        }
+        if (vk_inst.pfn_destroy_surface == nullptr
+            || vk_inst.pfn_create_win32_surface == nullptr
+            || vk_inst.pfn_get_surface_support == nullptr
+            || vk_inst.pfn_get_surface_capabilities == nullptr
+            || vk_inst.pfn_get_surface_formats == nullptr
+            || vk_inst.pfn_get_surface_present_modes == nullptr) {
+            has_surface_ext = false;
+            has_win32_surface_ext = false;
         }
 
         var uint32 phys_count = 0 as uint32;
@@ -2293,9 +2323,27 @@ public class VulkanGpu {
             ppEnabledExtensionNames: nullptr,
             pEnabledFeatures: nullptr
         };
+        var vulkan_types.CStr[1] dev_ext_names = [
+            "VK_KHR_swapchain" as vulkan_types.CStr
+        ];
+        if (has_surface_ext) {
+            dev_info.enabledExtensionCount = 1 as uint32;
+            dev_info.ppEnabledExtensionNames = &dev_ext_names[0];
+        }
         @Nullable var vulkan_types.VkDevice raw_device = nullptr;
-        let vulkan_types.VkResult dev_res =
+        var vulkan_types.VkResult dev_res =
             vk_inst.create_device(chosen_phys, &dev_info, &raw_device);
+        var bool has_swapchain_ext = false;
+        if (has_surface_ext) {
+            if (dev_res == vulkan_types.VK_SUCCESS && raw_device != nullptr) {
+                has_swapchain_ext = true;
+            } else {
+                raw_device = nullptr;
+                dev_info.enabledExtensionCount = 0 as uint32;
+                dev_info.ppEnabledExtensionNames = nullptr;
+                dev_res = vk_inst.create_device(chosen_phys, &dev_info, &raw_device);
+            }
+        }
         memory.deallocate(queue_infos);
         if (dev_res != vulkan_types.VK_SUCCESS || raw_device == nullptr) {
             vk_inst.destroy_instance(raw_instance);
@@ -2308,6 +2356,14 @@ public class VulkanGpu {
             }
             vk_inst.destroy_instance(raw_instance);
             return result.err(GPU_ERR_BACKEND);
+        }
+        if (has_swapchain_ext
+            && (vk_dev.pfn_create_swapchain == nullptr
+                || vk_dev.pfn_destroy_swapchain == nullptr
+                || vk_dev.pfn_get_swapchain_images == nullptr
+                || vk_dev.pfn_acquire_next_image == nullptr
+                || vk_dev.pfn_queue_present == nullptr)) {
+            has_swapchain_ext = false;
         }
 
         // Read physical device metadata.
@@ -2525,7 +2581,10 @@ public class VulkanGpu {
             device_type: device_type,
             push_constant_limit: 128 as uint32,
             device_lost: false,
-            shut_down: false
+            shut_down: false,
+            has_surface_ext: has_surface_ext,
+            has_win32_surface_ext: has_win32_surface_ext,
+            has_swapchain_ext: has_swapchain_ext
         });
     }
 
@@ -2585,6 +2644,13 @@ public class VulkanGpu {
     public function is_valid() -> bool {
         return !self.shut_down && !self.device_lost
             && self.device != nullptr && self.timeline != nullptr;
+    }
+
+    // True when the instance/device were created with the surface and
+    // swapchain extensions, so window presentation can be attempted.
+    public function supports_presentation() -> bool {
+        return self.has_surface_ext && self.has_win32_surface_ext
+            && self.has_swapchain_ext;
     }
 
     public function adapter_info() -> GpuAdapterInfo {
