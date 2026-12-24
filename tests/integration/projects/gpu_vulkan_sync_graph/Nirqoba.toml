@@ -1,0 +1,11 @@
+[package]
+name = "gpu_vulkan_sync_graph"
+version = "1.117.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "gpu_vulkan_sync_graph"
+path = "src/main.nrqba"
+
+[dependencies]
+gpu = { path = "../../../../lib/gpu" }

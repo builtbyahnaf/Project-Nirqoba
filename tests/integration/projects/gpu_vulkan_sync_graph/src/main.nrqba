@@ -1,0 +1,506 @@
+import result;
+import list;
+import gpu_types;
+import gpu_resource;
+import gpu_sync;
+import gpu_graph;
+import gpu_vulkan;
+
+int function err_handle(result.Result<GpuHandle, int> value) {
+    return match value {
+        Result.Ok(GpuHandle h) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_bool(result.Result<bool, int> value) {
+    return match value {
+        Result.Ok(bool ok) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_u32(result.Result<uint32, int> value) {
+    return match value {
+        Result.Ok(uint32 v) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+uint32 function id_of(result.Result<uint32, int> value) {
+    return match value {
+        Result.Ok(uint32 v) => v,
+        Result.Err(int err) => 0 as uint32
+    };
+}
+
+int function layout_of(result.Result<int, int> value) {
+    return match value {
+        Result.Ok(int lay) => lay,
+        Result.Err(int err) => err
+    };
+}
+
+int function plan_code(result.Result<RenderGraphPlan, int> value) {
+    return match value {
+        Result.Ok(RenderGraphPlan p) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+GpuHandle function make_handle(result.Result<GpuHandle, int> value) {
+    return match value {
+        Result.Ok(GpuHandle h) => h,
+        Result.Err(int err) => handle_null()
+    };
+}
+
+SyncBarrier function buffer_barrier(
+    GpuHandle h,
+    uint32 src_stage,
+    uint32 dst_stage,
+    uint32 src_access,
+    uint32 dst_access,
+    int src_queue,
+    int dst_queue,
+    bool xfer
+) {
+    return SyncBarrier {
+        resource: h,
+        from_step: 0,
+        to_step: 1,
+        image: false,
+        src_stage: src_stage,
+        dst_stage: dst_stage,
+        src_access: src_access,
+        dst_access: dst_access,
+        old_layout: GPU_LAYOUT_UNDEFINED,
+        new_layout: GPU_LAYOUT_UNDEFINED,
+        src_queue: src_queue,
+        dst_queue: dst_queue,
+        queue_transfer: xfer,
+        hazard: GPU_HAZARD_RAW
+    };
+}
+
+SyncBarrier function image_barrier(
+    GpuHandle h,
+    int old_layout,
+    int new_layout,
+    uint32 src_stage,
+    uint32 dst_stage,
+    uint32 src_access,
+    uint32 dst_access,
+    int src_queue,
+    int dst_queue,
+    bool xfer
+) {
+    return SyncBarrier {
+        resource: h,
+        from_step: 0,
+        to_step: 1,
+        image: true,
+        src_stage: src_stage,
+        dst_stage: dst_stage,
+        src_access: src_access,
+        dst_access: dst_access,
+        old_layout: old_layout,
+        new_layout: new_layout,
+        src_queue: src_queue,
+        dst_queue: dst_queue,
+        queue_transfer: xfer,
+        hazard: GPU_HAZARD_LAYOUT
+    };
+}
+
+GraphResource function graph_buffer(GpuHandle h, uint32 usage, uint64 size) {
+    return GraphResource {
+        handle: h,
+        image: false,
+        transient: false,
+        format: GPU_FORMAT_UNKNOWN,
+        usage: usage,
+        size: size,
+        alias_group: 0,
+        initial_layout: GPU_LAYOUT_UNDEFINED,
+        initial_stage: 0 as uint32,
+        initial_access: 0 as uint32,
+        initial_queue: 0
+    };
+}
+
+GraphResource function graph_image(GpuHandle h, int format, uint32 usage, uint64 size) {
+    return GraphResource {
+        handle: h,
+        image: true,
+        transient: false,
+        format: format,
+        usage: usage,
+        size: size,
+        alias_group: 0,
+        initial_layout: GPU_LAYOUT_UNDEFINED,
+        initial_stage: 0 as uint32,
+        initial_access: 0 as uint32,
+        initial_queue: 0
+    };
+}
+
+int function check_barriers(
+    borrow ptr VulkanGpu gpu,
+    GpuHandle buf,
+    GpuHandle img,
+    GpuHandle view
+) {
+    print("initial_layouts");
+    print(layout_of((*gpu).image_layout(img)));
+    print(layout_of((*gpu).image_layout(view)));
+
+    print("invalid_barriers");
+    print((*gpu).apply_barrier(buffer_barrier(
+        handle_null(), GPU_STAGE_TOP, GPU_STAGE_COMPUTE, GPU_ACCESS_NONE,
+        GPU_ACCESS_SHADER_READ, GPU_QUEUE_COMPUTE, GPU_QUEUE_COMPUTE, false)));
+    print((*gpu).apply_barrier(buffer_barrier(
+        buf, 0 as uint32, GPU_STAGE_COMPUTE, GPU_ACCESS_NONE,
+        GPU_ACCESS_SHADER_READ, GPU_QUEUE_COMPUTE, GPU_QUEUE_COMPUTE, false)));
+    print((*gpu).apply_barrier(buffer_barrier(
+        buf, GPU_STAGE_TOP, GPU_STAGE_COMPUTE, GPU_ACCESS_NONE,
+        0x00000100 as uint32, GPU_QUEUE_COMPUTE, GPU_QUEUE_COMPUTE, false)));
+    print((*gpu).apply_barrier(buffer_barrier(
+        buf, GPU_STAGE_TOP, GPU_STAGE_COMPUTE, GPU_ACCESS_NONE,
+        GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, GPU_QUEUE_TRANSFER, false)));
+    print((*gpu).apply_barrier(buffer_barrier(
+        buf, GPU_STAGE_TOP, GPU_STAGE_COMPUTE, GPU_ACCESS_NONE,
+        GPU_ACCESS_SHADER_READ, GPU_QUEUE_TRANSFER, GPU_QUEUE_TRANSFER, true)));
+    print((*gpu).apply_barrier(buffer_barrier(
+        buf, GPU_STAGE_COMPUTE, GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ,
+        GPU_ACCESS_SHADER_READ, GPU_QUEUE_COMPUTE, GPU_QUEUE_COMPUTE, false)));
+    print((*gpu).apply_barrier(image_barrier(
+        buf, GPU_LAYOUT_UNDEFINED, GPU_LAYOUT_TRANSFER_DST, GPU_STAGE_TOP,
+        GPU_STAGE_TRANSFER, GPU_ACCESS_NONE, GPU_ACCESS_TRANSFER_WRITE,
+        GPU_QUEUE_TRANSFER, GPU_QUEUE_TRANSFER, false)));
+    print((*gpu).apply_barrier(buffer_barrier(
+        img, GPU_STAGE_TOP, GPU_STAGE_COMPUTE, GPU_ACCESS_NONE,
+        GPU_ACCESS_SHADER_READ, GPU_QUEUE_COMPUTE, GPU_QUEUE_COMPUTE, false)));
+    print((*gpu).apply_barrier(image_barrier(
+        img, GPU_LAYOUT_GENERAL, GPU_LAYOUT_SHADER_READ_ONLY, GPU_STAGE_FRAGMENT,
+        GPU_STAGE_FRAGMENT, GPU_ACCESS_NONE, GPU_ACCESS_SHADER_READ,
+        GPU_QUEUE_GRAPHICS, GPU_QUEUE_GRAPHICS, false)));
+    print((*gpu).apply_barrier(image_barrier(
+        img, GPU_LAYOUT_UNDEFINED, 9, GPU_STAGE_TOP, GPU_STAGE_TRANSFER,
+        GPU_ACCESS_NONE, GPU_ACCESS_TRANSFER_WRITE, GPU_QUEUE_TRANSFER,
+        GPU_QUEUE_TRANSFER, false)));
+
+    print("buffer_barrier");
+    print((*gpu).apply_barrier(buffer_barrier(
+        buf, GPU_STAGE_TOP, GPU_STAGE_COMPUTE, GPU_ACCESS_NONE,
+        GPU_ACCESS_SHADER_WRITE, GPU_QUEUE_COMPUTE, GPU_QUEUE_COMPUTE, false)));
+
+    print("image_barrier");
+    print((*gpu).apply_barrier(image_barrier(
+        img, GPU_LAYOUT_UNDEFINED, GPU_LAYOUT_TRANSFER_DST, GPU_STAGE_TOP,
+        GPU_STAGE_TRANSFER, GPU_ACCESS_NONE, GPU_ACCESS_TRANSFER_WRITE,
+        GPU_QUEUE_TRANSFER, GPU_QUEUE_TRANSFER, false)));
+    print(layout_of((*gpu).image_layout(img)));
+    print(layout_of((*gpu).image_layout(view)));
+
+    print("view_barrier");
+    print((*gpu).apply_barrier(image_barrier(
+        view, GPU_LAYOUT_TRANSFER_DST, GPU_LAYOUT_SHADER_READ_ONLY,
+        GPU_STAGE_TRANSFER, GPU_STAGE_FRAGMENT, GPU_ACCESS_TRANSFER_WRITE,
+        GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, GPU_QUEUE_GRAPHICS, false)));
+    print(layout_of((*gpu).image_layout(img)));
+    print(layout_of((*gpu).image_layout(view)));
+
+    print("layout_mismatch");
+    print((*gpu).apply_barrier(image_barrier(
+        img, GPU_LAYOUT_TRANSFER_DST, GPU_LAYOUT_GENERAL, GPU_STAGE_FRAGMENT,
+        GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ, GPU_ACCESS_SHADER_WRITE,
+        GPU_QUEUE_COMPUTE, GPU_QUEUE_COMPUTE, false)));
+    print(layout_of((*gpu).image_layout(img)));
+
+    print("queue_transfer");
+    print((*gpu).apply_barrier(image_barrier(
+        img, GPU_LAYOUT_SHADER_READ_ONLY, GPU_LAYOUT_TRANSFER_SRC,
+        GPU_STAGE_FRAGMENT, GPU_STAGE_TRANSFER, GPU_ACCESS_SHADER_READ,
+        GPU_ACCESS_TRANSFER_READ, GPU_QUEUE_GRAPHICS, GPU_QUEUE_TRANSFER, true)));
+    print(layout_of((*gpu).image_layout(img)));
+    print((*gpu).apply_barrier(buffer_barrier(
+        buf, GPU_STAGE_COMPUTE, GPU_STAGE_TRANSFER, GPU_ACCESS_SHADER_WRITE,
+        GPU_ACCESS_TRANSFER_READ, GPU_QUEUE_COMPUTE, GPU_QUEUE_TRANSFER, true)));
+
+    print("redundant_image");
+    print((*gpu).apply_barrier(image_barrier(
+        img, GPU_LAYOUT_TRANSFER_SRC, GPU_LAYOUT_TRANSFER_SRC,
+        GPU_STAGE_TRANSFER, GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_READ,
+        GPU_ACCESS_TRANSFER_READ, GPU_QUEUE_TRANSFER, GPU_QUEUE_TRANSFER, false)));
+
+    print("batch");
+    var List<SyncBarrier> batch = list_new<SyncBarrier>(4);
+    list_push<SyncBarrier>(&batch, buffer_barrier(
+        buf, GPU_STAGE_TOP, GPU_STAGE_COMPUTE, GPU_ACCESS_NONE,
+        GPU_ACCESS_SHADER_WRITE, GPU_QUEUE_COMPUTE, GPU_QUEUE_COMPUTE, false));
+    list_push<SyncBarrier>(&batch, buffer_barrier(
+        buf, GPU_STAGE_COMPUTE, GPU_STAGE_TRANSFER, GPU_ACCESS_SHADER_WRITE,
+        GPU_ACCESS_TRANSFER_READ, GPU_QUEUE_COMPUTE, GPU_QUEUE_TRANSFER, true));
+    print((*gpu).apply_barriers(&batch));
+
+    print("batch_atomic");
+    var List<SyncBarrier> bad_batch = list_new<SyncBarrier>(4);
+    list_push<SyncBarrier>(&bad_batch, image_barrier(
+        img, GPU_LAYOUT_TRANSFER_SRC, GPU_LAYOUT_GENERAL, GPU_STAGE_TRANSFER,
+        GPU_STAGE_COMPUTE, GPU_ACCESS_TRANSFER_READ, GPU_ACCESS_SHADER_WRITE,
+        GPU_QUEUE_COMPUTE, GPU_QUEUE_COMPUTE, false));
+    list_push<SyncBarrier>(&bad_batch, image_barrier(
+        img, GPU_LAYOUT_TRANSFER_SRC, GPU_LAYOUT_SHADER_READ_ONLY,
+        GPU_STAGE_TRANSFER, GPU_STAGE_FRAGMENT, GPU_ACCESS_TRANSFER_READ,
+        GPU_ACCESS_SHADER_READ, GPU_QUEUE_GRAPHICS, GPU_QUEUE_GRAPHICS, false));
+    print((*gpu).apply_barriers(&bad_batch));
+    print(layout_of((*gpu).image_layout(img)));
+
+    print("stale_barrier");
+    var GpuHandle temp = make_handle((*gpu).create_buffer(BufferDesc {
+        size: 16 as uint64,
+        usage: GPU_BUFFER_USAGE_STORAGE,
+        memory_hint: GPU_MEMORY_DEVICE
+    }));
+    print(err_bool((*gpu).release_resource(temp)));
+    print((*gpu).apply_barrier(buffer_barrier(
+        temp, GPU_STAGE_TOP, GPU_STAGE_COMPUTE, GPU_ACCESS_NONE,
+        GPU_ACCESS_SHADER_WRITE, GPU_QUEUE_COMPUTE, GPU_QUEUE_COMPUTE, false)));
+    return 0;
+}
+
+int function check_render_graph(
+    borrow ptr VulkanGpu gpu,
+    GpuHandle buf,
+    GpuHandle img,
+    GpuHandle buf2
+) {
+    print("graph_build");
+    let result.Result<RenderGraph, int> made = RenderGraph.create(4, 6, 16, 4);
+    switch (made) {
+        case Result.Ok(RenderGraph graph): {
+            let uint32 buf_usage = GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_TRANSFER_SRC
+                | GPU_BUFFER_USAGE_TRANSFER_DST;
+            let uint32 img_usage = GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_SRC
+                | GPU_IMAGE_USAGE_TRANSFER_DST | GPU_IMAGE_USAGE_STORAGE;
+            let result.Result<uint32, int> r_buf = graph.add_resource(
+                graph_buffer(buf, buf_usage, 32 as uint64));
+            let result.Result<uint32, int> r_img = graph.add_resource(
+                graph_image(img, GPU_FORMAT_R32_SFLOAT, img_usage, 64 as uint64));
+            let result.Result<uint32, int> r_buf2 = graph.add_resource(
+                graph_buffer(buf2, buf_usage, 32 as uint64));
+            print(err_u32(r_buf) + err_u32(r_img) + err_u32(r_buf2));
+            let result.Result<uint32, int> p0 = graph.add_pass(
+                GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE });
+            let result.Result<uint32, int> p1 = graph.add_pass(
+                GraphPass { kind: GRAPH_PASS_GRAPHICS, queue: GPU_QUEUE_GRAPHICS });
+            let result.Result<uint32, int> p2 = graph.add_pass(
+                GraphPass { kind: GRAPH_PASS_TRANSFER, queue: GPU_QUEUE_TRANSFER });
+            print(err_u32(p0) + err_u32(p1) + err_u32(p2));
+            let uint32 buf_id = id_of(r_buf);
+            let uint32 img_id = id_of(r_img);
+            let uint32 buf2_id = id_of(r_buf2);
+            print("graph_access");
+            print(err_bool(graph.pass_write(0 as uint32, buf_id, GPU_LAYOUT_UNDEFINED,
+                GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE)));
+            print(err_bool(graph.pass_write(0 as uint32, img_id, GPU_LAYOUT_GENERAL,
+                GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE)));
+            print(err_bool(graph.pass_read(1 as uint32, buf_id, GPU_LAYOUT_UNDEFINED,
+                GPU_STAGE_VERTEX, GPU_ACCESS_SHADER_READ)));
+            print(err_bool(graph.pass_read(1 as uint32, img_id, GPU_LAYOUT_SHADER_READ_ONLY,
+                GPU_STAGE_FRAGMENT, GPU_ACCESS_SHADER_READ)));
+            print(err_bool(graph.pass_read(2 as uint32, img_id, GPU_LAYOUT_TRANSFER_SRC,
+                GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_READ)));
+            print(err_bool(graph.pass_write(2 as uint32, buf2_id, GPU_LAYOUT_UNDEFINED,
+                GPU_STAGE_TRANSFER, GPU_ACCESS_TRANSFER_WRITE)));
+            print(err_bool(graph.pass_read(0 as uint32, 99 as uint32, GPU_LAYOUT_GENERAL,
+                GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ)));
+            print(err_bool(graph.pass_read(0 as uint32, buf_id, GPU_LAYOUT_UNDEFINED,
+                GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ)));
+
+            let result.Result<RenderGraphPlan, int> compiled = graph.compile();
+            switch (compiled) {
+                case Result.Ok(RenderGraphPlan plan): {
+                    print("graph_plan");
+                    print(plan.pass_count());
+                    print(plan.edge_count());
+                    print(plan.barrier_count());
+                    print(plan.hazard_count(GPU_HAZARD_INITIAL));
+                    print(plan.hazard_count(GPU_HAZARD_RAW));
+                    print(plan.hazard_count(GPU_HAZARD_QUEUE));
+                    print(plan.lifetime_count());
+                    print(plan.aliased_resource_count());
+                    var int ei = 0;
+                    while (ei < plan.edge_count()) {
+                        switch (plan.edge_at(ei)) {
+                            case Result.Ok(GraphEdge e): {
+                                print(e.from_pass);
+                                print(e.to_pass);
+                                print(e.kind);
+                            }
+                            case Result.Err(int err): { print(err); }
+                        }
+                        ei = ei + 1;
+                    }
+                    var int bi = 0;
+                    while (bi < plan.barrier_count()) {
+                        switch (plan.barrier_at(bi)) {
+                            case Result.Ok(SyncBarrier b): {
+                                print(b.resource.index);
+                                print(b.image ? 1 : 0);
+                                print(b.old_layout);
+                                print(b.new_layout);
+                                print(b.src_stage);
+                                print(b.dst_stage);
+                                print(b.src_queue);
+                                print(b.dst_queue);
+                                print(b.queue_transfer ? 1 : 0);
+                                print(b.hazard);
+                            }
+                            case Result.Err(int err): { print(err); }
+                        }
+                        bi = bi + 1;
+                    }
+                    print("graph_apply");
+                    print((*gpu).apply_render_graph_plan(&plan));
+                    print(layout_of((*gpu).image_layout(img)));
+                    print("graph_idle");
+                    print((*gpu).wait_idle());
+                    print(layout_of((*gpu).image_layout(img)));
+                    print("graph_compile_again");
+                    let result.Result<RenderGraphPlan, int> again = graph.compile();
+                    switch (again) {
+                        case Result.Ok(RenderGraphPlan plan2): {
+                            print(plan2.plan_signature() == plan.plan_signature() ? 1 : 0);
+                            print(graph.compile_count());
+                        }
+                        case Result.Err(int err): { print(err); return 1; }
+                    }
+                    return 0;
+                }
+                case Result.Err(int err): {
+                    print("graph_compile_err");
+                    print(err);
+                    let GraphDiagnostic diag = graph.diagnostic();
+                    print(diag.code);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(int err): {
+            print("graph_create_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function check_graph_errors(GpuHandle buf) {
+    print("graph_cycle");
+    let result.Result<RenderGraph, int> made = RenderGraph.create(4, 4, 8, 4);
+    switch (made) {
+        case Result.Ok(RenderGraph graph): {
+            let result.Result<uint32, int> r = graph.add_resource(
+                graph_buffer(buf, GPU_BUFFER_USAGE_STORAGE, 32 as uint64));
+            let uint32 rid = id_of(r);
+            let int created = err_u32(graph.add_pass(
+                GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE }))
+                + err_u32(graph.add_pass(
+                GraphPass { kind: GRAPH_PASS_COMPUTE, queue: GPU_QUEUE_COMPUTE }));
+            print(created);
+            print(err_bool(graph.pass_write(0 as uint32, rid, GPU_LAYOUT_UNDEFINED,
+                GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_WRITE)));
+            print(err_bool(graph.pass_read(1 as uint32, rid, GPU_LAYOUT_UNDEFINED,
+                GPU_STAGE_COMPUTE, GPU_ACCESS_SHADER_READ)));
+            print(err_bool(graph.add_dependency(0 as uint32, 1 as uint32)));
+            print(err_bool(graph.add_dependency(1 as uint32, 0 as uint32)));
+            print(plan_code(graph.compile()));
+            let GraphDiagnostic diag = graph.diagnostic();
+            print(diag.code);
+            print(graph.cycle_count());
+            print(match graph.cycle_pass_at(0) {
+                Result.Ok(uint32 node) => node as int,
+                Result.Err(int err) => err
+            });
+            print(match graph.cycle_pass_at(1) {
+                Result.Ok(uint32 node) => node as int,
+                Result.Err(int err) => err
+            });
+            print(match graph.cycle_pass_at(2) {
+                Result.Ok(uint32 node) => node as int,
+                Result.Err(int err) => err
+            });
+            return 0;
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function main() {
+    let result.Result<VulkanGpu, int> made = VulkanGpu.create(64);
+    switch (made) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            print(gpu.is_valid() ? 1 : 0);
+            let uint32 img_usage = GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_STORAGE
+                | GPU_IMAGE_USAGE_TRANSFER_SRC | GPU_IMAGE_USAGE_TRANSFER_DST;
+            var GpuHandle buf = make_handle(gpu.create_buffer(BufferDesc {
+                size: 32 as uint64,
+                usage: GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_TRANSFER_SRC
+                    | GPU_BUFFER_USAGE_TRANSFER_DST,
+                memory_hint: GPU_MEMORY_DEVICE
+            }));
+            var GpuHandle buf2 = make_handle(gpu.create_buffer(BufferDesc {
+                size: 32 as uint64,
+                usage: GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_TRANSFER_SRC
+                    | GPU_BUFFER_USAGE_TRANSFER_DST,
+                memory_hint: GPU_MEMORY_DEVICE
+            }));
+            var GpuHandle img = make_handle(gpu.create_image(ImageDesc {
+                width: 4 as uint32, height: 4 as uint32, depth: 1 as uint32,
+                mip_levels: 1 as uint32, array_layers: 1 as uint32,
+                format: GPU_FORMAT_R32_SFLOAT, usage: img_usage, samples: 1 as uint32
+            }));
+            var GpuHandle view = make_handle(gpu.create_image_view(img));
+            print("objects");
+            print(handle_is_null(buf) ? 0 : 1);
+            print(handle_is_null(buf2) ? 0 : 1);
+            print(handle_is_null(img) ? 0 : 1);
+            print(handle_is_null(view) ? 0 : 1);
+            var int status = check_barriers(&gpu, buf, img, view);
+            if (status == 0) {
+                status = check_render_graph(&gpu, buf, img, buf2);
+            }
+            if (status == 0) {
+                status = check_graph_errors(buf);
+            }
+            print("release");
+            print(err_bool(gpu.release_resource(view)));
+            print(err_bool(gpu.release_resource(img)));
+            print(err_bool(gpu.release_resource(buf2)));
+            print(err_bool(gpu.release_resource(buf)));
+            print("counts");
+            print(gpu.live_resource_count());
+            print(gpu.retired_resource_count());
+            print("shutdown");
+            print(gpu.shutdown());
+            print(gpu.is_shutdown() ? 1 : 0);
+            if (status != 0) {
+                return status;
+            }
+            print("sync_graph_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_create_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}

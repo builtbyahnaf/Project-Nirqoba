@@ -1,0 +1,6 @@
+{
+  "mode": "project_run",
+  "requires_vulkan": true,
+  "expect_exit": 0,
+  "expect_stdout": "gpu_ready\n1\nobjects\n1\n1\n1\n1\ninitial_layouts\n0\n0\ninvalid_barriers\n15\n15\n15\n15\n15\n27\n15\n15\n15\n15\nbuffer_barrier\n0\nimage_barrier\n0\n6\n6\nview_barrier\n0\n4\n4\nlayout_mismatch\n15\n4\nqueue_transfer\n0\n5\n0\nredundant_image\n27\nbatch\n0\nbatch_atomic\n15\n5\nstale_barrier\n0\n5\ngraph_build\n0\n0\ngraph_access\n0\n0\n0\n0\n0\n0\n17\n18\ngraph_plan\n3\n2\n4\n1\n2\n1\n3\n0\n0\n1\n1\n0\n1\n1\n3\n1\n0\n1\n1\n8\n2\n2\n0\n6\n1\n0\n0\n0\n8\n2\n2\n1\n1\n1\n3\n1\n1\n4\n8\n4\n2\n1\n1\n1\n3\n1\n4\n5\n4\n16\n1\n3\n1\n5\ngraph_apply\n0\n5\ngraph_idle\n0\n5\ngraph_compile_again\n1\n2\ngraph_cycle\n0\n0\n0\n0\n0\n16\n16\n2\n0\n1\n1\nrelease\n0\n0\n0\n0\ncounts\n0\n0\nshutdown\n0\n1\nsync_graph_ok\n"
+}
