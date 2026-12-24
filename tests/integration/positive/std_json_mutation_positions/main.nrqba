@@ -1,0 +1,153 @@
+import json;
+import result;
+import string;
+
+string_owned function key_name(int index) {
+    return "k" + string.from_int(index);
+}
+
+int function expect(bool condition, int failures) {
+    if (condition) {
+        return failures;
+    }
+    return failures + 1;
+}
+
+int function expected_before_second_pass(int pos) {
+    if (pos == 0) { return 0; }
+    if (pos < 9) { return pos + 1; }
+    if (pos < 29) { return pos + 2; }
+    return pos + 3;
+}
+
+int64 function expected_after_value(int key_index) {
+    if (key_index == 30) { return 600 as int64; }
+    return key_index as int64;
+}
+
+int function expected_after_second_pass(int pos) {
+    if (pos < 8) { return pos + 2; }
+    if (pos < 28) { return pos + 3; }
+    return pos + 5;
+}
+
+int function main() {
+    var int failures = 0;
+    var json.JsonDocument doc = json.JsonDocument.create();
+    let int32 root = doc.make_object();
+    doc.set_root(root);
+    var int i = 0;
+    while (i <= 64) {
+        doc.object_set(root, key_name(i), doc.make_int(i as int64));
+        i = i + 1;
+    }
+
+    failures = expect(doc.object_remove(root, "k1"), failures);
+    failures = expect(doc.object_remove(root, "k10"), failures);
+    failures = expect(doc.object_remove(root, "k31"), failures);
+    failures = expect(doc.object_remove(root, "k63"), failures);
+    failures = expect(doc.object_remove(root, "k64"), failures);
+    failures = expect(doc.len(root) == (60 as int32), failures);
+
+    // Replacing a value keeps its insertion position and updates every
+    // positional and keyed view of the entry.
+    failures = expect(doc.object_set(root, "k0", doc.make_int(500 as int64)), failures);
+    failures = expect(doc.object_set(root, "k30", doc.make_int(600 as int64)), failures);
+    failures = expect(doc.object_set(root, "k62", doc.make_int(700 as int64)), failures);
+    failures = expect(doc.len(root) == (60 as int32), failures);
+
+    i = 0;
+    while (i < 60) {
+        let int key_index = expected_before_second_pass(i);
+        let string_owned expected_key = key_name(key_index);
+        failures = expect(doc.key_at(root, i as int32) == expected_key, failures);
+        let int32 node = doc.at(root, i as int32);
+        failures = expect(node != json.JSON_NONE, failures);
+        failures = expect(doc.value_at(root, i as int32) == node, failures);
+        failures = expect(doc.entry_key(node) == expected_key, failures);
+        var int64 expected_value = key_index as int64;
+        if (key_index == 0) { expected_value = 500 as int64; }
+        if (key_index == 30) { expected_value = 600 as int64; }
+        if (key_index == 62) { expected_value = 700 as int64; }
+        failures = expect(doc.as_int(node) == expected_value, failures);
+        failures = expect(doc.as_int(doc.get(root, expected_key)) == expected_value, failures);
+        i = i + 1;
+    }
+    failures = expect(doc.at(root, -1 as int32) == json.JSON_NONE, failures);
+    failures = expect(doc.at(root, 60 as int32) == json.JSON_NONE, failures);
+    failures = expect(doc.key_at(root, 60 as int32) == "", failures);
+
+    // Removing entries after replacement compacts the shared child slice,
+    // and first_child_of/next_sibling_of must follow the same order.
+    failures = expect(doc.object_remove(root, "k0"), failures);
+    failures = expect(doc.object_remove(root, "k62"), failures);
+    failures = expect(doc.object_remove(root, "k32"), failures);
+    failures = expect(doc.len(root) == (57 as int32), failures);
+
+    var int32 cursor = doc.first_child_of(root);
+    i = 0;
+    while (i < 57) {
+        let int key_index = expected_after_second_pass(i);
+        let string_owned expected_key = key_name(key_index);
+        let int32 positional = doc.at(root, i as int32);
+        failures = expect(cursor != json.JSON_NONE, failures);
+        failures = expect(cursor == positional, failures);
+        failures = expect(doc.key_at(root, i as int32) == expected_key, failures);
+        failures = expect(doc.entry_key(cursor) == expected_key, failures);
+        failures = expect(doc.as_int(cursor) == expected_after_value(key_index), failures);
+        cursor = doc.next_sibling_of(cursor);
+        i = i + 1;
+    }
+    failures = expect(cursor == json.JSON_NONE, failures);
+    failures = expect(doc.get(root, "k0") == json.JSON_NONE, failures);
+    failures = expect(doc.get(root, "k32") == json.JSON_NONE, failures);
+    failures = expect(doc.get(root, "k62") == json.JSON_NONE, failures);
+
+    // Serialization must preserve the compacted order after a parse round-trip.
+    let string_owned text = json.stringify(&doc);
+    let result.Result<json.JsonDocument, json.JsonError> parsed = json.parse(text);
+    switch (parsed) {
+        case Result.Ok(json.JsonDocument d): {
+            var json.JsonDocument copy = d;
+            let int32 r = copy.root();
+            failures = expect(copy.len(r) == (57 as int32), failures);
+            i = 0;
+            while (i < 57) {
+                let int key_index = expected_after_second_pass(i);
+                failures = expect(copy.key_at(r, i as int32) == key_name(key_index), failures);
+                failures = expect(copy.as_int(copy.value_at(r, i as int32)) == expected_after_value(key_index), failures);
+                i = i + 1;
+            }
+        }
+        case Result.Err(json.JsonError e): { failures = failures + 1; }
+    }
+
+    // Arrays use the same positional slice and sibling walk.
+    var json.JsonDocument arr = json.JsonDocument.create();
+    let int32 arr_root = arr.make_array();
+    arr.set_root(arr_root);
+    i = 0;
+    while (i < 32) {
+        failures = expect(arr.array_push(arr_root, arr.make_int((i * 2) as int64)), failures);
+        i = i + 1;
+    }
+    i = 0;
+    var int32 arr_cursor = arr.first_child_of(arr_root);
+    while (i < 32) {
+        let int32 node = arr.at(arr_root, i as int32);
+        failures = expect(arr.value_at(arr_root, i as int32) == node, failures);
+        failures = expect(node == arr_cursor, failures);
+        failures = expect(arr.as_int(node) == ((i * 2) as int64), failures);
+        arr_cursor = arr.next_sibling_of(arr_cursor);
+        i = i + 1;
+    }
+    failures = expect(arr_cursor == json.JSON_NONE, failures);
+    failures = expect(arr.at(arr_root, 32 as int32) == json.JSON_NONE, failures);
+
+    print(failures);
+    if (failures == 0) {
+        print("json_mutation_positions_ok");
+        return 0;
+    }
+    return 1;
+}
