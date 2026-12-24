@@ -404,6 +404,9 @@ int run_pipeline(const PipelineOptions& options,
         const fs::path vulkan_directory = directory / "lib" / "vulkan";
         if (fs::is_directory(vulkan_directory))
           search_paths.push_back(vulkan_directory);
+        const fs::path gpu_directory = directory / "lib" / "gpu";
+        if (fs::is_directory(gpu_directory))
+          search_paths.push_back(gpu_directory);
         const fs::path sqlite_directory = directory / "lib" / "sqlite";
         if (fs::is_directory(sqlite_directory))
           search_paths.push_back(sqlite_directory);
@@ -445,6 +448,9 @@ int run_pipeline(const PipelineOptions& options,
         const fs::path vulkan_dir = lib_dir / "vulkan";
         if (fs::is_directory(vulkan_dir, ec))
           search_paths.push_back(vulkan_dir);
+        const fs::path gpu_dir = lib_dir / "gpu";
+        if (fs::is_directory(gpu_dir, ec))
+          search_paths.push_back(gpu_dir);
         const fs::path sqlite_dir = lib_dir / "sqlite";
         if (fs::is_directory(sqlite_dir, ec))
           search_paths.push_back(sqlite_dir);
