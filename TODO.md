@@ -875,8 +875,12 @@ not modified, no Linux validation is claimed, and macOS remains unsupported.
 **Status:** implemented and validated on Windows x64 in `1.047-beta`; see
 `docs/generics.md`. Unit suite `846/846` passed and the full Windows integration
 and memory-model suite passed `1,338/1,340` (`0` failed, `2` pre-existing PGO
-skips). Linux and macOS were not validated for this phase, and Linux/concurrency
-work was left untouched.
+skips). The `1.103-beta` extension adds associated types, interface composition,
+default interface methods and associated-type equality bounds; its focused
+Windows x64 run passed `31/31` selected fixtures (`27` new and `4` existing
+regression fixtures). Native Linux x86_64 validation was not rerun for the
+`1.103-beta` extension because no native Linux toolchain/WSL environment was
+available, and Linux/concurrency work was left untouched.
 
 - **Overload ranking is bound-count based:** among runtime generic templates
   whose argument shape matches, the template with the most `where` constraints
@@ -896,14 +900,26 @@ work was left untouched.
 - **Generic method restrictions:** generic methods cannot be `async`, cannot
   declare compile-time value parameters, and cannot shadow their owner's type
   parameters. Generic `comptime` methods are not supported.
-- **No specialization attributes or associated types:** generic type aliases are
-  transparent only; specialization beyond deterministic overload sets and
-  conditional `impl` bounds is not available.
+- **No general specialization attributes:** generic type aliases are transparent
+  only; specialization beyond deterministic overload sets and conditional `impl`
+  bounds is not available. Associated types, interface composition and default
+  methods are implemented in `1.103-beta` (see above).
+- **Dynamic interface projection erasure:** calling a method whose parameter or
+  return type is an associated-type projection through a dynamic interface value
+  is rejected. Use a generic bound (`where T: Interface<Item = ...>`) or call on
+  the concrete type; non-projection methods, composition upcasts and defaults
+  remain callable dynamically.
+- **Subinterface impl contract:** an `impl Sub for T` supplies the flattened
+  contract, so inherited methods must be implemented unless a default fills
+  them, inherited associated types must be re-bound, and a binding must agree
+  with a direct superinterface `impl` for the same target.
 - **Generic overload names are exclusive:** a runtime generic function cannot
   share a name with an ordinary function in the same scope, and alpha-equivalent
   generic templates are rejected as duplicates rather than treated as overloads.
-- **Platform validation:** only Windows x64 was validated for this phase; no
-  Linux or macOS generic-programming validation is claimed.
+- **Platform validation:** Windows x64 was validated for the `1.103-beta`
+  extension with a focused `31/31` fixture run; native Linux x86_64 was not
+  rerun for that extension, and no macOS generic-programming validation is
+  claimed.
 
 ## Advanced pattern matching (Micro-Phase 14) limitations
 
