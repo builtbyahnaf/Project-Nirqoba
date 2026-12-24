@@ -12879,6 +12879,128 @@ static bool type_has_symbolic_array(const Type& type) {
   return !symbols.empty();
 }
 
+Type TypeChecker::resolve_interface_member_type(const Type& type,
+                                                 const InterfaceInfo& iface,
+                                                 const ImplInfo& impl) {
+  TypeSubstitution substitution;
+  for (const auto& entry : impl.associated_bindings) {
+    substitution["Self::" + entry.first] = entry.second;
+    substitution[iface.name + "::" + entry.first] = entry.second;
+    const auto origin = iface.associated_origin.find(entry.first);
+    if (origin != iface.associated_origin.end())
+      substitution[origin->second + "::" + entry.first] = entry.second;
+  }
+  return resolve_aggregate_type(substitute_type_variables(type, substitution));
+}
+
+Type TypeChecker::resolve_associated_type(const Type& type,
+                                          unordered_set<string>& active,
+                                          const SourceLocation& location,
+                                          bool report) {
+  if (!type.is_associated_type()) return type;
+  const string owner = type.associated_owner();
+  const string member = type.associated_member();
+  const string full = owner + "::" + member;
+  const auto resolve_binding = [&](const Type& binding) -> Type {
+    const string cycle_key = "__assoc__:" + full;
+    if (!active.insert(cycle_key).second) {
+      if (report) {
+        diagnostics_.error(diag::kTypeMismatch, location,
+                           "associated type '" + full +
+                               "' depends on itself through its binding");
+      }
+      return Type::error();
+    }
+    Type resolved = resolve_aggregate_type(binding, active, true);
+    active.erase(cycle_key);
+    return resolved;
+  };
+  if (active_associated_bindings_ != nullptr) {
+    auto direct = active_associated_bindings_->find(full);
+    if (direct != active_associated_bindings_->end())
+      return resolve_binding(direct->second);
+    auto bare = active_associated_bindings_->find(member);
+    if (bare != active_associated_bindings_->end())
+      return resolve_binding(bare->second);
+  }
+  // `Self::Item` outside an impl body or a default method has no concrete owner
+  // to ask for a binding.
+  if (owner == "Self") {
+    if (report) {
+      diagnostics_.error(
+          diag::kTypeMismatch, location,
+          "associated type 'Self::" + member +
+              "' cannot be resolved here; it is only bound inside an impl block "
+              "that writes 'type " + member + " = ...;'");
+    }
+    return Type::error();
+  }
+  // A bare interface projection (`Container::Item`) has no value-side binding
+  // unless it appeared in an implementation validation context above. Dynamic
+  // interface values erase the concrete type, so there is nothing to resolve.
+  if (find_interface(owner) != nullptr) {
+    if (report) {
+      diagnostics_.error(
+          diag::kTypeMismatch, location,
+          "associated type '" + member + "' of interface '" + owner +
+              "' cannot be resolved through a dynamic interface value; use a "
+              "generic parameter bound by 'where T: " + owner +
+              "<" + member + " = ...>' or access it through the concrete type");
+    }
+    return Type::error();
+  }
+  // Resolve a concrete projection from the deterministic set of impls that
+  // provide the associated type for this owner.
+  const auto target_matches = [&](const string& target) {
+    if (target == owner) return true;
+    if (!current_module_.empty()) {
+      if (target == current_module_ + "." + owner) return true;
+      if (owner == current_module_ + "." + target) return true;
+    }
+    return false;
+  };
+  vector<pair<string, Type>> candidates;
+  for (const auto& entry : impls_) {
+    const ImplInfo& impl = entry.second;
+    if (!target_matches(impl.target_name)) continue;
+    const InterfaceInfo* iface = find_interface(impl.interface_name);
+    if (iface == nullptr) continue;
+    if (iface->associated_origin.count(member) == 0) continue;
+    auto binding = impl.associated_bindings.find(member);
+    if (binding == impl.associated_bindings.end()) continue;
+    candidates.emplace_back(impl.interface_name, binding->second);
+  }
+  sort(candidates.begin(), candidates.end(),
+       [](const auto& left, const auto& right) {
+         return left.first < right.first;
+       });
+  if (candidates.empty()) {
+    if (report) {
+      diagnostics_.error(
+          diag::kTypeMismatch, location,
+          "cannot resolve associated type '" + member + "' for type '" + owner +
+              "': no implementation provides a binding for '" + member + "'");
+    }
+    return Type::error();
+  }
+  const string first = candidates.front().second.to_string();
+  for (size_t i = 1; i < candidates.size(); ++i) {
+    if (candidates[i].second.to_string() != first) {
+      if (report) {
+        diagnostics_.error(
+            diag::kTypeMismatch, location,
+            "associated type '" + owner + "::" + member +
+                "' is ambiguous: '" + candidates.front().first + "' binds it to '" +
+                candidates.front().second.to_string() + "' while '" +
+                candidates[i].first + "' binds it to '" +
+                candidates[i].second.to_string() + "'");
+      }
+      return Type::error();
+    }
+  }
+  return resolve_binding(candidates.front().second);
+}
+
 Type TypeChecker::resolve_aggregate_type(const Type& type) {
   unordered_set<string> active;
   return resolve_aggregate_type(type, active, false);
@@ -12888,6 +13010,9 @@ Type TypeChecker::resolve_aggregate_type(const Type& type,
                                         unordered_set<string>& active,
                                         bool behind_pointer) {
   if (!type.is_valid()) return type;
+  if (type.is_associated_type()) {
+    return resolve_associated_type(type, active, SourceLocation{}, true);
+  }
   // `Shape` as an annotation is the interface's object, not a struct with fields
   // that no declaration introduced. A generic annotation (`Into<int>`) names one
   // of the template's instances, so the instance is materialized here before its
