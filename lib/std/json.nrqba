@@ -485,7 +485,10 @@ public class JsonDocument {
         return self.append_child(arr_id, child_id);
     }
 
-    public bool function object_set(int32 obj_id, string key, int32 child_id) {
+    // Adds an entry to an object, taking ownership of `key` for the entry map
+    // instead of copying it. The key is only moved once the node is attached
+    // and the lookup index has been updated with the borrowed view.
+    public bool function object_set_owned(int32 obj_id, string_owned key, int32 child_id) {
         let int count = list_len<int32>(&self.kinds);
         if (obj_id < (0 as int32) || (obj_id as int) >= count ||
             child_id < (0 as int32) || (child_id as int) >= count) {
@@ -501,16 +504,20 @@ public class JsonDocument {
         if (existing != JSON_NONE) {
             let int32 pos = list_get<int32>(&self.child_pos, existing as int);
             self.replace_child(obj_id, existing, child_id, pos);
-            list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
             self.index_replace(obj_id, key, existing, child_id);
+            list_set<string_owned>(&self.entry_keys, child_id as int, key);
             return true;
         }
         if (!self.append_child(obj_id, child_id)) {
             return false;
         }
-        list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
         self.index_put(obj_id, key, child_id);
+        list_set<string_owned>(&self.entry_keys, child_id as int, key);
         return true;
+    }
+
+    public bool function object_set(int32 obj_id, string key, int32 child_id) {
+        return self.object_set_owned(obj_id, "" + key, child_id);
     }
 
     bool function valid_id(int32 id) {
@@ -1142,7 +1149,7 @@ int32 function parse_value(string src, borrow mut ptr ParseState st, borrow mut 
             if ((*st).failed) {
                 return JSON_NONE;
             }
-            (*doc).object_set(obj, key, val);
+            (*doc).object_set_owned(obj, key, val);
             skip_ws(src, st);
             if ((*st).pos >= (*st).len) {
                 fail_at(st, "unterminated object");
