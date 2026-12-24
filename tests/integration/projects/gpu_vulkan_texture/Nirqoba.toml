@@ -1,0 +1,11 @@
+[package]
+name = "gpu_vulkan_texture"
+version = "1.125.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "gpu_vulkan_texture"
+path = "src/main.nrqba"
+
+[dependencies]
+gpu = { path = "../../../../lib/gpu" }

@@ -1,0 +1,498 @@
+import result;
+import list;
+import fs;
+import gpu_types;
+import gpu_descriptor;
+import gpu_shader;
+import gpu_pipeline;
+import gpu_command;
+import gpu_sync;
+import gpu_vulkan;
+
+// Hardware integration fixture for texture sampling: uploads a 4x4 texture,
+// binds it through a combined image sampler descriptor set, samples it onto a
+// quad rendered into an offscreen image, and verifies the sampled colors by
+// readback after a TRANSFER_DST -> SHADER_READ_ONLY layout barrier.
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+void function put_u32_le(borrow mut ptr uint8 dst, int offset, uint32 value) {
+    dst[offset] = (value & (0xFF as uint32)) as uint8;
+    dst[offset + 1] = ((value >> (8 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 2] = ((value >> (16 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 3] = ((value >> (24 as uint32)) & (0xFF as uint32)) as uint8;
+}
+
+void function put_tex_vertex(
+    borrow mut ptr uint8 dst, int base,
+    uint32 px, uint32 py, uint32 pu, uint32 pv
+) {
+    put_u32_le(dst, base, px);
+    put_u32_le(dst, base + 4, py);
+    put_u32_le(dst, base + 8, 0x00000000 as uint32);
+    put_u32_le(dst, base + 12, 0x3F800000 as uint32);
+    put_u32_le(dst, base + 16, pu);
+    put_u32_le(dst, base + 20, pv);
+}
+
+int function run_texture(borrow ptr VulkanGpu gpu) {
+    var GpuHandle vert_shader = handle_null();
+    var GpuHandle frag_shader = handle_null();
+    var int shader_count = 0;
+
+    let result.Result<ShaderModule, ShaderDiagnostic> vparsed =
+        load_shader_module_file("assets/spv/tex.vert.spv");
+    switch (vparsed) {
+        case Result.Ok(ShaderModule meta): {
+            let result.Result<list.List<uint8>, int> raw =
+                read_bytes("assets/spv/tex.vert.spv");
+            switch (raw) {
+                case Result.Ok(list.List<uint8> bytes): {
+                    var list.List<uint8> shader_bytes = bytes;
+                    switch ((*gpu).create_shader_module(&meta, &shader_bytes)) {
+                        case Result.Ok(GpuHandle h): {
+                            vert_shader = h;
+                            shader_count = shader_count + 1;
+                        }
+                        case Result.Err(int err): {
+                            print("vert_shader_err");
+                            print(err);
+                            return 1;
+                        }
+                    }
+                }
+                case Result.Err(int err): {
+                    print("vert_read_err");
+                    print(err);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): {
+            print("vert_parse_err");
+            print(diag.code);
+            return 1;
+        }
+    }
+
+    let result.Result<ShaderModule, ShaderDiagnostic> fparsed =
+        load_shader_module_file("assets/spv/tex.frag.spv");
+    switch (fparsed) {
+        case Result.Ok(ShaderModule meta): {
+            let result.Result<list.List<uint8>, int> raw =
+                read_bytes("assets/spv/tex.frag.spv");
+            switch (raw) {
+                case Result.Ok(list.List<uint8> bytes): {
+                    var list.List<uint8> shader_bytes = bytes;
+                    switch ((*gpu).create_shader_module(&meta, &shader_bytes)) {
+                        case Result.Ok(GpuHandle h): {
+                            frag_shader = h;
+                            shader_count = shader_count + 1;
+                        }
+                        case Result.Err(int err): {
+                            print("frag_shader_err");
+                            print(err);
+                            return 1;
+                        }
+                    }
+                }
+                case Result.Err(int err): {
+                    print("frag_read_err");
+                    print(err);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): {
+            print("frag_parse_err");
+            print(diag.code);
+            return 1;
+        }
+    }
+    print("shaders");
+    print(shader_count);
+
+    var GpuHandle set_layout = handle_null();
+    let result.Result<DescriptorLayout, int> layout_made =
+        DescriptorLayout.create(4);
+    switch (layout_made) {
+        case Result.Ok(DescriptorLayout layout): {
+            if (bool_status(layout.add_binding(DescriptorBinding {
+                binding: 0 as uint32,
+                kind: GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+                count: 1 as uint32,
+                stages: GPU_SHADER_FRAGMENT
+            })) != 0) {
+                print("layout_binding_err");
+                return 1;
+            }
+            switch ((*gpu).create_descriptor_layout(&layout)) {
+                case Result.Ok(GpuHandle h): { set_layout = h; }
+                case Result.Err(int err): {
+                    print("layout_err");
+                    print(err);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(int err): {
+            print("layout_create_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("layout");
+    print(handle_is_null(set_layout) ? 0 : 1);
+
+    var GpuHandle sampler = handle_null();
+    switch ((*gpu).create_sampler(SamplerDesc {
+        min_filter: GPU_FILTER_NEAREST,
+        mag_filter: GPU_FILTER_NEAREST,
+        address_u: GPU_ADDRESS_CLAMP_TO_EDGE,
+        address_v: GPU_ADDRESS_CLAMP_TO_EDGE,
+        address_w: GPU_ADDRESS_CLAMP_TO_EDGE,
+        max_lod: 1.0 as float
+    })) {
+        case Result.Ok(GpuHandle h): { sampler = h; }
+        case Result.Err(int err): {
+            print("sampler_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("sampler");
+    print(handle_is_null(sampler) ? 0 : 1);
+
+    var GpuHandle pool = handle_null();
+    switch ((*gpu).create_descriptor_pool(set_layout, 1)) {
+        case Result.Ok(GpuHandle h): { pool = h; }
+        case Result.Err(int err): {
+            print("pool_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("pool");
+    print(handle_is_null(pool) ? 0 : 1);
+
+    var GpuHandle desc_set = handle_null();
+    switch ((*gpu).allocate_descriptor_set(pool)) {
+        case Result.Ok(GpuHandle h): { desc_set = h; }
+        case Result.Err(int err): {
+            print("set_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("set");
+    print(handle_is_null(desc_set) ? 0 : 1);
+
+    var GpuHandle texture = handle_null();
+    let uint32 tex_usage = GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_DST;
+    switch ((*gpu).create_image(ImageDesc {
+        width: 4 as uint32,
+        height: 4 as uint32,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM,
+        usage: tex_usage,
+        samples: 1 as uint32
+    })) {
+        case Result.Ok(GpuHandle h): { texture = h; }
+        case Result.Err(int err): {
+            print("texture_err");
+            print(err);
+            return 1;
+        }
+    }
+
+    var ptr uint8 texels = memory.allocate<uint8>(64);
+    if (texels == nullptr) { return 1; }
+    var int row = 0;
+    while (row < 4) {
+        var int col = 0;
+        while (col < 4) {
+            let int base = (row * 4 + col) * 4;
+            if (col < 2) {
+                texels[base] = 255 as uint8;
+                texels[base + 1] = 0 as uint8;
+                texels[base + 2] = 0 as uint8;
+            } else {
+                texels[base] = 0 as uint8;
+                texels[base + 1] = 0 as uint8;
+                texels[base + 2] = 255 as uint8;
+            }
+            texels[base + 3] = 255 as uint8;
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+    let int tex_upload = (*gpu).upload_image(texture, texels, 64);
+    memory.deallocate(texels);
+    print("texture");
+    print(tex_upload);
+    if (tex_upload != 0) { return 1; }
+
+    let int updated = (*gpu).update_descriptor_set(
+        desc_set,
+        DescriptorWrite {
+            binding: 0 as uint32,
+            kind: GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+            resource: texture,
+            sampler: sampler,
+            offset: 0 as uint64,
+            range: 0 as uint64
+        });
+    print("update");
+    print(updated);
+    if (updated != 0) { return 1; }
+
+    var GpuHandle vbuf = handle_null();
+    let uint32 vb_usage = GPU_BUFFER_USAGE_VERTEX | GPU_BUFFER_USAGE_TRANSFER_DST;
+    switch ((*gpu).create_buffer(BufferDesc {
+        size: 144 as uint64,
+        usage: vb_usage,
+        memory_hint: GPU_MEMORY_DEVICE
+    })) {
+        case Result.Ok(GpuHandle h): { vbuf = h; }
+        case Result.Err(int err): {
+            print("vbuf_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("vbuf");
+    print(handle_is_null(vbuf) ? 0 : 1);
+
+    var ptr uint8 vertex_bytes = memory.allocate<uint8>(144);
+    if (vertex_bytes == nullptr) { return 1; }
+    let uint32 one = 0x3F800000 as uint32;
+    let uint32 zero = 0x00000000 as uint32;
+    let uint32 neg_q = 0xBF400000 as uint32;
+    let uint32 pos_q = 0x3F400000 as uint32;
+    put_tex_vertex(vertex_bytes, 0, neg_q, neg_q, zero, zero);
+    put_tex_vertex(vertex_bytes, 24, pos_q, neg_q, one, zero);
+    put_tex_vertex(vertex_bytes, 48, neg_q, pos_q, zero, one);
+    put_tex_vertex(vertex_bytes, 72, neg_q, pos_q, zero, one);
+    put_tex_vertex(vertex_bytes, 96, pos_q, neg_q, one, zero);
+    put_tex_vertex(vertex_bytes, 120, pos_q, pos_q, one, one);
+    let int v_upload = (*gpu).upload_buffer(vbuf, vertex_bytes, 144);
+    memory.deallocate(vertex_bytes);
+    print("vbuf_upload");
+    print(v_upload);
+    if (v_upload != 0) { return 1; }
+
+    var GpuHandle image = handle_null();
+    let uint32 img_usage = GPU_IMAGE_USAGE_COLOR_ATTACHMENT
+        | GPU_IMAGE_USAGE_TRANSFER_SRC;
+    switch ((*gpu).create_image(ImageDesc {
+        width: 64 as uint32,
+        height: 64 as uint32,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM,
+        usage: img_usage,
+        samples: 1 as uint32
+    })) {
+        case Result.Ok(GpuHandle h): { image = h; }
+        case Result.Err(int err): {
+            print("image_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("image");
+    print(handle_is_null(image) ? 0 : 1);
+
+    var GraphicsPipelineDesc pipe =
+        pipeline_desc_default(vert_shader, frag_shader, set_layout);
+    let int b_add = pipeline_desc_add_binding(&pipe, VertexBindingDesc {
+        binding: 0 as uint32,
+        stride: 24 as uint32,
+        input_rate: GPU_VERTEX_RATE_VERTEX
+    });
+    let int a0_add = pipeline_desc_add_attribute(&pipe, VertexAttributeDesc {
+        location: 0 as uint32,
+        binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT,
+        offset: 0 as uint32
+    });
+    let int a1_add = pipeline_desc_add_attribute(&pipe, VertexAttributeDesc {
+        location: 1 as uint32,
+        binding: 0 as uint32,
+        format: GPU_FORMAT_RG32_SFLOAT,
+        offset: 16 as uint32
+    });
+    let int c_add = pipeline_desc_add_color_target(&pipe, GPU_FORMAT_RGBA8_UNORM);
+    print("pipeline_desc");
+    print(b_add + a0_add + a1_add + c_add);
+
+    var GpuHandle pipeline = handle_null();
+    switch ((*gpu).create_graphics_pipeline(pipe)) {
+        case Result.Ok(GpuHandle h): { pipeline = h; }
+        case Result.Err(int err): {
+            print("pipeline_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("pipeline");
+    print(handle_is_null(pipeline) ? 0 : 1);
+
+    var int frame_slot = 0;
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int chosen): { frame_slot = chosen; }
+        case Result.Err(int err): {
+            print("begin_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("frame");
+    print(1);
+    print(frame_slot);
+
+    let result.Result<CommandList, int> list_made = CommandList.create(16);
+    switch (list_made) {
+        case Result.Ok(CommandList list): {
+            print(list.begin());
+            var SyncBarrier to_shader = zero_barrier();
+            to_shader.resource = texture;
+            to_shader.image = true;
+            to_shader.src_stage = GPU_STAGE_TRANSFER;
+            to_shader.dst_stage = GPU_STAGE_FRAGMENT;
+            to_shader.src_access = GPU_ACCESS_TRANSFER_WRITE;
+            to_shader.dst_access = GPU_ACCESS_SHADER_READ;
+            to_shader.old_layout = GPU_LAYOUT_TRANSFER_DST;
+            to_shader.new_layout = GPU_LAYOUT_SHADER_READ_ONLY;
+            to_shader.src_queue = GPU_QUEUE_GRAPHICS;
+            to_shader.dst_queue = GPU_QUEUE_GRAPHICS;
+            print(list.barrier(to_shader));
+            print(list.begin_offscreen_pass(
+                image, handle_null(), handle_null(),
+                0.0 as float, 0.0 as float, 0.0 as float, 1.0 as float,
+                1.0 as float, CMD_CLEAR_COLOR));
+            print(list.bind_graphics_pipeline(pipeline));
+            print(list.set_viewport(ViewportDesc {
+                x: 0.0 as float,
+                y: 0.0 as float,
+                width: 64.0 as float,
+                height: 64.0 as float,
+                min_depth: 0.0 as float,
+                max_depth: 1.0 as float
+            }));
+            print(list.set_scissor(0, 0, 64, 64));
+            print(list.bind_vertex_buffer(vbuf, 0 as uint32));
+            print(list.bind_descriptor_set(desc_set, 0 as uint32));
+            print(list.draw(6 as uint32, 1 as uint32, 0 as uint32, 0 as uint32));
+            print(list.end_pass());
+            print(list.end());
+            print(list.op_count());
+            print((*gpu).execute_command_list(&list));
+            print((*gpu).end_frame());
+            print(list.state());
+            print((*gpu).wait_slot(frame_slot));
+            print(list.mark_complete());
+            print(list.state());
+
+            var ptr uint8 pixels = memory.allocate<uint8>(16384);
+            if (pixels == nullptr) { return 1; }
+            let int read_code = (*gpu).readback_image(image, pixels, 16384);
+            print("readback");
+            print(read_code);
+            if (read_code != 0) {
+                memory.deallocate(pixels);
+                return 1;
+            }
+
+            var int passed = 0;
+            let int corner = (2 * 64 + 2) * 4;
+            if ((pixels[corner] as int) <= 10
+                && (pixels[corner + 1] as int) <= 10
+                && (pixels[corner + 2] as int) <= 10
+                && (pixels[corner + 3] as int) >= 230) {
+                passed = passed + 1;
+            }
+            let int left = (32 * 64 + 20) * 4;
+            if ((pixels[left] as int) >= 200
+                && (pixels[left + 1] as int) <= 60
+                && (pixels[left + 2] as int) <= 60
+                && (pixels[left + 3] as int) >= 230) {
+                passed = passed + 1;
+            }
+            let int top_left = (12 * 64 + 20) * 4;
+            if ((pixels[top_left] as int) >= 200
+                && (pixels[top_left + 1] as int) <= 60
+                && (pixels[top_left + 2] as int) <= 60) {
+                passed = passed + 1;
+            }
+            let int right = (32 * 64 + 44) * 4;
+            if ((pixels[right + 2] as int) >= 200
+                && (pixels[right] as int) <= 60
+                && (pixels[right + 1] as int) <= 60
+                && (pixels[right + 3] as int) >= 230) {
+                passed = passed + 1;
+            }
+            let int bottom_right = (52 * 64 + 44) * 4;
+            if ((pixels[bottom_right + 2] as int) >= 200
+                && (pixels[bottom_right] as int) <= 60
+                && (pixels[bottom_right + 1] as int) <= 60) {
+                passed = passed + 1;
+            }
+            print("checks");
+            print(passed);
+            memory.deallocate(pixels);
+            if (passed != 5) { return 1; }
+        }
+        case Result.Err(int err): {
+            print("list_err");
+            print(err);
+            return 1;
+        }
+    }
+
+    print("cleanup");
+    print(bool_status((*gpu).release_resource(pipeline)));
+    print(bool_status((*gpu).release_resource(vbuf)));
+    print(bool_status((*gpu).release_resource(desc_set)));
+    print(bool_status((*gpu).release_resource(pool)));
+    print(bool_status((*gpu).release_resource(image)));
+    print(bool_status((*gpu).release_resource(texture)));
+    print(bool_status((*gpu).release_resource(sampler)));
+    print(bool_status((*gpu).release_resource(set_layout)));
+    print(bool_status((*gpu).release_resource(vert_shader)));
+    print(bool_status((*gpu).release_resource(frag_shader)));
+    print((*gpu).live_resource_count());
+    return 0;
+}
+
+int function main() {
+    let result.Result<VulkanGpu, int> made = VulkanGpu.create(64);
+    switch (made) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            print(gpu.is_valid() ? 1 : 0);
+            let int status = run_texture(&gpu);
+            print("shutdown");
+            print(gpu.shutdown());
+            if (status != 0) {
+                return status;
+            }
+            print("texture_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}
