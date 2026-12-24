@@ -1,0 +1,15 @@
+{
+  "mode": "project_run",
+  "module_paths": [
+    "../../../../lib/gpu"
+  ],
+  "pre_run": [
+    [
+      "{python}",
+      "make_spirv.py"
+    ]
+  ],
+  "requires_vulkan": true,
+  "expect_exit": 0,
+  "expect_stdout": "gpu_ready\n1\nbuffer_churn\n0\n399\n399\n0\nimage_churn\n0\n150\n0\nsampler_churn\n0\n0\nfence_churn\n0\n0\nsemaphore_churn\n0\n0\n0\n1350\nretire_setup\n0\n1\n0\nretire_errors\n1\n2\n2\n0\n4\n4\nretire_deferred\n0\n0\n1\n0\n4\n4\n0\n1\n0\n1\nretire_reclaim\n0\n1\n1\n0\n5\n3\n3\n0\nadvance_timeline\n0\n1\n1\n0\n0\nretire_dependency\n7\n0\n0\n1\n0\nretire_bulk\n24\n24\n24\n0\n24\n24\n0\n0\ninflight_setup\n0\n1\npipeline_reuse\n0\n0\n0\nasync_pairs\n0\n0\ninflight_guards\n0\n0\n1\n6\n6\n6\n6\n0\n1\n0\n1\n0\n0\ninflight_release\n7\n0\n0\n0\n0\n0\n0\n0\nfinal_counts\n0\n0\nshutdown_drops\n0\n4\n1\n5\n1\n0\n0\n2\n1\n1\n2\n2\n0\nlifetime_ok\n"
+}

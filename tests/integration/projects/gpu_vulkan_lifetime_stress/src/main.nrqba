@@ -1,0 +1,637 @@
+import result;
+import list;
+import fs;
+import gpu_types;
+import gpu_descriptor;
+import gpu_shader;
+import gpu_vulkan;
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+GpuHandle function make_handle(result.Result<GpuHandle, int> value) {
+    return match value {
+        Result.Ok(GpuHandle h) => h,
+        Result.Err(int err) => handle_null()
+    };
+}
+
+int function check_churn(borrow ptr VulkanGpu gpu) {
+    let uint32 buf_usage = GPU_BUFFER_USAGE_STORAGE
+        | GPU_BUFFER_USAGE_TRANSFER_SRC | GPU_BUFFER_USAGE_TRANSFER_DST;
+    let uint32 img_usage = GPU_IMAGE_USAGE_SAMPLED
+        | GPU_IMAGE_USAGE_TRANSFER_SRC | GPU_IMAGE_USAGE_TRANSFER_DST;
+
+    print("buffer_churn");
+    var int errors = 0;
+    var int reused = 0;
+    var int gen_changed = 0;
+    var uint32 last_index = 0 as uint32;
+    var uint32 last_gen = 0 as uint32;
+    var int iter = 0;
+    while (iter < 400) {
+        var GpuHandle bh = handle_null();
+        switch ((*gpu).create_buffer(BufferDesc {
+            size: 16 as uint64,
+            usage: buf_usage,
+            memory_hint: GPU_MEMORY_DEVICE
+        })) {
+            case Result.Ok(GpuHandle made): {
+                bh = made;
+                if (iter > 0) {
+                    if (made.index == last_index) { reused = reused + 1; }
+                    if (made.generation != last_gen) { gen_changed = gen_changed + 1; }
+                }
+                last_index = made.index;
+                last_gen = made.generation;
+            }
+            case Result.Err(int err): { errors = errors + 1; }
+        }
+        if (bool_status((*gpu).release_resource(bh)) != 0) {
+            errors = errors + 1;
+        }
+        iter = iter + 1;
+    }
+    print(errors);
+    print(reused);
+    print(gen_changed);
+    print((*gpu).live_resource_count());
+
+    print("image_churn");
+    errors = 0;
+    var int dep_guard = 0;
+    iter = 0;
+    while (iter < 150) {
+        var GpuHandle ih = handle_null();
+        var GpuHandle vh = handle_null();
+        switch ((*gpu).create_image(ImageDesc {
+            width: 2 as uint32, height: 2 as uint32, depth: 1 as uint32,
+            mip_levels: 1 as uint32, array_layers: 1 as uint32,
+            format: GPU_FORMAT_RGBA8_UNORM, usage: img_usage,
+            samples: 1 as uint32
+        })) {
+            case Result.Ok(GpuHandle made): { ih = made; }
+            case Result.Err(int err): { errors = errors + 1; }
+        }
+        switch ((*gpu).create_image_view(ih)) {
+            case Result.Ok(GpuHandle made): { vh = made; }
+            case Result.Err(int err): { errors = errors + 1; }
+        }
+        let int early = bool_status((*gpu).release_resource(ih));
+        if (early == GPU_ERR_DEPENDENCY) {
+            dep_guard = dep_guard + 1;
+        } else {
+            errors = errors + 1;
+        }
+        errors = errors + bool_status((*gpu).release_resource(vh));
+        errors = errors + bool_status((*gpu).release_resource(ih));
+        iter = iter + 1;
+    }
+    print(errors);
+    print(dep_guard);
+    print((*gpu).live_resource_count());
+
+    print("sampler_churn");
+    errors = 0;
+    iter = 0;
+    while (iter < 300) {
+        var GpuHandle sh = handle_null();
+        switch ((*gpu).create_sampler(SamplerDesc {
+            min_filter: GPU_FILTER_LINEAR,
+            mag_filter: GPU_FILTER_LINEAR,
+            address_u: GPU_ADDRESS_CLAMP_TO_EDGE,
+            address_v: GPU_ADDRESS_CLAMP_TO_EDGE,
+            address_w: GPU_ADDRESS_CLAMP_TO_EDGE,
+            max_lod: 4.0 as float
+        })) {
+            case Result.Ok(GpuHandle made): { sh = made; }
+            case Result.Err(int err): { errors = errors + 1; }
+        }
+        if (bool_status((*gpu).release_resource(sh)) != 0) {
+            errors = errors + 1;
+        }
+        iter = iter + 1;
+    }
+    print(errors);
+    print((*gpu).live_resource_count());
+
+    print("fence_churn");
+    errors = 0;
+    iter = 0;
+    while (iter < 200) {
+        var GpuHandle fh = handle_null();
+        let bool signaled = (iter % 2) == 0;
+        switch ((*gpu).create_fence(signaled)) {
+            case Result.Ok(GpuHandle made): { fh = made; }
+            case Result.Err(int err): { errors = errors + 1; }
+        }
+        let int waited = (*gpu).wait_fence(fh, 0 as uint64);
+        if (signaled) {
+            if (waited != 0) { errors = errors + 1; }
+        } else {
+            if (waited != GPU_ERR_IN_FLIGHT) { errors = errors + 1; }
+            if ((*gpu).reset_fence(fh) != 0) { errors = errors + 1; }
+        }
+        if (bool_status((*gpu).release_resource(fh)) != 0) {
+            errors = errors + 1;
+        }
+        iter = iter + 1;
+    }
+    print(errors);
+    print((*gpu).live_resource_count());
+
+    print("semaphore_churn");
+    errors = 0;
+    iter = 0;
+    while (iter < 150) {
+        let uint64 start = (iter + 5) as uint64;
+        var GpuHandle sem = handle_null();
+        switch ((*gpu).create_timeline_semaphore(start)) {
+            case Result.Ok(GpuHandle made): { sem = made; }
+            case Result.Err(int err): { errors = errors + 1; }
+        }
+        if ((*gpu).wait_semaphore(sem, start, 0 as uint64) != 0) {
+            errors = errors + 1;
+        }
+        if ((*gpu).signal_semaphore(sem, start + (1 as uint64)) != 0) {
+            errors = errors + 1;
+        }
+        if ((*gpu).wait_semaphore(sem, start + (1 as uint64), 0 as uint64) != 0) {
+            errors = errors + 1;
+        }
+        switch ((*gpu).semaphore_value(sem)) {
+            case Result.Ok(uint64 current): {
+                if (current != start + (1 as uint64)) { errors = errors + 1; }
+            }
+            case Result.Err(int err): { errors = errors + 1; }
+        }
+        if (bool_status((*gpu).release_resource(sem)) != 0) {
+            errors = errors + 1;
+        }
+        iter = iter + 1;
+    }
+    print(errors);
+    print((*gpu).live_resource_count());
+    print((*gpu).retired_resource_count());
+    print((*gpu).total_created_count());
+    return 0;
+}
+
+int function check_retirement(borrow ptr VulkanGpu gpu) {
+    let uint32 buf_usage = GPU_BUFFER_USAGE_STORAGE
+        | GPU_BUFFER_USAGE_TRANSFER_SRC | GPU_BUFFER_USAGE_TRANSFER_DST;
+    var GpuHandle seed_buf = make_handle((*gpu).create_buffer(BufferDesc {
+        size: 16 as uint64,
+        usage: buf_usage,
+        memory_hint: GPU_MEMORY_DEVICE
+    }));
+    var ptr uint8 data = memory.allocate<uint8>(16);
+    if (data == nullptr) { return 1; }
+    var int i = 0;
+    while (i < 16) {
+        data[i] = i as uint8;
+        i = i + 1;
+    }
+    let int upload_code = (*gpu).upload_buffer(seed_buf, data, 16);
+    memory.deallocate(data);
+    let uint64 base = (*gpu).timeline_value();
+    print("retire_setup");
+    print(upload_code);
+    print(base as int);
+    print(bool_status((*gpu).release_resource(seed_buf)));
+
+    print("retire_errors");
+    var GpuHandle b1 = make_handle((*gpu).create_buffer(BufferDesc {
+        size: 16 as uint64,
+        usage: buf_usage,
+        memory_hint: GPU_MEMORY_DEVICE
+    }));
+    print(bool_status((*gpu).retire_resource(b1, 0 as uint64)));
+    print(bool_status((*gpu).retire_resource(handle_null(), base)));
+    print(bool_status((*gpu).release_resource(handle_null())));
+    var GpuHandle gone = make_handle((*gpu).create_buffer(BufferDesc {
+        size: 16 as uint64,
+        usage: buf_usage,
+        memory_hint: GPU_MEMORY_DEVICE
+    }));
+    print(bool_status((*gpu).release_resource(gone)));
+    print(bool_status((*gpu).retire_resource(gone, base)));
+    print(bool_status((*gpu).release_resource(gone)));
+
+    print("retire_deferred");
+    let uint64 future = base + (3 as uint64);
+    print(bool_status((*gpu).retire_resource(b1, future)));
+    print((*gpu).live_resource_count());
+    print((*gpu).retired_resource_count());
+    print((*gpu).resource_status(b1));
+    print(bool_status((*gpu).retire_resource(b1, future)));
+    print(bool_status((*gpu).release_resource(b1)));
+    print((*gpu).reclaim(base));
+    print((*gpu).retired_resource_count());
+    let uint64 huge = future + (1000000000 as uint64);
+    print((*gpu).reclaim(huge));
+    print((*gpu).retired_resource_count());
+
+    print("retire_reclaim");
+    var GpuHandle b2 = make_handle((*gpu).create_buffer(BufferDesc {
+        size: 16 as uint64,
+        usage: buf_usage,
+        memory_hint: GPU_MEMORY_DEVICE
+    }));
+    print(bool_status((*gpu).retire_resource(b2, base)));
+    print((*gpu).reclaim(base));
+    print((*gpu).retired_resource_count());
+    print((*gpu).live_resource_count());
+    print((*gpu).resource_status(b2));
+    var GpuHandle b3 = make_handle((*gpu).create_buffer(BufferDesc {
+        size: 16 as uint64,
+        usage: buf_usage,
+        memory_hint: GPU_MEMORY_DEVICE
+    }));
+    print((*gpu).resource_status(b2));
+    print(bool_status((*gpu).release_resource(b2)));
+    print(bool_status((*gpu).release_resource(b3)));
+
+    print("advance_timeline");
+    var GpuHandle adv = make_handle((*gpu).create_buffer(BufferDesc {
+        size: 16 as uint64,
+        usage: buf_usage,
+        memory_hint: GPU_MEMORY_DEVICE
+    }));
+    var ptr uint8 dummy = memory.allocate<uint8>(16);
+    if (dummy == nullptr) { return 1; }
+    i = 0;
+    while (i < 16) {
+        dummy[i] = 0 as uint8;
+        i = i + 1;
+    }
+    var int advance_errors = 0;
+    var int k = 0;
+    while (k < 3) {
+        if ((*gpu).upload_buffer(adv, dummy, 16) != 0) {
+            advance_errors = advance_errors + 1;
+        }
+        k = k + 1;
+    }
+    memory.deallocate(dummy);
+    print(advance_errors);
+    print((*gpu).timeline_value() == future ? 1 : 0);
+    print((*gpu).reclaim(future));
+    print((*gpu).retired_resource_count());
+    print(bool_status((*gpu).release_resource(adv)));
+
+    print("retire_dependency");
+    var GpuHandle dep_img = make_handle((*gpu).create_image(ImageDesc {
+        width: 2 as uint32, height: 2 as uint32, depth: 1 as uint32,
+        mip_levels: 1 as uint32, array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM,
+        usage: GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_SRC,
+        samples: 1 as uint32
+    }));
+    var GpuHandle dep_view = make_handle((*gpu).create_image_view(dep_img));
+    let uint64 now = (*gpu).timeline_value();
+    print(bool_status((*gpu).retire_resource(dep_img, now)));
+    print(bool_status((*gpu).release_resource(dep_view)));
+    print(bool_status((*gpu).retire_resource(dep_img, now)));
+    print((*gpu).reclaim(now));
+    print((*gpu).retired_resource_count());
+
+    print("retire_bulk");
+    var ptr GpuHandle bulk = memory.allocate<GpuHandle>(sizeof(GpuHandle) * 24);
+    if (bulk == nullptr) { return 1; }
+    var int created = 0;
+    i = 0;
+    while (i < 24) {
+        switch ((*gpu).create_buffer(BufferDesc {
+            size: 8 as uint64,
+            usage: GPU_BUFFER_USAGE_STORAGE | GPU_BUFFER_USAGE_TRANSFER_SRC,
+            memory_hint: GPU_MEMORY_DEVICE
+        })) {
+            case Result.Ok(GpuHandle made): {
+                bulk[i] = made;
+                created = created + 1;
+            }
+            case Result.Err(int err): { }
+        }
+        i = i + 1;
+    }
+    var int retired_ok = 0;
+    i = 0;
+    while (i < 24) {
+        if (bool_status((*gpu).retire_resource(bulk[i], now)) == 0) {
+            retired_ok = retired_ok + 1;
+        }
+        i = i + 1;
+    }
+    print(created);
+    print(retired_ok);
+    print((*gpu).retired_resource_count());
+    print((*gpu).reclaim(now - (1 as uint64)));
+    print((*gpu).retired_resource_count());
+    print((*gpu).reclaim(now));
+    memory.deallocate(bulk);
+    print((*gpu).retired_resource_count());
+    print((*gpu).live_resource_count());
+    return 0;
+}
+
+int function read_and_verify(
+    borrow ptr VulkanGpu gpu,
+    GpuHandle buffer,
+    borrow mut ptr uint8 out,
+    uint32 seed
+) {
+    let int code = (*gpu).readback_buffer(buffer, out, 32);
+    if (code != 0) {
+        return 1;
+    }
+    var int mismatches = 0;
+    var int j = 0;
+    while (j < 8) {
+        let int base = j * 4;
+        let uint32 value = (out[base] as uint32)
+            | ((out[base + 1] as uint32) << (8 as uint32))
+            | ((out[base + 2] as uint32) << (16 as uint32))
+            | ((out[base + 3] as uint32) << (24 as uint32));
+        if (value != seed + (j as uint32)) {
+            mismatches = mismatches + 1;
+        }
+        j = j + 1;
+    }
+    return mismatches;
+}
+
+int function check_inflight(
+    borrow ptr VulkanGpu gpu,
+    borrow ptr ShaderModule shader_meta,
+    borrow ptr list.List<uint8> bytes
+) {
+    let uint32 buf_usage = GPU_BUFFER_USAGE_STORAGE
+        | GPU_BUFFER_USAGE_TRANSFER_SRC | GPU_BUFFER_USAGE_TRANSFER_DST;
+    var GpuHandle buffer = make_handle((*gpu).create_buffer(BufferDesc {
+        size: 32 as uint64,
+        usage: buf_usage,
+        memory_hint: GPU_MEMORY_DEVICE
+    }));
+    var GpuHandle set_layout = handle_null();
+    let result.Result<DescriptorLayout, int> layout_made =
+        DescriptorLayout.create(4);
+    switch (layout_made) {
+        case Result.Ok(DescriptorLayout layout): {
+            let result.Result<bool, int> added = layout.add_binding(
+                DescriptorBinding {
+                    binding: 0 as uint32,
+                    kind: GPU_DESCRIPTOR_STORAGE_BUFFER,
+                    count: 1 as uint32,
+                    stages: GPU_SHADER_COMPUTE
+                });
+            if (bool_status(added) != 0) { return 1; }
+            switch ((*gpu).create_descriptor_layout(&layout)) {
+                case Result.Ok(GpuHandle made): { set_layout = made; }
+                case Result.Err(int err): { return 1; }
+            }
+        }
+        case Result.Err(int err): { return 1; }
+    }
+    var GpuHandle pool = make_handle((*gpu).create_descriptor_pool(set_layout, 4));
+    var GpuHandle set = make_handle((*gpu).allocate_descriptor_set(pool));
+    var GpuHandle shader = make_handle(
+        (*gpu).create_shader_module(shader_meta, bytes));
+    var GpuHandle pipeline = make_handle((*gpu).create_compute_pipeline(
+        shader, shader_meta, set_layout, "main", 4));
+    let int update_code = (*gpu).update_descriptor_set(
+        set,
+        DescriptorWrite {
+            binding: 0 as uint32,
+            kind: GPU_DESCRIPTOR_STORAGE_BUFFER,
+            resource: buffer,
+            sampler: handle_null(),
+            offset: 0 as uint64,
+            range: 0 as uint64
+        });
+    print("inflight_setup");
+    print(update_code);
+    print(handle_is_null(pipeline) ? 0 : 1);
+
+    var ptr uint8 push = memory.allocate<uint8>(4);
+    var ptr uint8 out = memory.allocate<uint8>(32);
+    if (push == nullptr || out == nullptr) { return 1; }
+    push[1] = 0 as uint8;
+    push[2] = 0 as uint8;
+    push[3] = 0 as uint8;
+
+    print("pipeline_reuse");
+    var int dispatch_errors = 0;
+    var int readback_errors = 0;
+    var int mismatches = 0;
+    var int iter = 0;
+    while (iter < 16) {
+        let int seed = iter * 7 + 3;
+        push[0] = seed as uint8;
+        if ((*gpu).dispatch_compute(
+            pipeline, set, 8 as uint32, 1 as uint32, 1 as uint32,
+            push, 4 as uint32) != 0) {
+            dispatch_errors = dispatch_errors + 1;
+        }
+        let int code = (*gpu).readback_buffer(buffer, out, 32);
+        if (code != 0) {
+            readback_errors = readback_errors + 1;
+        }
+        var int j = 0;
+        while (j < 8) {
+            let int base = j * 4;
+            let uint32 value = (out[base] as uint32)
+                | ((out[base + 1] as uint32) << (8 as uint32))
+                | ((out[base + 2] as uint32) << (16 as uint32))
+                | ((out[base + 3] as uint32) << (24 as uint32));
+            if (value != (seed as uint32) + (j as uint32)) {
+                mismatches = mismatches + 1;
+            }
+            j = j + 1;
+        }
+        iter = iter + 1;
+    }
+    print(dispatch_errors);
+    print(readback_errors);
+    print(mismatches);
+
+    print("async_pairs");
+    var int pair_errors = 0;
+    var int pair_mismatch = 0;
+    var int pair_iter = 0;
+    while (pair_iter < 10) {
+        let int seed_a = pair_iter * 2 + 11;
+        let int seed_b = pair_iter * 2 + 12;
+        var uint64 serial_a = 0 as uint64;
+        var uint64 serial_b = 0 as uint64;
+        push[0] = seed_a as uint8;
+        if ((*gpu).dispatch_compute_async(
+            pipeline, set, 8 as uint32, 1 as uint32, 1 as uint32,
+            push, 4 as uint32, &serial_a) != 0) {
+            pair_errors = pair_errors + 1;
+        }
+        push[0] = seed_b as uint8;
+        if ((*gpu).dispatch_compute_async(
+            pipeline, set, 8 as uint32, 1 as uint32, 1 as uint32,
+            push, 4 as uint32, &serial_b) != 0) {
+            pair_errors = pair_errors + 1;
+        }
+        if (!(serial_b > serial_a)) {
+            pair_errors = pair_errors + 1;
+        }
+        if ((*gpu).wait_timeline(serial_b, 5000000000 as uint64) != 0) {
+            pair_errors = pair_errors + 1;
+        }
+        let int verified = read_and_verify(
+            gpu, buffer, out, seed_b as uint32);
+        pair_mismatch = pair_mismatch + verified;
+        pair_iter = pair_iter + 1;
+    }
+    print(pair_errors);
+    print(pair_mismatch);
+
+    print("inflight_guards");
+    var uint64 guard_a = 0 as uint64;
+    var uint64 guard_b = 0 as uint64;
+    push[0] = 40 as uint8;
+    let int first = (*gpu).dispatch_compute_async(
+        pipeline, set, 8 as uint32, 1 as uint32, 1 as uint32,
+        push, 4 as uint32, &guard_a);
+    push[0] = 60 as uint8;
+    let int second = (*gpu).dispatch_compute_async(
+        pipeline, set, 8 as uint32, 1 as uint32, 1 as uint32,
+        push, 4 as uint32, &guard_b);
+    print(first);
+    print(second);
+    print(guard_b > guard_a ? 1 : 0);
+    print(bool_status((*gpu).release_resource(buffer)));
+    print(bool_status((*gpu).release_resource(pipeline)));
+    print((*gpu).free_descriptor_set(set));
+    print(bool_status((*gpu).retire_resource(pipeline, guard_a)));
+    print(bool_status((*gpu).retire_resource(pipeline, guard_b)));
+    print((*gpu).retired_resource_count());
+    print((*gpu).wait_timeline(guard_b, 5000000000 as uint64));
+    print((*gpu).reclaim(guard_b));
+    print((*gpu).retired_resource_count());
+    let int final_verify = read_and_verify(gpu, buffer, out, 60 as uint32);
+    print(final_verify);
+
+    print("inflight_release");
+    print(bool_status((*gpu).release_resource(buffer)));
+    print((*gpu).free_descriptor_set(set));
+    print(bool_status((*gpu).release_resource(buffer)));
+    print(bool_status((*gpu).release_resource(shader)));
+    print(bool_status((*gpu).release_resource(pool)));
+    print(bool_status((*gpu).release_resource(set_layout)));
+    memory.deallocate(out);
+    memory.deallocate(push);
+    print((*gpu).live_resource_count());
+    print((*gpu).retired_resource_count());
+    return 0;
+}
+
+int function run_inflight(borrow ptr VulkanGpu gpu) {
+    let result.Result<ShaderModule, ShaderDiagnostic> parsed =
+        load_shader_module_file("assets/spv/compute.spv");
+    switch (parsed) {
+        case Result.Ok(ShaderModule shader_meta): {
+            let result.Result<list.List<uint8>, int> raw =
+                read_bytes("assets/spv/compute.spv");
+            switch (raw) {
+                case Result.Ok(list.List<uint8> raw_bytes): {
+                    var list.List<uint8> bytes = raw_bytes;
+                    return check_inflight(gpu, &shader_meta, &bytes);
+                }
+                case Result.Err(int err): {
+                    print("spv_read_err");
+                    print(err);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): {
+            print("spv_parse_err");
+            print(diag.code);
+            return 1;
+        }
+    }
+    return 1;
+}
+
+int function main() {
+    let result.Result<VulkanGpu, int> made = VulkanGpu.create(128);
+    switch (made) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            print(gpu.is_valid() ? 1 : 0);
+            var int status = check_churn(&gpu);
+            if (status == 0) {
+                status = check_retirement(&gpu);
+            }
+            if (status == 0) {
+                status = run_inflight(&gpu);
+            }
+            print("final_counts");
+            print(gpu.live_resource_count());
+            print(gpu.retired_resource_count());
+            print("shutdown_drops");
+            var GpuHandle live_buf = make_handle(gpu.create_buffer(BufferDesc {
+                size: 16 as uint64,
+                usage: GPU_BUFFER_USAGE_STORAGE,
+                memory_hint: GPU_MEMORY_DEVICE
+            }));
+            var GpuHandle live_img = make_handle(gpu.create_image(ImageDesc {
+                width: 2 as uint32, height: 2 as uint32, depth: 1 as uint32,
+                mip_levels: 1 as uint32, array_layers: 1 as uint32,
+                format: GPU_FORMAT_RGBA8_UNORM,
+                usage: GPU_IMAGE_USAGE_SAMPLED,
+                samples: 1 as uint32
+            }));
+            var GpuHandle live_view = make_handle(gpu.create_image_view(live_img));
+            var GpuHandle live_fence = make_handle(gpu.create_fence(true));
+            var GpuHandle retired_one = make_handle(gpu.create_buffer(BufferDesc {
+                size: 8 as uint64,
+                usage: GPU_BUFFER_USAGE_STORAGE,
+                memory_hint: GPU_MEMORY_DEVICE
+            }));
+            let uint64 last = gpu.timeline_value();
+            print(bool_status(gpu.retire_resource(retired_one, last + (10 as uint64))));
+            print(gpu.live_resource_count());
+            print(gpu.retired_resource_count());
+            print(gpu.shutdown());
+            print(gpu.is_shutdown() ? 1 : 0);
+            print(gpu.live_resource_count());
+            print(gpu.retired_resource_count());
+            print(gpu.resource_status(live_buf));
+            print(handle_is_null(live_view) ? 0 : 1);
+            print(handle_is_null(live_fence) ? 0 : 1);
+            let result.Result<GpuHandle, int> after_made = gpu.create_buffer(
+                BufferDesc {
+                    size: 8 as uint64,
+                    usage: GPU_BUFFER_USAGE_STORAGE,
+                    memory_hint: GPU_MEMORY_DEVICE
+                });
+            print(match after_made {
+                Result.Ok(GpuHandle after) => 0,
+                Result.Err(int err) => err
+            });
+            print(bool_status(gpu.release_resource(live_buf)));
+            print(gpu.shutdown());
+            if (status != 0) {
+                return status;
+            }
+            print("lifetime_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_create_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}
