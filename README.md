@@ -42,6 +42,7 @@ Rather than forcing developers to compromise between productive high-level synta
 > - Native Win32 & 2D Game Engine Guide: [docs/win32-game-engine.md](docs/win32-game-engine.md)
 > - Win32 API Reference: [docs/win32-api-reference.md](docs/win32-api-reference.md)
 > - Vulkan 1.x 3D API Reference: [docs/vulkan-reference.md](docs/vulkan-reference.md)
+> - GPU Layer Guides: [docs/gpu-architecture.md](docs/gpu-architecture.md), [docs/gpu-backends.md](docs/gpu-backends.md), [docs/gpu-ownership-and-lifetime.md](docs/gpu-ownership-and-lifetime.md), [docs/gpu-resources-and-descriptors.md](docs/gpu-resources-and-descriptors.md), [docs/gpu-render-graph.md](docs/gpu-render-graph.md), [docs/gpu-synchronization.md](docs/gpu-synchronization.md)
 >
 > **Coding-agent quick start:** To start coding with Nirqoba using coding agents,
 > download the `FOR_AGENTS.zip` from
@@ -398,6 +399,7 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/win32-game-engine.md](docs/win32-game-engine.md)**: Native Win32 application & 2D game engine walkthrough.
 - **[docs/win32-api-reference.md](docs/win32-api-reference.md)**: Complete Win32 FFI bindings, `@repr(C)` structs, `NativeWindow`, `Timer`, and `PixelBuffer` API reference.
 - **[docs/vulkan-reference.md](docs/vulkan-reference.md)**: Hardware-accelerated Vulkan 1.x 3D foundation, dynamic loader, swapchain, SPIR-V pipeline, and `math3d` API reference.
+- **GPU layer guides:** [architecture](docs/gpu-architecture.md), [backends](docs/gpu-backends.md), [ownership and lifetime](docs/gpu-ownership-and-lifetime.md), [resources and descriptors](docs/gpu-resources-and-descriptors.md), [render graph](docs/gpu-render-graph.md), and [synchronization](docs/gpu-synchronization.md).
 - **[docs/readiness.md](docs/readiness.md)**: Prerelease readiness status and historical Phase 6 audit.
 - **[docs/compiler/cli.md](docs/compiler/cli.md)**: Full CLI reference, artifact ownership, and diagnostic codes.
 - **[docs/architecture/00-overview.md](docs/architecture/00-overview.md)**: Compiler pipeline and stage boundaries.
