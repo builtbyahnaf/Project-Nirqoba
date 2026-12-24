@@ -1,0 +1,160 @@
+import result;
+import gpu_types;
+import gpu_presentation;
+import gpu_win32;
+import gpu_vulkan;
+import win32;
+
+// Hardware integration fixture for the 1.125-beta presentation layer: creates
+// the `gpu` Vulkan instance with surface/swapchain extensions, builds a Win32
+// surface from `win32.NativeWindow`, queries surface capabilities, and
+// exercises swapchain creation, single-swapchain enforcement, structural
+// dependency checks, recreation/resize, and full teardown.
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function handle_error(result.Result<GpuHandle, int> value) {
+    switch (value) {
+        case Result.Ok(GpuHandle h): { return 0; }
+        case Result.Err(int err): { return err; }
+    }
+    return 0;
+}
+
+int function run_smoke(
+    borrow ptr VulkanGpu g,
+    borrow ptr win32.NativeWindow window
+) {
+    if (!(*g).supports_presentation()) {
+        print("no_presentation");
+        return 1;
+    }
+    print("presentation_ok");
+    let result.Result<GpuHandle, int> surf_made =
+        gpu_win32.create_surface(g, window);
+    var GpuHandle surface = handle_null();
+    switch (surf_made) {
+        case Result.Ok(GpuHandle h): { surface = h; }
+        case Result.Err(int err): {
+            print("surface_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("surface_ok");
+    let result.Result<SurfaceCaps, int> caps_made = (*g).surface_caps(surface);
+    var SurfaceCaps caps = surface_caps_empty();
+    switch (caps_made) {
+        case Result.Ok(SurfaceCaps c): { caps = c; }
+        case Result.Err(int err): {
+            print("caps_err");
+            print(err);
+            (*g).shutdown();
+            return 1;
+        }
+    }
+    if (!caps.supported || !caps.present_supported
+        || caps.format_count <= 0 || caps.present_mode_count <= 0) {
+        print("caps_bad");
+        (*g).shutdown();
+        return 1;
+    }
+    print("caps_ok");
+    print(surface_caps_has_present_mode(caps, GPU_PRESENT_MODE_FIFO) ? 1 : 0);
+    let result.Result<GpuHandle, int> sc_made = (*g).create_swapchain(
+        surface, 640, 480, GPU_FORMAT_UNKNOWN, GPU_PRESENT_MODE_AUTO, 0);
+    var GpuHandle swapchain = handle_null();
+    switch (sc_made) {
+        case Result.Ok(GpuHandle h): { swapchain = h; }
+        case Result.Err(int err): {
+            print("swapchain_err");
+            print(err);
+            (*g).shutdown();
+            return 1;
+        }
+    }
+    print("swapchain_ok");
+    // A second simultaneous swapchain must be rejected.
+    print(handle_error((*g).create_swapchain(
+        surface, 640, 480, GPU_FORMAT_UNKNOWN, GPU_PRESENT_MODE_AUTO, 0))
+        == GPU_ERR_DEPENDENCY ? 1 : 0);
+    // The surface cannot be released while the swapchain depends on it.
+    print(bool_status((*g).release_resource(surface))
+        == GPU_ERR_DEPENDENCY ? 1 : 0);
+    let result.Result<SwapchainConfig, int> cfg_made =
+        (*g).swapchain_config(swapchain);
+    var SwapchainConfig cfg = SwapchainConfig {
+        width: 0,
+        height: 0,
+        format: GPU_FORMAT_UNKNOWN,
+        present_mode: GPU_PRESENT_MODE_INVALID,
+        image_count: 0,
+        usage: 0 as uint32
+    };
+    switch (cfg_made) {
+        case Result.Ok(SwapchainConfig c): { cfg = c; }
+        case Result.Err(int err): {
+            print("config_err");
+            print(err);
+            (*g).shutdown();
+            return 1;
+        }
+    }
+    print((cfg.width > 0 && cfg.height > 0 && cfg.image_count >= 2
+        && cfg.format != GPU_FORMAT_UNKNOWN
+        && cfg.present_mode == GPU_PRESENT_MODE_FIFO
+        && (cfg.usage & GPU_IMAGE_USAGE_COLOR_ATTACHMENT) != (0 as uint32)) ? 1 : 0);
+    print((*g).swapchain_resize(swapchain, 320, 240) == GPU_OK ? 1 : 0);
+    print((*g).swapchain_recreate(
+        swapchain, 800, 600, GPU_FORMAT_UNKNOWN, GPU_PRESENT_MODE_AUTO, 0)
+        == GPU_OK ? 1 : 0);
+    var int cfg_ok = 0;
+    switch ((*g).swapchain_config(swapchain)) {
+        case Result.Ok(SwapchainConfig again): { cfg_ok = (again.width > 0 && again.height > 0) ? 1 : 0; }
+        case Result.Err(int err): { cfg_ok = 0; }
+    }
+    print(cfg_ok);
+    print(bool_status((*g).release_resource(swapchain)) == 0 ? 1 : 0);
+    print(bool_status((*g).release_resource(surface)) == 0 ? 1 : 0);
+    print((*g).shutdown() == 0 ? 1 : 0);
+    print("smoke_done");
+    return 0;
+}
+
+int function main() {
+    var win32.NativeWindow window = win32.NativeWindow.create(
+        "NirqobaGpuSwapchainSmoke",
+        "Nirqoba GPU Swapchain Smoke",
+        640 as int32,
+        480 as int32,
+        false
+    );
+    if (!window.is_valid()) {
+        print("window_failed");
+        return 1;
+    }
+    print("window_ok");
+    let result.Result<VulkanGpu, int> gpu_made = VulkanGpu.create(64);
+    var int status = 0;
+    switch (gpu_made) {
+        case Result.Ok(VulkanGpu gpu): {
+            status = run_smoke(&gpu, &window);
+        }
+        case Result.Err(int err): {
+            print("gpu_err");
+            print(err);
+            status = 1;
+        }
+    }
+    window.destroy();
+    if (status == 0) {
+        print("swapchain_smoke_ok");
+    }
+    return status;
+}

@@ -1,0 +1,34 @@
+module gpu_win32;
+
+import result;
+import gpu_types;
+import gpu_vulkan;
+import user32;
+import types;
+import win32;
+
+// Win32 presentation bridge for the `gpu` package. Adapts Nirqoba's existing
+// `win32.NativeWindow` into `VulkanGpu` surface creation without introducing a
+// competing window layer. Projects using this module must depend on both the
+// `gpu` and `win32` packages.
+
+// Creates a presentation surface for an existing `win32.NativeWindow`.
+// Returns `GPU_ERR_UNSUPPORTED` when the GPU instance could not negotiate
+// `VK_KHR_surface` + `VK_KHR_win32_surface`.
+public result.Result<GpuHandle, int> function create_surface(
+    borrow ptr VulkanGpu gpu,
+    borrow ptr win32.NativeWindow window
+) {
+    if (!(*gpu).supports_presentation()) {
+        return result.err(GPU_ERR_UNSUPPORTED);
+    }
+    if (!(*window).is_valid()) {
+        return result.err(GPU_ERR_INVALID_ARGUMENT);
+    }
+    let types.HWND hwnd = (*window).handle();
+    if (hwnd == nullptr) {
+        return result.err(GPU_ERR_INVALID_ARGUMENT);
+    }
+    let types.HINSTANCE hinst = user32.GetModuleHandleA(nullptr);
+    return (*gpu).create_win32_surface(hinst, hwnd);
+}
