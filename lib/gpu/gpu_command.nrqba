@@ -315,11 +315,17 @@ public class CommandList {
         return GPU_OK;
     }
 
-    public function invalidate(int code) -> void {
+    public function invalidate_at(
+        int code, int op_index, int operation
+    ) -> void {
         self.state = CMD_STATE_INVALID;
         self.last_error = code;
-        self.error_operation = 0;
-        self.error_op = self.op_count;
+        self.error_operation = operation;
+        self.error_op = op_index;
+    }
+
+    public function invalidate(int code) -> void {
+        self.invalidate_at(code, self.op_count, 0);
     }
 
     private function op_begin_swapchain(CommandOp op) -> int {
