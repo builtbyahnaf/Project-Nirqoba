@@ -43,6 +43,9 @@ public const int GPU_ERR_CAPACITY = 24;
 public const int GPU_ERR_QUEUE = 25;
 public const int GPU_ERR_GRAPH_HAZARD = 26;
 public const int GPU_ERR_SYNC_REDUNDANT = 27;
+public const int GPU_ERR_ASSET_CONFLICT = 28;
+public const int GPU_ERR_ASSET_STATE = 29;
+public const int GPU_ERR_ASSET_UPLOAD = 30;
 
 // Resource kinds tracked by the lifetime registry.
 public const int GPU_KIND_BUFFER = 1;

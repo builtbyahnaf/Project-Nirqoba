@@ -1,0 +1,1312 @@
+module gpu_asset;
+
+import result;
+import list;
+import fs;
+import image;
+import gpu_types;
+import gpu_sync;
+
+// Asset pipeline: validated source metadata, runtime resource metadata, caching,
+// duplicate detection, deterministic failure handling, and staged uploads with
+// timeline-based completion checks.
+//
+// Source information (byte size, content hash, format) is kept separate from
+// runtime metadata (decoded dimensions/pitch, mesh layout, material parameters).
+// Source bytes are never retained by the registry; only their deterministic
+// FNV-1a 64-bit digest and size are cached. GPU resource ownership remains with
+// `gpu_resource.ResourceRegistry`; an asset's runtime metadata describes what to
+// create/upload, not the GPU resource itself.
+
+public const int ASSET_KIND_IMAGE = 1;
+public const int ASSET_KIND_MESH = 2;
+public const int ASSET_KIND_MATERIAL = 3;
+
+public const int ASSET_STATE_EMPTY = 0;
+public const int ASSET_STATE_LOADED = 1;
+public const int ASSET_STATE_FAILED = 2;
+
+public const int UPLOAD_STATE_EMPTY = 0;
+public const int UPLOAD_STATE_STAGED = 1;
+public const int UPLOAD_STATE_SUBMITTED = 2;
+public const int UPLOAD_STATE_COMPLETED = 3;
+public const int UPLOAD_STATE_FAILED = 4;
+public const int UPLOAD_STATE_CANCELLED = 5;
+
+public const int MATERIAL_ALBEDO_R = 1;
+public const int MATERIAL_ALBEDO_G = 2;
+public const int MATERIAL_ALBEDO_B = 4;
+public const int MATERIAL_ALBEDO_A = 8;
+public const int MATERIAL_ROUGHNESS = 16;
+public const int MATERIAL_METALLIC = 32;
+public const int MATERIAL_BASE_TEXTURE = 64;
+
+public struct AssetId {
+    public int kind;
+    public uint64 key_hash;
+    public int slot;
+    public int generation;
+}
+
+public struct SourceInfo {
+    public uint64 key_hash;
+    public int kind;
+    public int byte_size;
+    public uint64 content_hash;
+    public int state;
+}
+
+public struct RuntimeImage {
+    public AssetId id;
+    public int width;
+    public int height;
+    public int format;
+    public int row_pitch;
+    public uint64 pixel_bytes;
+    public uint32 usage;
+    public uint64 content_hash;
+}
+
+public struct RuntimeMesh {
+    public AssetId id;
+    public int vertex_count;
+    public int triangle_count;
+    public int vertex_stride;
+    public int has_normals;
+    public int has_uvs;
+    public uint64 vertex_bytes;
+    public uint64 index_bytes;
+    public uint64 vertex_hash;
+    public uint64 index_hash;
+    public uint64 content_hash;
+    public float min_x;
+    public float min_y;
+    public float min_z;
+    public float max_x;
+    public float max_y;
+    public float max_z;
+}
+
+public struct RuntimeMaterial {
+    public AssetId id;
+    public int albedo_r;
+    public int albedo_g;
+    public int albedo_b;
+    public int albedo_a;
+    public int roughness;
+    public int metallic;
+    public bool has_base_texture;
+    public AssetId base_texture;
+    public uint64 content_hash;
+}
+
+public struct MaterialDesc {
+    public int albedo_r;
+    public int albedo_g;
+    public int albedo_b;
+    public int albedo_a;
+    public int roughness;
+    public int metallic;
+    public bool has_base_texture;
+    public uint64 base_texture_hash;
+    public int base_texture_line;
+}
+
+public struct AssetDiagnostic {
+    public int code;
+    public int kind;
+    public uint64 key_hash;
+    public int line;
+    public int detail;
+}
+
+struct AssetRecord {
+    uint64 key_hash;
+    int kind;
+    int state;
+    int generation;
+    int source_size;
+    uint64 content_hash;
+    int format;
+    int width;
+    int height;
+    int row_pitch;
+    uint64 pixel_bytes;
+    uint32 usage;
+    int vertex_count;
+    int triangle_count;
+    int vertex_stride;
+    uint64 vertex_bytes;
+    uint64 index_bytes;
+    int has_normals;
+    int has_uvs;
+    uint64 vertex_hash;
+    uint64 index_hash;
+    float min_x;
+    float min_y;
+    float min_z;
+    float max_x;
+    float max_y;
+    float max_z;
+    int albedo_r;
+    int albedo_g;
+    int albedo_b;
+    int albedo_a;
+    int roughness;
+    int metallic;
+    int has_base_texture;
+    uint64 base_texture_hash;
+    int base_texture_slot;
+    int base_texture_generation;
+    int error_code;
+    int error_line;
+    int error_detail;
+}
+
+struct UploadRecord {
+    int state;
+    AssetId asset;
+    GpuHandle handle;
+    int queue;
+    uint64 offset;
+    uint64 size;
+    int format;
+    int width;
+    int height;
+    int image;
+    bool barrier_needed;
+    SyncBarrier barrier;
+    int timeline_value;
+    int error_code;
+    int reuse_count;
+}
+
+AssetRecord function empty_record() {
+    return AssetRecord {
+        key_hash: 0 as uint64,
+        kind: 0,
+        state: ASSET_STATE_EMPTY,
+        generation: 0,
+        source_size: 0,
+        content_hash: 0 as uint64,
+        format: GPU_FORMAT_UNKNOWN,
+        width: 0,
+        height: 0,
+        row_pitch: 0,
+        pixel_bytes: 0 as uint64,
+        usage: 0 as uint32,
+        vertex_count: 0,
+        triangle_count: 0,
+        vertex_stride: 0,
+        vertex_bytes: 0 as uint64,
+        index_bytes: 0 as uint64,
+        has_normals: 0,
+        has_uvs: 0,
+        vertex_hash: 0 as uint64,
+        index_hash: 0 as uint64,
+        min_x: 0.0 as float,
+        min_y: 0.0 as float,
+        min_z: 0.0 as float,
+        max_x: 0.0 as float,
+        max_y: 0.0 as float,
+        max_z: 0.0 as float,
+        albedo_r: 0,
+        albedo_g: 0,
+        albedo_b: 0,
+        albedo_a: 255,
+        roughness: 0,
+        metallic: 0,
+        has_base_texture: 0,
+        base_texture_hash: 0 as uint64,
+        base_texture_slot: -1,
+        base_texture_generation: 0,
+        error_code: 0,
+        error_line: 0,
+        error_detail: 0
+    };
+}
+
+UploadRecord function empty_upload() {
+    return UploadRecord {
+        state: UPLOAD_STATE_EMPTY,
+        asset: AssetId { kind: 0, key_hash: 0 as uint64, slot: -1, generation: 0 },
+        handle: handle_null(),
+        queue: 0,
+        offset: 0 as uint64,
+        size: 0 as uint64,
+        format: GPU_FORMAT_UNKNOWN,
+        width: 0,
+        height: 0,
+        image: 0,
+        barrier_needed: false,
+        barrier: zero_barrier(),
+        timeline_value: 0,
+        error_code: 0,
+        reuse_count: 0
+    };
+}
+
+public AssetDiagnostic function zero_asset_diagnostic() {
+    return AssetDiagnostic {
+        code: GPU_OK,
+        kind: 0,
+        key_hash: 0 as uint64,
+        line: 0,
+        detail: 0
+    };
+}
+
+uint64 function hash_byte(uint64 state, int value) {
+    return (state ^ ((value as uint64) & (0xFF as uint64))) * (1099511628211 as uint64);
+}
+
+uint64 function hash_range(uint64 seed, string text, int start, int count) {
+    var uint64 h = seed;
+    var int i = 0;
+    while (i < count) {
+        let int c = (text[start + i] as int) & 255;
+        h = hash_byte(h, c);
+        i = i + 1;
+    }
+    return h;
+}
+
+uint64 function hash_string_seed(uint64 seed, string text) {
+    return hash_range(seed, text, 0, text.length);
+}
+
+// Deterministic asset identity from kind and caller key (typically a logical
+// path such as "textures/checker" or "meshes/cube"). The key itself is not
+// stored in the registry; only this hash.
+public uint64 function asset_key_hash(int kind, string key) {
+    var uint64 h = 14695981039346656037 as uint64;
+    h = hash_byte(h, kind);
+    h = hash_string_seed(h, key);
+    return h;
+}
+
+public uint64 function asset_key_hash_range(int kind, string text, int start, int count) {
+    var uint64 h = 14695981039346656037 as uint64;
+    h = hash_byte(h, kind);
+    h = hash_range(h, text, start, count);
+    return h;
+}
+
+uint64 function hash_bytes_impl(borrow ptr list.List<uint8> bytes) {
+    var uint64 h = 14695981039346656037 as uint64;
+    var int i = 0;
+    let int count = (*bytes).len;
+    while (i < count) {
+        h = hash_byte(h, (*bytes).items[i] as int);
+        i = i + 1;
+    }
+    return h;
+}
+
+public uint64 function asset_hash_bytes(borrow ptr list.List<uint8> bytes) {
+    return hash_bytes_impl(bytes);
+}
+
+bool function is_space_byte(int c) {
+    return c == 32 || c == 9 || c == 13;
+}
+
+bool function next_token(
+    string text,
+    int line_end,
+    borrow mut ptr int cursor,
+    borrow mut ptr int out_start,
+    borrow mut ptr int out_len
+) {
+    var int c = *cursor;
+    while (c < line_end && is_space_byte(text[c] as int)) {
+        c = c + 1;
+    }
+    if (c >= line_end) {
+        *cursor = c;
+        *out_start = c;
+        *out_len = 0;
+        return false;
+    }
+    let int start = c;
+    while (c < line_end && !is_space_byte(text[c] as int)) {
+        c = c + 1;
+    }
+    *cursor = c;
+    *out_start = start;
+    *out_len = c - start;
+    return true;
+}
+
+bool function token_equals(string text, int start, int count, string literal) {
+    if (count != literal.length) {
+        return false;
+    }
+    var int i = 0;
+    while (i < count) {
+        let int a = (text[start + i] as int) & 255;
+        let int b = (literal[i] as int) & 255;
+        if (a != b) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+bool function token_starts_with(string text, int start, int count, string prefix) {
+    if (count < prefix.length) {
+        return false;
+    }
+    return token_equals(text, start, prefix.length, prefix);
+}
+
+bool function parse_int_token(string text, int start, int count, borrow mut ptr int out_value) {
+    if (count <= 0) {
+        return false;
+    }
+    var int i = 0;
+    var bool negative = false;
+    if ((text[start] as int) == 45) {
+        negative = true;
+        i = 1;
+    }
+    if (i >= count) {
+        return false;
+    }
+    var int value = 0;
+    while (i < count) {
+        let int c = (text[start + i] as int) & 255;
+        if (c < 48 || c > 57) {
+            return false;
+        }
+        if (value > 214748364) {
+            return false;
+        }
+        value = value * 10 + (c - 48);
+        i = i + 1;
+    }
+    if (negative) {
+        value = 0 - value;
+    }
+    *out_value = value;
+    return true;
+}
+
+bool function parse_float_token(string text, int start, int count, borrow mut ptr float out_value) {
+    if (count <= 0) {
+        return false;
+    }
+    var int i = 0;
+    var int negative = 0;
+    if ((text[start] as int) == 45) {
+        negative = 1;
+        i = 1;
+    } else if ((text[start] as int) == 43) {
+        i = 1;
+    }
+    if (i >= count) {
+        return false;
+    }
+    var float whole = 0.0 as float;
+    var int digits = 0;
+    while (i < count) {
+        let int c = (text[start + i] as int) & 255;
+        if (c < 48 || c > 57) {
+            break;
+        }
+        whole = whole * (10.0 as float) + ((c - 48) as float);
+        digits = digits + 1;
+        i = i + 1;
+    }
+    var float fraction = 0.0 as float;
+    var float scale = 1.0 as float;
+    var bool seen_dot = false;
+    while (i < count) {
+        let int c = (text[start + i] as int) & 255;
+        if (c == 46 && !seen_dot) {
+            seen_dot = true;
+            i = i + 1;
+            continue;
+        }
+        if (c < 48 || c > 57) {
+            return false;
+        }
+        fraction = fraction * (10.0 as float) + ((c - 48) as float);
+        scale = scale * (10.0 as float);
+        digits = digits + 1;
+        i = i + 1;
+    }
+    if (digits <= 0) {
+        return false;
+    }
+    var float value = whole + fraction / scale;
+    if (negative != 0) {
+        value = 0.0 as float - value;
+    }
+    *out_value = value;
+    return true;
+}
+
+public class AssetRegistry {
+    private owned ptr AssetRecord records;
+    private int capacity;
+    private int record_count;
+    private int live_count;
+    private int failed_count;
+    private int reuse_count;
+    private int duplicate_content_count;
+    private int conflict_count;
+    private int unloaded_count;
+    private bool shut_down;
+    private AssetDiagnostic diagnostic;
+
+    public static function create(int capacity) -> result.Result<AssetRegistry, int> {
+        if (capacity < 1) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (capacity > 65535) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        var ptr AssetRecord block = memory.allocate<AssetRecord>(
+            sizeof(AssetRecord) * capacity
+        );
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < capacity) {
+            block[i] = empty_record();
+            i = i + 1;
+        }
+        return result.ok(AssetRegistry {
+            records: block,
+            capacity: capacity,
+            record_count: 0,
+            live_count: 0,
+            failed_count: 0,
+            reuse_count: 0,
+            duplicate_content_count: 0,
+            conflict_count: 0,
+            unloaded_count: 0,
+            shut_down: false,
+            diagnostic: zero_asset_diagnostic()
+        });
+    }
+
+    private function set_diagnostic(int code, int kind, uint64 key_hash, int line, int detail) {
+        self.diagnostic = AssetDiagnostic {
+            code: code,
+            kind: kind,
+            key_hash: key_hash,
+            line: line,
+            detail: detail
+        };
+    }
+
+    public function diagnostic() -> AssetDiagnostic {
+        let AssetDiagnostic d = self.diagnostic;
+        return AssetDiagnostic {
+            code: d.code,
+            kind: d.kind,
+            key_hash: d.key_hash,
+            line: d.line,
+            detail: d.detail
+        };
+    }
+
+    private function find_slot(int kind, uint64 key_hash) -> int {
+        var int i = 0;
+        while (i < self.record_count) {
+            if (self.records[i].kind == kind
+                && self.records[i].key_hash == key_hash) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    private function alloc_slot() -> int {
+        var int i = 0;
+        while (i < self.record_count) {
+            if (self.records[i].state == ASSET_STATE_EMPTY) {
+                return i;
+            }
+            i = i + 1;
+        }
+        if (self.record_count >= self.capacity) {
+            return -1;
+        }
+        let int slot = self.record_count;
+        self.record_count = self.record_count + 1;
+        return slot;
+    }
+
+    private function target_slot(int existing, int kind, uint64 key_hash) -> int {
+        if (existing >= 0) {
+            return existing;
+        }
+        let int slot = self.alloc_slot();
+        if (slot >= 0) {
+            self.records[slot] = empty_record();
+            self.records[slot].kind = kind;
+            self.records[slot].key_hash = key_hash;
+        }
+        return slot;
+    }
+
+    private function record_failed(
+        int slot,
+        int kind,
+        uint64 key_hash,
+        int source_size,
+        uint64 content_hash,
+        int code,
+        int line,
+        int detail
+    ) {
+        let int generation = self.records[slot].generation + 1;
+        self.records[slot] = empty_record();
+        self.records[slot].kind = kind;
+        self.records[slot].key_hash = key_hash;
+        self.records[slot].generation = generation;
+        self.records[slot].state = ASSET_STATE_FAILED;
+        self.records[slot].source_size = source_size;
+        self.records[slot].content_hash = content_hash;
+        self.records[slot].error_code = code;
+        self.records[slot].error_line = line;
+        self.records[slot].error_detail = detail;
+        self.failed_count = self.failed_count + 1;
+    }
+
+    private function validate_id(AssetId id) -> int {
+        if (id.kind != ASSET_KIND_IMAGE && id.kind != ASSET_KIND_MESH
+            && id.kind != ASSET_KIND_MATERIAL) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (id.slot < 0 || id.slot >= self.record_count) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        let AssetRecord rec = self.records[id.slot];
+        if (rec.kind != id.kind || rec.key_hash != id.key_hash) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (rec.generation != id.generation) {
+            return GPU_ERR_ASSET_STATE;
+        }
+        if (rec.state != ASSET_STATE_LOADED) {
+            return GPU_ERR_ASSET_STATE;
+        }
+        return GPU_OK;
+    }
+
+    private function count_duplicate_content(int kind, uint64 content_hash, int exclude_slot) {
+        var int i = 0;
+        while (i < self.record_count) {
+            if (i != exclude_slot
+                && self.records[i].state == ASSET_STATE_LOADED
+                && self.records[i].kind == kind
+                && self.records[i].content_hash == content_hash) {
+                self.duplicate_content_count = self.duplicate_content_count + 1;
+                return;
+            }
+            i = i + 1;
+        }
+    }
+
+    public function load_image_file(
+        string key,
+        string path,
+        int target_format,
+        uint32 usage
+    ) -> result.Result<AssetId, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (target_format != GPU_FORMAT_RGBA8_UNORM
+            && target_format != GPU_FORMAT_RGBA8_SRGB) {
+            self.set_diagnostic(GPU_ERR_DESCRIPTOR_FORMAT, ASSET_KIND_IMAGE, 0 as uint64, 0, target_format);
+            return result.err(GPU_ERR_DESCRIPTOR_FORMAT);
+        }
+        if (usage == (0 as uint32) || (usage & (~GPU_IMAGE_USAGE_ALL)) != (0 as uint32)) {
+            self.set_diagnostic(GPU_ERR_DESCRIPTOR_USAGE, ASSET_KIND_IMAGE, 0 as uint64, 0, 0);
+            return result.err(GPU_ERR_DESCRIPTOR_USAGE);
+        }
+        let uint64 key_hash = asset_key_hash(ASSET_KIND_IMAGE, key);
+        let int existing = self.find_slot(ASSET_KIND_IMAGE, key_hash);
+
+        // Read source bytes first: IO failure is recorded deterministically.
+        let result.Result<list.List<uint8>, int> loaded = read_bytes(path);
+        switch (loaded) {
+            case Result.Ok(list.List<uint8> b): {
+                var list.List<uint8> bytes = b;
+                let int source_size = bytes.len;
+                let uint64 content_hash = asset_hash_bytes(&bytes);
+                if (existing >= 0) {
+                    let AssetRecord prior = self.records[existing];
+                    if (prior.state == ASSET_STATE_LOADED) {
+                        if (prior.content_hash == content_hash
+                            && prior.format == target_format
+                            && prior.usage == usage) {
+                            self.reuse_count = self.reuse_count + 1;
+                            self.diagnostic = zero_asset_diagnostic();
+                            return result.ok(AssetId {
+                                kind: ASSET_KIND_IMAGE,
+                                key_hash: key_hash,
+                                slot: existing,
+                                generation: prior.generation
+                            });
+                        }
+                        self.conflict_count = self.conflict_count + 1;
+                        self.set_diagnostic(GPU_ERR_ASSET_CONFLICT, ASSET_KIND_IMAGE, key_hash, 0, existing);
+                        return result.err(GPU_ERR_ASSET_CONFLICT);
+                    }
+                    if (prior.state == ASSET_STATE_FAILED
+                        && prior.content_hash == content_hash
+                        && prior.error_code != 0) {
+                        self.set_diagnostic(prior.error_code, ASSET_KIND_IMAGE, key_hash, prior.error_line, prior.error_detail);
+                        return result.err(prior.error_code);
+                    }
+                }
+                let int slot = self.target_slot(existing, ASSET_KIND_IMAGE, key_hash);
+                if (slot < 0) {
+                    self.set_diagnostic(GPU_ERR_CAPACITY, ASSET_KIND_IMAGE, key_hash, 0, 0);
+                    return result.err(GPU_ERR_CAPACITY);
+                }
+                let result.Result<image.Image, string_owned> decoded = Image.load_file(path);
+                switch (decoded) {
+                    case Result.Ok(image.Image img): {
+                        var image.Image rgba = img;
+                        let int width = rgba.width() as int;
+                        let int height = rgba.height() as int;
+                        if (width <= 0 || height <= 0) {
+                            self.record_failed(slot, ASSET_KIND_IMAGE, key_hash, source_size, content_hash, GPU_ERR_ASSET_FORMAT, 0, 2);
+                            self.set_diagnostic(GPU_ERR_ASSET_FORMAT, ASSET_KIND_IMAGE, key_hash, 0, 2);
+                            return result.err(GPU_ERR_ASSET_FORMAT);
+                        }
+                        let uint64 pixel_bytes = (width as uint64) * (height as uint64) * (4 as uint64);
+                        let int generation = self.records[slot].generation + 1;
+                        self.records[slot] = empty_record();
+                        self.records[slot].kind = ASSET_KIND_IMAGE;
+                        self.records[slot].key_hash = key_hash;
+                        self.records[slot].generation = generation;
+                        self.records[slot].state = ASSET_STATE_LOADED;
+                        self.records[slot].source_size = source_size;
+                        self.records[slot].content_hash = content_hash;
+                        self.records[slot].format = target_format;
+                        self.records[slot].width = width;
+                        self.records[slot].height = height;
+                        self.records[slot].row_pitch = width * 4;
+                        self.records[slot].pixel_bytes = pixel_bytes;
+                        self.records[slot].usage = usage;
+                        self.live_count = self.live_count + 1;
+                        self.count_duplicate_content(ASSET_KIND_IMAGE, content_hash, slot);
+                        self.diagnostic = zero_asset_diagnostic();
+                        return result.ok(AssetId {
+                            kind: ASSET_KIND_IMAGE,
+                            key_hash: key_hash,
+                            slot: slot,
+                            generation: generation
+                        });
+                    }
+                    case Result.Err(string_owned msg): {
+                        self.record_failed(slot, ASSET_KIND_IMAGE, key_hash, source_size, content_hash, GPU_ERR_ASSET_FORMAT, 0, 1);
+                        self.set_diagnostic(GPU_ERR_ASSET_FORMAT, ASSET_KIND_IMAGE, key_hash, 0, 1);
+                        return result.err(GPU_ERR_ASSET_FORMAT);
+                    }
+                }
+            }
+            case Result.Err(int io_error): {
+                let int slot = self.target_slot(existing, ASSET_KIND_IMAGE, key_hash);
+                if (slot < 0) {
+                    self.set_diagnostic(GPU_ERR_CAPACITY, ASSET_KIND_IMAGE, key_hash, 0, 0);
+                    return result.err(GPU_ERR_CAPACITY);
+                }
+                if (existing >= 0 && self.records[existing].state == ASSET_STATE_LOADED) {
+                    self.conflict_count = self.conflict_count + 1;
+                    self.set_diagnostic(GPU_ERR_ASSET_CONFLICT, ASSET_KIND_IMAGE, key_hash, 0, existing);
+                    return result.err(GPU_ERR_ASSET_CONFLICT);
+                }
+                self.record_failed(slot, ASSET_KIND_IMAGE, key_hash, 0, 0 as uint64, GPU_ERR_ASSET_IO, 0, io_error);
+                self.set_diagnostic(GPU_ERR_ASSET_IO, ASSET_KIND_IMAGE, key_hash, 0, io_error);
+                return result.err(GPU_ERR_ASSET_IO);
+            }
+        }
+        return result.err(GPU_ERR_ASSET_IO);
+    }
+
+    public function source_info(AssetId id) -> result.Result<SourceInfo, int> {
+        let int status = self.validate_id(id);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        let AssetRecord rec = self.records[id.slot];
+        return result.ok(SourceInfo {
+            key_hash: rec.key_hash,
+            kind: rec.kind,
+            byte_size: rec.source_size,
+            content_hash: rec.content_hash,
+            state: rec.state
+        });
+    }
+
+    public function image_info(AssetId id) -> result.Result<RuntimeImage, int> {
+        if (id.kind != ASSET_KIND_IMAGE) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        let int status = self.validate_id(id);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        let AssetRecord rec = self.records[id.slot];
+        return result.ok(RuntimeImage {
+            id: id,
+            width: rec.width,
+            height: rec.height,
+            format: rec.format,
+            row_pitch: rec.row_pitch,
+            pixel_bytes: rec.pixel_bytes,
+            usage: rec.usage,
+            content_hash: rec.content_hash
+        });
+    }
+
+    public function lookup_by_key(int kind, uint64 key_hash) -> result.Result<AssetId, int> {
+        let int slot = self.find_slot(kind, key_hash);
+        if (slot < 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        let AssetRecord rec = self.records[slot];
+        if (rec.state != ASSET_STATE_LOADED || rec.generation <= 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        return result.ok(AssetId {
+            kind: kind,
+            key_hash: key_hash,
+            slot: slot,
+            generation: rec.generation
+        });
+    }
+
+    public function unload(AssetId id) -> result.Result<bool, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        let int status = self.validate_id(id);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        // Deterministic destruction order: loaded materials reference images.
+        if (id.kind == ASSET_KIND_IMAGE) {
+            var int i = 0;
+            while (i < self.record_count) {
+                let AssetRecord rec = self.records[i];
+                if (rec.state == ASSET_STATE_LOADED
+                    && rec.kind == ASSET_KIND_MATERIAL
+                    && rec.has_base_texture != 0
+                    && rec.base_texture_slot == id.slot
+                    && rec.base_texture_generation == id.generation) {
+                    self.set_diagnostic(GPU_ERR_DEPENDENCY, id.kind, id.key_hash, 0, i);
+                    return result.err(GPU_ERR_DEPENDENCY);
+                }
+                i = i + 1;
+            }
+        }
+        self.records[id.slot].state = ASSET_STATE_EMPTY;
+        self.records[id.slot].generation = self.records[id.slot].generation + 1;
+        self.live_count = self.live_count - 1;
+        self.unloaded_count = self.unloaded_count + 1;
+        self.diagnostic = zero_asset_diagnostic();
+        return result.ok(true);
+    }
+
+    public function live_count() -> int {
+        return self.live_count;
+    }
+
+    public function failed_count() -> int {
+        return self.failed_count;
+    }
+
+    public function reuse_count() -> int {
+        return self.reuse_count;
+    }
+
+    public function duplicate_content_count() -> int {
+        return self.duplicate_content_count;
+    }
+
+    public function conflict_count() -> int {
+        return self.conflict_count;
+    }
+
+    public function unloaded_count() -> int {
+        return self.unloaded_count;
+    }
+
+    public function capacity() -> int {
+        return self.capacity;
+    }
+
+    public function is_shutdown() -> bool {
+        return self.shut_down;
+    }
+
+    public function validate_no_leaks() -> int {
+        return self.live_count;
+    }
+
+    // Releases all registry metadata. Returns the number of live assets that
+    // were dropped; ids held by the caller become stale.
+    public function shutdown() -> int {
+        if (self.shut_down) {
+            return 0;
+        }
+        let int released = self.live_count;
+        var int i = 0;
+        while (i < self.record_count) {
+            self.records[i] = empty_record();
+            i = i + 1;
+        }
+        self.live_count = 0;
+        self.shut_down = true;
+        self.diagnostic = zero_asset_diagnostic();
+        return released;
+    }
+}
+
+public class UploadQueue {
+    private owned ptr UploadRecord jobs;
+    private int capacity;
+    private int job_cursor;
+    private int active_count;
+    private int staged_count;
+    private int submitted_count;
+    private int completed_count;
+    private int failed_count;
+    private int cancelled_count;
+    private int reuse_count;
+    private int abandoned_count;
+    private bool shut_down;
+
+    public static function create(int capacity) -> result.Result<UploadQueue, int> {
+        if (capacity < 1) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (capacity > 65535) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        var ptr UploadRecord block = memory.allocate<UploadRecord>(
+            sizeof(UploadRecord) * capacity
+        );
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < capacity) {
+            block[i] = empty_upload();
+            i = i + 1;
+        }
+        return result.ok(UploadQueue {
+            jobs: block,
+            capacity: capacity,
+            job_cursor: 0,
+            active_count: 0,
+            staged_count: 0,
+            submitted_count: 0,
+            completed_count: 0,
+            failed_count: 0,
+            cancelled_count: 0,
+            reuse_count: 0,
+            abandoned_count: 0,
+            shut_down: false
+        });
+    }
+
+    private function find_reusable(AssetId asset, GpuHandle handle, uint64 size) -> int {
+        var int i = 0;
+        while (i < self.job_cursor) {
+            let UploadRecord rec = self.jobs[i];
+            if (rec.state != UPLOAD_STATE_EMPTY
+                && rec.state != UPLOAD_STATE_FAILED
+                && rec.state != UPLOAD_STATE_CANCELLED
+                && rec.asset.slot == asset.slot
+                && rec.asset.generation == asset.generation
+                && rec.asset.kind == asset.kind
+                && rec.asset.key_hash == asset.key_hash
+                && handle_equal(rec.handle, handle)
+                && rec.size == size) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    private function alloc_job() -> int {
+        var int i = 0;
+        while (i < self.job_cursor) {
+            let int st = self.jobs[i].state;
+            if (st == UPLOAD_STATE_EMPTY || st == UPLOAD_STATE_FAILED
+                || st == UPLOAD_STATE_CANCELLED) {
+                return i;
+            }
+            i = i + 1;
+        }
+        if (self.job_cursor >= self.capacity) {
+            return -1;
+        }
+        let int id = self.job_cursor;
+        self.job_cursor = self.job_cursor + 1;
+        return id;
+    }
+
+    // Stages an upload for `asset` into `handle`. `size` must be the exact
+    // payload byte size; images additionally carry their decoded format and
+    // extent so the staged transition can be validated. Re-staging the same
+    // asset into the same handle reuses the existing job and increments the
+    // reuse counter. A fresh SyncTracker plans the first-use transition:
+    // images receive an INITIAL layout transition to TRANSFER_DST, buffers need
+    // no barrier for a first write.
+    public function stage(
+        AssetId asset,
+        GpuHandle handle,
+        bool image,
+        int format,
+        int width,
+        int height,
+        uint64 size,
+        int queue
+    ) -> result.Result<uint32, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (handle_is_null(handle) || handle.index == (0 as uint32)) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (!queue_valid(queue)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (size == (0 as uint64)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (image) {
+            if (format != GPU_FORMAT_RGBA8_UNORM && format != GPU_FORMAT_RGBA8_SRGB) {
+                return result.err(GPU_ERR_DESCRIPTOR_FORMAT);
+            }
+            if (width <= 0 || height <= 0) {
+                return result.err(GPU_ERR_INVALID_ARGUMENT);
+            }
+            let uint64 expected = (width as uint64) * (height as uint64) * (4 as uint64);
+            if (size != expected) {
+                return result.err(GPU_ERR_INVALID_ARGUMENT);
+            }
+        }
+        let int reusable = self.find_reusable(asset, handle, size);
+        if (reusable >= 0) {
+            self.jobs[reusable].reuse_count = self.jobs[reusable].reuse_count + 1;
+            self.reuse_count = self.reuse_count + 1;
+            return result.ok((reusable + 1) as uint32);
+        }
+        let int slot = self.alloc_job();
+        if (slot < 0) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        var int tracker_capacity = 4;
+        let int handle_index = handle.index as int;
+        if (handle_index + 1 > tracker_capacity) {
+            tracker_capacity = handle_index + 1;
+        }
+        let result.Result<SyncTracker, int> tracker_made = SyncTracker.create(tracker_capacity);
+        switch (tracker_made) {
+            case Result.Ok(SyncTracker tracker): {
+                let AccessDesc desc = AccessDesc {
+                    resource: handle,
+                    image: image,
+                    layout: image ? GPU_LAYOUT_TRANSFER_DST : GPU_LAYOUT_UNDEFINED,
+                    stage: GPU_STAGE_TRANSFER,
+                    access: GPU_ACCESS_TRANSFER_WRITE,
+                    queue: queue,
+                    step: 1
+                };
+                switch (tracker.plan_access(desc)) {
+                    case Result.Ok(SyncTransition transition): {
+                        let int generation = self.jobs[slot].asset.generation + 1;
+                        var UploadRecord rec = empty_upload();
+                        rec.state = UPLOAD_STATE_STAGED;
+                        rec.asset = asset;
+                        rec.handle = handle;
+                        rec.queue = queue;
+                        rec.offset = 0 as uint64;
+                        rec.size = size;
+                        rec.format = image ? format : GPU_FORMAT_UNKNOWN;
+                        rec.width = image ? width : 0;
+                        rec.height = image ? height : 0;
+                        rec.image = image ? 1 : 0;
+                        rec.barrier_needed = transition.barrier_needed;
+                        rec.barrier = transition.barrier;
+                        self.jobs[slot] = rec;
+                        self.active_count = self.active_count + 1;
+                        self.staged_count = self.staged_count + 1;
+                        return result.ok((slot + 1) as uint32);
+                    }
+                    case Result.Err(int err): {
+                        return result.err(err);
+                    }
+                }
+            }
+            case Result.Err(int err): {
+                return result.err(err);
+            }
+        }
+        return result.err(GPU_ERR_ASSET_UPLOAD);
+    }
+
+    private function job_index(uint32 job_id) -> int {
+        if (job_id == (0 as uint32)) {
+            return -1;
+        }
+        let int index = (job_id as int) - 1;
+        if (index < 0 || index >= self.job_cursor) {
+            return -1;
+        }
+        if (self.jobs[index].state == UPLOAD_STATE_EMPTY) {
+            return -1;
+        }
+        return index;
+    }
+
+    public function submit(uint32 job_id, int timeline_value) -> result.Result<bool, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        let int index = self.job_index(job_id);
+        if (index < 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (timeline_value <= 0) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (self.jobs[index].state != UPLOAD_STATE_STAGED) {
+            return result.err(GPU_ERR_ASSET_STATE);
+        }
+        self.jobs[index].state = UPLOAD_STATE_SUBMITTED;
+        self.jobs[index].timeline_value = timeline_value;
+        self.active_count = self.active_count - 1;
+        self.staged_count = self.staged_count - 1;
+        self.submitted_count = self.submitted_count + 1;
+        return result.ok(true);
+    }
+
+    // Completes every submitted job whose timeline value is <= completed_value.
+    public function complete(int completed_value) -> int {
+        if (self.shut_down || completed_value <= 0) {
+            return 0;
+        }
+        var int count = 0;
+        var int i = 0;
+        while (i < self.job_cursor) {
+            if (self.jobs[i].state == UPLOAD_STATE_SUBMITTED
+                && self.jobs[i].timeline_value > 0
+                && self.jobs[i].timeline_value <= completed_value) {
+                self.jobs[i].state = UPLOAD_STATE_COMPLETED;
+                self.submitted_count = self.submitted_count - 1;
+                self.completed_count = self.completed_count + 1;
+                count = count + 1;
+            }
+            i = i + 1;
+        }
+        return count;
+    }
+
+    public function fail(uint32 job_id, int code) -> result.Result<bool, int> {
+        let int index = self.job_index(job_id);
+        if (index < 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        let int st = self.jobs[index].state;
+        if (st != UPLOAD_STATE_STAGED && st != UPLOAD_STATE_SUBMITTED) {
+            return result.err(GPU_ERR_ASSET_STATE);
+        }
+        if (st == UPLOAD_STATE_STAGED) {
+            self.staged_count = self.staged_count - 1;
+            self.active_count = self.active_count - 1;
+        } else {
+            self.submitted_count = self.submitted_count - 1;
+        }
+        self.jobs[index].state = UPLOAD_STATE_FAILED;
+        self.jobs[index].error_code = code;
+        self.failed_count = self.failed_count + 1;
+        return result.ok(true);
+    }
+
+    public function cancel(uint32 job_id) -> result.Result<bool, int> {
+        let int index = self.job_index(job_id);
+        if (index < 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (self.jobs[index].state != UPLOAD_STATE_STAGED) {
+            return result.err(GPU_ERR_ASSET_STATE);
+        }
+        self.jobs[index].state = UPLOAD_STATE_CANCELLED;
+        self.staged_count = self.staged_count - 1;
+        self.active_count = self.active_count - 1;
+        self.cancelled_count = self.cancelled_count + 1;
+        return result.ok(true);
+    }
+
+    // Marks all staged or submitted jobs for `handle` as failed. Call this
+    // before releasing/retiring the resource so an upload can never complete
+    // into a dead handle.
+    public function abandon_handle(GpuHandle handle) -> int {
+        var int count = 0;
+        var int i = 0;
+        while (i < self.job_cursor) {
+            let int st = self.jobs[i].state;
+            if ((st == UPLOAD_STATE_STAGED || st == UPLOAD_STATE_SUBMITTED)
+                && handle_equal(self.jobs[i].handle, handle)) {
+                if (st == UPLOAD_STATE_STAGED) {
+                    self.staged_count = self.staged_count - 1;
+                    self.active_count = self.active_count - 1;
+                } else {
+                    self.submitted_count = self.submitted_count - 1;
+                }
+                self.jobs[i].state = UPLOAD_STATE_FAILED;
+                self.jobs[i].error_code = GPU_ERR_USE_AFTER_RELEASE;
+                self.failed_count = self.failed_count + 1;
+                self.abandoned_count = self.abandoned_count + 1;
+                count = count + 1;
+            }
+            i = i + 1;
+        }
+        return count;
+    }
+
+    public function job_count() -> int {
+        return self.job_cursor;
+    }
+
+    public function job_state(uint32 job_id) -> result.Result<int, int> {
+        let int index = self.job_index(job_id);
+        if (index < 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        return result.ok(self.jobs[index].state);
+    }
+
+    public function job_barrier(uint32 job_id) -> result.Result<SyncBarrier, int> {
+        let int index = self.job_index(job_id);
+        if (index < 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        let SyncBarrier b = self.jobs[index].barrier;
+        return result.ok(SyncBarrier {
+            resource: GpuHandle { index: b.resource.index, generation: b.resource.generation },
+            from_step: b.from_step,
+            to_step: b.to_step,
+            image: b.image,
+            src_stage: b.src_stage,
+            dst_stage: b.dst_stage,
+            src_access: b.src_access,
+            dst_access: b.dst_access,
+            old_layout: b.old_layout,
+            new_layout: b.new_layout,
+            src_queue: b.src_queue,
+            dst_queue: b.dst_queue,
+            queue_transfer: b.queue_transfer,
+            hazard: b.hazard
+        });
+    }
+
+    public function job_needs_barrier(uint32 job_id) -> result.Result<bool, int> {
+        let int index = self.job_index(job_id);
+        if (index < 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        return result.ok(self.jobs[index].barrier_needed);
+    }
+
+    public function job_timeline(uint32 job_id) -> result.Result<int, int> {
+        let int index = self.job_index(job_id);
+        if (index < 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        return result.ok(self.jobs[index].timeline_value);
+    }
+
+    public function job_error(uint32 job_id) -> result.Result<int, int> {
+        let int index = self.job_index(job_id);
+        if (index < 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        return result.ok(self.jobs[index].error_code);
+    }
+
+    public function job_reuse_count(uint32 job_id) -> result.Result<int, int> {
+        let int index = self.job_index(job_id);
+        if (index < 0) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        return result.ok(self.jobs[index].reuse_count);
+    }
+
+    public function staged_count() -> int {
+        return self.staged_count;
+    }
+
+    public function submitted_count() -> int {
+        return self.submitted_count;
+    }
+
+    public function completed_count() -> int {
+        return self.completed_count;
+    }
+
+    public function failed_count() -> int {
+        return self.failed_count;
+    }
+
+    public function cancelled_count() -> int {
+        return self.cancelled_count;
+    }
+
+    public function reuse_count() -> int {
+        return self.reuse_count;
+    }
+
+    public function abandoned_count() -> int {
+        return self.abandoned_count;
+    }
+
+    public function pending_count() -> int {
+        return self.staged_count + self.submitted_count;
+    }
+
+    public function is_shutdown() -> bool {
+        return self.shut_down;
+    }
+
+    // Cancels all pending jobs and releases queue metadata. Returns the number
+    // of pending jobs that were cancelled.
+    public function shutdown() -> int {
+        if (self.shut_down) {
+            return 0;
+        }
+        let int pending = self.pending_count();
+        var int i = 0;
+        while (i < self.job_cursor) {
+            let int st = self.jobs[i].state;
+            if (st == UPLOAD_STATE_STAGED || st == UPLOAD_STATE_SUBMITTED) {
+                self.jobs[i].state = UPLOAD_STATE_CANCELLED;
+                self.cancelled_count = self.cancelled_count + 1;
+            }
+            i = i + 1;
+        }
+        self.staged_count = 0;
+        self.submitted_count = 0;
+        self.active_count = 0;
+        self.shut_down = true;
+        return pending;
+    }
+}

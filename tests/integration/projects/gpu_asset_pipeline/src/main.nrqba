@@ -1,0 +1,413 @@
+import result;
+import gpu_types;
+import gpu_sync;
+import gpu_asset;
+
+AssetId function null_asset() {
+    return AssetId {
+        kind: 0,
+        key_hash: 0 as uint64,
+        slot: -1,
+        generation: 0
+    };
+}
+
+AssetId function take_asset(result.Result<AssetId, int> value, borrow mut ptr int out_err) {
+    switch (value) {
+        case Result.Ok(AssetId a): {
+            *out_err = 0;
+            return a;
+        }
+        case Result.Err(int err): {
+            *out_err = err;
+            return null_asset();
+        }
+    }
+}
+
+int function err_of_asset(result.Result<AssetId, int> value) {
+    return match value {
+        Result.Ok(AssetId a) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_bool(result.Result<bool, int> value) {
+    return match value {
+        Result.Ok(bool ok) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function bool_value(result.Result<bool, int> value) {
+    return match value {
+        Result.Ok(bool ok) => 1,
+        Result.Err(int err) => 0
+    };
+}
+
+int function err_of_u32(result.Result<uint32, int> value) {
+    return match value {
+        Result.Ok(uint32 v) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+uint32 function take_job(result.Result<uint32, int> value, borrow mut ptr int out_err) {
+    switch (value) {
+        case Result.Ok(uint32 v): {
+            *out_err = 0;
+            return v;
+        }
+        case Result.Err(int err): {
+            *out_err = err;
+            return 0 as uint32;
+        }
+    }
+}
+
+int function int_value(result.Result<int, int> value) {
+    return match value {
+        Result.Ok(int v) => v,
+        Result.Err(int err) => -1
+    };
+}
+
+int function err_of_image(result.Result<RuntimeImage, int> value) {
+    return match value {
+        Result.Ok(RuntimeImage img) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function image_width(result.Result<RuntimeImage, int> value) {
+    return match value {
+        Result.Ok(RuntimeImage img) => img.width,
+        Result.Err(int err) => -1
+    };
+}
+
+int function image_height(result.Result<RuntimeImage, int> value) {
+    return match value {
+        Result.Ok(RuntimeImage img) => img.height,
+        Result.Err(int err) => -1
+    };
+}
+
+int function image_pitch(result.Result<RuntimeImage, int> value) {
+    return match value {
+        Result.Ok(RuntimeImage img) => img.row_pitch,
+        Result.Err(int err) => -1
+    };
+}
+
+int function image_format(result.Result<RuntimeImage, int> value) {
+    return match value {
+        Result.Ok(RuntimeImage img) => img.format,
+        Result.Err(int err) => -1
+    };
+}
+
+int function image_bytes(result.Result<RuntimeImage, int> value) {
+    return match value {
+        Result.Ok(RuntimeImage img) => img.pixel_bytes as int,
+        Result.Err(int err) => -1
+    };
+}
+
+int function source_size(result.Result<SourceInfo, int> value) {
+    return match value {
+        Result.Ok(SourceInfo info) => info.byte_size,
+        Result.Err(int err) => -1
+    };
+}
+
+int function barrier_old_layout(result.Result<SyncBarrier, int> value) {
+    return match value {
+        Result.Ok(SyncBarrier b) => b.old_layout,
+        Result.Err(int err) => -1
+    };
+}
+
+int function barrier_new_layout(result.Result<SyncBarrier, int> value) {
+    return match value {
+        Result.Ok(SyncBarrier b) => b.new_layout,
+        Result.Err(int err) => -1
+    };
+}
+
+int function barrier_hazard(result.Result<SyncBarrier, int> value) {
+    return match value {
+        Result.Ok(SyncBarrier b) => b.hazard,
+        Result.Err(int err) => -1
+    };
+}
+
+int function barrier_dst_access(result.Result<SyncBarrier, int> value) {
+    return match value {
+        Result.Ok(SyncBarrier b) => b.dst_access as int,
+        Result.Err(int err) => -1
+    };
+}
+
+int function run_registry() {
+    let result.Result<AssetRegistry, int> made = AssetRegistry.create(8 as int);
+    switch (made) {
+        case Result.Ok(AssetRegistry r): {
+            var AssetRegistry reg = r;
+            let uint32 usage = GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_DST;
+            var int err = 0;
+
+            // 1. Valid image load.
+            let AssetId checker = take_asset(
+                reg.load_image_file("tex/checker", "assets/checker.bmp", GPU_FORMAT_RGBA8_UNORM, usage), &err);
+            print(err);
+            print(checker.slot);
+            print(checker.generation);
+            print(image_width(reg.image_info(checker)));
+            print(image_height(reg.image_info(checker)));
+            print(image_format(reg.image_info(checker)));
+            print(image_pitch(reg.image_info(checker)));
+            print(image_bytes(reg.image_info(checker)));
+            print(source_size(reg.source_info(checker)));
+            print(reg.live_count());
+
+            // 2. Same key + content + parameters reuses the cached asset.
+            let AssetId checker2 = take_asset(
+                reg.load_image_file("tex/checker", "assets/checker.bmp", GPU_FORMAT_RGBA8_UNORM, usage), &err);
+            print(err);
+            print(checker2.generation == checker.generation);
+            print(reg.reuse_count());
+            print(reg.live_count());
+
+            // 3. Same content under a different key counts as duplicate content.
+            let AssetId dup = take_asset(
+                reg.load_image_file("tex/checker_copy", "assets/checker_copy.bmp", GPU_FORMAT_RGBA8_UNORM, usage), &err);
+            print(err);
+            print(dup.slot);
+            print(reg.duplicate_content_count());
+            print(reg.live_count());
+
+            // 4. Same key with different content is a conflict, not a silent overwrite.
+            print(err_of_asset(reg.load_image_file(
+                "tex/checker", "assets/checker_alt.bmp", GPU_FORMAT_RGBA8_UNORM, usage)));
+            print(reg.conflict_count());
+            print(reg.live_count());
+            print(reg.diagnostic().code);
+
+            // 5. Missing file is an IO error and leaves no live entry.
+            print(err_of_asset(reg.load_image_file(
+                "tex/missing", "assets/does_not_exist.bmp", GPU_FORMAT_RGBA8_UNORM, usage)));
+            print(reg.diagnostic().code);
+            print(reg.live_count());
+
+            // 6. Corrupt and truncated sources fail deterministically as format errors.
+            print(err_of_asset(reg.load_image_file(
+                "tex/corrupt", "assets/corrupt.bmp", GPU_FORMAT_RGBA8_UNORM, usage)));
+            print(err_of_asset(reg.load_image_file(
+                "tex/truncated", "assets/truncated.bmp", GPU_FORMAT_RGBA8_UNORM, usage)));
+            print(reg.failed_count());
+            print(reg.live_count());
+
+            // Re-fetching a failed key with identical content replays the error.
+            print(err_of_asset(reg.load_image_file(
+                "tex/corrupt", "assets/corrupt.bmp", GPU_FORMAT_RGBA8_UNORM, usage)));
+            print(reg.failed_count());
+
+            // 7. Unsupported target formats/usages are rejected before touching the file.
+            print(err_of_asset(reg.load_image_file(
+                "tex/badfmt", "assets/checker.bmp", GPU_FORMAT_RGBA32_SFLOAT, usage)));
+            print(err_of_asset(reg.load_image_file(
+                "tex/badusage", "assets/checker.bmp", GPU_FORMAT_RGBA8_UNORM, 0 as uint32)));
+
+            // 8. Different dimensions report correct metadata.
+            let AssetId wide = take_asset(reg.load_image_file(
+                "tex/wide", "assets/wide.bmp", GPU_FORMAT_RGBA8_SRGB, usage), &err);
+            print(err);
+            print(image_width(reg.image_info(wide)));
+            print(image_height(reg.image_info(wide)));
+            print(image_pitch(reg.image_info(wide)));
+            print(image_bytes(reg.image_info(wide)));
+            print(image_format(reg.image_info(wide)));
+            print(reg.live_count());
+
+            // 9. Lookup by deterministic key hash.
+            let uint64 key_hash = asset_key_hash(ASSET_KIND_IMAGE, "tex/wide");
+            print(err_of_asset(reg.lookup_by_key(ASSET_KIND_IMAGE, key_hash)));
+            print(err_of_asset(reg.lookup_by_key(ASSET_KIND_IMAGE, 1 as uint64)));
+
+            // 10. Unload invalidates the handle and advances the generation.
+            print(bool_value(reg.unload(wide)));
+            print(reg.unloaded_count());
+            print(reg.live_count());
+            print(err_of_image(reg.image_info(wide)));
+            print(err_of_bool(reg.unload(wide)));
+
+            // 11. Reloading the same key after unload gets a fresh generation.
+            var int reload_err = 0;
+            let AssetId reloaded = take_asset(reg.load_image_file(
+                "tex/wide", "assets/wide.bmp", GPU_FORMAT_RGBA8_SRGB, usage), &reload_err);
+            print(reload_err);
+            print(reloaded.generation);
+            print(reg.live_count());
+
+            // 12. Shutdown drains live entries and invalidates the registry.
+            print(reg.shutdown());
+            print(reg.is_shutdown());
+            print(err_of_asset(reg.load_image_file(
+                "tex/after", "assets/checker.bmp", GPU_FORMAT_RGBA8_UNORM, usage)));
+            print(reg.validate_no_leaks());
+        }
+        case Result.Err(int err): {
+            print("create_failed");
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int function run_uploads() {
+    let result.Result<AssetRegistry, int> made_reg = AssetRegistry.create(4 as int);
+    switch (made_reg) {
+        case Result.Ok(AssetRegistry rr): {
+            var AssetRegistry reg = rr;
+            let uint32 usage = GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_DST;
+            var int err = 0;
+            let AssetId image_asset = take_asset(reg.load_image_file(
+                "tex/checker", "assets/checker.bmp", GPU_FORMAT_RGBA8_UNORM, usage), &err);
+            print(err);
+
+            let result.Result<UploadQueue, int> made = UploadQueue.create(8 as int);
+            switch (made) {
+                case Result.Ok(UploadQueue qq): {
+                    var UploadQueue queue = qq;
+                    let GpuHandle image_handle = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+                    let GpuHandle buffer_handle = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+
+                    // Reject invalid stage arguments.
+                    print(err_of_u32(queue.stage(
+                        image_asset, GpuHandle { index: 0 as uint32, generation: 0 as uint32 },
+                        true, GPU_FORMAT_RGBA8_UNORM, 2, 2, 16 as uint64, 0)));
+                    print(err_of_u32(queue.stage(
+                        image_asset, image_handle, true, GPU_FORMAT_RGBA8_UNORM, 2, 2, 16 as uint64, 9)));
+                    print(err_of_u32(queue.stage(
+                        image_asset, image_handle, true, GPU_FORMAT_RGBA8_UNORM, 2, 2, 12 as uint64, GPU_QUEUE_GRAPHICS)));
+                    print(err_of_u32(queue.stage(
+                        image_asset, image_handle, true, GPU_FORMAT_RGBA32_SFLOAT, 2, 2, 16 as uint64, GPU_QUEUE_GRAPHICS)));
+
+                    // Stage an image: first use plans an INITIAL layout transition.
+                    var int job_err = 0;
+                    let uint32 job1 = take_job(queue.stage(
+                        image_asset, image_handle, true, GPU_FORMAT_RGBA8_UNORM, 2, 2, 16 as uint64, GPU_QUEUE_GRAPHICS), &job_err);
+                    print(job_err);
+                    print(int_value(queue.job_state(job1)));
+                    print(bool_value(queue.job_needs_barrier(job1)));
+                    print(barrier_old_layout(queue.job_barrier(job1)));
+                    print(barrier_new_layout(queue.job_barrier(job1)));
+                    print(barrier_hazard(queue.job_barrier(job1)));
+                    print(barrier_dst_access(queue.job_barrier(job1)));
+                    print(queue.staged_count());
+
+                    // Re-staging the same asset into the same handle reuses the job.
+                    var int job_err2 = 0;
+                    let uint32 job1_again = take_job(queue.stage(
+                        image_asset, image_handle, true, GPU_FORMAT_RGBA8_UNORM, 2, 2, 16 as uint64, GPU_QUEUE_GRAPHICS), &job_err2);
+                    print(job_err2);
+                    print(job1_again == job1);
+                    print(int_value(queue.job_reuse_count(job1)));
+                    print(queue.reuse_count());
+                    print(queue.staged_count());
+
+                    // Submit and complete at a timeline value.
+                    print(bool_value(queue.submit(job1, 5)));
+                    print(int_value(queue.job_state(job1)));
+                    print(int_value(queue.job_timeline(job1)));
+                    print(queue.pending_count());
+                    print(queue.complete(4));
+                    print(int_value(queue.job_state(job1)));
+                    print(queue.complete(5));
+                    print(int_value(queue.job_state(job1)));
+                    print(queue.completed_count());
+                    print(queue.pending_count());
+
+                    // Re-submitting a completed job is a state error.
+                    print(err_of_bool(queue.submit(job1, 6)));
+
+                    // Buffers need no first-use barrier.
+                    var int jb_err = 0;
+                    let uint32 job2 = take_job(queue.stage(
+                        image_asset, buffer_handle, false, GPU_FORMAT_UNKNOWN, 0, 0, 64 as uint64, GPU_QUEUE_TRANSFER), &jb_err);
+                    print(jb_err);
+                    print(bool_value(queue.job_needs_barrier(job2)));
+                    print(bool_value(queue.cancel(job2)));
+                    print(int_value(queue.job_state(job2)));
+                    print(err_of_bool(queue.cancel(job2)));
+
+                    // Failure path.
+                    var int jc_err = 0;
+                    let uint32 job3 = take_job(queue.stage(
+                        image_asset, buffer_handle, false, GPU_FORMAT_UNKNOWN, 0, 0, 64 as uint64, GPU_QUEUE_TRANSFER), &jc_err);
+                    print(jc_err);
+                    print(bool_value(queue.fail(job3, GPU_ERR_ASSET_FORMAT)));
+                    print(int_value(queue.job_error(job3)));
+                    print(queue.failed_count());
+
+                    // Abandoning a handle fails every pending job for it.
+                    let GpuHandle other_handle = GpuHandle { index: 4 as uint32, generation: 1 as uint32 };
+                    var int jd_err = 0;
+                    let uint32 job4 = take_job(queue.stage(
+                        image_asset, other_handle, false, GPU_FORMAT_UNKNOWN, 0, 0, 128 as uint64, GPU_QUEUE_TRANSFER), &jd_err);
+                    print(jd_err);
+                    print(bool_value(queue.submit(job4, 7)));
+                    var int je_err = 0;
+                    let uint32 job5 = take_job(queue.stage(
+                        image_asset, other_handle, false, GPU_FORMAT_UNKNOWN, 0, 0, 256 as uint64, GPU_QUEUE_TRANSFER), &je_err);
+                    print(je_err);
+                    print(queue.abandon_handle(other_handle));
+                    print(int_value(queue.job_state(job4)));
+                    print(int_value(queue.job_error(job4)));
+                    print(queue.abandoned_count());
+
+                    // Invalid job ids.
+                    print(err_of_bool(queue.submit(0 as uint32, 1)));
+                    print(err_of_bool(queue.submit(99 as uint32, 1)));
+                    print(int_value(queue.job_state(99 as uint32)));
+
+                    // Shutdown cancels pending work and locks the queue.
+                    var int jf_err = 0;
+                    let uint32 job6 = take_job(queue.stage(
+                        image_asset, buffer_handle, false, GPU_FORMAT_UNKNOWN, 0, 0, 512 as uint64, GPU_QUEUE_TRANSFER), &jf_err);
+                    print(jf_err);
+                    print(int_value(queue.job_state(job6)));
+                    print(queue.pending_count());
+                    print(queue.shutdown());
+                    print(queue.is_shutdown());
+                    print(queue.pending_count());
+                }
+                case Result.Err(int err): {
+                    print("upload_create_failed");
+                    return 2;
+                }
+            }
+            print(reg.shutdown());
+        }
+        case Result.Err(int err): {
+            print("reg_create_failed");
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int function main() {
+    let int reg_status = run_registry();
+    if (reg_status != 0) {
+        return reg_status;
+    }
+    let int upload_status = run_uploads();
+    if (upload_status != 0) {
+        return upload_status;
+    }
+    print("asset_pipeline_ok");
+    return 0;
+}
