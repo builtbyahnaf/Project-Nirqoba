@@ -280,6 +280,66 @@ string locate_profile_runtime_lib() {
 #endif
 }
 
+#ifndef _WIN32
+// OpenSSL's runtime shared objects are commonly installed without the
+// unversioned development symlinks (`libssl.so` / `libcrypto.so`) that the
+// linker needs for `-lssl` / `-lcrypto`. Fall back to the versioned sonames via
+// `-l:libssl.so.3` when the development symlinks are absent so programs link
+// against an OpenSSL runtime package alone.
+vector<string> openssl_link_args(const LinkerEnvironment& linker_env,
+                                 const string& runtime_lib) {
+  vector<string> lib_dirs = linker_env.lib_dirs;
+  {
+    std::error_code ec;
+    const fs::path runtime_dir = fs::path(runtime_lib).parent_path();
+    if (!runtime_dir.empty() && fs::is_directory(runtime_dir, ec)) {
+      lib_dirs.push_back(runtime_dir.string());
+    }
+  }
+  if (const char* library_path = std::getenv("LIBRARY_PATH");
+      library_path != nullptr && library_path[0] != '\0') {
+    string entry;
+    for (const char* p = library_path;; ++p) {
+      if (*p == ':' || *p == '\0') {
+        if (!entry.empty()) lib_dirs.push_back(entry);
+        entry.clear();
+        if (*p == '\0') break;
+      } else {
+        entry.push_back(*p);
+      }
+    }
+  }
+  for (const char* dir : {"/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu",
+                          "/usr/lib/aarch64-linux-gnu", "/lib/aarch64-linux-gnu",
+                          "/usr/lib64", "/lib64", "/usr/lib", "/lib",
+                          "/usr/local/lib", "/usr/local/lib64"}) {
+    lib_dirs.push_back(dir);
+  }
+
+  for (const auto& dir : lib_dirs) {
+    std::error_code ec;
+    const fs::path base(dir);
+    if (fs::exists(base / "libssl.so", ec) &&
+        fs::exists(base / "libcrypto.so", ec)) {
+      return {"-lssl", "-lcrypto"};
+    }
+  }
+  for (const char* version : {"3", "1.1", "1.0.0"}) {
+    const string ssl_name = string("libssl.so.") + version;
+    const string crypto_name = string("libcrypto.so.") + version;
+    for (const auto& dir : lib_dirs) {
+      std::error_code ec;
+      const fs::path base(dir);
+      if (fs::exists(base / ssl_name, ec) &&
+          fs::exists(base / crypto_name, ec)) {
+        return {"-l:" + ssl_name, "-l:" + crypto_name};
+      }
+    }
+  }
+  return {"-lssl", "-lcrypto"};
+}
+#endif
+
 bool ends_with(string_view str, string_view suffix) {
   return str.size() >= suffix.size() &&
          str.compare(str.size() - suffix.size(), suffix.size(), suffix) == 0;
@@ -1191,9 +1251,10 @@ int run_pipeline(const PipelineOptions& options,
 #if !defined(_WIN32)
   // Keep system libraries after the runtime and user-supplied archives so
   // GNU ld with --as-needed resolves references introduced by those inputs.
-  link_args.insert(
-      link_args.end(),
-      {"-pthread", "-ldl", "-lm", "-lssl", "-lcrypto"});
+  link_args.insert(link_args.end(), {"-pthread", "-ldl", "-lm"});
+  for (const auto& ssl_arg : openssl_link_args(linker_env, runtime_lib)) {
+    link_args.push_back(ssl_arg);
+  }
 #endif
 
   ProcessResult link_res = run_process(linker_env.linker_path, link_args);
