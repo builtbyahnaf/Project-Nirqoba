@@ -48,6 +48,18 @@ public const int GPU_ERR_ASSET_STATE = 29;
 public const int GPU_ERR_ASSET_UPLOAD = 30;
 public const int GPU_ERR_SHADER_IO = 31;
 public const int GPU_ERR_SHADER_CACHE = 32;
+public const int GPU_ERR_COMMAND_STATE = 33;
+public const int GPU_ERR_COMMAND_SEQUENCE = 34;
+public const int GPU_ERR_PIPELINE_STATE = 35;
+public const int GPU_ERR_PIPELINE_TARGET = 36;
+public const int GPU_ERR_PIPELINE_SHADER = 37;
+public const int GPU_ERR_SURFACE = 38;
+public const int GPU_ERR_SWAPCHAIN = 39;
+public const int GPU_ERR_SWAPCHAIN_OUT_OF_DATE = 40;
+public const int GPU_ERR_SWAPCHAIN_SUBOPTIMAL = 41;
+public const int GPU_ERR_FRAME_STATE = 42;
+public const int GPU_ERR_FRAME_IN_FLIGHT = 43;
+public const int GPU_ERR_SWAPCHAIN_MINIMIZED = 44;
 
 // Resource kinds tracked by the lifetime registry.
 public const int GPU_KIND_BUFFER = 1;
@@ -62,6 +74,12 @@ public const int GPU_KIND_FENCE = 9;
 public const int GPU_KIND_SEMAPHORE = 10;
 public const int GPU_KIND_COMMAND_BUFFER = 11;
 public const int GPU_KIND_DESCRIPTOR_POOL = 12;
+public const int GPU_KIND_SURFACE = 13;
+public const int GPU_KIND_SWAPCHAIN = 14;
+public const int GPU_KIND_RENDER_PASS = 15;
+public const int GPU_KIND_FRAMEBUFFER = 16;
+public const int GPU_KIND_PIPELINE_CACHE = 17;
+public const int GPU_KIND_COMMAND_POOL = 18;
 
 // Slot lifecycle states. `RETIRED` means the native object may still be in use
 // by submitted GPU work; `RELEASED` is the free slot whose generation has
@@ -100,6 +118,9 @@ public const int GPU_FORMAT_R32_UINT = 4;
 public const int GPU_FORMAT_R32_SFLOAT = 5;
 public const int GPU_FORMAT_RGBA32_SFLOAT = 6;
 public const int GPU_FORMAT_D32_SFLOAT = 7;
+public const int GPU_FORMAT_BGRA8_SRGB = 8;
+public const int GPU_FORMAT_RG32_SFLOAT = 9;
+public const int GPU_FORMAT_RGB32_SFLOAT = 10;
 
 // Image layouts used by barrier planning and backend conversion.
 public const int GPU_LAYOUT_UNDEFINED = 0;
@@ -219,9 +240,16 @@ public bool function handle_equal(GpuHandle a, GpuHandle b) {
 // format is unknown or unsupported.
 public int function format_byte_size(int format) {
     if (format == GPU_FORMAT_RGBA8_UNORM || format == GPU_FORMAT_RGBA8_SRGB
-        || format == GPU_FORMAT_BGRA8_UNORM || format == GPU_FORMAT_R32_UINT
+        || format == GPU_FORMAT_BGRA8_UNORM || format == GPU_FORMAT_BGRA8_SRGB
+        || format == GPU_FORMAT_R32_UINT
         || format == GPU_FORMAT_R32_SFLOAT || format == GPU_FORMAT_D32_SFLOAT) {
         return 4;
+    }
+    if (format == GPU_FORMAT_RG32_SFLOAT) {
+        return 8;
+    }
+    if (format == GPU_FORMAT_RGB32_SFLOAT) {
+        return 12;
     }
     if (format == GPU_FORMAT_RGBA32_SFLOAT) {
         return 16;
@@ -235,7 +263,7 @@ public bool function format_is_depth(int format) {
 
 public bool function format_is_color_target(int format) {
     return format == GPU_FORMAT_RGBA8_UNORM || format == GPU_FORMAT_RGBA8_SRGB
-        || format == GPU_FORMAT_BGRA8_UNORM;
+        || format == GPU_FORMAT_BGRA8_UNORM || format == GPU_FORMAT_BGRA8_SRGB;
 }
 
 public bool function format_is_storage_capable(int format) {
@@ -244,7 +272,7 @@ public bool function format_is_storage_capable(int format) {
 }
 
 public bool function format_is_srgb(int format) {
-    return format == GPU_FORMAT_RGBA8_SRGB;
+    return format == GPU_FORMAT_RGBA8_SRGB || format == GPU_FORMAT_BGRA8_SRGB;
 }
 
 public bool function image_format_supports_usage(int format, uint32 usage) {
@@ -304,6 +332,9 @@ public uint32 function format_to_vulkan(int format) {
     if (format == GPU_FORMAT_RGBA8_UNORM) { return 37 as uint32; }
     if (format == GPU_FORMAT_RGBA8_SRGB) { return 43 as uint32; }
     if (format == GPU_FORMAT_BGRA8_UNORM) { return 44 as uint32; }
+    if (format == GPU_FORMAT_BGRA8_SRGB) { return 50 as uint32; }
+    if (format == GPU_FORMAT_RG32_SFLOAT) { return 103 as uint32; }
+    if (format == GPU_FORMAT_RGB32_SFLOAT) { return 106 as uint32; }
     if (format == GPU_FORMAT_R32_UINT) { return 98 as uint32; }
     if (format == GPU_FORMAT_R32_SFLOAT) { return 100 as uint32; }
     if (format == GPU_FORMAT_RGBA32_SFLOAT) { return 109 as uint32; }
