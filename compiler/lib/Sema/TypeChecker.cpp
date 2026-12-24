@@ -14340,7 +14340,82 @@ TypeChecker::find_generic_functions(const string& name) const {
 
 bool TypeChecker::implements_interface(const std::string& interface_name,
                                        const std::string& type_name) const {
-  return impls_.count(interface_name + " for " + type_name) != 0;
+  if (impls_.count(interface_name + " for " + type_name) != 0) return true;
+  // An implementation of a subinterface also satisfies each of its superinterfaces.
+  for (const auto& entry : impls_) {
+    const ImplInfo& info = entry.second;
+    if (info.target_name != type_name) continue;
+    if (interface_extends(info.interface_name, interface_name)) return true;
+  }
+  return false;
+}
+
+void TypeChecker::add_bound_projection_substitutions(
+    const std::vector<std::string>& type_parameters,
+    const std::vector<TypeBound>& bounds,
+    const std::vector<Type>& type_arguments,
+    TypeSubstitution& substitution) {
+  for (const TypeBound& bound : bounds) {
+    const auto parameter =
+        std::find(type_parameters.begin(), type_parameters.end(),
+                  bound.type_parameter);
+    if (parameter == type_parameters.end()) continue;
+    const std::size_t index =
+        static_cast<std::size_t>(parameter - type_parameters.begin());
+    if (index >= type_arguments.size()) continue;
+    for (const auto& binding : bound.associated_bindings) {
+      Type value = substitute_type_variables(binding.second, substitution);
+      value = resolve_aggregate_type(value);
+      if (!value.is_valid()) continue;
+      substitution.emplace(bound.type_parameter + "::" + binding.first, value);
+      if (const InterfaceInfo* iface = find_interface(bound.trait_name)) {
+        substitution.emplace(iface->name + "::" + binding.first, value);
+      }
+    }
+  }
+}
+
+void TypeChecker::record_bound_interfaces(
+    const FunctionDecl& declaration,
+    const std::vector<std::string>& type_parameters,
+    const std::vector<TypeBound>& bounds,
+    const std::vector<Type>& type_arguments) {
+  if (!declaration.has_body()) return;
+  std::vector<std::pair<std::string, std::string>>& entries =
+      bound_interfaces_by_body_[&declaration.body()];
+  for (const TypeBound& bound : bounds) {
+    const auto parameter =
+        std::find(type_parameters.begin(), type_parameters.end(),
+                  bound.type_parameter);
+    if (parameter == type_parameters.end()) continue;
+    const std::size_t index =
+        static_cast<std::size_t>(parameter - type_parameters.begin());
+    if (index >= type_arguments.size()) continue;
+    const Type& concrete = type_arguments[index];
+    std::string target = concrete.is_struct() ? concrete.struct_name()
+                                              : concrete.to_string();
+    if (concrete.is_adt()) target = concrete.adt_name();
+    const InterfaceInfo* iface = find_interface(bound.trait_name);
+    std::string interface_name =
+        iface != nullptr ? iface->name : bound.trait_name;
+    const auto entry = std::make_pair(target, interface_name);
+    if (std::find(entries.begin(), entries.end(), entry) == entries.end())
+      entries.push_back(entry);
+  }
+}
+
+std::vector<std::string> TypeChecker::bound_interfaces_for_current(
+    const std::string& target) const {
+  std::vector<std::string> result;
+  if (current_function_body_ == nullptr) return result;
+  const auto found = bound_interfaces_by_body_.find(current_function_body_);
+  if (found == bound_interfaces_by_body_.end()) return result;
+  for (const auto& entry : found->second) {
+    if (entry.first != target) continue;
+    if (std::find(result.begin(), result.end(), entry.second) == result.end())
+      result.push_back(entry.second);
+  }
+  return result;
 }
 
 void TypeChecker::register_generic_function(const FunctionDecl& function,
