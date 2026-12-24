@@ -1,0 +1,33 @@
+interface A {
+    type Item;
+    Item function get();
+}
+
+interface B {
+    type Item;
+    Item function get();
+}
+
+struct Thing {
+    int x;
+}
+
+impl A for Thing {
+    type Item = int;
+    int function get() { return self.x; }
+}
+
+impl B for Thing {
+    type Item = int;
+    int function get() { return self.x + 1; }
+}
+
+int function use<X>(X x) where X: A, X: B {
+    return x.get();
+}
+
+int function main() {
+    let Thing t = Thing { x: 1 };
+    print(use<Thing>(t));
+    return 0;
+}
