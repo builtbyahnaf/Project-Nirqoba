@@ -40,13 +40,18 @@ public class JsonDocument {
     private list.List<int> int_vals;
     private list.List<bool> num_is_int;
     private list.List<string_owned> str_vals;
-    private list.List<int32> first_child;
-    private list.List<int32> last_child;
+    // Each container owns a slice of `child_order` holding its children in
+    // insertion order. The slice has `child_capacity` slots at `child_offset`;
+    // a node records its position in its parent through `child_pos`. This gives
+    // O(1) positional access and O(1) sibling iteration while keeping handles
+    // stable and the document CDMM-safe.
     private list.List<int32> child_count;
-    private list.List<int32> next_sibling;
-    private list.List<int32> prev_sibling;
+    private list.List<int32> child_offset;
+    private list.List<int32> child_capacity;
+    private list.List<int32> child_pos;
     private list.List<int32> parent;
     private list.List<string_owned> entry_keys;
+    private list.List<int32> child_order;
     private int32 root_id;
     private list.List<int32> index_slots;
     private int index_used;
@@ -59,13 +64,13 @@ public class JsonDocument {
             int_vals: list_new<int>(16),
             num_is_int: list_new<bool>(16),
             str_vals: list_new<string_owned>(16),
-            first_child: list_new<int32>(16),
-            last_child: list_new<int32>(16),
             child_count: list_new<int32>(16),
-            next_sibling: list_new<int32>(16),
-            prev_sibling: list_new<int32>(16),
+            child_offset: list_new<int32>(16),
+            child_capacity: list_new<int32>(16),
+            child_pos: list_new<int32>(16),
             parent: list_new<int32>(16),
             entry_keys: list_new<string_owned>(16),
+            child_order: list_new<int32>(16),
             root_id: JSON_NONE,
             index_slots: list_new<int32>(0),
             index_used: 0
@@ -93,11 +98,10 @@ public class JsonDocument {
         list_push<int>(&self.int_vals, 0);
         list_push<bool>(&self.num_is_int, false);
         list_push<string_owned>(&self.str_vals, "" + sval);
-        list_push<int32>(&self.first_child, JSON_NONE);
-        list_push<int32>(&self.last_child, JSON_NONE);
         list_push<int32>(&self.child_count, 0 as int32);
-        list_push<int32>(&self.next_sibling, JSON_NONE);
-        list_push<int32>(&self.prev_sibling, JSON_NONE);
+        list_push<int32>(&self.child_offset, 0 as int32);
+        list_push<int32>(&self.child_capacity, 0 as int32);
+        list_push<int32>(&self.child_pos, 0 as int32);
         list_push<int32>(&self.parent, JSON_NONE);
         list_push<string_owned>(&self.entry_keys, "" + "");
         return id;
@@ -157,10 +161,72 @@ public class JsonDocument {
         return true;
     }
 
-    void function detach_node(int32 node_id) {
-        list_set<int32>(&self.parent, node_id as int, JSON_NONE);
-        list_set<int32>(&self.next_sibling, node_id as int, JSON_NONE);
-        list_set<int32>(&self.prev_sibling, node_id as int, JSON_NONE);
+    // Appends `child_id` to the end of `owner_id`'s child slice, growing the
+    // slice when full. Returns false when the child storage could not grow; the
+    // document is left unchanged in that case.
+    bool function append_child(int32 owner_id, int32 child_id) {
+        let int32 count = list_get<int32>(&self.child_count, owner_id as int);
+        var int32 offset = list_get<int32>(&self.child_offset, owner_id as int);
+        var int32 capacity = list_get<int32>(&self.child_capacity, owner_id as int);
+        if (count >= capacity) {
+            var int32 bigger = capacity * (2 as int32);
+            if (bigger < (4 as int32)) {
+                bigger = 4 as int32;
+            }
+            let int32 new_offset = list_len<int32>(&self.child_order) as int32;
+            var bool grown = true;
+            var int32 k = 0 as int32;
+            while (k < count) {
+                let int32 existing = list_get<int32>(
+                    &self.child_order,
+                    (offset + k) as int
+                );
+                if (!list_push<int32>(&self.child_order, existing)) {
+                    grown = false;
+                    break;
+                }
+                k = k + (1 as int32);
+            }
+            while (grown && k < bigger) {
+                if (!list_push<int32>(&self.child_order, JSON_NONE)) {
+                    grown = false;
+                    break;
+                }
+                k = k + (1 as int32);
+            }
+            if (!grown) {
+                self.child_order.len = new_offset as int;
+                return false;
+            }
+            offset = new_offset;
+            capacity = bigger;
+            list_set<int32>(&self.child_offset, owner_id as int, offset);
+            list_set<int32>(&self.child_capacity, owner_id as int, capacity);
+        }
+        list_set<int32>(&self.child_order, (offset + count) as int, child_id);
+        list_set<int32>(&self.child_pos, child_id as int, count);
+        list_set<int32>(&self.parent, child_id as int, owner_id);
+        list_set<int32>(
+            &self.child_count,
+            owner_id as int,
+            count + (1 as int32)
+        );
+        return true;
+    }
+
+    // Replaces `old_id` with `new_id` at the same insertion-order position.
+    void function replace_child(
+        int32 owner_id,
+        int32 old_id,
+        int32 new_id,
+        int32 pos
+    ) {
+        let int32 offset = list_get<int32>(&self.child_offset, owner_id as int);
+        list_set<int32>(&self.child_order, (offset + pos) as int, new_id);
+        list_set<int32>(&self.child_pos, new_id as int, pos);
+        list_set<int32>(&self.parent, new_id as int, owner_id);
+        list_set<int32>(&self.parent, old_id as int, JSON_NONE);
+        list_set<int32>(&self.child_pos, old_id as int, 0 as int32);
     }
 
     // Hash of an object handle and key for the entry index. The object handle
@@ -404,19 +470,7 @@ public class JsonDocument {
         if (!self.can_attach(arr_id, child_id)) {
             return false;
         }
-        list_set<int32>(&self.next_sibling, child_id as int, JSON_NONE);
-        let int32 last = list_get<int32>(&self.last_child, arr_id as int);
-        list_set<int32>(&self.prev_sibling, child_id as int, last);
-        if (last == JSON_NONE) {
-            list_set<int32>(&self.first_child, arr_id as int, child_id);
-        } else {
-            list_set<int32>(&self.next_sibling, last as int, child_id);
-        }
-        list_set<int32>(&self.last_child, arr_id as int, child_id);
-        list_set<int32>(&self.parent, child_id as int, arr_id);
-        let int32 cur_len = list_get<int32>(&self.child_count, arr_id as int);
-        list_set<int32>(&self.child_count, arr_id as int, cur_len + (1 as int32));
-        return true;
+        return self.append_child(arr_id, child_id);
     }
 
     public bool function object_set(int32 obj_id, string key, int32 child_id) {
@@ -433,40 +487,16 @@ public class JsonDocument {
         }
         let int32 existing = self.find_key(obj_id, key);
         if (existing != JSON_NONE) {
-            let int32 prev = list_get<int32>(&self.prev_sibling, existing as int);
-            let int32 next = list_get<int32>(&self.next_sibling, existing as int);
-            self.detach_node(existing);
+            let int32 pos = list_get<int32>(&self.child_pos, existing as int);
+            self.replace_child(obj_id, existing, child_id, pos);
             list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
-            list_set<int32>(&self.next_sibling, child_id as int, next);
-            list_set<int32>(&self.prev_sibling, child_id as int, prev);
-            if (next != JSON_NONE) {
-                list_set<int32>(&self.prev_sibling, next as int, child_id);
-            }
-            if (prev == JSON_NONE) {
-                list_set<int32>(&self.first_child, obj_id as int, child_id);
-            } else {
-                list_set<int32>(&self.next_sibling, prev as int, child_id);
-            }
-            if (list_get<int32>(&self.last_child, obj_id as int) == existing) {
-                list_set<int32>(&self.last_child, obj_id as int, child_id);
-            }
-            list_set<int32>(&self.parent, child_id as int, obj_id);
             self.index_replace(obj_id, key, existing, child_id);
             return true;
         }
-        list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
-        list_set<int32>(&self.next_sibling, child_id as int, JSON_NONE);
-        let int32 last = list_get<int32>(&self.last_child, obj_id as int);
-        list_set<int32>(&self.prev_sibling, child_id as int, last);
-        if (last == JSON_NONE) {
-            list_set<int32>(&self.first_child, obj_id as int, child_id);
-        } else {
-            list_set<int32>(&self.next_sibling, last as int, child_id);
+        if (!self.append_child(obj_id, child_id)) {
+            return false;
         }
-        list_set<int32>(&self.last_child, obj_id as int, child_id);
-        list_set<int32>(&self.parent, child_id as int, obj_id);
-        let int32 cur_len = list_get<int32>(&self.child_count, obj_id as int);
-        list_set<int32>(&self.child_count, obj_id as int, cur_len + (1 as int32));
+        list_set<string_owned>(&self.entry_keys, child_id as int, "" + key);
         self.index_put(obj_id, key, child_id);
         return true;
     }
@@ -564,14 +594,31 @@ public class JsonDocument {
         if (!self.valid_id(id)) {
             return JSON_NONE;
         }
-        return list_get<int32>(&self.first_child, id as int);
+        if (list_get<int32>(&self.child_count, id as int) <= (0 as int32)) {
+            return JSON_NONE;
+        }
+        let int32 offset = list_get<int32>(&self.child_offset, id as int);
+        return list_get<int32>(&self.child_order, offset as int);
     }
 
     public int32 function next_sibling_of(int32 id) {
         if (!self.valid_id(id)) {
             return JSON_NONE;
         }
-        return list_get<int32>(&self.next_sibling, id as int);
+        let int32 owner = list_get<int32>(&self.parent, id as int);
+        if (owner == JSON_NONE) {
+            return JSON_NONE;
+        }
+        let int32 pos = list_get<int32>(&self.child_pos, id as int);
+        let int32 count = list_get<int32>(&self.child_count, owner as int);
+        if (pos + (1 as int32) >= count) {
+            return JSON_NONE;
+        }
+        let int32 offset = list_get<int32>(&self.child_offset, owner as int);
+        return list_get<int32>(
+            &self.child_order,
+            (offset + pos + (1 as int32)) as int
+        );
     }
 
     public string function entry_key(int32 id) {
@@ -603,22 +650,27 @@ public class JsonDocument {
         if (cur == JSON_NONE) {
             return false;
         }
-        let int32 prev = list_get<int32>(&self.prev_sibling, cur as int);
-        let int32 next = list_get<int32>(&self.next_sibling, cur as int);
-        if (prev == JSON_NONE) {
-            list_set<int32>(&self.first_child, obj_id as int, next);
-        } else {
-            list_set<int32>(&self.next_sibling, prev as int, next);
+        let int32 pos = list_get<int32>(&self.child_pos, cur as int);
+        let int32 offset = list_get<int32>(&self.child_offset, obj_id as int);
+        let int32 count = list_get<int32>(&self.child_count, obj_id as int);
+        var int32 move_pos = pos;
+        while (move_pos + (1 as int32) < count) {
+            let int32 moved = list_get<int32>(
+                &self.child_order,
+                (offset + move_pos + (1 as int32)) as int
+            );
+            list_set<int32>(&self.child_order, (offset + move_pos) as int, moved);
+            list_set<int32>(&self.child_pos, moved as int, move_pos);
+            move_pos = move_pos + (1 as int32);
         }
-        if (next != JSON_NONE) {
-            list_set<int32>(&self.prev_sibling, next as int, prev);
-        }
-        if (list_get<int32>(&self.last_child, obj_id as int) == cur) {
-            list_set<int32>(&self.last_child, obj_id as int, prev);
-        }
-        self.detach_node(cur);
-        let int32 cur_len = list_get<int32>(&self.child_count, obj_id as int);
-        list_set<int32>(&self.child_count, obj_id as int, cur_len - (1 as int32));
+        list_set<int32>(
+            &self.child_order,
+            (offset + count - (1 as int32)) as int,
+            JSON_NONE
+        );
+        list_set<int32>(&self.parent, cur as int, JSON_NONE);
+        list_set<int32>(&self.child_pos, cur as int, 0 as int32);
+        list_set<int32>(&self.child_count, obj_id as int, count - (1 as int32));
         self.index_remove(obj_id, key, cur);
         return true;
     }
@@ -628,16 +680,12 @@ public class JsonDocument {
         if ((k != JSON_ARRAY && k != JSON_OBJECT) || index < (0 as int32)) {
             return JSON_NONE;
         }
-        var int32 cur = list_get<int32>(&self.first_child, container_id as int);
-        var int32 i = 0 as int32;
-        while (cur != JSON_NONE) {
-            if (i == index) {
-                return cur;
-            }
-            cur = list_get<int32>(&self.next_sibling, cur as int);
-            i = i + (1 as int32);
+        let int32 count = list_get<int32>(&self.child_count, container_id as int);
+        if (index >= count) {
+            return JSON_NONE;
         }
-        return JSON_NONE;
+        let int32 offset = list_get<int32>(&self.child_offset, container_id as int);
+        return list_get<int32>(&self.child_order, (offset + index) as int);
     }
 
     public string function key_at(int32 obj_id, int32 index) {
