@@ -1,0 +1,97 @@
+import result;
+import gpu_types;
+import gpu_presentation;
+
+int function main() {
+    var SurfaceCaps caps = surface_caps_empty();
+    print(preferred_surface_format(caps));
+    print(resolve_present_mode(caps, GPU_PRESENT_MODE_AUTO));
+    switch (resolve_extent(caps, 800, 600)) {
+        case Result.Ok(SurfaceExtent e): { print("unexpected"); }
+        case Result.Err(int err): { print(err); }
+    }
+    caps.supported = true;
+    caps.present_supported = true;
+    caps.current_width = 0;
+    caps.current_height = 0;
+    caps.min_width = 64;
+    caps.max_width = 1920;
+    caps.min_height = 64;
+    caps.max_height = 1080;
+    caps.min_image_count = 2;
+    caps.max_image_count = 4;
+    caps.format_count = 2;
+    caps.formats[0] = GPU_FORMAT_RGBA8_UNORM;
+    caps.formats[1] = GPU_FORMAT_BGRA8_SRGB;
+    caps.present_mode_count = 3;
+    caps.present_modes[0] = GPU_PRESENT_MODE_IMMEDIATE;
+    caps.present_modes[1] = GPU_PRESENT_MODE_FIFO;
+    caps.present_modes[2] = GPU_PRESENT_MODE_MAILBOX;
+    print(preferred_surface_format(caps));
+    print(select_surface_format(caps, GPU_FORMAT_RGBA8_UNORM));
+    print(select_surface_format(caps, 99));
+    print(resolve_present_mode(caps, GPU_PRESENT_MODE_AUTO));
+    print(resolve_present_mode(caps, GPU_PRESENT_MODE_MAILBOX));
+    print(present_mode_valid(GPU_PRESENT_MODE_AUTO));
+    switch (resolve_extent(caps, 4000, 10)) {
+        case Result.Ok(SurfaceExtent e): {
+            print(e.width);
+            print(e.height);
+        }
+        case Result.Err(int err): { print("extent_err"); }
+    }
+    caps.current_width = 640;
+    caps.current_height = 480;
+    switch (resolve_extent(caps, 111, 222)) {
+        case Result.Ok(SurfaceExtent e): {
+            print(e.width);
+            print(e.height);
+        }
+        case Result.Err(int err): { print("extent_err"); }
+    }
+    switch (resolve_swapchain_config(caps, 0, 0, GPU_FORMAT_UNKNOWN,
+        GPU_PRESENT_MODE_AUTO, 9)) {
+        case Result.Ok(SwapchainConfig cfg): {
+            print(cfg.width);
+            print(cfg.height);
+            print(cfg.format);
+            print(cfg.present_mode);
+            print(cfg.image_count);
+            print(validate_swapchain_config(cfg));
+        }
+        case Result.Err(int err): { print("resolve_err"); }
+    }
+    switch (PresentationState.create(800, 600, GPU_FORMAT_BGRA8_SRGB,
+        GPU_PRESENT_MODE_FIFO, 2)) {
+        case Result.Ok(PresentationState state): {
+            print(state.state());
+            print(state.is_active());
+            print(state.on_acquire_success(0));
+            print(state.has_acquired());
+            print(state.on_acquire_success(1));
+            print(state.on_present_success());
+            print(state.acquire_count());
+            print(state.present_count());
+            print(state.on_acquire_result(40));
+            print(state.state());
+            print(state.needs_recreate());
+            print(state.on_resize(1024, 768));
+            print(state.state());
+            print(state.recreate(caps, 1024, 768,
+                GPU_FORMAT_UNKNOWN, GPU_PRESENT_MODE_AUTO, 0));
+            print(state.state());
+            print(state.width());
+            print(state.image_count());
+            print(state.recreate_count());
+            print(state.on_resize(0, 0));
+            print(state.state());
+            print(state.recreate(caps, 0, 0,
+                GPU_FORMAT_UNKNOWN, GPU_PRESENT_MODE_AUTO, 0));
+            print(state.state());
+            state.mark_lost();
+            print(swapchain_state_name(state.state()));
+        }
+        case Result.Err(int err): { print("state_err"); return 1; }
+    }
+    return 0;
+}

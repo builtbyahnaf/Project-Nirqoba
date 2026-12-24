@@ -1,0 +1,515 @@
+module gpu_presentation;
+
+import result;
+import gpu_types;
+
+// Backend-independent surface and swapchain policy.
+//
+// The window system integration fills a `SurfaceCaps` snapshot with what the
+// physical device reports. Format, present-mode, extent, and image-count
+// selection happen here so they can be tested without a GPU. `PresentationState`
+// tracks the swapchain lifecycle (active, suboptimal, out-of-date, minimized,
+// lost) between frames and across resizes.
+
+public const int GPU_PRESENT_MODE_IMMEDIATE = 0;
+public const int GPU_PRESENT_MODE_MAILBOX = 1;
+public const int GPU_PRESENT_MODE_FIFO = 2;
+public const int GPU_PRESENT_MODE_AUTO = -1;
+public const int GPU_PRESENT_MODE_INVALID = -2;
+
+public const int GPU_SWAPCHAIN_ACTIVE = 0;
+public const int GPU_SWAPCHAIN_SUBOPTIMAL = 1;
+public const int GPU_SWAPCHAIN_OUT_OF_DATE = 2;
+public const int GPU_SWAPCHAIN_MINIMIZED = 3;
+public const int GPU_SWAPCHAIN_LOST = 4;
+public const int GPU_SWAPCHAIN_DESTROYED = 5;
+
+public const int GPU_SURFACE_MAX_FORMATS = 8;
+public const int GPU_SURFACE_MAX_PRESENT_MODES = 8;
+
+public struct SurfaceExtent {
+    public int width;
+    public int height;
+}
+
+public struct SurfaceCaps {
+    public bool supported;
+    public bool present_supported;
+    public int current_width;
+    public int current_height;
+    public int min_width;
+    public int max_width;
+    public int min_height;
+    public int max_height;
+    public int min_image_count;
+    public int max_image_count;
+    public uint32 usage_flags;
+    public int format_count;
+    public int[8] formats;
+    public int present_mode_count;
+    public int[8] present_modes;
+}
+
+public struct SwapchainConfig {
+    public int width;
+    public int height;
+    public int format;
+    public int present_mode;
+    public int image_count;
+    public uint32 usage;
+}
+
+public string function present_mode_name(int mode) {
+    if (mode == GPU_PRESENT_MODE_IMMEDIATE) { return "immediate"; }
+    if (mode == GPU_PRESENT_MODE_MAILBOX) { return "mailbox"; }
+    if (mode == GPU_PRESENT_MODE_FIFO) { return "fifo"; }
+    if (mode == GPU_PRESENT_MODE_AUTO) { return "auto"; }
+    return "invalid";
+}
+
+public string function swapchain_state_name(int state) {
+    if (state == GPU_SWAPCHAIN_ACTIVE) { return "active"; }
+    if (state == GPU_SWAPCHAIN_SUBOPTIMAL) { return "suboptimal"; }
+    if (state == GPU_SWAPCHAIN_OUT_OF_DATE) { return "out_of_date"; }
+    if (state == GPU_SWAPCHAIN_MINIMIZED) { return "minimized"; }
+    if (state == GPU_SWAPCHAIN_LOST) { return "lost"; }
+    if (state == GPU_SWAPCHAIN_DESTROYED) { return "destroyed"; }
+    return "unknown";
+}
+
+public bool function present_mode_valid(int mode) {
+    return mode >= GPU_PRESENT_MODE_IMMEDIATE && mode <= GPU_PRESENT_MODE_FIFO;
+}
+
+public SurfaceCaps function surface_caps_empty() {
+    let int z = 0;
+    return SurfaceCaps {
+        supported: false,
+        present_supported: false,
+        current_width: 0,
+        current_height: 0,
+        min_width: 0,
+        max_width: 0,
+        min_height: 0,
+        max_height: 0,
+        min_image_count: 0,
+        max_image_count: 0,
+        usage_flags: GPU_IMAGE_USAGE_COLOR_ATTACHMENT,
+        format_count: 0,
+        formats: [z, z, z, z, z, z, z, z],
+        present_mode_count: 0,
+        present_modes: [z, z, z, z, z, z, z, z]
+    };
+}
+
+public bool function surface_caps_has_format(SurfaceCaps caps, int format) {
+    var int i = 0;
+    while (i < caps.format_count) {
+        if (caps.formats[i] == format) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+public bool function surface_caps_has_present_mode(SurfaceCaps caps, int mode) {
+    var int i = 0;
+    while (i < caps.present_mode_count) {
+        if (caps.present_modes[i] == mode) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+// Chooses the most capable color format the surface advertises. sRGB formats
+// are preferred because swapchain presentation expects sRGB-encoded color;
+// BGRA is preferred over RGBA when both exist for Windows desktop surfaces.
+public int function preferred_surface_format(SurfaceCaps caps) {
+    if (surface_caps_has_format(caps, GPU_FORMAT_BGRA8_SRGB)) {
+        return GPU_FORMAT_BGRA8_SRGB;
+    }
+    if (surface_caps_has_format(caps, GPU_FORMAT_RGBA8_SRGB)) {
+        return GPU_FORMAT_RGBA8_SRGB;
+    }
+    if (surface_caps_has_format(caps, GPU_FORMAT_BGRA8_UNORM)) {
+        return GPU_FORMAT_BGRA8_UNORM;
+    }
+    if (surface_caps_has_format(caps, GPU_FORMAT_RGBA8_UNORM)) {
+        return GPU_FORMAT_RGBA8_UNORM;
+    }
+    if (caps.format_count > 0 && format_is_color_target(caps.formats[0])) {
+        return caps.formats[0];
+    }
+    return GPU_FORMAT_UNKNOWN;
+}
+
+public int function select_surface_format(SurfaceCaps caps, int preferred) {
+    if (preferred != GPU_FORMAT_UNKNOWN && surface_caps_has_format(caps, preferred)) {
+        return preferred;
+    }
+    return preferred_surface_format(caps);
+}
+
+public int function resolve_present_mode(SurfaceCaps caps, int requested) {
+    if (requested != GPU_PRESENT_MODE_AUTO && present_mode_valid(requested)
+        && surface_caps_has_present_mode(caps, requested)) {
+        return requested;
+    }
+    if (surface_caps_has_present_mode(caps, GPU_PRESENT_MODE_FIFO)) {
+        return GPU_PRESENT_MODE_FIFO;
+    }
+    if (caps.present_mode_count > 0 && present_mode_valid(caps.present_modes[0])) {
+        return caps.present_modes[0];
+    }
+    return GPU_PRESENT_MODE_INVALID;
+}
+
+public int function clamp_extent_axis(int value, int min_value, int max_value) {
+    var int out = value;
+    if (out < min_value) {
+        out = min_value;
+    }
+    if (max_value > 0 && out > max_value) {
+        out = max_value;
+    }
+    return out;
+}
+
+public result.Result<SurfaceExtent, int> function resolve_extent(
+    SurfaceCaps caps, int desired_width, int desired_height
+) {
+    if (!caps.supported || !caps.present_supported) {
+        return result.err(GPU_ERR_SURFACE);
+    }
+    if (caps.current_width == 0 || caps.current_height == 0) {
+        if (desired_width <= 0 || desired_height <= 0) {
+            return result.err(GPU_ERR_SWAPCHAIN_MINIMIZED);
+        }
+        let int w = clamp_extent_axis(desired_width, caps.min_width, caps.max_width);
+        let int h = clamp_extent_axis(desired_height, caps.min_height, caps.max_height);
+        if (w <= 0 || h <= 0) {
+            return result.err(GPU_ERR_SWAPCHAIN_MINIMIZED);
+        }
+        return result.ok(SurfaceExtent { width: w, height: h });
+    }
+    // When the surface reports a concrete current extent Vulkan requires the
+    // swapchain to match it exactly.
+    if (caps.min_width > 0 && caps.current_width < caps.min_width) {
+        return result.err(GPU_ERR_SWAPCHAIN_MINIMIZED);
+    }
+    if (caps.min_height > 0 && caps.current_height < caps.min_height) {
+        return result.err(GPU_ERR_SWAPCHAIN_MINIMIZED);
+    }
+    return result.ok(SurfaceExtent {
+        width: caps.current_width, height: caps.current_height
+    });
+}
+
+public int function validate_swapchain_config(SwapchainConfig config) {
+    if (config.width <= 0 || config.height <= 0) {
+        return GPU_ERR_SWAPCHAIN_MINIMIZED;
+    }
+    if (!format_is_color_target(config.format)) {
+        return GPU_ERR_SWAPCHAIN;
+    }
+    if (!present_mode_valid(config.present_mode)) {
+        return GPU_ERR_SWAPCHAIN;
+    }
+    if (config.image_count < 1 || config.image_count > 16) {
+        return GPU_ERR_SWAPCHAIN;
+    }
+    if ((config.usage & GPU_IMAGE_USAGE_COLOR_ATTACHMENT) == (0 as uint32)) {
+        return GPU_ERR_SWAPCHAIN;
+    }
+    if ((config.usage & (~GPU_IMAGE_USAGE_ALL)) != (0 as uint32)) {
+        return GPU_ERR_SWAPCHAIN;
+    }
+    return GPU_OK;
+}
+
+public result.Result<SwapchainConfig, int> function resolve_swapchain_config(
+    SurfaceCaps caps, int desired_width, int desired_height,
+    int requested_format, int requested_mode, int requested_images
+) {
+    if (!caps.supported || !caps.present_supported) {
+        return result.err(GPU_ERR_SURFACE);
+    }
+    let result.Result<SurfaceExtent, int> extent_result = resolve_extent(
+        caps, desired_width, desired_height);
+    var SurfaceExtent extent = SurfaceExtent { width: 0, height: 0 };
+    switch (extent_result) {
+        case Result.Ok(SurfaceExtent e): { extent = e; }
+        case Result.Err(int err): { return result.err(err); }
+    }
+    let int format = select_surface_format(caps, requested_format);
+    if (format == GPU_FORMAT_UNKNOWN) {
+        return result.err(GPU_ERR_SURFACE);
+    }
+    let int mode = resolve_present_mode(caps, requested_mode);
+    if (mode == GPU_PRESENT_MODE_INVALID) {
+        return result.err(GPU_ERR_SWAPCHAIN);
+    }
+    var int images = requested_images;
+    if (images <= 0) {
+        images = caps.min_image_count;
+        if (images < 2) {
+            images = 2;
+        }
+    }
+    if (images < caps.min_image_count) {
+        images = caps.min_image_count;
+    }
+    if (images < 1) {
+        images = 1;
+    }
+    if (caps.max_image_count > 0 && images > caps.max_image_count) {
+        images = caps.max_image_count;
+    }
+    if (images < caps.min_image_count) {
+        return result.err(GPU_ERR_SWAPCHAIN);
+    }
+    return result.ok(SwapchainConfig {
+        width: extent.width,
+        height: extent.height,
+        format: format,
+        present_mode: mode,
+        image_count: images,
+        usage: GPU_IMAGE_USAGE_COLOR_ATTACHMENT
+    });
+}
+
+// Tracks swapchain state across acquire/present calls, resizes, and recreation.
+public class PresentationState {
+    private int state;
+    private SwapchainConfig config;
+    private int pending_width;
+    private int pending_height;
+    private int acquired_index;
+    private bool has_acquired;
+    private int last_error;
+    private uint64 acquire_count;
+    private uint64 present_count;
+    private uint64 recreate_count;
+    private uint64 out_of_date_count;
+    private uint64 suboptimal_count;
+    private uint64 minimized_count;
+
+    public static function create(
+        int width, int height, int format, int present_mode, int image_count
+    ) -> result.Result<PresentationState, int> {
+        let SwapchainConfig cfg = SwapchainConfig {
+            width: width,
+            height: height,
+            format: format,
+            present_mode: present_mode,
+            image_count: image_count,
+            usage: GPU_IMAGE_USAGE_COLOR_ATTACHMENT
+        };
+        let int code = validate_swapchain_config(cfg);
+        if (code != GPU_OK) {
+            return result.err(code);
+        }
+        return result.ok(PresentationState {
+            state: GPU_SWAPCHAIN_ACTIVE,
+            config: cfg,
+            pending_width: width,
+            pending_height: height,
+            acquired_index: 0,
+            has_acquired: false,
+            last_error: GPU_OK,
+            acquire_count: 0 as uint64,
+            present_count: 0 as uint64,
+            recreate_count: 0 as uint64,
+            out_of_date_count: 0 as uint64,
+            suboptimal_count: 0 as uint64,
+            minimized_count: 0 as uint64
+        });
+    }
+
+    public function state() -> int { return self.state; }
+    public function config() -> SwapchainConfig { return self.config; }
+    public function width() -> int { return self.config.width; }
+    public function height() -> int { return self.config.height; }
+    public function format() -> int { return self.config.format; }
+    public function present_mode() -> int { return self.config.present_mode; }
+    public function image_count() -> int { return self.config.image_count; }
+    public function has_acquired() -> bool { return self.has_acquired; }
+    public function acquired_index() -> int { return self.acquired_index; }
+    public function last_error() -> int { return self.last_error; }
+    public function pending_width() -> int { return self.pending_width; }
+    public function pending_height() -> int { return self.pending_height; }
+    public function acquire_count() -> uint64 { return self.acquire_count; }
+    public function present_count() -> uint64 { return self.present_count; }
+    public function recreate_count() -> uint64 { return self.recreate_count; }
+    public function out_of_date_count() -> uint64 { return self.out_of_date_count; }
+    public function suboptimal_count() -> uint64 { return self.suboptimal_count; }
+    public function minimized_count() -> uint64 { return self.minimized_count; }
+
+    public function is_active() -> bool {
+        return self.state == GPU_SWAPCHAIN_ACTIVE || self.state == GPU_SWAPCHAIN_SUBOPTIMAL;
+    }
+
+    public function needs_recreate() -> bool {
+        return self.state == GPU_SWAPCHAIN_OUT_OF_DATE || self.state == GPU_SWAPCHAIN_LOST
+            || self.state == GPU_SWAPCHAIN_DESTROYED;
+    }
+
+    // Reports a resize from the window system. A zero-sized window is
+    // minimized; a different size makes the swapchain out of date.
+    public function on_resize(int width, int height) -> int {
+        if (width <= 0 || height <= 0) {
+            if (self.state != GPU_SWAPCHAIN_MINIMIZED) {
+                self.state = GPU_SWAPCHAIN_MINIMIZED;
+                self.minimized_count = self.minimized_count + (1 as uint64);
+            }
+            self.pending_width = 0;
+            self.pending_height = 0;
+            self.last_error = GPU_ERR_SWAPCHAIN_MINIMIZED;
+            return GPU_ERR_SWAPCHAIN_MINIMIZED;
+        }
+        self.pending_width = width;
+        self.pending_height = height;
+        if (self.state == GPU_SWAPCHAIN_MINIMIZED
+            || width != self.config.width || height != self.config.height) {
+            self.state = GPU_SWAPCHAIN_OUT_OF_DATE;
+            self.out_of_date_count = self.out_of_date_count + (1 as uint64);
+            self.last_error = GPU_ERR_SWAPCHAIN_OUT_OF_DATE;
+            return GPU_ERR_SWAPCHAIN_OUT_OF_DATE;
+        }
+        return GPU_OK;
+    }
+
+    public function on_acquire_success(int image_index) -> int {
+        if (image_index < 0 || image_index >= self.config.image_count) {
+            self.last_error = GPU_ERR_SWAPCHAIN;
+            return GPU_ERR_SWAPCHAIN;
+        }
+        if (self.has_acquired) {
+            self.last_error = GPU_ERR_FRAME_IN_FLIGHT;
+            return GPU_ERR_FRAME_IN_FLIGHT;
+        }
+        self.acquired_index = image_index;
+        self.has_acquired = true;
+        self.acquire_count = self.acquire_count + (1 as uint64);
+        if (self.state == GPU_SWAPCHAIN_SUBOPTIMAL) {
+            self.last_error = GPU_ERR_SWAPCHAIN_SUBOPTIMAL;
+            return GPU_ERR_SWAPCHAIN_SUBOPTIMAL;
+        }
+        self.last_error = GPU_OK;
+        return GPU_OK;
+    }
+
+    // Maps a backend acquire result to supported status codes and updates the
+    // lifecycle state. Unknown failures become GPU_ERR_SWAPCHAIN.
+    public function on_acquire_result(int code) -> int {
+        if (code == GPU_OK) {
+            self.last_error = GPU_OK;
+            return GPU_OK;
+        }
+        if (code == GPU_ERR_SWAPCHAIN_SUBOPTIMAL) {
+            self.state = GPU_SWAPCHAIN_SUBOPTIMAL;
+            self.suboptimal_count = self.suboptimal_count + (1 as uint64);
+            self.last_error = code;
+            return code;
+        }
+        if (code == GPU_ERR_SWAPCHAIN_OUT_OF_DATE || code == GPU_ERR_SWAPCHAIN_MINIMIZED) {
+            self.state = GPU_SWAPCHAIN_OUT_OF_DATE;
+            if (code == GPU_ERR_SWAPCHAIN_MINIMIZED) {
+                self.state = GPU_SWAPCHAIN_MINIMIZED;
+                self.minimized_count = self.minimized_count + (1 as uint64);
+            } else {
+                self.out_of_date_count = self.out_of_date_count + (1 as uint64);
+            }
+            self.last_error = code;
+            return code;
+        }
+        self.last_error = GPU_ERR_SWAPCHAIN;
+        return GPU_ERR_SWAPCHAIN;
+    }
+
+    public function on_present_success() -> int {
+        if (!self.has_acquired) {
+            self.last_error = GPU_ERR_SWAPCHAIN;
+            return GPU_ERR_SWAPCHAIN;
+        }
+        self.has_acquired = false;
+        self.present_count = self.present_count + (1 as uint64);
+        if (self.state == GPU_SWAPCHAIN_SUBOPTIMAL) {
+            self.last_error = GPU_ERR_SWAPCHAIN_SUBOPTIMAL;
+            return GPU_ERR_SWAPCHAIN_SUBOPTIMAL;
+        }
+        self.last_error = GPU_OK;
+        return GPU_OK;
+    }
+
+    public function on_present_result(int code) -> int {
+        self.has_acquired = false;
+        if (code == GPU_OK) {
+            self.present_count = self.present_count + (1 as uint64);
+            self.last_error = GPU_OK;
+            return GPU_OK;
+        }
+        if (code == GPU_ERR_SWAPCHAIN_SUBOPTIMAL) {
+            self.present_count = self.present_count + (1 as uint64);
+            self.state = GPU_SWAPCHAIN_SUBOPTIMAL;
+            self.suboptimal_count = self.suboptimal_count + (1 as uint64);
+            self.last_error = code;
+            return code;
+        }
+        if (code == GPU_ERR_SWAPCHAIN_OUT_OF_DATE) {
+            self.state = GPU_SWAPCHAIN_OUT_OF_DATE;
+            self.out_of_date_count = self.out_of_date_count + (1 as uint64);
+            self.last_error = code;
+            return code;
+        }
+        self.last_error = GPU_ERR_SWAPCHAIN;
+        return GPU_ERR_SWAPCHAIN;
+    }
+
+    public function mark_lost() -> void {
+        self.state = GPU_SWAPCHAIN_LOST;
+        self.has_acquired = false;
+        self.last_error = GPU_ERR_SWAPCHAIN;
+    }
+
+    public function mark_destroyed() -> void {
+        self.state = GPU_SWAPCHAIN_DESTROYED;
+        self.has_acquired = false;
+    }
+
+    // Rebuilds the swapchain from the latest caps. Must not run while an
+    // acquired image is still pending presentation.
+    public function recreate(
+        SurfaceCaps caps, int desired_width, int desired_height,
+        int requested_format, int requested_mode, int requested_images
+    ) -> int {
+        if (self.has_acquired) {
+            self.last_error = GPU_ERR_FRAME_IN_FLIGHT;
+            return GPU_ERR_FRAME_IN_FLIGHT;
+        }
+        let result.Result<SwapchainConfig, int> resolved = resolve_swapchain_config(
+            caps, desired_width, desired_height,
+            requested_format, requested_mode, requested_images);
+        switch (resolved) {
+            case Result.Ok(SwapchainConfig cfg): {
+                self.config = cfg;
+                self.state = GPU_SWAPCHAIN_ACTIVE;
+                self.acquired_index = 0;
+                self.recreate_count = self.recreate_count + (1 as uint64);
+                self.last_error = GPU_OK;
+                return GPU_OK;
+            }
+            case Result.Err(int err): {
+                self.last_error = err;
+                if (err == GPU_ERR_SWAPCHAIN_MINIMIZED) {
+                    self.state = GPU_SWAPCHAIN_MINIMIZED;
+                    self.minimized_count = self.minimized_count + (1 as uint64);
+                }
+                return err;
+            }
+        }
+    }
+}
