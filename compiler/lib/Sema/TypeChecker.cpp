@@ -1110,36 +1110,75 @@ bool TypeChecker::interface_accepts(const Type& expected, const Type& actual) co
     return false;
   const std::string target = entity.is_struct() ? entity.struct_name()
                                                 : entity.to_string();
-  return impls_.count(wanted->name + " for " + target) != 0;
+  return implements_interface(wanted->name, target);
+}
+
+bool TypeChecker::interface_extends(const std::string& candidate,
+                                    const std::string& base) const {
+  const auto canonical = [&](const std::string& name) {
+    if (const InterfaceInfo* info = find_interface(name)) return info->name;
+    return name;
+  };
+  const std::string wanted = canonical(base);
+  const std::string start = canonical(candidate);
+  if (start == wanted) return true;
+  std::vector<std::string> queue{start};
+  std::unordered_set<std::string> visited{start};
+  while (!queue.empty()) {
+    const std::string current = queue.front();
+    queue.erase(queue.begin());
+    const InterfaceInfo* info = find_interface(current);
+    if (info == nullptr) continue;
+    for (const std::string& super : info->superinterfaces) {
+      const std::string next = canonical(super);
+      if (next == wanted) return true;
+      if (!visited.insert(next).second) continue;
+      queue.push_back(next);
+    }
+  }
+  return false;
+}
+
+const TypeChecker::ImplInfo* TypeChecker::find_impl_info(
+    const std::string& interface_name, const std::string& target_name) const {
+  const auto direct = impls_.find(interface_name + " for " + target_name);
+  if (direct != impls_.end()) return &direct->second;
+  vector<const ImplInfo*> matches;
+  for (const auto& entry : impls_) {
+    const ImplInfo& info = entry.second;
+    if (info.target_name != target_name) continue;
+    if (!interface_extends(info.interface_name, interface_name)) continue;
+    matches.push_back(&info);
+  }
+  if (matches.empty()) return nullptr;
+  std::sort(matches.begin(), matches.end(),
+            [](const ImplInfo* left, const ImplInfo* right) {
+              return left->interface_name < right->interface_name;
+            });
+  return matches.front();
 }
 
 void TypeChecker::register_interfaces(Program& program) {
-  auto add = [&](const std::string& name,
-                 const std::vector<std::unique_ptr<FunctionDecl>>& methods,
-                 const SourceLocation& location,
-                 const std::vector<std::string>& type_parameters) {
-    InterfaceInfo info;
-    info.name = name;
-    info.location = location;
-    info.type_parameters = type_parameters;
-    for (const auto& method : methods) {
-      if (!method) continue;
-      if (info.method_index.count(method->name()) != 0) {
-        diagnostics_.error(diag::kDuplicateName, method->location(),
-                           "'" + name + "' declares method '" + method->name() +
-                               "' more than once");
-        continue;
-      }
-      info.method_index[method->name()] = info.methods.size();
-      info.methods.push_back(method.get());
-    }
-    if (!info.type_parameters.empty()) {
-      interface_templates_.emplace(name, std::move(info));
+  if (!registered_interface_programs_.insert(&program).second) return;
+  struct PendingInterface {
+    std::string name;
+    std::vector<const FunctionDecl*> methods;
+    std::vector<AssociatedTypeDecl> associated_types;
+    std::vector<InterfaceRequirement> superinterfaces;
+    std::vector<std::string> type_parameters;
+    SourceLocation location;
+  };
+  std::vector<PendingInterface> pending;
+  std::unordered_map<std::string, size_t> local_index;
+  auto add_pending = [&](PendingInterface entry) {
+    if (local_index.count(entry.name) != 0) {
+      diagnostics_.error(diag::kDuplicateName, entry.location,
+                         "interface '" + entry.name +
+                             "' is already declared in this module");
       return;
     }
-    if (!current_module_.empty())
-      interfaces_.emplace(current_module_ + "." + name, info);
-    interfaces_.emplace(name, move(info));
+    local_index[entry.name] = pending.size();
+    pending.push_back(std::move(entry));
   };
   for (const auto& decl : program.interfaces()) {
     if (is_drop_interface(decl->name())) {
@@ -1150,8 +1189,15 @@ void TypeChecker::register_interfaces(Program& program) {
                              "declaring it");
       continue;
     }
-    add(decl->name(), decl->methods(), decl->location(),
-        decl->type_parameters());
+    PendingInterface entry;
+    entry.name = decl->name();
+    entry.location = decl->location();
+    entry.type_parameters = decl->type_parameters();
+    entry.associated_types = decl->associated_types();
+    entry.superinterfaces = decl->superinterfaces();
+    for (const auto& method : decl->methods())
+      if (method) entry.methods.push_back(method.get());
+    add_pending(std::move(entry));
   }
   for (const auto& decl : program.traits()) {
     if (is_drop_interface(decl->name())) {
@@ -1162,7 +1208,226 @@ void TypeChecker::register_interfaces(Program& program) {
                              "declaring it");
       continue;
     }
-    add(decl->name(), decl->methods(), decl->location(), {});
+    PendingInterface entry;
+    entry.name = decl->name();
+    entry.location = decl->location();
+    for (const auto& method : decl->methods())
+      if (method) entry.methods.push_back(method.get());
+    add_pending(std::move(entry));
+  }
+
+  std::unordered_map<std::string, InterfaceInfo> local_built;
+  std::unordered_set<std::string> templates_published;
+  std::unordered_map<std::string, int> build_state;  // 1=visiting, 2=done
+  // Interfaces on the superinterface cycle currently being reported. When one
+  // returns `nullptr` because it is part of a cycle, its caller must not also
+  // report that the superinterface is unknown.
+  std::unordered_set<std::string> composition_cycle_names;
+
+  std::function<const InterfaceInfo*(size_t)> build_local;
+  build_local = [&](size_t index) -> const InterfaceInfo* {
+    const PendingInterface& p = pending[index];
+    const auto built = local_built.find(p.name);
+    if (built != local_built.end()) return &built->second;
+    const auto visit = build_state.find(p.name);
+    if (visit != build_state.end() && visit->second == 1) {
+      diagnostics_.error(diag::kTypeMismatch, p.location,
+                         "interface '" + p.name +
+                             "' composes itself through its superinterface list");
+      for (const auto& entry : build_state)
+        if (entry.second == 1) composition_cycle_names.insert(entry.first);
+      return nullptr;
+    }
+    build_state[p.name] = 1;
+    InterfaceInfo info;
+    info.name = p.name;
+    info.location = p.location;
+    info.type_parameters = p.type_parameters;
+
+    auto resolve_local = [&](const std::string& written) -> size_t {
+      auto it = local_index.find(written);
+      if (it != local_index.end()) return it->second;
+      const std::string prefix =
+          current_module_.empty() ? std::string() : current_module_ + ".";
+      if (!prefix.empty() && written.rfind(prefix, 0) == 0) {
+        auto stripped = local_index.find(written.substr(prefix.size()));
+        if (stripped != local_index.end()) return stripped->second;
+      }
+      return pending.size();
+    };
+
+    // Flattened superinterfaces first: their methods and associated types come
+    // before this interface's own, so a subinterface vtable starts with the
+    // superinterface's layout and values upcast by prefix.
+    for (const InterfaceRequirement& requirement : p.superinterfaces) {
+      const InterfaceInfo* super_info = nullptr;
+      if (requirement.arguments.empty()) {
+        const size_t local = resolve_local(requirement.name);
+        if (local != pending.size()) {
+          super_info = build_local(local);
+        } else {
+          super_info = find_interface(requirement.name);
+        }
+      } else {
+        // Generic superinterface: `interface Sorted : Container<int>`. The
+        // arguments must be concrete at the composition site.
+        bool mentions_parameter = false;
+        for (const Type& argument : requirement.arguments) {
+          const Type resolved = resolve_aggregate_type(argument);
+          if (resolved.is_struct() && !resolved.has_type_arguments() &&
+              std::find(p.type_parameters.begin(), p.type_parameters.end(),
+                        resolved.struct_name()) != p.type_parameters.end())
+            mentions_parameter = true;
+        }
+        if (mentions_parameter) {
+          diagnostics_.error(
+              diag::kTypeMismatch, requirement.location,
+              "interface '" + p.name +
+                  "' cannot compose '" + requirement.name +
+                  "' with its own type parameters as superinterface arguments; "
+                  "name concrete arguments or inherit the bare interface");
+        } else {
+          const std::string base =
+              requirement.name.find('.') == std::string::npos
+                  ? requirement.name
+                  : requirement.name.substr(requirement.name.rfind('.') + 1);
+          const size_t local = resolve_local(requirement.name);
+          if (local != pending.size() && !templates_published.count(pending[local].name))
+            build_local(local);
+          super_info = instantiate_interface(Type::generic_type(
+              base, requirement.arguments));
+          if (super_info == nullptr) {
+            diagnostics_.error(
+                diag::kUndefinedName, requirement.location,
+                "interface '" + p.name + "' composes unknown superinterface '" +
+                    requirement.name + "'");
+          }
+        }
+      }
+      if (super_info == nullptr) {
+        bool from_cycle = false;
+        const size_t local = resolve_local(requirement.name);
+        if (local != pending.size() &&
+            composition_cycle_names.count(pending[local].name) != 0)
+          from_cycle = true;
+        if (requirement.arguments.empty() && !from_cycle) {
+          diagnostics_.error(
+              diag::kUndefinedName, requirement.location,
+              "interface '" + p.name + "' composes unknown superinterface '" +
+                  requirement.name + "'");
+        }
+        continue;
+      }
+      info.superinterfaces.push_back(super_info->name);
+      for (const std::string& transitive : super_info->superinterfaces) {
+        if (std::find(info.superinterfaces.begin(), info.superinterfaces.end(),
+                      transitive) == info.superinterfaces.end())
+          info.superinterfaces.push_back(transitive);
+      }
+      for (const FunctionDecl* method : super_info->methods) {
+        const std::string& method_name = method->name();
+        const std::string origin =
+            super_info->method_origin.count(method_name)
+                ? super_info->method_origin.at(method_name)
+                : super_info->name;
+        const auto existing = info.method_index.find(method_name);
+        if (existing != info.method_index.end()) {
+          const std::string existing_origin = info.method_origin[method_name];
+          if (existing_origin == origin) continue;  // diamond composition
+          diagnostics_.error(
+              diag::kDuplicateName, method->location(),
+              "interface '" + p.name + "' inherits conflicting methods '" +
+                  method_name + "' from '" + existing_origin + "' and '" +
+                  origin + "'");
+          continue;
+        }
+        info.method_index[method_name] = info.methods.size();
+        info.methods.push_back(method);
+        info.method_origin[method_name] = origin;
+        info.method_has_default[method_name] =
+            super_info->method_has_default.count(method_name) != 0 &&
+            super_info->method_has_default.at(method_name);
+      }
+      for (const std::string& assoc : super_info->associated_types) {
+        const std::string origin =
+            super_info->associated_origin.count(assoc)
+                ? super_info->associated_origin.at(assoc)
+                : super_info->name;
+        if (info.associated_origin.count(assoc) != 0) {
+          if (info.associated_origin[assoc] == origin) continue;
+          diagnostics_.error(
+              diag::kDuplicateName, p.location,
+              "interface '" + p.name + "' inherits conflicting associated type '" +
+                  assoc + "' from '" + info.associated_origin[assoc] + "' and '" +
+                  origin + "'");
+          continue;
+        }
+        info.associated_origin[assoc] = origin;
+        info.associated_types.push_back(assoc);
+      }
+    }
+
+    // This interface's own associated types.
+    for (const AssociatedTypeDecl& declared : p.associated_types) {
+      if (info.associated_origin.count(declared.name) != 0) {
+        diagnostics_.error(diag::kDuplicateName, declared.location,
+                           "interface '" + p.name +
+                               "' declares associated type '" + declared.name +
+                               "' more than once");
+        continue;
+      }
+      info.associated_origin[declared.name] = p.name;
+      info.associated_types.push_back(declared.name);
+    }
+
+    // `Item` written bare in an interface signature names the interface's own
+    // associated type; normalize both spellings to `Self::Item` so an impl
+    // resolves them through the active binding table.
+    std::unordered_map<std::string, Type> assoc_substitution;
+    for (const std::string& assoc : info.associated_types)
+      assoc_substitution.emplace(assoc, Type::associated_type("Self", assoc));
+
+    for (const FunctionDecl* method : p.methods) {
+      const std::string& method_name = method->name();
+      if (info.method_index.count(method_name) != 0) {
+        diagnostics_.error(
+            diag::kDuplicateName, method->location(),
+            "interface '" + p.name + "' declares method '" + method_name +
+                "' more than once" +
+                (info.method_origin[method_name] != p.name
+                     ? " (already inherited from '" + info.method_origin[method_name] +
+                           "')"
+                     : ""));
+        continue;
+      }
+      std::unique_ptr<FunctionDecl> normalized =
+          instantiate_generic_function(*method, method_name, assoc_substitution);
+      auto clone = std::shared_ptr<FunctionDecl>(normalized.release());
+      const std::string origin_key = clone->name();
+      info.method_index[origin_key] = info.methods.size();
+      info.methods.push_back(clone.get());
+      info.clones.push_back(clone);
+      info.method_origin[origin_key] = p.name;
+      info.method_has_default[origin_key] = clone->has_body();
+    }
+
+    build_state[p.name] = 2;
+    auto inserted = local_built.emplace(p.name, std::move(info));
+    if (!inserted.first->second.type_parameters.empty()) {
+      interface_templates_.emplace(p.name, inserted.first->second);
+      templates_published.insert(p.name);
+    }
+    return &inserted.first->second;
+  };
+
+  for (size_t i = 0; i < pending.size(); ++i) build_local(i);
+  for (const PendingInterface& p : pending) {
+    const auto built = local_built.find(p.name);
+    if (built == local_built.end()) continue;
+    if (!built->second.type_parameters.empty()) continue;  // published above
+    if (!current_module_.empty())
+      interfaces_.emplace(current_module_ + "." + p.name, built->second);
+    interfaces_.emplace(p.name, built->second);
   }
   // The operator traits. A program opts a type in with `impl Add for Meters`, and
   // `a + b` then reads `a.add(b)`. Declaring them here means overloading an
