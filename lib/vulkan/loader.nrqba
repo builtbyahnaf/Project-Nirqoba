@@ -288,6 +288,30 @@ public type PFN_vkCmdDraw = ptr fn(
     uint32
 ) -> void;
 
+public type PFN_vkCmdDrawIndexed = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    uint32,
+    uint32,
+    uint32,
+    int32,
+    uint32
+) -> void;
+
+public type PFN_vkCmdBindVertexBuffers = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    uint32,
+    uint32,
+    ptr vulkan_types.VkBuffer,
+    ptr vulkan_types.VkDeviceSize
+) -> void;
+
+public type PFN_vkCmdBindIndexBuffer = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    vulkan_types.VkBuffer,
+    vulkan_types.VkDeviceSize,
+    int32
+) -> void;
+
 public type PFN_vkCreateSemaphore = ptr fn(
     vulkan_types.VkDevice,
     ptr vulkan_types.VkSemaphoreCreateInfo,

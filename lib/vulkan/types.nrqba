@@ -41,6 +41,10 @@ public const int32 VK_NOT_READY = 1;
 public const int32 VK_TIMEOUT = 2;
 public const int32 VK_SUBOPTIMAL_KHR = 1000001003;
 public const int32 VK_ERROR_OUT_OF_DATE_KHR = -1000001004;
+public const int32 VK_ERROR_EXTENSION_NOT_PRESENT = -7;
+public const int32 VK_ERROR_LAYER_NOT_PRESENT = -6;
+public const int32 VK_ERROR_FEATURE_NOT_PRESENT = -8;
+public const int32 VK_ERROR_INCOMPATIBLE_DRIVER = -9;
 
 public const uint32 VK_FALSE = 0;
 public const uint32 VK_TRUE = 1;
@@ -76,6 +80,7 @@ public const int32 VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO =
 public const int32 VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO = 22;
 public const int32 VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO = 23;
 public const int32 VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO = 24;
+public const int32 VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO = 25;
 public const int32 VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO = 26;
 public const int32 VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO = 27;
 public const int32 VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO = 28;
@@ -106,6 +111,14 @@ public const int32 VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR = 1000009000;
 // Image formats, color spaces, present modes, layouts, and usage flags.
 public const int32 VK_FORMAT_B8G8R8A8_UNORM = 44;
 public const int32 VK_FORMAT_B8G8R8A8_SRGB = 50;
+public const int32 VK_FORMAT_R8G8B8A8_UNORM = 37;
+public const int32 VK_FORMAT_R8G8B8A8_SRGB = 43;
+public const int32 VK_FORMAT_R32_UINT = 98;
+public const int32 VK_FORMAT_R32_SFLOAT = 100;
+public const int32 VK_FORMAT_R32G32_SFLOAT = 103;
+public const int32 VK_FORMAT_R32G32B32_SFLOAT = 106;
+public const int32 VK_FORMAT_R32G32B32A32_SFLOAT = 109;
+public const int32 VK_FORMAT_D32_SFLOAT = 126;
 public const int32 VK_COLOR_SPACE_SRGB_NONLINEAR_KHR = 0;
 
 public const int32 VK_PRESENT_MODE_IMMEDIATE_KHR = 0;
@@ -187,17 +200,30 @@ public const int32 VK_PIPELINE_BIND_POINT_COMPUTE = 1;
 public const uint32 VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT = 0x00000001;
 public const uint32 VK_PIPELINE_STAGE_VERTEX_SHADER_BIT = 0x00000008;
 public const uint32 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT = 0x00000080;
+public const uint32 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT = 0x00000100;
+public const uint32 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT = 0x00000200;
 public const uint32 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT = 0x00000800;
 public const uint32 VK_PIPELINE_STAGE_TRANSFER_BIT = 0x00001000;
 public const uint32 VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT = 0x00002000;
 public const uint32 VK_PIPELINE_STAGE_HOST_BIT = 0x00004000;
+public const uint32 VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT = 0x00008000;
+public const uint32 VK_PIPELINE_STAGE_ALL_COMMANDS_BIT = 0x00010000;
 public const uint32 VK_ACCESS_SHADER_READ_BIT = 0x00000020;
 public const uint32 VK_ACCESS_SHADER_WRITE_BIT = 0x00000040;
+public const uint32 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT = 0x00000080;
+public const uint32 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT = 0x00000100;
+public const uint32 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT = 0x00000200;
 public const uint32 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT = 0x00000400;
 public const uint32 VK_ACCESS_TRANSFER_READ_BIT = 0x00000800;
 public const uint32 VK_ACCESS_TRANSFER_WRITE_BIT = 0x00001000;
 public const uint32 VK_ACCESS_HOST_READ_BIT = 0x00002000;
 public const uint32 VK_ACCESS_HOST_WRITE_BIT = 0x00004000;
+public const uint32 VK_ACCESS_MEMORY_READ_BIT = 0x00008000;
+public const uint32 VK_ACCESS_MEMORY_WRITE_BIT = 0x00010000;
+public const uint32 VK_ACCESS_INDEX_READ_BIT = 0x00000002;
+public const uint32 VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT = 0x00000004;
+public const uint32 VK_ACCESS_UNIFORM_READ_BIT = 0x00000008;
+public const uint32 VK_ACCESS_INPUT_ATTACHMENT_READ_BIT = 0x00000010;
 public const uint32 VK_SHADER_STAGE_COMPUTE_BIT = 0x00000020;
 public const int32 VK_SEMAPHORE_TYPE_BINARY = 0;
 public const int32 VK_SEMAPHORE_TYPE_TIMELINE = 1;
@@ -206,20 +232,41 @@ public const int32 VK_ERROR_DEVICE_LOST = -1000000001;
 public const int32 VK_PIPELINE_BIND_POINT_GRAPHICS = 0;
 public const uint32 VK_SUBPASS_EXTERNAL = 0xFFFFFFFF;
 public const uint32 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT = 0x00000400;
-public const uint32 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT = 0x00000100;
 
 public const uint32 VK_SHADER_STAGE_VERTEX_BIT = 0x00000001;
 public const uint32 VK_SHADER_STAGE_FRAGMENT_BIT = 0x00000010;
+public const int32 VK_PRIMITIVE_TOPOLOGY_POINT_LIST = 0;
+public const int32 VK_PRIMITIVE_TOPOLOGY_LINE_LIST = 1;
+public const int32 VK_PRIMITIVE_TOPOLOGY_LINE_STRIP = 2;
 public const int32 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST = 3;
+public const int32 VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP = 4;
 public const int32 VK_POLYGON_MODE_FILL = 0;
+public const int32 VK_POLYGON_MODE_LINE = 1;
 public const uint32 VK_CULL_MODE_NONE = 0x00000000;
+public const uint32 VK_CULL_MODE_FRONT_BIT = 0x00000001;
 public const uint32 VK_CULL_MODE_BACK_BIT = 0x00000002;
 public const int32 VK_FRONT_FACE_COUNTER_CLOCKWISE = 0;
 public const int32 VK_FRONT_FACE_CLOCKWISE = 1;
 public const int32 VK_LOGIC_OP_COPY = 3;
+public const int32 VK_COMPARE_OP_NEVER = 0;
+public const int32 VK_COMPARE_OP_LESS = 1;
+public const int32 VK_COMPARE_OP_EQUAL = 2;
+public const int32 VK_COMPARE_OP_LESS_OR_EQUAL = 3;
+public const int32 VK_COMPARE_OP_GREATER = 4;
+public const int32 VK_COMPARE_OP_NOT_EQUAL = 5;
+public const int32 VK_COMPARE_OP_GREATER_OR_EQUAL = 6;
 public const int32 VK_BLEND_FACTOR_ZERO = 0;
 public const int32 VK_BLEND_FACTOR_ONE = 1;
+public const int32 VK_BLEND_FACTOR_SRC_COLOR = 2;
+public const int32 VK_BLEND_FACTOR_ONE_MINUS_SRC_COLOR = 3;
+public const int32 VK_BLEND_FACTOR_DST_COLOR = 4;
+public const int32 VK_BLEND_FACTOR_ONE_MINUS_DST_COLOR = 5;
+public const int32 VK_BLEND_FACTOR_SRC_ALPHA = 6;
+public const int32 VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA = 7;
+public const int32 VK_BLEND_FACTOR_DST_ALPHA = 8;
+public const int32 VK_BLEND_FACTOR_ONE_MINUS_DST_ALPHA = 9;
 public const int32 VK_BLEND_OP_ADD = 0;
+public const int32 VK_STENCIL_OP_KEEP = 0;
 public const uint32 VK_COLOR_COMPONENT_ALL = 0x0000000F;
 public const int32 VK_DYNAMIC_STATE_VIEWPORT = 0;
 public const int32 VK_DYNAMIC_STATE_SCISSOR = 1;
@@ -492,6 +539,34 @@ public struct VkPipelineMultisampleStateCreateInfo {
     public ptr uint32 pSampleMask;
     public VkBool32 alphaToCoverageEnable;
     public VkBool32 alphaToOneEnable;
+}
+// Exact 28-byte `VkStencilOpState` and 104-byte
+// `VkPipelineDepthStencilStateCreateInfo`.
+@repr(C)
+public struct VkStencilOpState {
+    public int32 failOp;
+    public int32 passOp;
+    public int32 depthFailOp;
+    public int32 compareOp;
+    public uint32 compareMask;
+    public uint32 writeMask;
+    public uint32 reference;
+}
+
+@repr(C)
+public struct VkPipelineDepthStencilStateCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public VkBool32 depthTestEnable;
+    public VkBool32 depthWriteEnable;
+    public int32 depthCompareOp;
+    public VkBool32 depthBoundsTestEnable;
+    public VkBool32 stencilTestEnable;
+    public VkStencilOpState front;
+    public VkStencilOpState back;
+    public float minDepthBounds;
+    public float maxDepthBounds;
 }
 // Exact 32-byte `VkPipelineColorBlendAttachmentState`, 56-byte
 // `VkPipelineColorBlendStateCreateInfo`, and 32-byte
