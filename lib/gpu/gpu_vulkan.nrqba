@@ -2151,14 +2151,14 @@ public class VulkanGpu {
     private owned ptr vulkan_types.VkFramebuffer temp_fbs;
     private owned ptr int temp_fb_counts;
     private GpuHandle frame_swapchain;
-    // Raw arrays (ptr void) so a swapchain can be recreated with fresh
-    // storage. CDMM does not free raw pointers; shutdown releases them.
-    private ptr void swap_images;
-    private ptr void swap_views;
-    private ptr void swap_fb_clear;
-    private ptr void swap_fb_load;
-    private ptr void swap_render_sems;
-    private ptr void swap_layouts;
+    // Fixed-capacity swapchain arrays (up to VULKAN_GPU_MAX_SWAPCHAIN_IMAGES).
+    // Recreated swapchains overwrite these in place.
+    private owned ptr vulkan_types.VkImage swap_images;
+    private owned ptr vulkan_types.VkImageView swap_views;
+    private owned ptr vulkan_types.VkFramebuffer swap_fb_clear;
+    private owned ptr vulkan_types.VkFramebuffer swap_fb_load;
+    private owned ptr vulkan_types.VkSemaphore swap_render_sems;
+    private owned ptr int32 swap_layouts;
     private vulkan_types.VkRenderPass swap_rp_clear;
     private vulkan_types.VkRenderPass swap_rp_load;
 
@@ -2777,6 +2777,18 @@ public class VulkanGpu {
                 * GPU_FRAME_MAX_IN_FLIGHT * VULKAN_GPU_MAX_TEMP_FBS);
         self.temp_fb_counts = memory.allocate<int>(
             sizeof(int) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.swap_images = memory.allocate<vulkan_types.VkImage>(
+            sizeof(vulkan_types.VkImage) * VULKAN_GPU_MAX_SWAPCHAIN_IMAGES);
+        self.swap_views = memory.allocate<vulkan_types.VkImageView>(
+            sizeof(vulkan_types.VkImageView) * VULKAN_GPU_MAX_SWAPCHAIN_IMAGES);
+        self.swap_fb_clear = memory.allocate<vulkan_types.VkFramebuffer>(
+            sizeof(vulkan_types.VkFramebuffer) * VULKAN_GPU_MAX_SWAPCHAIN_IMAGES);
+        self.swap_fb_load = memory.allocate<vulkan_types.VkFramebuffer>(
+            sizeof(vulkan_types.VkFramebuffer) * VULKAN_GPU_MAX_SWAPCHAIN_IMAGES);
+        self.swap_render_sems = memory.allocate<vulkan_types.VkSemaphore>(
+            sizeof(vulkan_types.VkSemaphore) * VULKAN_GPU_MAX_SWAPCHAIN_IMAGES);
+        self.swap_layouts = memory.allocate<int32>(
+            sizeof(int32) * VULKAN_GPU_MAX_SWAPCHAIN_IMAGES);
         if (self.renderpass_cache == nullptr || self.frame_cmds == nullptr
             || self.frame_fences == nullptr || self.frame_acquire_sems == nullptr
             || self.frame_submitted == nullptr || self.frame_has_image == nullptr
@@ -2784,7 +2796,10 @@ public class VulkanGpu {
             || self.frame_pending_serial == nullptr
             || self.frame_touched == nullptr
             || self.frame_touched_counts == nullptr
-            || self.temp_fbs == nullptr || self.temp_fb_counts == nullptr) {
+            || self.temp_fbs == nullptr || self.temp_fb_counts == nullptr
+            || self.swap_images == nullptr || self.swap_views == nullptr
+            || self.swap_fb_clear == nullptr || self.swap_fb_load == nullptr
+            || self.swap_render_sems == nullptr || self.swap_layouts == nullptr) {
             return GPU_ERR_OUT_OF_MEMORY;
         }
         let RenderTargetLayout empty_layout = render_target_layout_default();
@@ -2797,6 +2812,16 @@ public class VulkanGpu {
                 swapchain: false,
                 render_pass: nullptr
             };
+            i = i + 1;
+        }
+        i = 0;
+        while (i < VULKAN_GPU_MAX_SWAPCHAIN_IMAGES) {
+            self.swap_images[i] = nullptr;
+            self.swap_views[i] = nullptr;
+            self.swap_fb_clear[i] = nullptr;
+            self.swap_fb_load[i] = nullptr;
+            self.swap_render_sems[i] = nullptr;
+            self.swap_layouts[i] = 0 as int32;
             i = i + 1;
         }
         i = 0;
@@ -3134,6 +3159,553 @@ public class VulkanGpu {
             memory.deallocate(modes);
         }
         return result.ok(caps);
+    }
+
+    // Creates the single active presentation swapchain for a surface. Width,
+    // height, format, present mode, and image count are requests; unsupported
+    // values fall back per `resolve_swapchain_config`. Returns a
+    // `GPU_KIND_SWAPCHAIN` handle.
+    public function create_swapchain(
+        GpuHandle surface,
+        int width,
+        int height,
+        int format,
+        int present_mode,
+        int image_count
+    ) -> result.Result<GpuHandle, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (self.device_lost) {
+            return result.err(GPU_ERR_BACKEND);
+        }
+        let int surface_status = self.handle_matches_kind(surface, GPU_KIND_SURFACE);
+        if (surface_status != GPU_OK) {
+            return result.err(surface_status);
+        }
+        if (!self.has_surface_ext || !self.has_swapchain_ext
+            || self.vk_device.pfn_create_swapchain == nullptr
+            || self.vk_device.pfn_destroy_swapchain == nullptr
+            || self.vk_device.pfn_get_swapchain_images == nullptr
+            || self.vk_device.pfn_acquire_next_image == nullptr
+            || self.vk_device.pfn_queue_present == nullptr) {
+            return result.err(GPU_ERR_UNSUPPORTED);
+        }
+        if (!handle_is_null(self.frame_swapchain)) {
+            return result.err(GPU_ERR_DEPENDENCY);
+        }
+        var GpuHandle handle = handle_null();
+        switch (self.registry.create_object(GPU_KIND_SWAPCHAIN)) {
+            case Result.Ok(GpuHandle made): { handle = made; }
+            case Result.Err(int err): { return result.err(err); }
+        }
+        var NativeSlot ns = zero_native_slot();
+        ns.kind = GPU_KIND_SWAPCHAIN;
+        ns.surface_handle = surface;
+        ns.self_handle = GpuHandle { index: handle.index, generation: handle.generation };
+        self.slots[handle.index as int] = ns;
+        let int built = self.rebuild_swapchain(
+            handle, surface, width, height, format, present_mode, image_count);
+        if (built != GPU_OK) {
+            self.slots[handle.index as int] = zero_native_slot();
+            self.drop_registry_handle(handle);
+            return result.err(built);
+        }
+        self.frame_swapchain = GpuHandle {
+            index: handle.index, generation: handle.generation
+        };
+        return result.ok(GpuHandle {
+            index: handle.index, generation: handle.generation
+        });
+    }
+
+    // Returns the active swapchain's resolved configuration.
+    public function swapchain_config(
+        GpuHandle swapchain
+    ) -> result.Result<SwapchainConfig, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (self.device_lost) {
+            return result.err(GPU_ERR_BACKEND);
+        }
+        let int status = self.handle_matches_kind(swapchain, GPU_KIND_SWAPCHAIN);
+        if (status != GPU_OK) {
+            return result.err(status);
+        }
+        let NativeSlot slot = self.slots[swapchain.index as int];
+        if (slot.swapchain == nullptr) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        return result.ok(SwapchainConfig {
+            width: slot.swapchain_width as int,
+            height: slot.swapchain_height as int,
+            format: surface_format_to_gpu(slot.swapchain_format),
+            present_mode: slot.swapchain_present_mode as int,
+            image_count: slot.swapchain_image_count as int,
+            usage: slot.swapchain_usage
+        });
+    }
+
+    // Rebuilds an existing swapchain from fresh surface capabilities. The
+    // previous native resources are retired only after the replacement is
+    // fully created.
+    public function swapchain_recreate(
+        GpuHandle swapchain,
+        int width,
+        int height,
+        int format,
+        int present_mode,
+        int image_count
+    ) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        let int status = self.handle_matches_kind(swapchain, GPU_KIND_SWAPCHAIN);
+        if (status != GPU_OK) {
+            return status;
+        }
+        let NativeSlot slot = self.slots[swapchain.index as int];
+        if (slot.swapchain == nullptr) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (!self.has_surface_ext || !self.has_swapchain_ext
+            || self.vk_device.pfn_create_swapchain == nullptr) {
+            return GPU_ERR_UNSUPPORTED;
+        }
+        return self.rebuild_swapchain(
+            swapchain, slot.surface_handle, width, height,
+            format, present_mode, image_count);
+    }
+
+    // Resizes an existing swapchain, preserving its format, present mode,
+    // and image count requests.
+    public function swapchain_resize(
+        GpuHandle swapchain,
+        int width,
+        int height
+    ) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        let int status = self.handle_matches_kind(swapchain, GPU_KIND_SWAPCHAIN);
+        if (status != GPU_OK) {
+            return status;
+        }
+        let NativeSlot slot = self.slots[swapchain.index as int];
+        if (slot.swapchain == nullptr) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (!self.has_surface_ext || !self.has_swapchain_ext
+            || self.vk_device.pfn_create_swapchain == nullptr) {
+            return GPU_ERR_UNSUPPORTED;
+        }
+        return self.rebuild_swapchain(
+            swapchain, slot.surface_handle, width, height,
+            surface_format_to_gpu(slot.swapchain_format),
+            slot.swapchain_present_mode as int,
+            slot.swapchain_image_count as int);
+    }
+
+    // Destroys the active swapchain's image views, framebuffers, and render
+    // semaphores, clears the fixed-capacity slot arrays, and then destroys the
+    // native swapchain handle when non-null.
+    private function release_swapchain_arrays(
+        int image_count,
+        vulkan_types.VkSwapchainKHR native_handle
+    ) -> void {
+        let GpuVkDevice vk = self.vk_device;
+        var int i = 0;
+        while (i < image_count && i < VULKAN_GPU_MAX_SWAPCHAIN_IMAGES) {
+            if (self.swap_render_sems[i] != nullptr) {
+                vk.destroy_semaphore(self.swap_render_sems[i]);
+                self.swap_render_sems[i] = nullptr;
+            }
+            if (self.swap_fb_clear[i] != nullptr) {
+                vk.destroy_framebuffer(self.swap_fb_clear[i]);
+                self.swap_fb_clear[i] = nullptr;
+            }
+            if (self.swap_fb_load[i] != nullptr) {
+                vk.destroy_framebuffer(self.swap_fb_load[i]);
+                self.swap_fb_load[i] = nullptr;
+            }
+            if (self.swap_views[i] != nullptr) {
+                vk.destroy_image_view(self.swap_views[i]);
+                self.swap_views[i] = nullptr;
+            }
+            self.swap_images[i] = nullptr;
+            self.swap_layouts[i] = 0 as int32;
+            i = i + 1;
+        }
+        self.swap_rp_clear = nullptr;
+        self.swap_rp_load = nullptr;
+        if (native_handle != nullptr) {
+            vk.destroy_swapchain(native_handle);
+        }
+    }
+
+    // Destroys a set of partially built swapchain arrays.
+    private function destroy_new_swapchain_arrays(
+        int image_count,
+        ptr vulkan_types.VkImage images,
+        ptr vulkan_types.VkImageView views,
+        ptr vulkan_types.VkFramebuffer fb_clear,
+        ptr vulkan_types.VkFramebuffer fb_load,
+        ptr vulkan_types.VkSemaphore sems,
+        ptr int32 layouts
+    ) -> void {
+        let GpuVkDevice vk = self.vk_device;
+        var int c = 0;
+        while (c < image_count) {
+            if (sems != nullptr && sems[c] != nullptr) {
+                vk.destroy_semaphore(sems[c]);
+            }
+            if (fb_clear != nullptr && fb_clear[c] != nullptr) {
+                vk.destroy_framebuffer(fb_clear[c]);
+            }
+            if (fb_load != nullptr && fb_load[c] != nullptr) {
+                vk.destroy_framebuffer(fb_load[c]);
+            }
+            if (views != nullptr && views[c] != nullptr) {
+                vk.destroy_image_view(views[c]);
+            }
+            c = c + 1;
+        }
+        if (images != nullptr) { memory.deallocate(images); }
+        if (views != nullptr) { memory.deallocate(views); }
+        if (fb_clear != nullptr) { memory.deallocate(fb_clear); }
+        if (fb_load != nullptr) { memory.deallocate(fb_load); }
+        if (sems != nullptr) { memory.deallocate(sems); }
+        if (layouts != nullptr) { memory.deallocate(layouts); }
+    }
+
+    // Creates (or replaces) a swapchain's native resources from the surface's
+    // current capabilities. On failure the previous swapchain stays intact.
+    private function rebuild_swapchain(
+        GpuHandle handle,
+        GpuHandle surface,
+        int desired_width,
+        int desired_height,
+        int requested_format,
+        int requested_mode,
+        int requested_images
+    ) -> int {
+        let GpuVkDevice vk = self.vk_device;
+        let result.Result<SurfaceCaps, int> caps_res = self.surface_caps(surface);
+        var SurfaceCaps caps = surface_caps_empty();
+        switch (caps_res) {
+            case Result.Ok(SurfaceCaps found): { caps = found; }
+            case Result.Err(int err): { return err; }
+        }
+        let result.Result<SwapchainConfig, int> cfg_res = resolve_swapchain_config(
+            caps, desired_width, desired_height,
+            requested_format, requested_mode, requested_images);
+        var SwapchainConfig cfg = SwapchainConfig {
+            width: 0,
+            height: 0,
+            format: GPU_FORMAT_UNKNOWN,
+            present_mode: GPU_PRESENT_MODE_FIFO,
+            image_count: 0,
+            usage: 0 as uint32
+        };
+        switch (cfg_res) {
+            case Result.Ok(SwapchainConfig c): { cfg = c; }
+            case Result.Err(int err): { return err; }
+        }
+        if (self.presentation.has_acquired()) {
+            return GPU_ERR_FRAME_IN_FLIGHT;
+        }
+        let NativeSlot surface_slot = self.slots[surface.index as int];
+        if (surface_slot.kind != GPU_KIND_SURFACE || surface_slot.surface == nullptr) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        let vulkan_types.VkSurfaceKHR native_surface = surface_slot.surface;
+        var vulkan_types.VkSurfaceCapabilitiesKHR raw_caps =
+            vulkan_types.VkSurfaceCapabilitiesKHR {
+                minImageCount: 0 as uint32,
+                maxImageCount: 0 as uint32,
+                currentExtent: vulkan_types.VkExtent2D {
+                    width: 0 as uint32, height: 0 as uint32
+                },
+                minImageExtent: vulkan_types.VkExtent2D {
+                    width: 0 as uint32, height: 0 as uint32
+                },
+                maxImageExtent: vulkan_types.VkExtent2D {
+                    width: 0 as uint32, height: 0 as uint32
+                },
+                maxImageArrayLayers: 0 as uint32,
+                supportedTransforms: 0 as uint32,
+                currentTransform: 0 as uint32,
+                supportedCompositeAlpha: 0 as uint32,
+                supportedUsageFlags: 0 as uint32
+            };
+        let vulkan_types.VkResult cap_res =
+            self.vk_instance.get_surface_capabilities(
+                self.physical_device, native_surface, &raw_caps);
+        if (cap_res != vulkan_types.VK_SUCCESS) {
+            return GPU_ERR_SURFACE;
+        }
+        var uint32 composite = vulkan_types.VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+        if ((raw_caps.supportedCompositeAlpha & composite) == (0 as uint32)) {
+            composite = 0 as uint32;
+            var uint32 bit = 1 as uint32;
+            while (bit != (0 as uint32)) {
+                if ((raw_caps.supportedCompositeAlpha & bit) != (0 as uint32)) {
+                    composite = bit;
+                    break;
+                }
+                bit = bit << (1 as uint32);
+            }
+        }
+        if (composite == (0 as uint32)) {
+            return GPU_ERR_SURFACE;
+        }
+        let NativeSlot old_slot = self.slots[handle.index as int];
+        let vulkan_types.VkSwapchainKHR old_native = old_slot.swapchain;
+        let int old_count = old_slot.swapchain_image_count as int;
+        let int32 vk_format = format_to_vulkan(cfg.format) as int32;
+        var vulkan_types.VkSwapchainCreateInfoKHR create_info =
+            vulkan_types.VkSwapchainCreateInfoKHR {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+                pNext: nullptr,
+                flags: 0 as uint32,
+                surface: native_surface,
+                minImageCount: cfg.image_count as uint32,
+                imageFormat: vk_format,
+                imageColorSpace: vulkan_types.VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
+                imageExtent: vulkan_types.VkExtent2D {
+                    width: cfg.width as uint32,
+                    height: cfg.height as uint32
+                },
+                imageArrayLayers: 1 as uint32,
+                imageUsage: image_usage_to_vulkan(cfg.usage),
+                imageSharingMode: vulkan_types.VK_SHARING_MODE_EXCLUSIVE,
+                queueFamilyIndexCount: 0 as uint32,
+                pQueueFamilyIndices: nullptr,
+                preTransform: raw_caps.currentTransform,
+                compositeAlpha: composite,
+                presentMode: vk_present_mode_for(cfg.present_mode),
+                clipped: vulkan_types.VK_TRUE,
+                oldSwapchain: old_native
+            };
+        @Nullable var vulkan_types.VkSwapchainKHR new_sc = nullptr;
+        let vulkan_types.VkResult sc_res =
+            vk.create_swapchain(&create_info, &new_sc);
+        if (sc_res != vulkan_types.VK_SUCCESS || new_sc == nullptr) {
+            return self.note_device_result(sc_res);
+        }
+        let RenderTargetLayout swap_layout = render_target_layout_color(cfg.format);
+        @Nullable var vulkan_types.VkRenderPass rp_clear = nullptr;
+        @Nullable var vulkan_types.VkRenderPass rp_load = nullptr;
+        var int rp_err = self.get_or_create_renderpass(
+            swap_layout, CMD_CLEAR_COLOR, true, &rp_clear);
+        if (rp_err == GPU_OK) {
+            rp_err = self.get_or_create_renderpass(
+                swap_layout, 0, true, &rp_load);
+        }
+        if (rp_err != GPU_OK || rp_clear == nullptr || rp_load == nullptr) {
+            vk.destroy_swapchain(new_sc);
+            if (rp_err != GPU_OK) {
+                return rp_err;
+            }
+            return GPU_ERR_BACKEND;
+        }
+        var uint32 image_count = 0 as uint32;
+        let vulkan_types.VkResult q1 = vk.get_swapchain_images(
+            new_sc, &image_count, nullptr);
+        if (q1 != vulkan_types.VK_SUCCESS || image_count == (0 as uint32)
+            || image_count > (VULKAN_GPU_MAX_SWAPCHAIN_IMAGES as uint32)) {
+            vk.destroy_swapchain(new_sc);
+            if (image_count > (VULKAN_GPU_MAX_SWAPCHAIN_IMAGES as uint32)) {
+                return GPU_ERR_CAPACITY;
+            }
+            return GPU_ERR_SWAPCHAIN;
+        }
+        let int img_count = image_count as int;
+        var ptr vulkan_types.VkImage new_images =
+            memory.allocate<vulkan_types.VkImage>(
+                sizeof(vulkan_types.VkImage) * img_count);
+        var ptr vulkan_types.VkImageView new_views =
+            memory.allocate<vulkan_types.VkImageView>(
+                sizeof(vulkan_types.VkImageView) * img_count);
+        var ptr vulkan_types.VkFramebuffer new_fb_clear =
+            memory.allocate<vulkan_types.VkFramebuffer>(
+                sizeof(vulkan_types.VkFramebuffer) * img_count);
+        var ptr vulkan_types.VkFramebuffer new_fb_load =
+            memory.allocate<vulkan_types.VkFramebuffer>(
+                sizeof(vulkan_types.VkFramebuffer) * img_count);
+        var ptr vulkan_types.VkSemaphore new_sems =
+            memory.allocate<vulkan_types.VkSemaphore>(
+                sizeof(vulkan_types.VkSemaphore) * img_count);
+        var ptr int32 new_layouts = memory.allocate<int32>(
+            sizeof(int32) * img_count);
+        if (new_images == nullptr || new_views == nullptr
+            || new_fb_clear == nullptr || new_fb_load == nullptr
+            || new_sems == nullptr || new_layouts == nullptr) {
+            self.destroy_new_swapchain_arrays(
+                img_count, new_images, new_views, new_fb_clear,
+                new_fb_load, new_sems, new_layouts);
+            vk.destroy_swapchain(new_sc);
+            return GPU_ERR_OUT_OF_MEMORY;
+        }
+        var int z = 0;
+        while (z < img_count) {
+            new_images[z] = nullptr;
+            new_views[z] = nullptr;
+            new_fb_clear[z] = nullptr;
+            new_fb_load[z] = nullptr;
+            new_sems[z] = nullptr;
+            new_layouts[z] = 0 as int32;
+            z = z + 1;
+        }
+        var uint32 filled = image_count;
+        let vulkan_types.VkResult q2 = vk.get_swapchain_images(
+            new_sc, &filled, new_images);
+        var int fail = GPU_OK;
+        if (q2 != vulkan_types.VK_SUCCESS || filled != image_count) {
+            fail = GPU_ERR_SWAPCHAIN;
+        }
+        var int i = 0;
+        while (i < img_count && fail == GPU_OK) {
+            var vulkan_types.VkImageViewCreateInfo view_info =
+                vulkan_types.VkImageViewCreateInfo {
+                    sType: vulkan_types.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                    pNext: nullptr,
+                    flags: 0 as uint32,
+                    image: new_images[i],
+                    viewType: vulkan_types.VK_IMAGE_VIEW_TYPE_2D,
+                    format: vk_format,
+                    components: vulkan_types.VkComponentMapping {
+                        r: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
+                        g: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
+                        b: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY,
+                        a: vulkan_types.VK_COMPONENT_SWIZZLE_IDENTITY
+                    },
+                    subresourceRange: vulkan_types.VkImageSubresourceRange {
+                        aspectMask: vulkan_types.VK_IMAGE_ASPECT_COLOR_BIT,
+                        baseMipLevel: 0 as uint32,
+                        levelCount: 1 as uint32,
+                        baseArrayLayer: 0 as uint32,
+                        layerCount: 1 as uint32
+                    }
+                };
+            @Nullable var vulkan_types.VkImageView view = nullptr;
+            let vulkan_types.VkResult vres =
+                vk.create_image_view(&view_info, &view);
+            if (vres != vulkan_types.VK_SUCCESS || view == nullptr) {
+                fail = self.note_device_result(vres);
+                break;
+            }
+            new_views[i] = view;
+            var vulkan_types.VkSemaphoreCreateInfo sem_info =
+                vulkan_types.VkSemaphoreCreateInfo {
+                    sType: vulkan_types.VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                    pNext: nullptr,
+                    flags: 0 as uint32
+                };
+            @Nullable var vulkan_types.VkSemaphore sem = nullptr;
+            let vulkan_types.VkResult sres =
+                vk.create_semaphore(&sem_info, &sem);
+            if (sres != vulkan_types.VK_SUCCESS || sem == nullptr) {
+                fail = self.note_device_result(sres);
+                break;
+            }
+            new_sems[i] = sem;
+            var vulkan_types.VkFramebufferCreateInfo fb_info =
+                vulkan_types.VkFramebufferCreateInfo {
+                    sType: vulkan_types.VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+                    pNext: nullptr,
+                    flags: 0 as uint32,
+                    renderPass: rp_clear,
+                    attachmentCount: 1 as uint32,
+                    pAttachments: &view,
+                    width: cfg.width as uint32,
+                    height: cfg.height as uint32,
+                    layers: 1 as uint32
+                };
+            @Nullable var vulkan_types.VkFramebuffer fb_clear = nullptr;
+            let vulkan_types.VkResult fres =
+                vk.create_framebuffer(&fb_info, &fb_clear);
+            if (fres != vulkan_types.VK_SUCCESS || fb_clear == nullptr) {
+                fail = self.note_device_result(fres);
+                break;
+            }
+            new_fb_clear[i] = fb_clear;
+            fb_info.renderPass = rp_load;
+            @Nullable var vulkan_types.VkFramebuffer fb_load = nullptr;
+            let vulkan_types.VkResult fres2 =
+                vk.create_framebuffer(&fb_info, &fb_load);
+            if (fres2 != vulkan_types.VK_SUCCESS || fb_load == nullptr) {
+                fail = self.note_device_result(fres2);
+                break;
+            }
+            new_fb_load[i] = fb_load;
+            i = i + 1;
+        }
+        if (fail == GPU_OK) {
+            let int pres = self.presentation.recreate(
+                caps, desired_width, desired_height,
+                requested_format, requested_mode, requested_images);
+            if (pres != GPU_OK) {
+                fail = pres;
+            }
+        }
+        if (fail != GPU_OK) {
+            self.destroy_new_swapchain_arrays(
+                img_count, new_images, new_views, new_fb_clear,
+                new_fb_load, new_sems, new_layouts);
+            vk.destroy_swapchain(new_sc);
+            return fail;
+        }
+        self.release_swapchain_arrays(old_count, old_native);
+        var int installed = 0;
+        while (installed < VULKAN_GPU_MAX_SWAPCHAIN_IMAGES) {
+            if (installed < img_count) {
+                self.swap_images[installed] = new_images[installed];
+                self.swap_views[installed] = new_views[installed];
+                self.swap_fb_clear[installed] = new_fb_clear[installed];
+                self.swap_fb_load[installed] = new_fb_load[installed];
+                self.swap_render_sems[installed] = new_sems[installed];
+                self.swap_layouts[installed] = new_layouts[installed];
+            } else {
+                self.swap_images[installed] = nullptr;
+                self.swap_views[installed] = nullptr;
+                self.swap_fb_clear[installed] = nullptr;
+                self.swap_fb_load[installed] = nullptr;
+                self.swap_render_sems[installed] = nullptr;
+                self.swap_layouts[installed] = 0 as int32;
+            }
+            installed = installed + 1;
+        }
+        memory.deallocate(new_images);
+        memory.deallocate(new_views);
+        memory.deallocate(new_fb_clear);
+        memory.deallocate(new_fb_load);
+        memory.deallocate(new_sems);
+        memory.deallocate(new_layouts);
+        self.swap_rp_clear = rp_clear;
+        self.swap_rp_load = rp_load;
+        var NativeSlot ns = self.slots[handle.index as int];
+        ns.kind = GPU_KIND_SWAPCHAIN;
+        ns.swapchain = new_sc;
+        ns.swapchain_format = vk_format;
+        ns.swapchain_present_mode = cfg.present_mode as int32;
+        ns.swapchain_width = cfg.width as uint32;
+        ns.swapchain_height = cfg.height as uint32;
+        ns.swapchain_image_count = image_count;
+        ns.swapchain_usage = cfg.usage;
+        ns.surface_handle = surface;
+        ns.self_handle = GpuHandle {
+            index: handle.index, generation: handle.generation
+        };
+        self.slots[handle.index as int] = ns;
+        return GPU_OK;
     }
 
     // Returns the cached render pass for an attachment layout, clear pattern,
@@ -6671,11 +7243,21 @@ public class VulkanGpu {
         } else if (slot.kind == GPU_KIND_FENCE && slot.fence != nullptr) {
             self.vk_device.destroy_fence(slot.fence);
         } else if (slot.kind == GPU_KIND_PIPELINE) {
+            let int invalidated = self.pipeline_cache.invalidate_pipeline(
+                slot.self_handle);
             if (slot.pipeline != nullptr) {
                 self.vk_device.destroy_pipeline(slot.pipeline);
             }
             if (slot.pipeline_layout != nullptr) {
                 self.vk_device.destroy_pipeline_layout(slot.pipeline_layout);
+            }
+        } else if (slot.kind == GPU_KIND_SWAPCHAIN) {
+            self.release_swapchain_arrays(
+                slot.swapchain_image_count as int, slot.swapchain);
+            if (!handle_is_null(self.frame_swapchain)
+                && handle_equal(self.frame_swapchain, slot.self_handle)) {
+                self.frame_swapchain = handle_null();
+                self.presentation.mark_destroyed();
             }
         } else if (slot.kind == GPU_KIND_SHADER && slot.shader_module != nullptr) {
             self.vk_device.destroy_shader_module(slot.shader_module);
@@ -6708,6 +7290,8 @@ public class VulkanGpu {
         } else if (slot.kind == GPU_KIND_DESCRIPTOR_POOL && slot.descriptor_pool != nullptr) {
             self.vk_device.destroy_descriptor_pool(slot.descriptor_pool);
         } else if (slot.kind == GPU_KIND_DESCRIPTOR_LAYOUT && slot.descriptor_layout != nullptr) {
+            let int invalidated = self.pipeline_cache.invalidate_layout(
+                slot.self_handle);
             self.vk_device.destroy_descriptor_set_layout(slot.descriptor_layout);
         } else if (slot.kind == GPU_KIND_SURFACE && slot.surface != nullptr) {
             self.vk_instance.destroy_surface(slot.surface);
