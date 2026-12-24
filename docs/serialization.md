@@ -27,10 +27,13 @@ module namespace.
 ### 1.1 Structured values
 
 Both modules represent a document as a pool of nodes identified by `int32`
-handles. Each node has a kind, an owned string slot, numeric slots, and links to
-its first child and next sibling. Tables and arrays therefore have no recursive
-value layout in the language, and a document releases every owned string and
-backing list deterministically when its scope ends.
+handles. Each node has a kind, an owned string slot, numeric slots, and child
+links. TOML nodes store a first-child handle and sibling links. JSON containers
+store children as a slice of one shared `child_order` list, with per-container
+offset, capacity and count plus a per-node position in its parent; this keeps
+insertion order and makes positional access and sibling iteration direct
+indexed reads without a recursive value layout. A document releases every owned
+string and backing list deterministically when its scope ends.
 
 - A missing or invalid handle is `TOML_NONE` / `JSON_NONE` (`-1`).
 - Table entries keep insertion order. Serialization walks that order, so output
@@ -664,7 +667,10 @@ public result.Result<string_owned, JsonError> function try_stringify(
   `\r`, `\t`, and other controls as `\u00XX`). Valid UTF-8 is emitted directly
   through a plain-run scan that copies each unescaped segment in one slice
   append; valid text skips the sanitized copy, while invalid text is sanitized
-  to U+FFFD first.
+  to U+FFFD first. UTF-8 validation skips runs of ASCII bytes in a tight loop,
+  which covers the common JSON case before parsing and escaped-string output.
+  Control characters use a static two-digit hex table for `\u00XX` without
+  per-digit string allocation.
 - RFC 8259 has no NaN or Infinity. Plain serialization emits `null` for a
   non-finite number so output stays valid JSON. `try_stringify` rejects a
   non-finite number with `Err` at line 0, column 0.
@@ -735,19 +741,24 @@ Notes:
   attaching a child that is already attached to another parent; they return
   `false` without modifying the document. Replacement and removal detach the
   old node before attaching or returning.
-- Objects keep an internal open-addressing key index in addition to the
-  sibling list, so `get`/`has_key` do not walk every entry. Sibling links are
-  doubly linked, so replacing or removing an entry does not scan its neighbors.
-  Index slots are validated against the live parent and entry key; when an
-  insertion would pass half the capacity, capacity doubles first and the index
-  is then rebuilt. Stale slots left by removal or replacement are ignored until
-  that rebuild and can make the table grow under replace/remove churn. The
-  public API and entry order are unchanged.
+- Objects keep a lazy internal open-addressing key index in addition to their
+  ordered child slice, so `get`/`has_key` do not walk every entry. The index is
+  empty until the first object entry is added, starts at 16 slots, validates
+  slots against the live parent and entry key, and doubles then rebuilds when
+  an insertion would pass half capacity. Replacing an existing key updates its
+  index slot in place and keeps its child position. Removing a key uses
+  backward-shift deletion to close the probe hole, so stale slots do not
+  accumulate under replace/remove churn. The public API and entry order are
+  unchanged.
 - `get`/`has_key` look up object properties. `at` indexes array elements or
-  object entries by insertion order; `key_at` returns an entry key and
-  `value_at` is an alias of `at`. `at`/`key_at`/`value_at` still walk siblings
-  from the first entry, so indexing a single position is linear in that
-  position. `first_child_of`/`next_sibling_of` iterate containers in order.
+  object entries by insertion order through the direct child slice; `key_at`
+  returns an entry key and `value_at` is an alias of `at`.
+  `first_child_of`/`next_sibling_of` read the same slice through the node's
+  parent position. Removing an object entry shifts the later children in that
+  container's slice to keep insertion order compact, so removal is linear in
+  the number of following siblings; replacement and positional reads are
+  direct. This is the measured tradeoff for making positional access and
+  sibling iteration constant-time.
 - `as_bool`, `as_number`, `as_int`, `as_string` return zero/false/`""` on a
   mismatched kind. `as_int` returns the exact integer for integer nodes and
   truncates a double (use `as_number` for floating-point values).
@@ -1003,6 +1014,15 @@ Integration fixtures:
   replacement, first/middle/last removal, detached-node reuse, sibling object
   isolation, serialization order, numeric boundary parsing and escape
   round-trips.
+- `tests/integration/positive/std_json_mutation_positions/` — positional
+  `at`/`key_at`/`value_at`, `entry_key` and `first_child_of`/`next_sibling_of`
+  consistency after replacement, compaction and repeated removal, plus array
+  positional and sibling walks and a serialize/parse round-trip.
+- `tests/integration/positive/std_json_serialization_checked/` — checked
+  serialization of valid mixed documents, `stringify_pretty` indentation
+  chunks, non-finite number rejection and null fallback, invalid UTF-8 value
+  and key rejection with plain-output sanitization, and invalid UTF-8 parse
+  diagnostics.
 - `tests/integration/positive/std_toml_serializer/` — deterministic TOML output
   for quoted and escaped keys, control strings, floats, special values,
   dates, arrays, inline tables, empty and nested tables, and nested arrays of
