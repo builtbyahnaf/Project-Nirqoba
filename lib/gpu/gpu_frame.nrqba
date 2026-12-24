@@ -361,11 +361,13 @@ public class FrameResources {
         if (capacity < 1 || capacity > 32) {
             return result.err(GPU_ERR_INVALID_ARGUMENT);
         }
-        var int total = frames_in_flight * capacity;
+        // Backing storage covers every possible slot so `set_frames_in_flight`
+        // can grow the active slot count without reallocating.
+        var int total = GPU_FRAME_MAX_IN_FLIGHT * capacity;
         var ptr GpuHandle res = memory.allocate<GpuHandle>(sizeof(GpuHandle) * total);
         var ptr GpuHandle local = memory.allocate<GpuHandle>(sizeof(GpuHandle) * total);
-        var ptr int rc = memory.allocate<int>(sizeof(int) * frames_in_flight);
-        var ptr int fc = memory.allocate<int>(sizeof(int) * frames_in_flight);
+        var ptr int rc = memory.allocate<int>(sizeof(int) * GPU_FRAME_MAX_IN_FLIGHT);
+        var ptr int fc = memory.allocate<int>(sizeof(int) * GPU_FRAME_MAX_IN_FLIGHT);
         if (res == nullptr || local == nullptr || rc == nullptr || fc == nullptr) {
             if (res != nullptr) { memory.deallocate(res); }
             if (local != nullptr) { memory.deallocate(local); }
@@ -374,7 +376,7 @@ public class FrameResources {
             return result.err(GPU_ERR_OUT_OF_MEMORY);
         }
         var int i = 0;
-        while (i < frames_in_flight) {
+        while (i < GPU_FRAME_MAX_IN_FLIGHT) {
             rc[i] = 0;
             fc[i] = 0;
             i = i + 1;
@@ -399,6 +401,24 @@ public class FrameResources {
 
     public function capacity() -> int { return self.capacity; }
     public function frames_in_flight() -> int { return self.frames_in_flight; }
+
+    // Reconfigures the active slot count. Rejected while any slot still holds
+    // tracked resources or framelocals, so callers must wait and release all
+    // slots first.
+    public function set_frames_in_flight(int frames_in_flight) -> int {
+        if (frames_in_flight < 1 || frames_in_flight > GPU_FRAME_MAX_IN_FLIGHT) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        var int i = 0;
+        while (i < GPU_FRAME_MAX_IN_FLIGHT) {
+            if (self.resource_counts[i] > 0 || self.framelocal_counts[i] > 0) {
+                return GPU_ERR_FRAME_IN_FLIGHT;
+            }
+            i = i + 1;
+        }
+        self.frames_in_flight = frames_in_flight;
+        return GPU_OK;
+    }
 
     public function resource_count(int slot) -> int {
         if (!self.slot_valid(slot)) { return 0; }
@@ -501,7 +521,7 @@ public class FrameResources {
     public function release_all() -> int {
         var int removed = 0;
         var int slot = 0;
-        while (slot < self.frames_in_flight) {
+        while (slot < GPU_FRAME_MAX_IN_FLIGHT) {
             removed = removed + self.resource_counts[slot] + self.framelocal_counts[slot];
             self.resource_counts[slot] = 0;
             self.framelocal_counts[slot] = 0;
