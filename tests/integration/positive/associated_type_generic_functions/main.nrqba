@@ -1,0 +1,51 @@
+interface Container {
+    type Item;
+    int function size();
+    Item function get(int index);
+}
+
+struct Box<T> {
+    T value;
+}
+
+impl<T> Container for Box<T> {
+    type Item = T;
+    int function size() { return 1; }
+    T function get(int index) { return self.value; }
+}
+
+struct Pair {
+    int a;
+    int b;
+}
+
+impl Container for Pair {
+    type Item = int;
+    int function size() { return 2; }
+    int function get(int index) {
+        Self::Item local = self.a;
+        if (index == 0) { return local; }
+        return self.b;
+    }
+}
+
+T function unwrap<C, T>(C c) where C: Container<Item = T> {
+    return c.get(0);
+}
+
+Box<int> function boxed_first<C>(C c) where C: Container<Item = Box<int>> {
+    return c.get(0);
+}
+
+int function main() {
+    let Box<int> bi = Box<int> { value: 42 };
+    print(unwrap<Box<int>, int>(bi));
+    let Pair p = Pair { a: 5, b: 8 };
+    print(unwrap<Pair, int>(p));
+    print(p.get(1));
+    let Box<Box<int>> nested = Box<Box<int>> { value: bi };
+    Box<int> inner = boxed_first<Box<Box<int>>>(nested);
+    print(inner.value);
+    print(nested.size());
+    return 0;
+}
