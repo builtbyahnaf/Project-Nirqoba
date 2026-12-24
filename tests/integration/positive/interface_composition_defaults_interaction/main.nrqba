@@ -1,0 +1,63 @@
+interface Sized {
+    int function size();
+}
+
+interface Container {
+    type Item;
+    int function count();
+    Item function at(int index);
+}
+
+interface Growable : Container, Sized {
+    type Tag;
+    Tag function tag();
+    Item function first() { return self.at(0); }
+    string function describe() { return "growable"; }
+}
+
+struct Box<T> {
+    T value;
+}
+
+impl<T> Container for Box<T> {
+    type Item = T;
+    int function count() { return 1; }
+    T function at(int index) { return self.value; }
+}
+
+impl<T> Sized for Box<T> {
+    int function size() { return 1; }
+}
+
+impl<T> Growable for Box<T> {
+    type Item = T;
+    type Tag = string;
+    int function count() { return 1; }
+    T function at(int index) { return self.value; }
+    int function size() { return 1; }
+    string function tag() { return "box"; }
+}
+
+T function unwrap<C, T>(C c) where C: Container<Item = T> {
+    return c.at(0);
+}
+
+T function first_growable<G, T>(G g) where G: Growable<Item = T> {
+    return g.first();
+}
+
+int function main() {
+    let Box<int> bi = Box<int> { value: 42 };
+    let Box<string> bs = Box<string> { value: "hi" };
+    print(unwrap<Box<int>, int>(bi));
+    print(first_growable<Box<int>, int>(bi));
+    print(unwrap<Box<string>, string>(bs));
+    print(first_growable<Box<string>, string>(bs));
+    let Sized sized = bi;
+    print(sized.size());
+    let Container c = bi;
+    print(c.count());
+    let Growable g = bi;
+    print(g.describe());
+    return 0;
+}
