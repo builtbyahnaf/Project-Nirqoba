@@ -1,0 +1,15 @@
+[package]
+name = "gpu"
+version = "1.117.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[lib]
+name = "gpu"
+path = "gpu.nrqba"
+
+[dependencies]
+vulkan = { path = "../vulkan" }
+image = { path = "../std/image" }
+
+[build]
+link_libs = ["vulkan-1", "nirqoba_image"]
