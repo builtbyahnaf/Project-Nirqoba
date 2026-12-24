@@ -1061,17 +1061,22 @@ const TypeChecker::InterfaceInfo* TypeChecker::instantiate_interface(
   specialized.name = full;
   specialized.location = templ->second.location;
   specialized.operator_trait = templ->second.operator_trait;
+  specialized.superinterfaces = templ->second.superinterfaces;
+  specialized.associated_types = templ->second.associated_types;
+  specialized.associated_origin = templ->second.associated_origin;
+  specialized.method_origin = templ->second.method_origin;
+  specialized.method_has_default = templ->second.method_has_default;
   for (const FunctionDecl* signature : templ->second.methods) {
-    std::vector<Parameter> parameters;
-    for (const Parameter& written : signature->parameters()) {
-      Parameter parameter = written;
-      parameter.type = substitute_interface_type(written.type, substitutions);
-      parameters.push_back(std::move(parameter));
+    // A default method body is specialized along with the signature so the
+    // concrete interface instance carries the same reusable implementation.
+    std::unique_ptr<FunctionDecl> instance = instantiate_generic_function(
+        *signature, signature->name(), substitutions);
+    if (!instance) continue;
+    if (instance->parameters().empty() &&
+        signature->parameters().size() == instance->parameters().size()) {
+      // Nothing else to do: the signature had no implicit receiver.
     }
-    auto clone = std::make_shared<FunctionDecl>(
-        substitute_interface_type(signature->return_type(), substitutions),
-        signature->name(), std::move(parameters), nullptr,
-        signature->location());
+    auto clone = std::shared_ptr<FunctionDecl>(instance.release());
     specialized.method_index[clone->name()] = specialized.methods.size();
     specialized.methods.push_back(clone.get());
     specialized.clones.push_back(std::move(clone));
