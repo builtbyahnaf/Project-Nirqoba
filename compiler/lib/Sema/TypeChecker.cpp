@@ -15994,9 +15994,62 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
       }
       continue;
     }
+    const InterfaceInfo* concrete_contract = find_interface(concrete_interface);
+    std::unordered_map<std::string, Type> resolved_bindings;
+    std::unordered_set<std::string> declared_generic_bindings;
+    std::unordered_set<std::string> invalid_generic_bindings;
+    {
+      const std::string saved_module = current_module_;
+      if (!info.module_name.empty()) current_module_ = info.module_name;
+      std::unordered_map<std::string, Type> binding_overrides;
+      const auto* saved_active = active_associated_bindings_;
+      active_associated_bindings_ = &binding_overrides;
+      const auto set_binding = [&](const std::string& name, const Type& value) {
+        binding_overrides["Self::" + name] = value;
+        binding_overrides[concrete_interface + "::" + name] = value;
+        if (concrete_contract != nullptr &&
+            concrete_contract->associated_origin.count(name) != 0)
+          binding_overrides[concrete_contract->associated_origin.at(name) +
+                            "::" + name] = value;
+        binding_overrides[name] = value;
+      };
+      for (const AssociatedTypeBinding& binding : info.associated_bindings) {
+        if (concrete_contract != nullptr &&
+            concrete_contract->associated_origin.count(binding.name) == 0) {
+          continue;  // already reported when the template was registered
+        }
+        declared_generic_bindings.insert(binding.name);
+        if (resolved_bindings.count(binding.name) != 0) continue;
+        const Type substituted =
+            substitute_type_variables(binding.type, substitution);
+        const Type resolved = resolve_aggregate_type(substituted);
+        if (!resolved.is_valid()) {
+          invalid_generic_bindings.insert(binding.name);
+          set_binding(binding.name, Type::error());
+          continue;
+        }
+        resolved_bindings.emplace(binding.name, resolved);
+        set_binding(binding.name, resolved);
+      }
+      current_module_ = saved_module;
+      active_associated_bindings_ = saved_active;
+    }
+    if (concrete_contract != nullptr) {
+      for (const std::string& assoc : concrete_contract->associated_types) {
+        if (resolved_bindings.count(assoc) != 0) continue;
+        if (declared_generic_bindings.count(assoc) == 0) {
+          diagnostics_.error(diag::kTypeMismatch, info.location,
+                             "'impl " + concrete_interface + " for " + canonical +
+                                 "' must bind associated type '" + assoc +
+                                 "' with 'type " + assoc + " = ...;'");
+          invalid_generic_bindings.insert(assoc);
+        }
+      }
+    }
     ImplInfo entry;
     entry.interface_name = concrete_interface;
     entry.target_name = canonical;
+    entry.associated_bindings = resolved_bindings;
     auto cataloged = impls_.emplace(impl_key, std::move(entry)).first;
     const std::string target_base =
         canonical.find('<') == std::string::npos
@@ -16009,6 +16062,28 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
                               concrete_interface_arguments.end());
     }
     std::unordered_set<std::string> generic_method_names;
+    std::unordered_map<std::string, Type> active_overrides;
+    for (const auto& entry : resolved_bindings) {
+      const std::string& member = entry.first;
+      active_overrides["Self::" + member] = entry.second;
+      active_overrides[concrete_interface + "::" + member] = entry.second;
+      if (concrete_contract != nullptr &&
+          concrete_contract->associated_origin.count(member) != 0)
+        active_overrides[concrete_contract->associated_origin.at(member) +
+                         "::" + member] = entry.second;
+      active_overrides[member] = entry.second;
+    }
+    for (const std::string& member : invalid_generic_bindings) {
+      active_overrides["Self::" + member] = Type::error();
+      active_overrides[concrete_interface + "::" + member] = Type::error();
+      if (concrete_contract != nullptr &&
+          concrete_contract->associated_origin.count(member) != 0)
+        active_overrides[concrete_contract->associated_origin.at(member) +
+                         "::" + member] = Type::error();
+      active_overrides[member] = Type::error();
+    }
+    const auto* saved_active_bindings = active_associated_bindings_;
+    active_associated_bindings_ = &active_overrides;
     for (const FunctionDecl* source : info.methods) {
       if (source == nullptr) continue;
       if (source->is_generic()) {
@@ -16056,6 +16131,15 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
         self.borrowed = true;
         self.mutable_borrow = true;
       }
+      if (concrete_contract != nullptr && invalid_generic_bindings.empty()) {
+        instance->set_return_type(resolve_interface_member_type(
+            instance->return_type(), *concrete_contract, cataloged->second));
+        for (Parameter& parameter : instance->parameters()) {
+          if (parameter.name == "self") continue;
+          parameter.type = resolve_interface_member_type(
+              parameter.type, *concrete_contract, cataloged->second);
+        }
+      }
       // The clone is registered here, while the concrete target is being
       // instantiated, so a call written after it resolves: `values.size()` names
       // the method the target's instantiation created. Only the body waits.
@@ -16079,6 +16163,8 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
         info.program->impl_methods().push_back(Program::ImplMethodLink{
             concrete_interface, canonical, source->name(), instance.get()});
       }
+      record_bound_interfaces(*instance, info.type_parameters, info.bounds,
+                              type_args);
       PendingGenericImplMethod pending;
       pending.declaration = std::move(instance);
       pending.interface_name = concrete_interface;
@@ -16089,6 +16175,76 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
       pending.program = info.program;
       pending.is_destructor = destructor_block;
       pending_generic_impl_methods_.push_back(std::move(pending));
+    }
+    // Default methods from the concrete interface instance are materialized for
+    // every generic target that did not override them.
+    if (!destructor_block && concrete_contract != nullptr) {
+      std::unordered_map<std::string, Type> default_substitution;
+      for (const auto& entry : resolved_bindings)
+        default_substitution["Self::" + entry.first] = entry.second;
+      for (const FunctionDecl* signature : concrete_contract->methods) {
+        if (cataloged->second.methods.count(signature->name()) != 0 ||
+            generic_method_names.count(signature->name()) != 0)
+          continue;
+        if (concrete_contract->method_has_default.count(signature->name()) == 0 ||
+            !concrete_contract->method_has_default.at(signature->name()))
+          continue;
+        const std::string default_instance_name =
+            target_base + "_" + concrete_interface + "_" + signature->name();
+        const std::string default_symbol =
+            mangle_generic_symbol(default_instance_name, symbol_arguments);
+        std::unique_ptr<FunctionDecl> instance = instantiate_generic_function(
+            *signature, default_symbol, default_substitution);
+        if (!instance) continue;
+        bool has_self = !instance->parameters().empty() &&
+                        instance->parameters().front().name == "self";
+        if (!has_self) {
+          Parameter self;
+          self.name = "self";
+          self.type = Type::pointer_type(
+              info.target_is_enum ? Type::adt_type(canonical)
+                                  : Type::struct_type(canonical));
+          self.borrowed = true;
+          self.mutable_borrow = true;
+          self.location = signature->location();
+          instance->parameters().insert(instance->parameters().begin(), self);
+        }
+        instance->set_monomorphization(default_instance_name, type_args);
+        instance->set_link_symbol(default_symbol);
+        resolve_declaration_types(*instance);
+        functions_[default_symbol] =
+            make_signature(*instance, default_symbol, info.module_name);
+        cataloged->second.methods.emplace(signature->name(), instance.get());
+        if (!destructor_block) {
+          ClassInfo& callable = classes_[canonical];
+          callable.name = canonical;
+          callable.methods[signature->name()] = instance.get();
+        }
+        if (info.program != nullptr) {
+          info.program->impl_methods().push_back(Program::ImplMethodLink{
+              concrete_interface, canonical, signature->name(), instance.get()});
+        }
+        record_bound_interfaces(*instance, info.type_parameters, info.bounds,
+                                type_args);
+        PendingGenericImplMethod pending;
+        pending.declaration = std::move(instance);
+        pending.interface_name = concrete_interface;
+        pending.receiver = canonical;
+        pending.symbol = default_symbol;
+        pending.instance_name = default_instance_name;
+        pending.module_name = info.module_name;
+        pending.program = info.program;
+        pending.is_destructor = false;
+        pending_generic_impl_methods_.push_back(std::move(pending));
+      }
+    }
+    // Every specialized method (including materialized defaults) keeps this
+    // target's binding table for when its body is checked.
+    {
+      auto body_bindings = std::make_shared<
+          const std::unordered_map<std::string, Type>>(active_overrides);
+      for (const auto& entry : cataloged->second.methods)
+        associated_bindings_by_function_[entry.second] = body_bindings;
     }
     // Generic impl blocks are not visited by `check_impls`; each specialization
     // is checked here against the interface it claims to implement, including
@@ -16121,7 +16277,8 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
           const Type want_return =
               resolve_aggregate_type(signature->return_type());
           const Type got_return = resolve_aggregate_type(body.return_type());
-          if (want_return != got_return) {
+          if (want_return.is_valid() && got_return.is_valid() &&
+              want_return != got_return) {
             diagnostics_.error(
                 diag::kTypeMismatch, body.location(),
                 "'" + method_name + "' implements '" + signature->name() +
@@ -16144,7 +16301,8 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
           for (std::size_t i = 0; i < want.size(); ++i) {
             const Type want_type = resolve_aggregate_type(want[i].type);
             const Type got_type = resolve_aggregate_type(got[i + 1].type);
-            if (want_type != got_type) {
+            if (want_type.is_valid() && got_type.is_valid() &&
+                want_type != got_type) {
               diagnostics_.error(
                   diag::kTypeMismatch, got[i + 1].location,
                   "parameter " + std::to_string(i + 1) + " of '" +
@@ -16164,6 +16322,7 @@ void TypeChecker::instantiate_generic_impls(const std::string& base,
         }
       }
     }
+    active_associated_bindings_ = saved_active_bindings;
   }
 }
 
