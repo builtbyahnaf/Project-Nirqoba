@@ -669,27 +669,24 @@ public class JsonDocument {
         if (cur == JSON_NONE) {
             return false;
         }
-        let int32 pos = list_get<int32>(&self.child_pos, cur as int);
-        let int32 offset = list_get<int32>(&self.child_offset, obj_id as int);
-        let int32 count = list_get<int32>(&self.child_count, obj_id as int);
+        // Shift the remaining children while touching the flat storage
+        // directly; object removal in a loop is the hot mutation path.
+        let int32 pos = self.child_pos.items[cur as int];
+        let int32 offset = self.child_offset.items[obj_id as int];
+        let int32 count = self.child_count.items[obj_id as int];
         var int32 move_pos = pos;
         while (move_pos + (1 as int32) < count) {
-            let int32 moved = list_get<int32>(
-                &self.child_order,
+            let int32 moved = self.child_order.items[
                 (offset + move_pos + (1 as int32)) as int
-            );
-            list_set<int32>(&self.child_order, (offset + move_pos) as int, moved);
-            list_set<int32>(&self.child_pos, moved as int, move_pos);
+            ];
+            self.child_order.items[(offset + move_pos) as int] = moved;
+            self.child_pos.items[moved as int] = move_pos;
             move_pos = move_pos + (1 as int32);
         }
-        list_set<int32>(
-            &self.child_order,
-            (offset + count - (1 as int32)) as int,
-            JSON_NONE
-        );
-        list_set<int32>(&self.parent, cur as int, JSON_NONE);
-        list_set<int32>(&self.child_pos, cur as int, 0 as int32);
-        list_set<int32>(&self.child_count, obj_id as int, count - (1 as int32));
+        self.child_order.items[(offset + count - (1 as int32)) as int] = JSON_NONE;
+        self.parent.items[cur as int] = JSON_NONE;
+        self.child_pos.items[cur as int] = 0 as int32;
+        self.child_count.items[obj_id as int] = count - (1 as int32);
         self.index_remove(obj_id, key, cur);
         return true;
     }
