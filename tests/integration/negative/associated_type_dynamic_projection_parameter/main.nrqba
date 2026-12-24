@@ -1,0 +1,20 @@
+interface Consumer {
+    type Item;
+    void function accept(Item value);
+}
+
+struct Sink {
+    int total;
+}
+
+impl Consumer for Sink {
+    type Item = int;
+    void function accept(int value) { self.total = value; }
+}
+
+int function main() {
+    let Sink sink = Sink { total: 0 };
+    let Consumer consumer = sink;
+    consumer.accept(5);
+    return 0;
+}

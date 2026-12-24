@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "argument 1 of 'accept' has associated type 'Item' of interface 'Consumer'",
+    "erases the concrete type"
+  ]
+}
