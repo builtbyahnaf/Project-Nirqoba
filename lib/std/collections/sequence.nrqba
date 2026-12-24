@@ -1,0 +1,82 @@
+module sequence;
+
+// A finite, indexable sequence of elements.
+//
+// The element type travels with the implementation as an associated type, so a
+// generic algorithm can name it (`Sequence<Item = int>`) without knowing which
+// container it was handed.
+public interface Sequence {
+    type Item;
+    int function count();
+    Item function element_at(int index);
+}
+
+// An arithmetic progression of integers: `start`, `start + step`, and so on.
+public struct Range {
+    public int start;
+    public int step;
+    public int length;
+}
+
+impl Sequence for Range {
+    type Item = int;
+    int function count() {
+        return self.length;
+    }
+    int function element_at(int index) {
+        return self.start + self.step * index;
+    }
+}
+
+// Three values held together; a tiny generic container unrelated to `Range`.
+public struct Triple<T> {
+    public T first;
+    public T second;
+    public T third;
+}
+
+impl<T> Sequence for Triple<T> {
+    type Item = T;
+    int function count() {
+        return 3;
+    }
+    T function element_at(int index) {
+        if (index == 0) {
+            return self.first;
+        }
+        if (index == 1) {
+            return self.second;
+        }
+        return self.third;
+    }
+}
+
+public Range function range(int start, int step, int length) {
+    return Range { start: start, step: step, length: length };
+}
+
+// Sum every element of a sequence whose elements are integers.
+public int function sum_sequence<S>(S sequence) where S: Sequence<Item = int> {
+    var int total = 0;
+    var int index = 0;
+    while (index < sequence.count()) {
+        total = total + sequence.element_at(index);
+        index = index + 1;
+    }
+    return total;
+}
+
+// Return the first element, or the fallback when the sequence is empty. The
+// bound ties the caller's `T` to whatever the container declares as its item.
+public T function first_element<S, T>(S sequence, T fallback)
+        where S: Sequence<Item = T> {
+    if (sequence.count() == 0) {
+        return fallback;
+    }
+    return sequence.element_at(0);
+}
+
+// Only the sequence shape is needed here: no associated-type binding is named.
+public bool function is_empty<S>(S sequence) where S: Sequence {
+    return sequence.count() == 0;
+}
