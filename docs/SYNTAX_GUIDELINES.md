@@ -2600,13 +2600,61 @@ type IntPair = (int, int);
 ### 12.2 Interfaces & Dynamic Dispatch Vtables
 
 ```ebnf
-InterfaceDecl ::= Visibility? 'interface' Identifier GenericParams? '{' MethodSig* '}'
-ImplBlock     ::= 'impl' GenericParams? InterfaceType 'for' TargetType WhereClause? '{' MethodDecl* '}'
+InterfaceDecl   ::= Visibility? 'interface' Identifier GenericParams? (':' SuperInterface (',' SuperInterface)*)? '{' InterfaceMember* '}'
+InterfaceMember ::= 'type' Identifier ';' | MethodSig ('{' Block '}')?
+ImplBlock       ::= 'impl' GenericParams? InterfaceType 'for' TargetType WhereClause? '{' ImplMember* '}'
+ImplMember      ::= 'type' Identifier '=' Type ';' | MethodDecl
 ```
 
 - Interfaces support generic parameters (`interface Into<T> { T function into(); }`).
 - A single type may implement multiple concrete instantiations of a generic interface (`impl Into<int> for Meters`, `impl Into<double> for Meters`).
 - Assigning a concrete value to an interface binding (`let Into<int> x = m;`) packages the value with the exact vtable for that `impl`.
+- `type Item;` declares an **associated type**. An implementation must bind it (`type Item = int;`), and methods may use `Item`, `Self::Item`, `Interface::Item` or a projection such as `Container::Item`. Projections are resolved from the implementation's binding during checking, generic instantiation and lowering.
+- `interface Growable : Container, Named { ... }` **composes** superinterfaces. The flattened contract places inherited methods and associated types before the interface's own; a subinterface value upcasts by vtable prefix. An `impl Growable for T` supplies the flattened contract (missing inherited methods are diagnosed; defaults may fill them) and binds inherited associated types, which must agree with any direct superinterface impl for the same target.
+- An interface method may carry a **default body** (`Item function first() { return self.get(0); }`). The default is materialized for an impl that omits the method, with associated types substituted; an impl method of the same name overrides it.
+- `where` bounds accept associated-type equality constraints: `where C: Container<Item = int>` and generic-interface combinations such as `where P: Producer<T, Out = T>`. Resolution uses the unique bound that is most derived when nested; unrelated bounds providing the same method remain an ambiguity diagnostic.
+- Dynamic interface values erase the concrete type. Calling a method whose parameter or return type is an associated-type projection through a dynamic interface value is rejected; call it through a generic bound (`where T: Container<Item = int>`) or on the concrete type.
+
+```nirqoba
+interface Container {
+    type Item;
+    int function count();
+    Item function at(int index);
+}
+
+interface Growable : Container {
+    void function push(Container::Item value);
+    Item function first() { return self.at(0); }
+}
+
+struct Range {
+    public int start;
+    public int length;
+}
+
+impl Container for Range {
+    type Item = int;
+    int function count() { return self.length; }
+    int function at(int index) { return self.start + index; }
+}
+
+impl Growable for Range {
+    type Item = int;
+    int function count() { return self.length; }
+    int function at(int index) { return self.start + index; }
+    void function push(int value) { self.start = value; }
+}
+
+int function sum<S>(S sequence) where S: Container<Item = int> {
+    var int total = 0;
+    var int i = 0;
+    while (i < sequence.count()) {
+        total = total + sequence.at(i);
+        i = i + 1;
+    }
+    return total;
+}
+```
 
 ```nirqoba
 interface Describable {
@@ -3023,8 +3071,15 @@ claimed. Runtime medians are within scheduling noise.
   runtime value-generic recursion is monomorphized eagerly.
 - Generic methods cannot be `async`, cannot declare value parameters and cannot
   shadow their owner's type parameters.
-- Type aliases are transparent only; there are no associated types or
-  specialization attributes beyond overload sets and conditional impls.
+- Type aliases are transparent only; specialization attributes beyond
+  deterministic overload sets and conditional `impl` bounds are not available.
+  Associated types and interface composition are supported as described in 12.2.
+- Dynamic interface values cannot call methods whose parameters or return type
+  are associated-type projections; use a generic bound or the concrete type.
+- A subinterface `impl` supplies the flattened contract: inherited methods must
+  be implemented unless a default fills them, inherited associated types must be
+  re-bound, and a binding must agree with a direct superinterface `impl` for the
+  same target.
 - Generic `comptime` methods are not supported, and generic `comptime`
   templates cannot be overloaded.
 - Both Windows x64 and Linux x86_64 are validated for this phase; macOS remains

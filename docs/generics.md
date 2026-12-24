@@ -3,14 +3,20 @@
 **Author:** Muhammad Tahmid Ahnaf (@builtbyahnaf)
 
 **Status:** implemented and validated on Windows x64 in `1.047-beta` (V2
-Micro-Phase 13). Linux and macOS validation is not claimed for this phase.
+Micro-Phase 13), then extended in `1.103-beta` with associated types, interface
+composition, default interface methods and associated-type equality bounds.
+The `1.103-beta` extension has focused Windows x64 validation (31/31 selected
+integration fixtures); native Linux x86_64 validation was not rerun for that
+extension. Linux and macOS validation is not claimed beyond what is recorded in
+the validation notes below.
 
 This guide covers generic functions, structs, enums, classes, interfaces and
-`impl` blocks, generic type aliases, generic methods, compile-time value
-parameters, type inference, deterministic overload resolution, generic
-compile-time evaluation, cross-module behavior, ownership, diagnostics, tests
-and limitations. See `docs/SYNTAX_GUIDELINES.md` part 12 for the surrounding
-interface/`impl`/`Drop` syntax and `docs/comptime.md` for compile-time rules.
+`impl` blocks, generic type aliases, generic methods, associated types,
+interface composition, compile-time value parameters, type inference,
+deterministic overload resolution, generic compile-time evaluation, cross-module
+behavior, ownership, diagnostics, tests and limitations. See
+`docs/SYNTAX_GUIDELINES.md` part 12 for the surrounding interface/`impl`/`Drop`
+syntax and `docs/comptime.md` for compile-time rules.
 
 ## Syntax
 
@@ -120,6 +126,122 @@ class Box<T> {
 - Alias arity, missing arguments, private alias access and recursive alias
   definitions are diagnosed.
 - Value parameters are not accepted on type aliases.
+
+## Associated Types, Composition and Default Methods
+
+An interface may declare associated types, compose superinterfaces, and provide
+default method bodies:
+
+```nrqba
+interface Named {
+    string function name();
+}
+
+interface Container {
+    type Item;
+    int function count();
+    Item function at(int index);
+}
+
+interface Growable : Container, Named {
+    type Tag;
+    Tag function tag();
+    void function push(Container::Item value);
+    Item function first() { return self.at(0); }
+}
+
+struct Range {
+    public int start;
+    public int length;
+    public string label;
+}
+
+impl Container for Range {
+    type Item = int;
+    int function count() { return self.length; }
+    int function at(int index) { return self.start + index; }
+}
+
+impl Named for Range {
+    string function name() { return self.label; }
+}
+
+impl Growable for Range {
+    type Item = int;
+    type Tag = string;
+    int function count() { return self.length; }
+    int function at(int index) { return self.start + index; }
+    string function name() { return self.label; }
+    string function tag() { return "range"; }
+    void function push(int value) { self.start = value; }
+    // `first` comes from Growable's default body.
+}
+
+T function first_of<C, T>(C c) where C: Container<Item = T> {
+    return c.at(0);
+}
+
+int function sum_of<C>(C c) where C: Container<Item = int> {
+    var int total = 0;
+    var int i = 0;
+    while (i < c.count()) {
+        total = total + c.at(i);
+        i = i + 1;
+    }
+    return total;
+}
+```
+
+- **Bindings:** every associated type advertised by an interface (including
+  inherited ones) must be bound in the implementation (`type Item = int;`).
+  Missing, extra, duplicate, cyclic and conflicting bindings are diagnosed at
+  the binding or `impl` that caused them. A concrete projection such as
+  `Range::Item` resolves from the implementation binding; a generic projection
+  `R::Item` resolves from the bound/instantiated type parameter. `Self::Item`
+  also works in impl method bodies and local declarations.
+- **Generic impls:** bindings substitute type parameters, so
+  `impl<T> Container for Box<T> { type Item = T; ... }` gives
+  `Box<Box<int>>` the associated type `Box<int>`.
+- **Equality constraints:** `where C: Container<Item = T>` requires the
+  implementation's binding to equal `T` after substituting the call's type
+  arguments. Generic-interface constraints can combine both forms:
+  `where P: Producer<T, Out = T>`. Nested and self-referential equalities such
+  as `where C: Container<Item = Box<int>>` and `where N: Node<Next = N>` are
+  checked deterministically.
+- **Projection signatures:** an interface method may use bare associated names,
+  `Self::Item`, `Interface::Item` or `Container::Item`; generic functions may
+  return or accept projection types such as `R::Item function first_of<R>(R c)`.
+  Substitution rewrites projections when a type variable is instantiated, and
+  signature comparison resolves them against the impl binding before method
+  bodies are checked.
+- **Composition:** `interface Growable : Container, Named` flattens inherited
+  methods and associated types before its own, accepts transitive and diamond
+  superinterfaces, and rejects cycles, unknown superinterfaces and conflicting
+  inherited names/types. Vtable order follows the same flattened order, so
+  upcasting to a superinterface reuses the vtable prefix and program-global
+  method slots. An `impl Growable for T` supplies the flattened contract;
+  missing inherited methods are diagnosed unless a default fills them.
+- **Defaults:** an interface method with a body is materialized into each impl
+  that does not override it, with associated bindings substituted and the
+  receiver inserted (`self: ptr Target`). An explicit impl method overrides the
+  default. Concrete and generic impl blocks share the same materialization
+  path.
+- **Bound method resolution:** when several `where` bounds provide a method,
+  the unique most-derived interface wins (`Growable` over `Container`). If
+  unrelated bounds provide the same method, the call is reported as ambiguous
+  listing the sorted bound names. Concrete impl selection likewise prefers a
+  subinterface impl over its superinterface impl and keeps unrelated matches
+  ambiguous.
+- **Dynamic interface erasure:** a dynamic interface value carries only the
+  data pointer and vtable, so an associated type has no concrete runtime type.
+  Calling a method whose parameter or return type is a projection through a
+  dynamic interface value is rejected with an erasure diagnostic; use a generic
+  bound (`where T: Container<Item = int>`) or call on the concrete type.
+  Non-projection methods, composition upcasts and default methods remain
+  callable through dynamic interface values.
+- **Dispatch cost:** generic bound calls are resolved and specialized at
+  compile time, so associated-type access through a bound adds no runtime
+  dispatch. Dynamic interface calls and upcasts use the existing vtable path.
 
 ## Inference and Explicit Arguments
 
@@ -239,7 +361,13 @@ unresolved inference, type-alias arity/cycles/visibility, generic method
 ownership/arity/shadowing, `async` generic rejection, polymorphic recursion,
 duplicate/non-overloadable generic declarations, no matching overload,
 ambiguous overloads, impl ambiguity, private imports and selective-import
-conflicts. The full list is exercised by the negative fixtures below.
+conflicts. Associated-type diagnostics additionally cover missing, extra,
+duplicate, cyclic and conflicting bindings; duplicate associated declarations;
+composition cycles, unknown superinterfaces, conflicting inherited associated
+types and incomplete subinterface impls; unknown associated constraints;
+unsatisfied equality bounds; ambiguous bound method selection; and attempts to
+call projection-typed methods through dynamic interface values. The full list is
+exercised by the negative fixtures below.
 
 ## Tests and Validation
 
@@ -277,10 +405,25 @@ conflicts. The full list is exercised by the negative fixtures below.
 - **Memory-model fixtures (3):** `generic_drop_order` (reverse generic struct
   drop order), `generic_owned_text_cleanup` (owned text fields dropped once) and
   `generic_managed_allocation` (managed generic array allocation and GC cleanup).
-- **Full Windows validation:** integration and memory-model suite `1,340` total,
-  `1,338` passed, `0` failed, `2` skipped (pre-existing PGO toolchain fixtures).
-  Linux and macOS were not validated for this phase; Linux/concurrency work was
-  not modified.
+- **Full Windows validation (`1.047-beta`):** integration and memory-model suite
+  `1,340` total, `1,338` passed, `0` failed, `2` skipped (pre-existing PGO
+  toolchain fixtures). Linux and macOS were not validated for that phase;
+  Linux/concurrency work was not modified.
+- **Advanced interfaces and associated types (`1.103-beta`):** 27 new fixtures
+  (10 positive/interaction and 17 negative), including
+  `associated_type_generic_functions`, `associated_type_projection_returns`,
+  `associated_type_generic_method_bodies`, `associated_type_recursive_self_bound`,
+  `associated_type_cross_module`, `associated_type_vtable_slots_cross_module`,
+  `associated_type_stdlib_sequence`,
+  `interface_composition_defaults_upcast`,
+  `interface_composition_defaults_interaction` and the
+  `interface_regression_existing_contracts` compatibility regression.
+  Focused Windows x64 validation ran 31 fixtures (the 27 new fixtures plus
+  `interface_dynamic_dispatch`, `generic_interface_dispatch`,
+  `generic_impl_interface_template` and `generic_function_bound_dispatch`):
+  `31/31` passed, `0` failed. Native Linux x86_64 validation was not performed
+  for this extension because no native Linux toolchain/WSL environment was
+  available; Windows x64 is the validated platform for the extension.
 
 ## Benchmark
 
@@ -316,9 +459,18 @@ claimed. Runtime medians are within scheduling noise.
   runtime value-generic recursion is monomorphized eagerly.
 - Generic methods cannot be `async`, cannot declare value parameters and cannot
   shadow their owner's type parameters.
-- Type aliases are transparent only; there are no associated types or
-  specialization attributes beyond overload sets and conditional impls.
+- Type aliases are transparent only; specialization attributes beyond overload
+  sets and conditional impls are not available. Associated types, interface
+  composition and default methods are supported as described above.
+- Dynamic interface values cannot call methods with associated-type projection
+  parameters or return types; use a generic bound or the concrete type.
+  Non-projection methods, composition upcasts and defaults remain available.
+- A subinterface `impl` must supply the flattened contract: inherited methods
+  must be implemented unless a default fills them, inherited associated types
+  must be re-bound, and a binding must agree with a direct superinterface
+  `impl` for the same target.
 - Generic `comptime` methods are not supported, and generic `comptime`
   templates cannot be overloaded.
-- Windows x64 is the only platform validated for this phase; existing Linux
-  build-only and macOS-unsupported caveats remain.
+- Windows x64 is the only platform validated for the `1.103-beta` extension;
+  existing Linux/macOS validation caveats remain (native Linux x86_64 was not
+  rerun for this extension).
