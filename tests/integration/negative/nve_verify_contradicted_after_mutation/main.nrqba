@@ -1,0 +1,7 @@
+int function main() {
+    var int x = 5;
+    verify { require x == 5; }
+    x = 6;
+    verify { assert x == 5; }
+    return 0;
+}

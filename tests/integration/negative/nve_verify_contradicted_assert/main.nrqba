@@ -1,0 +1,7 @@
+int function main() {
+    int x = 5;
+    verify {
+        assert x == 6;
+    }
+    return 0;
+}
