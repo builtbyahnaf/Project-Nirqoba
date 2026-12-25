@@ -82,6 +82,34 @@ public struct ShaderEntryPointInfo {
     public int name_length;
 }
 
+// Reflected compute workgroup size from `OpExecutionMode LocalSize`. Modules
+// without an explicit LocalSize report 1/1/1 and `has_workgroup_size() == false`.
+public struct ShaderWorkgroupSize {
+    public uint32 x;
+    public uint32 y;
+    public uint32 z;
+}
+
+// Reflected specialization constant. `spec_id` is the SpecId decoration value,
+// `result_id` the SPIR-V result id, `default_value` the literal default from
+// the module, and `kind` is `SHADER_SPEC_SCALAR` or `SHADER_SPEC_BOOL`.
+public struct ShaderSpecConstantInfo {
+    public uint32 spec_id;
+    public uint32 result_id;
+    public uint32 type_id;
+    public uint32 default_value;
+    public int kind;
+}
+
+// One specialization constant override supplied at pipeline creation.
+public struct ShaderSpecOverride {
+    public uint32 spec_id;
+    public uint32 value;
+}
+
+public const int SHADER_SPEC_SCALAR = 0;
+public const int SHADER_SPEC_BOOL = 1;
+
 // Internal parser records kept only while a module is being read. All record
 // kinds share one flat record type so the parser only instantiates one list
 // element type and stays well inside the compiler's generic instantiation
@@ -109,6 +137,8 @@ const int REC_MEMBER_DECO = 8;
 const int REC_FUNCTION = 9;
 const int REC_BINDING = 10;
 const int REC_IO = 11;
+const int REC_MODE = 12;
+const int REC_SPEC = 13;
 
 void function record_add(borrow mut ptr list.List<ShaderRecord> records, ShaderRecord record) {
     list_push<ShaderRecord>(records, record);
@@ -484,6 +514,12 @@ public class ShaderModule {
     private int push_constant_bytes;
     private uint32 push_constant_stages;
     private uint32 push_constant_type;
+    private owned ptr ShaderSpecConstantInfo spec_constants;
+    private int spec_constant_count;
+    private uint32 workgroup_x;
+    private uint32 workgroup_y;
+    private uint32 workgroup_z;
+    private bool has_workgroup_size;
 
     public function entry_count() -> int {
         return self.entry_count;
@@ -655,6 +691,217 @@ public class ShaderModule {
         }
         return total;
     }
+
+    public function spec_constant_count() -> int {
+        return self.spec_constant_count;
+    }
+
+    public function spec_constant_at(int index) -> result.Result<ShaderSpecConstantInfo, int> {
+        if (index < 0 || index >= self.spec_constant_count) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(self.spec_constants[index]);
+    }
+
+    public function find_spec_constant(uint32 spec_id) -> result.Result<ShaderSpecConstantInfo, int> {
+        var int i = 0;
+        while (i < self.spec_constant_count) {
+            if (self.spec_constants[i].spec_id == spec_id) {
+                return result.ok(self.spec_constants[i]);
+            }
+            i = i + 1;
+        }
+        return result.err(GPU_ERR_SPECIALIZATION);
+    }
+
+    public function has_workgroup_size() -> bool {
+        return self.has_workgroup_size;
+    }
+
+    public function workgroup_size() -> ShaderWorkgroupSize {
+        return ShaderWorkgroupSize {
+            x: self.workgroup_x,
+            y: self.workgroup_y,
+            z: self.workgroup_z
+        };
+    }
+
+    // Checks the reflected LocalSize against device compute limits. Modules
+    // without a LocalSize execution mode always succeed.
+    public function validate_workgroup(
+        borrow ptr GpuDeviceLimits limits
+    ) -> result.Result<bool, ShaderDiagnostic> {
+        if (!self.has_workgroup_size) {
+            return result.ok(true);
+        }
+        if (self.workgroup_x == (0 as uint32) || self.workgroup_y == (0 as uint32)
+            || self.workgroup_z == (0 as uint32)) {
+            return result.err(shader_diagnostic(
+                GPU_ERR_SHADER_FORMAT, 21, 0, 0 as uint32));
+        }
+        if (!compute_workgroup_size_fits(
+            (*limits), self.workgroup_x, self.workgroup_y, self.workgroup_z)) {
+            return result.err(shader_diagnostic(
+                GPU_ERR_DEVICE_LIMIT, 1, 0, self.workgroup_x));
+        }
+        return result.ok(true);
+    }
+
+    // Reports duplicate SpecId decorations as `GPU_ERR_SPECIALIZATION`.
+    public function validate_spec_constants() -> result.Result<bool, ShaderDiagnostic> {
+        var int i = 0;
+        while (i < self.spec_constant_count) {
+            let ShaderSpecConstantInfo a = self.spec_constants[i];
+            var int j = i + 1;
+            while (j < self.spec_constant_count) {
+                let ShaderSpecConstantInfo b = self.spec_constants[j];
+                if (a.spec_id == b.spec_id) {
+                    return result.err(shader_diagnostic(
+                        GPU_ERR_SPECIALIZATION, 1, 0, a.spec_id));
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return result.ok(true);
+    }
+
+    // Checks caller-supplied specialization overrides: unknown SpecIds map to
+    // detail 2, duplicate overrides for one SpecId map to detail 3.
+    public function validate_spec_overrides(
+        borrow ptr list.List<ShaderSpecOverride> overrides
+    ) -> result.Result<bool, ShaderDiagnostic> {
+        let int total = list_len<ShaderSpecOverride>(overrides);
+        var int i = 0;
+        while (i < total) {
+            let ShaderSpecOverride o = list_get<ShaderSpecOverride>(overrides, i);
+            var bool known = false;
+            var int k = 0;
+            while (k < self.spec_constant_count) {
+                if (self.spec_constants[k].spec_id == o.spec_id) {
+                    known = true;
+                }
+                k = k + 1;
+            }
+            if (!known) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SPECIALIZATION, 2, 0, o.spec_id));
+            }
+            var int j = i + 1;
+            while (j < total) {
+                let ShaderSpecOverride other = list_get<ShaderSpecOverride>(overrides, j);
+                if (other.spec_id == o.spec_id) {
+                    return result.err(shader_diagnostic(
+                        GPU_ERR_SPECIALIZATION, 3, 0, o.spec_id));
+                }
+                j = j + 1;
+            }
+            i = i + 1;
+        }
+        return result.ok(true);
+    }
+
+    // Deterministic signature over reflected specialization constant defaults.
+    public function spec_constant_signature() -> uint64 {
+        var uint64 total = 14695981039346656037 as uint64;
+        var int i = 0;
+        while (i < self.spec_constant_count) {
+            let ShaderSpecConstantInfo s = self.spec_constants[i];
+            total = shader_hash_u64(total, s.spec_id as uint64);
+            total = shader_hash_u64(total, s.default_value as uint64);
+            total = shader_hash_u64(total, s.kind as uint64);
+            i = i + 1;
+        }
+        return total;
+    }
+}
+
+// Validates the vertex -> fragment interface: every non-builtin vertex output
+// with a Location must be consumed by a matching fragment input at the same
+// location with the same component count. Unused fragment inputs are allowed
+// (Vulkan leaves them undefined). Errors use `GPU_ERR_SHADER_INTERFACE`:
+// detail 1 missing fragment input, 2 component count mismatch, 3 module has no
+// vertex entry point, 4 module has no fragment entry point.
+public result.Result<bool, ShaderDiagnostic> function validate_shader_interface(
+    borrow ptr ShaderModule vertex,
+    borrow ptr ShaderModule fragment
+) {
+    var bool has_vertex_entry = false;
+    var int ei = 0;
+    while (ei < (*vertex).entry_count()) {
+        switch ((*vertex).entry_at(ei)) {
+            case Result.Ok(ShaderEntryPointInfo e): {
+                let ShaderEntryPointInfo entry = e;
+                if ((entry.stage_mask & GPU_SHADER_VERTEX) != (0 as uint32)) {
+                    has_vertex_entry = true;
+                }
+            }
+            case Result.Err(int err): { }
+        }
+        ei = ei + 1;
+    }
+    if (!has_vertex_entry) {
+        return result.err(shader_diagnostic(
+            GPU_ERR_SHADER_INTERFACE, 3, 0, 0 as uint32));
+    }
+    var bool has_fragment_entry = false;
+    ei = 0;
+    while (ei < (*fragment).entry_count()) {
+        switch ((*fragment).entry_at(ei)) {
+            case Result.Ok(ShaderEntryPointInfo e): {
+                let ShaderEntryPointInfo entry = e;
+                if ((entry.stage_mask & GPU_SHADER_FRAGMENT) != (0 as uint32)) {
+                    has_fragment_entry = true;
+                }
+            }
+            case Result.Err(int err): { }
+        }
+        ei = ei + 1;
+    }
+    if (!has_fragment_entry) {
+        return result.err(shader_diagnostic(
+            GPU_ERR_SHADER_INTERFACE, 4, 0, 0 as uint32));
+    }
+    var int vi = 0;
+    while (vi < (*vertex).io_count()) {
+        switch ((*vertex).io_at(vi)) {
+            case Result.Ok(ShaderIoInfo out_info): {
+                let ShaderIoInfo vo = out_info;
+                if (vo.storage_class == 3 && vo.built_in < 0
+                    && vo.location != (0xFFFFFFFF as uint32)
+                    && ((vo.stages & GPU_SHADER_VERTEX) != (0 as uint32))) {
+                    var bool found = false;
+                    var int fi = 0;
+                    while (fi < (*fragment).io_count()) {
+                        switch ((*fragment).io_at(fi)) {
+                            case Result.Ok(ShaderIoInfo in_info): {
+                                let ShaderIoInfo fin = in_info;
+                                if (fin.storage_class == 1 && fin.built_in < 0
+                                    && fin.location == vo.location
+                                    && ((fin.stages & GPU_SHADER_FRAGMENT) != (0 as uint32))) {
+                                    if (vo.components > 0 && fin.components > 0
+                                        && vo.components != fin.components) {
+                                        return result.err(shader_diagnostic(
+                                            GPU_ERR_SHADER_INTERFACE, 2, 0, vo.location));
+                                    }
+                                    found = true;
+                                }
+                            }
+                            case Result.Err(int err): { }
+                        }
+                        fi = fi + 1;
+                    }
+                    if (!found) {
+                        return result.err(shader_diagnostic(
+                            GPU_ERR_SHADER_INTERFACE, 1, 0, vo.location));
+                    }
+                }
+            }
+            case Result.Err(int err): { }
+        }
+        vi = vi + 1;
+    }
+    return result.ok(true);
 }
 
 
@@ -762,6 +1009,36 @@ public result.Result<ShaderModule, ShaderDiagnostic> function parse_spirv_words(
                 });
                 interface_word = interface_word + 1;
             }
+        } else if (opcode == (16 as uint32)) {
+            // ExecutionMode: entry point id, mode, optional literal operands.
+            if (wc < 3) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            let uint32 mode = words[pos + 2] as uint32;
+            var uint32 mx = 0 as uint32;
+            var uint32 my = 0 as uint32;
+            var uint32 mz = 0 as uint32;
+            if (mode == (17 as uint32)) {
+                if (wc < 6) {
+                    return result.err(shader_diagnostic(
+                        GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+                }
+                mx = words[pos + 3] as uint32;
+                my = words[pos + 4] as uint32;
+                mz = words[pos + 5] as uint32;
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_MODE,
+                id: words[pos + 1] as uint32,
+                a: mode,
+                b: mx,
+                c: my,
+                d: mz,
+                e: pos as uint32,
+                w: 0 as uint64,
+                flag: false
+            });
         } else if (opcode == (19 as uint32) || opcode == (20 as uint32)
             || opcode == (26 as uint32)) {
             if (wc < 2) {
@@ -942,6 +1219,35 @@ public result.Result<ShaderModule, ShaderDiagnostic> function parse_spirv_words(
                 e: 0 as uint32,
                 w: 0 as uint64,
                 flag: true
+            });
+        } else if (opcode == (48 as uint32) || opcode == (49 as uint32)
+            || opcode == (50 as uint32)) {
+            // OpSpecConstantTrue / OpSpecConstantFalse / OpSpecConstant.
+            if (wc < 3 || (opcode == (50 as uint32) && wc < 4)) {
+                return result.err(shader_diagnostic(
+                    GPU_ERR_SHADER_FORMAT, 8, pos, opcode));
+            }
+            var uint32 spec_default = 0 as uint32;
+            var bool spec_is_bool = false;
+            if (opcode == (48 as uint32)) {
+                spec_default = 1 as uint32;
+                spec_is_bool = true;
+            } else if (opcode == (49 as uint32)) {
+                spec_default = 0 as uint32;
+                spec_is_bool = true;
+            } else {
+                spec_default = words[pos + 3] as uint32;
+            }
+            record_add(&records, ShaderRecord {
+                tag: REC_SPEC,
+                id: words[pos + 2] as uint32,
+                a: words[pos + 1] as uint32,
+                b: spec_default,
+                c: 0 as uint32,
+                d: 0 as uint32,
+                e: 0 as uint32,
+                w: 0 as uint64,
+                flag: spec_is_bool
             });
         } else if (opcode == (54 as uint32)) {
             if (wc < 5) {
@@ -1203,6 +1509,11 @@ public result.Result<ShaderModule, ShaderDiagnostic> function parse_spirv_words(
 
     var int binding_count = 0;
     var int io_count = 0;
+    var int spec_count = 0;
+    var uint32 wg_x = 1 as uint32;
+    var uint32 wg_y = 1 as uint32;
+    var uint32 wg_z = 1 as uint32;
+    var bool wg_present = false;
     entry_count = 0;
     record_total = record_count(&records);
     var int ci = 0;
@@ -1211,27 +1522,42 @@ public result.Result<ShaderModule, ShaderDiagnostic> function parse_spirv_words(
         if (rec.tag == REC_ENTRY) { entry_count = entry_count + 1; }
         if (rec.tag == REC_BINDING) { binding_count = binding_count + 1; }
         if (rec.tag == REC_IO) { io_count = io_count + 1; }
+        if (rec.tag == REC_SPEC && find_deco(&records, rec.id, 1 as uint32) >= 0) {
+            spec_count = spec_count + 1;
+        }
+        if (rec.tag == REC_MODE && rec.a == (17 as uint32) && !wg_present) {
+            wg_x = rec.b;
+            wg_y = rec.c;
+            wg_z = rec.d;
+            wg_present = true;
+        }
         ci = ci + 1;
     }
     let int binding_room = binding_count < 1 ? 1 : binding_count;
     let int io_room = io_count < 1 ? 1 : io_count;
     let int entry_room = entry_count < 1 ? 1 : entry_count;
+    let int spec_room = spec_count < 1 ? 1 : spec_count;
     var ptr ShaderEntryPointInfo entry_block = memory.allocate<ShaderEntryPointInfo>(
         sizeof(ShaderEntryPointInfo) * entry_room);
     var ptr ShaderBindingInfo binding_block = memory.allocate<ShaderBindingInfo>(
         sizeof(ShaderBindingInfo) * binding_room);
     var ptr ShaderIoInfo io_block = memory.allocate<ShaderIoInfo>(
         sizeof(ShaderIoInfo) * io_room);
-    if (entry_block == nullptr || binding_block == nullptr || io_block == nullptr) {
+    var ptr ShaderSpecConstantInfo spec_block = memory.allocate<ShaderSpecConstantInfo>(
+        sizeof(ShaderSpecConstantInfo) * spec_room);
+    if (entry_block == nullptr || binding_block == nullptr || io_block == nullptr
+        || spec_block == nullptr) {
         if (entry_block != nullptr) { memory.deallocate(entry_block); }
         if (binding_block != nullptr) { memory.deallocate(binding_block); }
         if (io_block != nullptr) { memory.deallocate(io_block); }
+        if (spec_block != nullptr) { memory.deallocate(spec_block); }
         return result.err(shader_diagnostic(
             GPU_ERR_OUT_OF_MEMORY, 0, 0, 0 as uint32));
     }
     var int ni = 0;
     var int bi = 0;
     var int ii = 0;
+    var int spi = 0;
     ci = 0;
     while (ci < record_total) {
         let ShaderRecord rec = list_get<ShaderRecord>(&records, ci);
@@ -1269,6 +1595,23 @@ public result.Result<ShaderModule, ShaderDiagnostic> function parse_spirv_words(
                 components: rec.e as int
             };
             ii = ii + 1;
+        } else if (rec.tag == REC_SPEC) {
+            let int deco_index = find_deco(&records, rec.id, 1 as uint32);
+            if (deco_index >= 0) {
+                let ShaderRecord deco = list_get<ShaderRecord>(&records, deco_index);
+                var int spec_kind = SHADER_SPEC_SCALAR;
+                if (rec.flag) {
+                    spec_kind = SHADER_SPEC_BOOL;
+                }
+                spec_block[spi] = ShaderSpecConstantInfo {
+                    spec_id: deco.b,
+                    result_id: rec.id,
+                    type_id: rec.a,
+                    default_value: rec.b,
+                    kind: spec_kind
+                };
+                spi = spi + 1;
+            }
         }
         ci = ci + 1;
     }
@@ -1286,7 +1629,13 @@ public result.Result<ShaderModule, ShaderDiagnostic> function parse_spirv_words(
         push_constant_present: push_present,
         push_constant_bytes: push_bytes,
         push_constant_stages: push_stages,
-        push_constant_type: push_type
+        push_constant_type: push_type,
+        spec_constants: spec_block,
+        spec_constant_count: spec_count,
+        workgroup_x: wg_x,
+        workgroup_y: wg_y,
+        workgroup_z: wg_z,
+        has_workgroup_size: wg_present
     });
 }
 

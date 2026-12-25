@@ -1,0 +1,242 @@
+import result;
+import list;
+import gpu_types;
+import gpu_shader;
+
+bool function spec_ok(result.Result<ShaderSpecConstantInfo, int> value) {
+    switch (value) {
+        case Result.Ok(ShaderSpecConstantInfo s): { return true; }
+        case Result.Err(int err): { return false; }
+    }
+    return false;
+}
+
+void function report_bool(string tag, result.Result<bool, ShaderDiagnostic> value) {
+    print(tag);
+    switch (value) {
+        case Result.Ok(bool ok): {
+            print(1);
+            print(0);
+            print(0);
+            print(0 as uint32);
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            print(0);
+            print(d.code);
+            print(d.detail);
+            print(d.id);
+        }
+    }
+}
+
+int function main() {
+    let result.Result<ShaderModule, ShaderDiagnostic> loaded =
+        load_shader_module_file("assets/spv/compute_ls.spv");
+    switch (loaded) {
+        case Result.Ok(ShaderModule mod): {
+            print("compute_ls");
+            let ShaderWorkgroupSize wg = mod.workgroup_size();
+            print(mod.has_workgroup_size() ? 1 : 0);
+            print(wg.x);
+            print(wg.y);
+            print(wg.z);
+            let GpuDeviceLimits limits = device_limits_minimum();
+            report_bool("workgroup_fits", mod.validate_workgroup(&limits));
+            print("spec_constants");
+            print(mod.spec_constant_count());
+            switch (mod.spec_constant_at(0)) {
+                case Result.Ok(ShaderSpecConstantInfo s): {
+                    print(s.spec_id);
+                    print(s.default_value);
+                    print(s.kind);
+                }
+                case Result.Err(int err): { print(err); }
+            }
+            switch (mod.spec_constant_at(1)) {
+                case Result.Ok(ShaderSpecConstantInfo s): {
+                    print(s.spec_id);
+                    print(s.default_value);
+                    print(s.kind);
+                }
+                case Result.Err(int err): { print(err); }
+            }
+            switch (mod.spec_constant_at(2)) {
+                case Result.Ok(ShaderSpecConstantInfo s): {
+                    print(s.spec_id);
+                    print(s.default_value);
+                    print(s.kind);
+                }
+                case Result.Err(int err): { print(err); }
+            }
+            print(spec_ok(mod.spec_constant_at(3)) ? 1 : 0);
+            switch (mod.find_spec_constant(1 as uint32)) {
+                case Result.Ok(ShaderSpecConstantInfo s): {
+                    print(s.spec_id);
+                    print(s.default_value);
+                }
+                case Result.Err(int err): { print(err); }
+            }
+            switch (mod.find_spec_constant(42 as uint32)) {
+                case Result.Ok(ShaderSpecConstantInfo s): { print("unexpected"); }
+                case Result.Err(int err): { print(err); }
+            }
+            report_bool("spec_valid", mod.validate_spec_constants());
+            print(mod.spec_constant_signature() == mod.spec_constant_signature() ? 1 : 0);
+            print(mod.spec_constant_signature() != (0 as uint64) ? 1 : 0);
+            print("spec_overrides");
+            var list.List<ShaderSpecOverride> overrides = list_new<ShaderSpecOverride>(4);
+            list_push<ShaderSpecOverride>(&overrides, ShaderSpecOverride {
+                spec_id: 0 as uint32, value: 32 as uint32
+            });
+            report_bool("override_ok", mod.validate_spec_overrides(&overrides));
+            list_push<ShaderSpecOverride>(&overrides, ShaderSpecOverride {
+                spec_id: 9 as uint32, value: 1 as uint32
+            });
+            report_bool("override_unknown", mod.validate_spec_overrides(&overrides));
+            var list.List<ShaderSpecOverride> dup_overrides = list_new<ShaderSpecOverride>(4);
+            list_push<ShaderSpecOverride>(&dup_overrides, ShaderSpecOverride {
+                spec_id: 0 as uint32, value: 32 as uint32
+            });
+            list_push<ShaderSpecOverride>(&dup_overrides, ShaderSpecOverride {
+                spec_id: 0 as uint32, value: 64 as uint32
+            });
+            report_bool("override_duplicate", mod.validate_spec_overrides(&dup_overrides));
+            print("bindings_preserved");
+            print(mod.binding_count());
+            print(mod.entry_count());
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            print("compute_ls_load_failed");
+            print(d.code);
+            return 1;
+        }
+    }
+
+    let result.Result<ShaderModule, ShaderDiagnostic> no_ls =
+        load_shader_module_file("assets/spv/compute_no_ls.spv");
+    switch (no_ls) {
+        case Result.Ok(ShaderModule mod): {
+            print("compute_no_ls");
+            print(mod.has_workgroup_size() ? 1 : 0);
+            let ShaderWorkgroupSize wg = mod.workgroup_size();
+            print(wg.x);
+            print(wg.y);
+            print(wg.z);
+            let GpuDeviceLimits limits = device_limits_minimum();
+            report_bool("no_ls_fits", mod.validate_workgroup(&limits));
+            print(mod.spec_constant_count());
+            print(spec_ok(mod.spec_constant_at(0)) ? 1 : 0);
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            print("compute_no_ls_load_failed");
+            print(d.code);
+            return 1;
+        }
+    }
+
+    let result.Result<ShaderModule, ShaderDiagnostic> overflow =
+        load_shader_module_file("assets/spv/compute_ls_overflow.spv");
+    switch (overflow) {
+        case Result.Ok(ShaderModule mod): {
+            print("compute_ls_overflow");
+            let ShaderWorkgroupSize wg = mod.workgroup_size();
+            print(wg.x);
+            let GpuDeviceLimits limits = device_limits_minimum();
+            report_bool("overflow_fits", mod.validate_workgroup(&limits));
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            print("overflow_load_failed");
+            print(d.code);
+        }
+    }
+
+    let result.Result<ShaderModule, ShaderDiagnostic> dup =
+        load_shader_module_file("assets/spv/compute_dup_spec.spv");
+    switch (dup) {
+        case Result.Ok(ShaderModule mod): {
+            print("compute_dup_spec");
+            print(mod.spec_constant_count());
+            report_bool("dup_spec_valid", mod.validate_spec_constants());
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            print("dup_load_failed");
+            print(d.code);
+        }
+    }
+
+    print("interface");
+    let result.Result<ShaderModule, ShaderDiagnostic> vs_loaded =
+        load_shader_module_file("assets/spv/vs_io.spv");
+    let result.Result<ShaderModule, ShaderDiagnostic> fs_ok_loaded =
+        load_shader_module_file("assets/spv/fs_io_ok.spv");
+    switch (vs_loaded) {
+        case Result.Ok(ShaderModule vs): {
+            switch (fs_ok_loaded) {
+                case Result.Ok(ShaderModule fs_ok): {
+                    report_bool("interface_ok", validate_shader_interface(&vs, &fs_ok));
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    print("fs_ok_load_failed");
+                    print(d.code);
+                }
+            }
+            let result.Result<ShaderModule, ShaderDiagnostic> fs_missing_loaded =
+                load_shader_module_file("assets/spv/fs_missing.spv");
+            switch (fs_missing_loaded) {
+                case Result.Ok(ShaderModule fs_missing): {
+                    report_bool("interface_missing",
+                        validate_shader_interface(&vs, &fs_missing));
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    print("fs_missing_load_failed");
+                    print(d.code);
+                }
+            }
+            let result.Result<ShaderModule, ShaderDiagnostic> fs_mismatch_loaded =
+                load_shader_module_file("assets/spv/fs_mismatch.spv");
+            switch (fs_mismatch_loaded) {
+                case Result.Ok(ShaderModule fs_mismatch): {
+                    report_bool("interface_mismatch",
+                        validate_shader_interface(&vs, &fs_mismatch));
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    print("fs_mismatch_load_failed");
+                    print(d.code);
+                }
+            }
+            let result.Result<ShaderModule, ShaderDiagnostic> fs_extra_loaded =
+                load_shader_module_file("assets/spv/fs_extra.spv");
+            switch (fs_extra_loaded) {
+                case Result.Ok(ShaderModule fs_extra): {
+                    report_bool("interface_extra",
+                        validate_shader_interface(&vs, &fs_extra));
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    print("fs_extra_load_failed");
+                    print(d.code);
+                }
+            }
+            let result.Result<ShaderModule, ShaderDiagnostic> compute_loaded =
+                load_shader_module_file("assets/spv/compute_ls.spv");
+            switch (compute_loaded) {
+                case Result.Ok(ShaderModule compute_mod): {
+                    report_bool("interface_no_vertex",
+                        validate_shader_interface(&compute_mod, &vs));
+                    report_bool("interface_no_fragment",
+                        validate_shader_interface(&vs, &compute_mod));
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    print("compute_reload_failed");
+                    print(d.code);
+                }
+            }
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            print("vs_load_failed");
+            print(d.code);
+            return 1;
+        }
+    }
+    print("reflection_ok");
+    return 0;
+}
