@@ -588,3 +588,104 @@ TEST(CliTest, RejectsInvalidWarningOptions) {
     ASSERT_FALSE(parse_command_line(4, argv, opts, err));
   }
 }
+
+TEST(CliTest, ParseCapabilityOverrides) {
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--capability=-terminal"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_EQ(opts.capability_overrides.size(), 1u);
+    ASSERT_EQ(opts.capability_overrides[0], string("-terminal"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--capability", "+ffi",
+                          "--capability", "+", "network"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(8, argv, opts, err));
+    ASSERT_EQ(opts.capability_overrides.size(), 2u);
+    ASSERT_EQ(opts.capability_overrides[0], string("+ffi"));
+    ASSERT_EQ(opts.capability_overrides[1], string("+network"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--capability"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("missing capability override") != string::npos);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--capability=terminal"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("malformed capability override") != string::npos);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--capability="};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("empty capability override") != string::npos);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--capability=+gpu"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("unknown capability 'gpu'") != string::npos);
+  }
+}
+
+TEST(CliTest, ParseTargetCommand) {
+  {
+    const char* argv[] = {"nirqoba", "target"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(2, argv, opts, err));
+    ASSERT_EQ(opts.command, CommandKind::Target);
+    ASSERT_TRUE(opts.source_paths.empty());
+    ASSERT_EQ(opts.target_profile, TargetProfile::Portable);
+  }
+  {
+    const char* argv[] = {"nirqoba", "target",
+                          "--target", "x86_64-unknown-linux-gnu",
+                          "--capability=-terminal"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(5, argv, opts, err));
+    ASSERT_EQ(opts.command, CommandKind::Target);
+    ASSERT_EQ(opts.target_triple, string("x86_64-unknown-linux-gnu"));
+    ASSERT_EQ(opts.target_profile, TargetProfile::Explicit);
+    ASSERT_EQ(opts.capability_overrides.size(), 1u);
+    ASSERT_EQ(opts.capability_overrides[0], string("-terminal"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "target", "main.nrqba"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(3, argv, opts, err));
+    ASSERT_TRUE(err.find("takes no source file") != string::npos);
+  }
+  {
+    const char* argv[] = {"nirqoba", "help", "target"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(3, argv, opts, err));
+    ASSERT_EQ(opts.command, CommandKind::Help);
+    ASSERT_EQ(opts.help_topic, string("target"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "target", "--help"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(3, argv, opts, err));
+    ASSERT_EQ(opts.command, CommandKind::Help);
+    ASSERT_EQ(opts.help_topic, string("target"));
+  }
+}

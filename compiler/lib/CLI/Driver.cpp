@@ -9,10 +9,12 @@
 #include <string_view>
 #include <vector>
 
+#include "nirqoba/Backend/TargetInfo.h"
 #include "nirqoba/Diagnostics/Diagnostic.h"
 #include "nirqoba/Diagnostics/DiagnosticRenderer.h"
 #include "nirqoba/Driver/ProcessRunner.h"
 #include "nirqoba/Driver/TemporaryArtifact.h"
+#include "nirqoba/Platform/TargetPlatform.h"
 #include "nirqoba/Project/ProjectGraph.h"
 #include "nirqoba/Version.h"
 
@@ -39,6 +41,7 @@ static void print_general_help() {
             << "  check [files...]     Check source code for syntax and semantic errors\n"
             << "  test                 Build and run every program under tests/\n"
             << "  new   <dir>          Create a new multi-module project from the template\n"
+            << "  target               Print the resolved target and host platform\n"
             << "  version              Print compiler version and target information\n"
             << "  help [command]       Show help for a command\n\n"
             << "Global options:\n"
@@ -105,6 +108,8 @@ static void print_command_help(string_view cmd) {
               << "  --target-cpu <cpu>   Target CPU model, or 'native' for the host\n"
               << "  --target-features <f> LLVM target feature string (e.g. +avx2)\n"
               << "  --native             Shorthand for --target-profile=native\n"
+              << "  --capability=<+|->name Override the compile-time capability set\n"
+              << "                       (e.g. --capability=-terminal, --capability=+ffi)\n"
               << "  --remarks[=mode]     Print LLVM optimization remarks to stderr;\n"
               << "                       mode is 'all', 'missed', or a pass name\n"
               << "                       (e.g. loop-vectorize)\n"
@@ -144,6 +149,7 @@ static void print_command_help(string_view cmd) {
               << "  --target-cpu <cpu>   Target CPU model, or 'native'\n"
               << "  --target-features <f> LLVM target feature string\n"
               << "  --native             Shorthand for --target-profile=native\n"
+              << "  --capability=<+|->name Override the compile-time capability set\n"
               << "  --remarks[=mode]     Print LLVM optimization remarks to stderr;\n"
               << "                       mode is 'all', 'missed', or a pass name\n"
               << "                       (e.g. loop-vectorize)\n"
@@ -166,6 +172,11 @@ static void print_command_help(string_view cmd) {
               << "Options:\n"
               << "  --module-path <dir>  Extra directory searched for imported modules\n"
               << "  --emit=<kind>        Emit checked stage (ast or tir)\n"
+              << "  --target-profile=<p> Target profile: portable, native, explicit\n"
+              << "  --target <triple>    Explicit target triple\n"
+              << "  --target-cpu <cpu>   Target CPU model, or 'native'\n"
+              << "  --target-features <f> LLVM target feature string\n"
+              << "  --capability=<+|->name Override the compile-time capability set\n"
               << "  --debug              Enable relocatable Rust-style diagnostics and TIR locations\n"
               << "  --debug-enabled      Enable relocatable Rust-style diagnostics and TIR locations\n"
               << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
@@ -182,6 +193,19 @@ static void print_command_help(string_view cmd) {
               << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
               << "  --no-warnings        Disable all warnings\n"
               << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n";
+  } else if (cmd == "target") {
+    cout << "Usage: nirqoba target [options]\n\n"
+              << "Prints the resolved target and host platform: triple, OS,\n"
+              << "architecture, ABI, byte order, pointer width, capabilities and\n"
+              << "whether cross-target executable linking is supported.\n\n"
+              << "Options:\n"
+              << "  --target-profile=<p> Target profile: portable, native, explicit\n"
+              << "  --target <triple>    Explicit target triple\n"
+              << "  --target-cpu <cpu>   Target CPU model, or 'native'\n"
+              << "  --target-features <f> LLVM target feature string\n"
+              << "  --native             Shorthand for --target-profile=native\n"
+              << "  --capability=<+|->name Override the compile-time capability set\n"
+              << "  --verbose            Enable verbose output\n";
   } else if (cmd == "new") {
     cout << "Usage: nirqoba new <dir>\n\n"
               << "Creates <dir> with Nirqoba.toml, src/main.nrqba,\n"
@@ -503,6 +527,7 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   pipe_opts.target_triple = options.target_triple;
   pipe_opts.target_cpu = options.target_cpu;
   pipe_opts.target_features = options.target_features;
+  pipe_opts.capability_overrides = options.capability_overrides;
   pipe_opts.emit_remarks = options.emit_remarks;
   pipe_opts.remarks_missed_only = options.remarks_missed_only;
   pipe_opts.remark_filter = options.remark_filter;
@@ -517,6 +542,38 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   // line; everything downstream is derived from this one value.
   pipe_opts.runtime_configuration = runtime_configuration(options.debug_enabled);
   return pipe_opts;
+}
+
+// `nirqoba target` resolves target selection the same way a build does, then
+// prints the platform descriptor that `@cfg(...)`, the platform builtins and
+// the capability checks see for that configuration. It reads no source file.
+static int run_target_command(const CommandLineOptions& options) {
+  OptimizationOptions backend_options;
+  backend_options.level = options.optimization_level;
+  backend_options.ipo = options.ipo_mode;
+  backend_options.pgo = options.pgo_mode;
+  backend_options.pgo_profile_path = options.pgo_profile_path;
+  backend_options.pgo_cold = options.pgo_cold_mode;
+  backend_options.target_profile = options.target_profile;
+  backend_options.target_triple = options.target_triple;
+  backend_options.target_cpu = options.target_cpu;
+  backend_options.target_features = options.target_features;
+
+  TargetConfiguration target_config;
+  DiagnosticEngine diag;
+  if (!resolve_target_configuration(backend_options, target_config, diag)) {
+    render_diagnostics(diag, nullptr);
+    return 2;
+  }
+  TargetPlatform platform =
+      build_target_platform(target_config.triple, host_target_triple());
+  if (!apply_capability_overrides(platform, options.capability_overrides,
+                                  diag)) {
+    render_diagnostics(diag, nullptr);
+    return 2;
+  }
+  cout << format_target_platform(platform);
+  return 0;
 }
 
 // `nirqoba test` runs every program under the project's `tests/` tree. A test
@@ -702,6 +759,8 @@ bool parse_command_line(int argc, const char* const* argv,
     options.command = CommandKind::Check;
   } else if (first == "test") {
     options.command = CommandKind::Test;
+  } else if (first == "target") {
+    options.command = CommandKind::Target;
   } else {
     error_message = "unknown command '" + first + "'";
     return false;
@@ -939,6 +998,42 @@ bool parse_command_line(int argc, const char* const* argv,
     }
     if (arg.rfind("--target-features=", 0) == 0) {
       options.target_features = arg.substr(18);
+      continue;
+    }
+    if (arg == "--capability" || arg.rfind("--capability=", 0) == 0) {
+      string spec;
+      if (arg == "--capability") {
+        if (idx >= argc) {
+          error_message = "missing capability override after '--capability'";
+          return false;
+        }
+        spec = argv[idx++];
+      } else {
+        spec = arg.substr(13);
+      }
+      if ((spec == "+" || spec == "-") && idx < argc) {
+        spec += argv[idx++];
+      }
+      string capability_name;
+      bool add = false;
+      string override_error;
+      if (!parse_capability_override(spec, capability_name, add,
+                                     override_error)) {
+        error_message = override_error;
+        return false;
+      }
+      if (!is_known_capability(capability_name)) {
+        string message = "unknown capability '" + capability_name +
+                         "'; known capabilities: ";
+        const vector<string>& catalog = platform_capability_names();
+        for (size_t i = 0; i < catalog.size(); ++i) {
+          if (i != 0) message += ", ";
+          message += catalog[i];
+        }
+        error_message = message;
+        return false;
+      }
+      options.capability_overrides.push_back(move(spec));
       continue;
     }
     if (arg == "--warnings" || arg.rfind("--warnings=", 0) == 0) {
@@ -1186,6 +1281,11 @@ bool parse_command_line(int argc, const char* const* argv,
     error_message = "'test' runs the current project and takes no source file";
     return false;
   }
+  if (options.command == CommandKind::Target && !options.source_paths.empty()) {
+    error_message =
+        "'target' prints target information and takes no source file";
+    return false;
+  }
 
   if (options.command == CommandKind::Check) {
     if (options.emit_specified &&
@@ -1225,6 +1325,10 @@ int run_driver(int argc, const char* const* argv) {
       print_command_help(options.help_topic);
     }
     return 0;
+  }
+
+  if (options.command == CommandKind::Target) {
+    return run_target_command(options);
   }
 
   // A project is a directory with a `Nirqoba.toml`. `test` always works on a

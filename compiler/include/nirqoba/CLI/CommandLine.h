@@ -14,6 +14,7 @@ enum class CommandKind {
   Check,
   Test,
   New,
+  Target,
   Version,
   Help,
   Unknown
@@ -46,6 +47,9 @@ struct CommandLineOptions {
   std::string target_triple;
   std::string target_cpu = "generic";
   std::string target_features;
+  // `--capability=+name` / `--capability=-name` overrides for the compile-time
+  // capability set of the resolved target.
+  std::vector<std::string> capability_overrides;
   // True when the user named a profile (including through --native). The
   // parser uses this to distinguish an inferred profile from a requested one
   // when rejecting contradictory flags.
