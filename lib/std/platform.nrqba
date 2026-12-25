@@ -38,6 +38,28 @@ public comptime bool function is_linux() {
     return target_os() == "linux";
 }
 
+// The target ABI name: "msvc", "gnu", "musl", "android", "macos",
+// "other", or "unknown".
+public comptime string function current_abi() {
+    return target_abi();
+}
+
+// The target vendor component of the triple: "pc" on Windows, "unknown" on
+// many Linux triples, "apple" on macOS.
+public comptime string function current_vendor() {
+    return target_vendor();
+}
+
+// The target environment component of the triple, such as "msvc" or "gnu".
+public comptime string function current_environment() {
+    return target_environment();
+}
+
+// The target byte order: "little" or "big".
+public comptime string function current_endian() {
+    return target_endian();
+}
+
 // True when the target matches the host the compiler runs on.
 public comptime bool function is_host_target() {
     return target_is_host();
