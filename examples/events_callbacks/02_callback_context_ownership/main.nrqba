@@ -1,0 +1,59 @@
+﻿// `then_owned` / `on_cancel_owned` transfer the context to the runtime, which
+// releases it exactly once after the callback runs.
+struct FutureState {
+    int calls;
+    int releases;
+    int value;
+}
+
+struct CancelState {
+    int calls;
+    int releases;
+}
+
+void function record_future(int value, ptr void context) {
+    var ptr FutureState state = context as ptr FutureState;
+    state.calls = state.calls + 1;
+    state.value = value;
+}
+
+void function release_future(ptr void context) {
+    var ptr FutureState state = context as ptr FutureState;
+    state.releases = state.releases + 1;
+}
+
+void function record_cancel(ptr void context) {
+    var ptr CancelState state = context as ptr CancelState;
+    state.calls = state.calls + 1;
+}
+
+void function release_cancel(ptr void context) {
+    var ptr CancelState state = context as ptr CancelState;
+    state.releases = state.releases + 1;
+}
+
+int function main() {
+    var FutureState future_state = FutureState { calls: 0, releases: 0, value: 0 };
+    var CancelState cancel_state = CancelState { calls: 0, releases: 0 };
+
+    let ptr byte fut = future.create();
+    future.then_owned(fut, record_future, (&future_state) as ptr void, release_future);
+    print(future_state.releases);
+    future.complete(fut, 42);
+    print(future_state.calls);
+    print(future_state.value);
+    print(future_state.releases);
+    future.destroy(fut);
+    print(future_state.releases);
+
+    let ptr byte token = cancel.create();
+    cancel.on_cancel_owned(token, record_cancel, (&cancel_state) as ptr void, release_cancel);
+    print(cancel_state.releases);
+    cancel.cancel(token);
+    print(cancel_state.calls);
+    print(cancel_state.releases);
+    cancel.destroy(token);
+    print(cancel_state.releases);
+    print("callback_context_ownership_ok");
+    return 0;
+}
