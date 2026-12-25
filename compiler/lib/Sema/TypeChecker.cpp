@@ -20601,6 +20601,35 @@ Type TypeChecker::check_call(CallExpr& call) {
                              piece_type.to_string() + "'");
     return Type::void_type();
   }
+  if (call.callee() == "string_builder.append_range") {
+    if (call.arguments().size() != 4) {
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'string_builder.append_range' takes a builder, a string, "
+                         "a start offset and a length");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::void_type();
+    }
+    const Type handle_type = check_expression(const_cast<Expr&>(*call.arguments()[0]));
+    const Type piece_type = check_expression(const_cast<Expr&>(*call.arguments()[1]));
+    const Type start_type = check_expression(const_cast<Expr&>(*call.arguments()[2]));
+    const Type length_type = check_expression(const_cast<Expr&>(*call.arguments()[3]));
+    if (handle_type.is_valid() && !handle_type.is_pointer())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                         "'string_builder.append_range' requires a builder handle, not '" +
+                             handle_type.to_string() + "'");
+    if (piece_type.is_valid() && !piece_type.is_string())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                         "'string_builder.append_range' requires a string, not '" +
+                             piece_type.to_string() + "'");
+    if (start_type.is_valid() && !start_type.is_integer())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[2]->location(),
+                         "'string_builder.append_range' start offset must be an integer");
+    if (length_type.is_valid() && !length_type.is_integer())
+      diagnostics_.error(diag::kTypeMismatch, call.arguments()[3]->location(),
+                         "'string_builder.append_range' length must be an integer");
+    return Type::void_type();
+  }
   if (call.callee() == "string_builder.build" || call.callee() == "string_builder.free") {
     const Type answer = call.callee() == "string_builder.build"
                             ? Type::owned_string_type()
