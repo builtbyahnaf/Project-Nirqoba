@@ -321,3 +321,27 @@ Fixtures covering these rules are listed in
 `docs/serialization.md` section 6 and `tests/integration/projects/`; the
 generated 34-file, 97-edge module-graph check and run are measured in
 `benchmarks/phase20_tooling/`.
+
+## Conditional Imports (1.134-beta)
+
+An import may be prefixed with `@cfg(...)` (for example
+`@cfg(os("windows")) import win32;` or
+`@cfg(capability("terminal")) import terminal;`). The predicate is evaluated
+at parse time against the resolved target platform:
+
+- When it is true, the import behaves exactly like an unconditional import.
+- When it is false, the statement is parsed for syntax but is not added to the
+  program and the module is not resolved or loaded, so a module that exists
+  only for another target does not cause a missing-module error.
+- Conditional imports still obey the ordinary ordering rule: every `import`
+  (conditional or not) must appear before the first declaration or
+  `static_assert`, otherwise the parser reports `NRQ2001`.
+- `@cfg` can be combined with visibility/annotation ordering rules only on
+  declarations; imports take `@cfg(...)` directly.
+- The `lib/win32/` module search directory is added only for Windows targets,
+  and all declarations in `lib/std/terminal.nrqba` are guarded by
+  `@cfg(capability("terminal"))`, so its conditional import yields an empty
+  module where the capability is absent.
+
+See [compiler/conditional-compilation.md](compiler/conditional-compilation.md)
+for the predicate grammar and diagnostics (`NRQ2015`, `NRQ2016`).
