@@ -23,6 +23,12 @@ public const int32 JSON_NONE = -1;
 // documents avoid the slot table entirely.
 const int INDEX_INITIAL_CAPACITY = 16;
 
+// Small slot tables are not shrunk after removals: a table at or below this
+// capacity holds at most 512 entries at the half-load growth threshold, where
+// the memory saved is negligible compared with re-growing the table when the
+// document is populated again. Larger indices still shrink to this floor.
+const int INDEX_SHRINK_MIN_CAPACITY = 1024;
+
 public struct JsonError {
     public int32 line;
     public int32 column;
@@ -420,6 +426,29 @@ public class JsonDocument {
             scanned = scanned + 1;
         }
         self.index_used = self.index_used - 1;
+        self.index_shrink();
+    }
+
+    // Shrinks the slot table once removals leave less than a sixty-fourth of
+    // it occupied. The replacement table keeps the load at or below one half
+    // and never drops below the small-table floor, so a document that removes
+    // many keys stops paying for a table sized for its peak entry count while
+    // a 512-entry document that clears and repopulates its object does not
+    // bounce between a tiny table and repeated rehashes. The low trigger means
+    // one bulk removal normally causes a single rebuild, not a cascade.
+    void function index_shrink() {
+        let int capacity = list_len<int32>(&self.index_slots);
+        if (capacity <= INDEX_SHRINK_MIN_CAPACITY) {
+            return;
+        }
+        if (self.index_used > capacity / 64) {
+            return;
+        }
+        var int target = INDEX_SHRINK_MIN_CAPACITY;
+        while (target < self.index_used * 2) {
+            target = target * 2;
+        }
+        self.index_rehash(target);
     }
 
     // True when `child_id` is currently attached to `obj_id` under `key`.
