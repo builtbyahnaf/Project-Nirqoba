@@ -2031,3 +2031,31 @@ as historical records and are not deleted.
   that library therefore remain on `VkRenderPass`/`VkFramebuffer`
   objects; expose the dynamic-rendering commands and structures here so
   the pass implementation can move to them without a public API change.
+
+## Nirqoba Verified Execution (`1.159-beta`) limitations and deferred work
+
+`1.159-beta` implements strict static verification only: `verify { require ...;
+assert ...; }`, four proof states, verification IR through TIR/MLIR/LLVM with
+integrity checks, and compile-time failure for any obligation that is not
+`Proven`. See `docs/nve/ARCHITECTURE.md`, `SEMANTICS.md`,
+`IMPLEMENTATION_STATUS.md`, `VERIFICATION_MATRIX.md` and `THREAT_MODEL.md`.
+
+Deferred capabilities and conservative limits (intentional, not silently
+approximated):
+
+- **Later-phase NVE features:** `verify runtime`, `verify hybrid`, contracts,
+  `assume`, `ensure`, `invariant`, `reject`, runtime rejection, provenance/taint
+  tracking, security policies and machine-checkable proof certificates are not
+  implemented. They are rejected with `NRQ2022`/`NRQ3049` syntax/sema errors.
+- **Static analysis precision:** parameters and globals without proven guards,
+  dynamic-bound loops, loop invariants, loop-derived equalities, narrowing casts
+  that may truncate, `@Nullable` refinement, fixed-array `.length` (also a type
+  error `NRQ3015`), `length(arr)` builtin calls, and variable string/owned-array
+  `.length` are unproven or unsupported. These fail compilation with `NRQ3050`/
+  `NRQ3052`; they are not weakened.
+- **Unsupported in obligations:** pointer/index/memory/aggregate expressions,
+  external/FFI or body-less calls, impure function summaries and builtins
+  outside the integer/boolean/string-literal-length model.
+- **Platform validation:** native Linux validation for `1.159-beta` is deferred
+  in `TODO_FOR_LINUX.md`; macOS and non-Windows-x64 targets remain unvalidated.
+  Windows x64 is the validated target.
