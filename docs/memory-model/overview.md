@@ -19,6 +19,13 @@ is `Manual`; it never silently becomes `Owned`, `Raw`, `Shared`, `ArenaBound` or
 [interop.md](interop.md) for the absent FFI boundary and
 [garbage-collection.md](garbage-collection.md) for rooting.
 
+Since `1.151-beta`, [hmmm-performance.md](hmmm-performance.md) records the
+unified **Hybrid Memory Management Model (HMMM)** and **Compiler-Driven Memory
+Management (CDMM)** performance architecture: strategy-selection rules,
+compiler/runtime responsibilities, ownership/cleanup/GC interaction, benchmark
+evidence and regression thresholds. HMMM names the existing policy model; it
+does not add a competing allocator or collector.
+
 The canonical detailed manuals remain [managed and explicit
 memory](../memory/management.md), [allocator strategies](../memory/allocators.md)
 and [ownership representation](../memory/ownership-representation.md).
