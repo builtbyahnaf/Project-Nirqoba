@@ -114,6 +114,11 @@ public class StreamChunk {
     public uint8 function byte_at(int index);
 }
 
+public struct StdinWrite {
+    public int written;
+    public bool timed_out;
+}
+
 // methods on Command:
 public result.Result<Output, SpawnError> function run();
 public result.Result<bool, int> function set_output_file(int stream, string path);
@@ -121,6 +126,20 @@ public result.Result<bool, int> function redirect_stdout(string path);
 public result.Result<bool, int> function redirect_stderr(string path);
 
 // methods on Process:
+public result.Result<bool, int> function wait();
+public result.Result<bool, int> function wait_timeout(int timeout_ms);
+public result.Result<bool, int> function terminate();
+public result.Result<bool, int> function terminate_tree();
+public result.Result<int, int> function write_stdin(borrow ptr list.List<uint8> data);
+public result.Result<int, int> function write_stdin_text(string text);
+public result.Result<StdinWrite, int> function write_stdin_timeout(
+    borrow ptr list.List<uint8> data, int timeout_ms);
+public result.Result<StdinWrite, int> function write_stdin_text_timeout(
+    string text, int timeout_ms);
+public result.Result<bool, int> function close_stdin();
+public result.Result<bool, int> function stream_truncated(int stream);
+public result.Result<bool, int> function stdout_truncated();
+public result.Result<bool, int> function stderr_truncated();
 public result.Result<StreamChunk, int> function read_stream_bytes(
     int stream, int max_bytes, bool nonblocking);
 public result.Result<StreamChunk, int> function read_stdout_bytes(
@@ -142,9 +161,9 @@ independently. `stream` is `stream_stdin()` (0), `stream_stdout()` (1), or
 | Mode function | Value | Valid streams | Runtime behavior |
 |---|---:|---|---|
 | `stdio_inherit()` | 0 | stdin, stdout, stderr | Inherit the parent's stream (default). If the parent has no usable stream, the null device is used. |
-| `stdio_pipe()` | 1 | stdin, stdout, stderr | Create a pipe controlled by `Process`. On output streams, a reader thread drains the pipe into an in-memory buffer exposed by `stdout_text`/`stdout_bytes` (and the stderr equivalents). On stdin, feed with `write_stdin` and end with `close_stdin`. |
+| `stdio_pipe()` | 1 | stdin, stdout, stderr | Create a pipe controlled by `Process`. On output streams, a reader thread drains the pipe into an in-memory buffer capped at 16 MiB per stream and exposed by `stdout_text`/`stdout_bytes` (and the stderr equivalents); bytes past the cap are drained and discarded, and `stdout_truncated()`/`stderr_truncated()` reports it. On stdin, feed with `write_stdin` and end with `close_stdin`. |
 | `stdio_null()` | 2 | stdin, stdout, stderr | Redirect to the null device (`NUL` on Windows). |
-| `stdio_stream()` | 3 | stdout, stderr only | Spooled pipe: a reader thread drains the pipe into bounded-memory storage, spilling unread bytes to a temporary file. Read incrementally with `read_stream_bytes`. Rejected on stdin with `Err(87)`. |
+| `stdio_stream()` | 3 | stdout, stderr only | Spooled pipe: a reader thread drains the pipe into bounded-memory storage, spilling unread bytes to a temporary file, keeping at most 16 MiB of unread data per stream; bytes past that are drained and discarded and reported by the truncation query. Read incrementally with `read_stream_bytes`. Rejected on stdin with `Err(87)`. |
 | output file | 4 | stdout, stderr only | Set only through `set_output_file`/`redirect_stdout`/`redirect_stderr`. The child writes directly to the file; no bytes pass through the parent. `set_stdio` rejects mode 4 directly. |
 
 `Command.set_output_file(stream, path)`:
@@ -179,6 +198,17 @@ bounded memory instead of accumulating the whole stream in RAM.
   temporary file owned by the process handle. Bytes are reclaimed from the
   spool as they are consumed; the spool and temporary file are released on
   `close()`/`Drop`.
+- Mode 3 keeps at most 16 MiB of unread spool data per stream. If the child
+  produces more than the reader consumes, excess bytes are drained from the
+  child pipe and discarded so the child cannot deadlock on a full pipe or
+  consume the parent's disk without bound. `stream_truncated(stream)` (and the
+  `stdout_truncated()`/`stderr_truncated()` conveniences) returns `Ok(true)`
+  after bytes were discarded.
+- A failure to create, write, or read the mode-3 spool is surfaced as an I/O
+  error from `read_stream_bytes` after any buffered bytes are drained; it is
+  not reported as truncation. The debug-only test hook
+  `nrq_debug_process_set_fail_spool` injects these failures in the debug
+  runtime build and does not exist in release builds.
 - `Process.read_stream_bytes(stream, max_bytes, nonblocking)` reads from a
   stdout/stderr stream opened in mode 3:
   - `max_bytes` must be greater than zero.
@@ -197,8 +227,11 @@ bounded memory instead of accumulating the whole stream in RAM.
     pointer.
 - `read_stdout_bytes` and `read_stderr_bytes` are conveniences for
   `read_stream_bytes` on the corresponding stream.
-- Mode 1 output capture remains available and unchanged; it keeps captured
-  bytes in memory until the process releases them. Mode 4 avoids passing bytes
+- Mode 1 output capture is capped at 16 MiB per stream. It is not an unbounded
+  buffer: bytes beyond the cap are drained from the pipe and discarded, so the
+  child still cannot deadlock, and `stream_truncated(1)`/`stream_truncated(2)`
+  reports `Ok(true)` once any byte was discarded. `run()` uses mode-1 capture
+  and follows the same 16 MiB per-stream cap. Mode 4 avoids passing bytes
   through the parent at all and is the lowest-memory option when a consumer can
   read a file after the child exits.
 - `Process.stdout_text`/`stderr_text` and `stdout_bytes`/`stderr_bytes` remain
@@ -214,17 +247,30 @@ bounded memory instead of accumulating the whole stream in RAM.
   `Err(109)` (broken pipe). On Windows, native `ERROR_NO_DATA` and
   `ERROR_PIPE_NOT_CONNECTED` are normalized to `ERROR_BROKEN_PIPE` (109) so the
   result matches the Linux/POSIX error value.
-- `write_stdin` blocks if the child does not read and the pipe buffer fills.
-  Stdio locks are separated from the status/close path, so from another thread
-  `terminate()`, `wait()`, or `exit_status()` can reap the child and close its
-  stdin pipe to unblock the writer.
+- `write_stdin` can block if the child never reads and the pipe buffer fills.
+  On Windows, stdin writes use overlapped I/O and wait on a stop event, so
+  from another thread `close_stdin()`, `terminate()`, `terminate_tree()`,
+  `wait()`, or `close()` unblocks an in-flight writer with `Err(109)` without
+  waiting for it to finish. `close_stdin()` signals the stop event before
+  taking the stdin mutex, so it never waits behind a blocked writer.
+- Bounded stdin writes: `write_stdin_timeout(data, timeout_ms)` and
+  `write_stdin_text_timeout(text, timeout_ms)` return
+  `Result<StdinWrite, int>`. `timeout_ms < 0` waits without a bound and `0`
+  polls. On timeout they return `Ok(StdinWrite { written, timed_out: true })`;
+  the in-flight request is cancelled and awaited before returning, and bytes
+  from that cancelled request may still have reached the pipe, so `written` is
+  a lower bound on accepted bytes when `timed_out` is true. On success
+  `timed_out` is false and `written` equals the full byte count. `Err(6)` means
+  stdin was not piped, `Err(87)` invalid arguments, and `Err(109)` broken pipe
+  or stopped pipe.
 - Process execution is synchronous OS work and is not integrated with the
   async task scheduler or cancellation tokens. There is no process-level
-  cancel token: a blocking `wait()` or `read_stream_bytes()` is not interrupted
-  by task cancellation. Use `spawn()` plus `is_running()`/`exit_status()` for
-  polling, and `terminate()`/`wait()` from another execution context when a
-  running child must be stopped. Cancellation remains an explicit future
-  integration decision.
+  cancel token: a blocking `wait()`, `wait_timeout()`, or `read_stream_bytes()`
+  is not interrupted by task cancellation. Use `spawn()` plus
+  `wait_timeout()`/`is_running()`/`exit_status()` for bounded waits and
+  polling, and `terminate()`/`terminate_tree()`/`wait()` from another
+  execution context when a running child must be stopped. Cancellation remains
+  an explicit future integration decision.
 
 ### 2.4 Arguments, environment, working directory, and launch model
 
@@ -255,16 +301,35 @@ bounded memory instead of accumulating the whole stream in RAM.
   After `close()`, status and captured output remain readable until the value
   is dropped.
 - `wait()` blocks until exit, reaps the child, closes pipes, and joins reader
-  threads; repeated calls are safe and return the stored result. `is_running()`
-  is a non-blocking liveness probe. `exit_status()` is non-blocking and returns
+  threads; repeated calls are safe and return the stored result. Waiting does
+  not hold the internal state lock, so `exit_status()`, `terminate()`, and
+  `close()` from another thread proceed concurrently. `wait_timeout(timeout_ms)`
+  is the bounded form: `Ok(true)` means the child
+  exited and was reaped (including on later calls), `Ok(false)` means the
+  timeout elapsed while it was still running without reaping or terminating
+  it; `timeout_ms < 0` waits like `wait()` and `0` polls. `is_running()` is a
+  non-blocking liveness probe. `exit_status()` is non-blocking and returns
   `Err(259)` while running, `Ok(ExitStatus)` after exit, including the success
   and abnormal flags. A child that legitimately exits with code 259 is reported
   as `Ok` because the runtime waits on the process object rather than probing
   `GetExitCodeProcess` for `STILL_ACTIVE`.
-- `terminate()` requests forceful termination with exit code 1, returning
-  `Ok(true)` when sent and `Ok(false)` when the child had already ended; it does
-  not reap. A terminated child reports code 1 with `success=false` and
-  `abnormal=false`.
+- On Windows, every child is created suspended, assigned to a dedicated Job
+  Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then resumed, so all
+  processes it starts belong to the same job. Reaping or closing the process
+  terminates any remaining descendants in the job before capture reader
+  threads are joined.
+- `terminate()` requests forceful termination of the direct child only with
+  exit code 1, returning `Ok(true)` when sent and `Ok(false)` when the child
+  had already ended; it does not reap. A terminated child reports code 1 with
+  `success=false` and `abnormal=false`. `terminate_tree()` terminates the
+  child's whole Job Object (on Windows) with exit code 1, returning
+  `Ok(true)` when the request was issued and `Ok(false)` when the process was
+  already reaped. On POSIX, `terminate_tree()` is a mirror that delegates to
+  direct-child termination and was not validated on Linux.
+- Reader joining during reap/close is bounded. On Windows the runtime first
+  terminates the job's remaining descendants, and if a capture reader is still
+  blocked on a pipe held open by some unrelated process, it is cancelled with
+  `CancelSynchronousIo` instead of waiting forever for EOF.
 - Partial-initialization and launch-failure paths release any already-created
   handles, pipes, threads, spool files, and output files before returning an
   error. If opening an output file fails during spawn, nothing is launched.
@@ -296,8 +361,11 @@ bounded memory instead of accumulating the whole stream in RAM.
   Use mode-3 `read_stream_bytes` or mode-1 `stdout_bytes()`/`stderr_bytes()`
   when exact binary output including NUL is required.
 - `run()` uses the concurrent pipe-draining `Process` implementation, so large
-  simultaneous stdout/stderr output does not deadlock. It still accumulates
-  full captures in memory; use mode 3 or mode 4 when output size is unbounded.
+  simultaneous stdout/stderr output does not deadlock. Its mode-1 captures are
+  capped at 16 MiB per stream; excess bytes are drained and discarded, so
+  `run()` cannot report truncation through `Output` (the `Process` handles
+  expose `stdout_truncated()`/`stderr_truncated()`). Use `spawn()` with mode 3
+  or mode 4 when larger or unbounded output must be observed completely.
 - `process.run(&command)` is equivalent to `command.run()`.
 - `Command.spawn()` returns raw native error codes in `Result<Process, int>`
   (for example Windows 2, 3, 5, 87, 109, 193, 267); output-file open failures
@@ -311,20 +379,29 @@ The public module and runtime ABI are shared; platform behavior lives behind
 
 - **Shared ABI:** `runtime/include/nirqoba/runtime/process.h` declares the
   command builder, stdio modes 0-4, `set_output_file`, `read_stream`, stdin
-  writes, status/wait/terminate, output snapshots, and cleanup. Mode 3/4
-  semantics and error codes are defined by this header for every backend.
-- **Windows:** complete and validated in this phase on Windows x64. The backend
-  implements mode-3 spooling with a temporary file, explicit overlapped pipe
-  I/O for incremental reads, output-file redirection (create/truncate at spawn,
-  inherited handle list), separate stdin/status locking, continuation-safe
-  cleanup, and broken-pipe normalization to 109.
-- **Linux:** `runtime/src/process_linux.cpp` mirrors the mode-3 spool
-  (`mkstemp` + immediate unlink + `FD_CLOEXEC`, `pread`/`pwrite`/`ftruncate`),
-  output-file redirection (`open(O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0666)`),
-  separate stdin locking, and POSIX spawn/pipe/reader-thread behavior. It was
-  not built or validated as part of this Windows-only phase; Linux validation
-  belongs to the separate Linux/networking workstream. Do not treat the POSIX
-  source as validated until that suite passes.
+  writes and bounded writes, `wait_timeout`, status/wait/terminate and
+  `terminate_tree`, the per-stream truncation query, output snapshots, and
+  cleanup. Mode 3/4 semantics, the 16 MiB capture/spool limits and error codes
+  are defined by this header for every backend.
+- **Windows:** complete and validated in this milestone on Windows x64. The
+  backend implements mode-3 spooling with a temporary file, explicit overlapped
+  pipe I/O for incremental reads and stdin writes, a per-child Job Object
+  (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, suspended create/assign/resume),
+  bounded reaping with descendant termination and `CancelSynchronousIo` for
+  stuck readers, output-file redirection (create/truncate at spawn, inherited
+  handle list), separate stdin/status locking, continuation-safe cleanup,
+  16 MiB per-stream caps with discard-and-report truncation, and broken-pipe
+  normalization to 109.
+- **Linux:** `runtime/src/process_linux.cpp` carries source mirrors of the
+  mode-3 spool (`mkstemp` + immediate unlink + `FD_CLOEXEC`,
+  `pread`/`pwrite`/`ftruncate`), output-file redirection
+  (`open(O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0666)`), separate stdin locking,
+  POSIX spawn/pipe/reader-thread behavior, and source stubs for the new
+  `wait_timeout`, `terminate_tree` (direct-child termination only),
+  `write_stdin_timeout`, and truncation-query ABI entries. They were not built
+  or validated as part of this Windows-only milestone; Linux validation belongs
+  to the separate Linux workstream and is tracked in `TODO_FOR_LINUX.md`. Do
+  not treat the POSIX source as validated until that suite passes.
 - **macOS:** no backend exists and no macOS support is claimed.
 
 ## 3. Process-module availability discrepancy (historical root cause)
@@ -364,7 +441,11 @@ only process surface Altair modules should depend on; OS policy stays behind
   output with bounded memory, explicit stdout/stderr files, stdin protocols, or
   explicit termination, use `Command.spawn()` with `Process`,
   `set_output_file`/`redirect_stdout`/`redirect_stderr`, `stdio_stream()` +
-  `read_stream_bytes`, `write_stdin`/`close_stdin`, `wait`, and `terminate`.
+  `read_stream_bytes`, `write_stdin`/`write_stdin_timeout`/`close_stdin`,
+  `wait`/`wait_timeout`, `terminate`/`terminate_tree`, and the
+  `stream_truncated` queries. Check truncation before treating a captured
+  transcript as complete, and use mode 3 or mode 4 when output may exceed the
+  16 MiB per-stream cap.
 - Do not construct shell command strings or invoke `cmd.exe`/`sh` for ordinary
   tool execution; pass arguments separately. Do not add temporary mock process
   execution to production paths.
@@ -397,9 +478,13 @@ build-tool use, without modifying the Altair repository:
 - Unit tests: `tests/unit/process_test.cpp` covers mode 3/4 stream behavior,
   already-exited status, partial-init cleanup, terminate, non-blocking reads,
   EOF, broken-pipe normalization, output-file redirection and validation,
-  `set_stdio` clearing redirects, and blocked stdin writers terminated from
-  another thread. `tests/unit/io_test.cpp` covers the `io` standard-stream
-  contract.
+  `set_stdio` clearing redirects, blocked stdin writers terminated from
+  another thread, bounded waits that leave a running child alone, whole-tree
+  termination of a grandchild before reap, reaping when a detached grandchild
+  holds a capture pipe handle, timed stdin writes and `close_stdin` stopping a
+  blocked writer, 16 MiB capture truncation reporting, and injected mode-3
+  spool failures surfacing as errors. `tests/unit/io_test.cpp` covers the `io`
+  standard-stream contract.
 - Integration fixtures:
   - `tests/integration/positive/std_process_run` – one-shot `run()` behavior,
     missing program, permission denied, invalid working directory, nonzero exit,
@@ -414,6 +499,11 @@ build-tool use, without modifying the Altair repository:
     stdout/stderr file redirects, missing-directory spawn failure, validation
     errors (`87`), `set_stdio` clearing a file redirect, `run()` overriding
     redirects, and temp cleanup.
+  - `tests/integration/positive/std_process_reliability`: bounded
+    `wait_timeout` polling, timed stdin writes with an honest lower bound on a
+    child that never reads, `close_stdin` unblocking a writer, whole-tree
+    termination, truncation queries reporting clean streams without fabricating
+    output, and lifecycle cleanup.
   - `tests/integration/positive/std_process_altair_orchestration` – Altair-style
     compiler orchestration described in section 4.3.
   - `tests/integration/negative/std_process_errors` – negative contract checks:
@@ -470,27 +560,40 @@ current runner.
 ### 5.3 Limitations
 
 - Process execution is synchronous and not integrated with async task
-  cancellation; see section 2.3.
+  cancellation; see section 2.3. Use `wait_timeout`/`write_stdin_timeout`
+  for bounded blocking and `terminate`/`terminate_tree` from another thread to
+  stop a child.
 - Mode 3 spools unread bytes to a temporary file in the system temporary
-  directory. Disk space (not RAM) bounds outstanding unread output, and a
-  failure to create/write the spool is surfaced as an I/O error. A reader must
-  drain or close the stream for the temporary file to be released.
-- Mode 1 (`stdio_pipe`) and `run()` captures remain unbounded in memory by
-  design; use mode 3 or mode 4 for unbounded output.
-- `write_stdin` can block on a full pipe; terminate/close from another thread
-  is required to unblock a child that never reads.
+  directory, keeps at most 16 MiB of unread data per stream, and drains and
+  discards further output while reporting truncation. A failure to create,
+  write, or read the spool is surfaced as an I/O error, not as truncation. A
+  reader must drain or close the stream for the temporary file to be released.
+- Mode 1 (`stdio_pipe`) and `run()` captures are capped at 16 MiB per stream.
+  Excess bytes are drained and discarded so the child cannot deadlock, and the
+  `Process` truncation queries report it; `run()`'s `Output` has no truncation
+  flag, so a run whose output exceeds the cap is silently clipped in that
+  struct. Use `spawn()` with mode 3 or mode 4 when larger output matters.
+- `write_stdin` can block on a full pipe; `write_stdin_timeout` bounds the
+  wait (with `written` a lower bound on timeout), and `close_stdin`/terminate
+  from another thread stops a blocked writer with `Err(109)`. On Windows this
+  uses overlapped named-pipe I/O; the POSIX mirror was not validated.
 - On Windows, `terminate()` is forceful (`TerminateProcess`) and does not run
   child destructors or flush child buffers. Exit code 1 from termination is
   indistinguishable from a voluntary exit with code 1.
-- If a grandchild inherits a captured pipe handle and keeps it open after the
-  direct child exits, `wait()` cannot finish joining the reader thread until
-  that handle closes. Children that break away should not inherit capture pipes.
+- On Windows, descendants stay in the child's Job Object and are terminated
+  when the process is reaped or closed, before capture readers are joined. If
+  an unrelated process outside the job still holds a captured pipe handle open,
+  reap/close cancels the blocked reader with `CancelSynchronousIo` rather than
+  waiting indefinitely; a grandchild that breaks away should not inherit
+  capture pipes. Whole-tree containment and its timeout/termination mirror
+  behavior on POSIX was not validated.
 - Stdio pipes are anonymous pipes, not consoles; a child that requires console
   APIs needs inherited stdio or a console allocation.
 - `OutputStream`/`run()` text fields still truncate at embedded NUL; exact
   binary output is available through mode 3 chunks or mode 1 byte snapshots.
-- Only Windows x64 was built and validated for this phase. Linux process/io
-  backends exist in source but were not validated here; macOS is unimplemented.
+- Only Windows x64 was built and validated for this milestone. Linux
+  process/io backends and the `1.155-beta` ABI additions exist in source but
+  were not validated here (see `TODO_FOR_LINUX.md`); macOS is unimplemented.
 
 
 ## 6. `1.143-beta` output ordering and frame batching contract
