@@ -4,7 +4,12 @@
 
 This document records the V2 Micro-Phase 16 closure semantics implemented for
 `1.064-beta`: capture modes, environment ownership, escape rules, cleanup
-guarantees, lowering details, diagnostics, tests and limitations.
+guarantees, lowering details, diagnostics, tests and limitations. The
+`1.147-beta` section at the end extends the same capture model with explicit
+context and lifetime control for capture-free native callbacks registered with
+the runtime (`future.then_ctx`/`then_owned`,
+`cancel.on_cancel_ctx`/`on_cancel_owned`); see
+[event-driven.md](event-driven.md) for the full callback/event/timer guide.
 
 ## Capture Modes
 
@@ -146,6 +151,46 @@ captured values explicitly. Recorded `1.064-beta` medians over 7 runs on
 The checksum matches across all runs and both sources. These numbers reflect
 this specific capture/invocation workload and compiler build; no universal
 closure cost or speedup is claimed.
+
+## Native callback contexts and lifetime (`1.147-beta`)
+
+Closures that capture state and capture-free native callbacks are separate
+mechanisms:
+
+- A **capturing closure** owns or borrows its captured environment as described
+  above. It is not converted to a C function pointer, so it cannot be passed
+  to `future.then_*`, `cancel.on_cancel*`, `thread.spawn`, or arbitrary FFI.
+- A **capture-free function** (or a capture-free closure that degrades to a C
+  function pointer, for example in `qsort`) can be registered as a native
+  callback. In `1.147-beta` it may receive an explicit opaque context:
+  `future.then_ctx`/`then_owned` pass `(value, context)` to the continuation,
+  and `cancel.on_cancel_ctx`/`on_cancel_owned` pass `(context)` to the
+  cancellation callback. Owned variants also take a capture-free
+  `release(context)` callback.
+- **Borrowed context** (`*_ctx`): the caller retains ownership and must keep
+  the context alive until the callback has run or `clear_then`/
+  `clear_on_cancel` has returned. Clearing waits for a callback already
+  running on another thread, so the caller can release the context afterwards.
+- **Owned context** (`*_owned`): ownership transfers to the runtime. The release
+  callback runs exactly once - after a callback returns, when a pending
+  registration is cleared, when the future/token is destroyed, or immediately
+  after the callback when registering on an already-settled future/cancelled
+  token. A replaced registration's owned context is released before the
+  replacement is installed.
+- **Reentrancy:** only one pending registration is retained per future/token.
+  A release callback may settle/cancel the owner or install another
+  registration; the runtime re-checks state after release. `clear_then`/
+  `clear_on_cancel` called from inside the callback itself returns `false`
+  without deadlocking. A continuation must not destroy its own future; a
+  cancellation callback may destroy its own token on its own thread.
+- **Lifetime limit:** the context is an untyped `ptr void`. The runtime does
+  not trace, validate or keep alive a borrowed context, and there is still no
+  mutable module-level global state for arbitrary C callbacks. Callback code
+  itself must remain valid while registered; top-level functions are
+  process-lifetime.
+
+Validation for these APIs is Windows x64 only in `1.147-beta`; native Linux
+validation is deferred in `TODO_FOR_LINUX.md`.
 
 ## Limitations
 
