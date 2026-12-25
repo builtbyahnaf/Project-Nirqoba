@@ -1,0 +1,19 @@
+// Later capability overrides apply to the result of earlier ones: removing
+// and then re-adding terminal leaves the capability present, and the target
+// identity is unchanged.
+import platform;
+
+static_assert(target_os() == "windows", "still windows");
+static_assert(has_capability("terminal"), "terminal restored");
+static_assert(platform.is_windows(), "platform query unchanged");
+
+@cfg(capability("terminal"))
+const int TERMINAL_ENABLED = 9;
+
+@cfg(not(capability("terminal")))
+const int PORTABLE_ONLY = 10;
+
+int function main() {
+    print(TERMINAL_ENABLED);
+    return 0;
+}

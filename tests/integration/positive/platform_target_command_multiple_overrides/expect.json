@@ -1,0 +1,14 @@
+{
+  "mode": "raw",
+  "args": [
+    "target",
+    "--capability=-terminal",
+    "--capability=-network"
+  ],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "target: x86_64-pc-windows-msvc",
+    "capabilities: allocator, async, console, core, environment, ffi, filesystem, memory, process, threading, time, tls"
+  ],
+  "expect_stdout_not_contains": ["terminal", "network"]
+}
