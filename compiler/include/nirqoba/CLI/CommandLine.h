@@ -32,6 +32,10 @@ struct CommandLineOptions {
   std::string project_dir;  // For `nirqoba new <dir>`
   std::string output_path;
   std::string out_dir = ".";
+  // `--dep-info <path>` writes the files read by module resolution.
+  std::string dep_info_path;
+  // `--message-format=json` renders diagnostics as newline-delimited JSON.
+  bool json_diagnostics = false;
   std::string help_topic;
   EmitKind emit = EmitKind::Exe;
   bool emit_specified = false;
@@ -90,6 +94,7 @@ struct CommandLineOptions {
   // Extra libraries (`--link-lib <name>`) and raw linker flags (`--link-arg <arg>`)
   // appended to the final system linker invocation.
   std::vector<std::string> link_libs;
+  std::vector<std::string> link_search_paths;
   std::vector<std::string> link_args;
   std::vector<std::string> trailing_args;  // For `nirqoba run ... -- args`
 };

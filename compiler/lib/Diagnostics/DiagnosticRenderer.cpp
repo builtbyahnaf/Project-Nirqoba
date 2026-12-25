@@ -189,10 +189,70 @@ string format_debug_rust_style(const Diagnostic& diag, const SourceFile* source,
   return out.str();
 }
 
+string json_escape(const string& text) {
+  string out;
+  out.reserve(text.size() + 8);
+  for (const unsigned char c : text) {
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\b': out += "\\b"; break;
+      case '\f': out += "\\f"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (c < 0x20) {
+          static const char* kHex = "0123456789abcdef";
+          out += "\\u00";
+          out.push_back(kHex[(c >> 4) & 0xF]);
+          out.push_back(kHex[c & 0xF]);
+        } else {
+          out.push_back(static_cast<char>(c));
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+// One newline-delimited JSON object per diagnostic. All fields are always
+// present so consumers get a stable schema within a release line; diagnostics
+// without a source location report file "" and line/column 0.
+string format_diagnostic_json(const Diagnostic& diag) {
+  ostringstream out;
+  out << "{\"severity\":\"" << json_escape(string(severity_name(diag.severity)))
+      << "\",\"code\":\"" << json_escape(diag.code) << "\",\"file\":\""
+      << json_escape(diag.location.file) << "\",\"line\":"
+      << (diag.location.is_valid() ? diag.location.line : 0)
+      << ",\"column\":"
+      << (diag.location.is_valid() ? diag.location.column : 0)
+      << ",\"message\":\"" << json_escape(diag.message) << "\",\"help\":\""
+      << json_escape(diag.help) << "\",\"suggestion\":\""
+      << json_escape(diag.suggestion) << "\"}\n";
+  return out.str();
+}
+
+string format_suppressed_notice(size_t count,
+                                const DiagnosticRenderOptions& options) {
+  if (options.format == DiagnosticFormat::Json) {
+    Diagnostic notice;
+    notice.severity = Severity::Error;
+    notice.message = "too many errors emitted; further diagnostics suppressed (" +
+                     to_string(count) + " additional)";
+    return format_diagnostic_json(notice);
+  }
+  return "error: too many errors emitted; further diagnostics suppressed (" +
+         to_string(count) + " additional)\n";
+}
+
 }  // namespace
 
 string format_diagnostic(const Diagnostic& diag, const SourceFile* source,
                          const DiagnosticRenderOptions& options) {
+  if (options.format == DiagnosticFormat::Json) {
+    return format_diagnostic_json(diag);
+  }
   if (options.debug_style) {
     return format_debug_rust_style(diag, source, options);
   }
@@ -215,8 +275,7 @@ void render_diagnostics(const DiagnosticEngine& engine, const SourceFile* source
   }
   if (engine.suppressed_error_count() > 0) {
     const string tail =
-        "error: too many errors emitted; further diagnostics suppressed (" +
-        to_string(engine.suppressed_error_count()) + " additional)\n";
+        format_suppressed_notice(engine.suppressed_error_count(), options);
     fwrite(tail.data(), 1, tail.size(), stderr);
   }
 }
@@ -245,8 +304,7 @@ void render_diagnostics(const DiagnosticEngine& engine,
   }
   if (engine.suppressed_error_count() > 0) {
     const string tail =
-        "error: too many errors emitted; further diagnostics suppressed (" +
-        to_string(engine.suppressed_error_count()) + " additional)\n";
+        format_suppressed_notice(engine.suppressed_error_count(), options);
     fwrite(tail.data(), 1, tail.size(), stderr);
   }
 }

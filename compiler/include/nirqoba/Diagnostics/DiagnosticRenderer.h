@@ -23,8 +23,14 @@ namespace nirq {
 // preserve compact output with zero fix-suggestion overhead; development
 // (`--debug-enabled`) builds enable relocatable Rust-style diagnostics with
 // line gutters and fix suggestions.
+enum class DiagnosticFormat {
+  Human,  // compact or Rust-style human-readable diagnostic
+  Json,   // one JSON object per line (newline-delimited JSON)
+};
+
 struct DiagnosticRenderOptions {
   bool debug_style = false;
+  DiagnosticFormat format = DiagnosticFormat::Human;
   std::string base_dir;
 };
 

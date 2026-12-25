@@ -101,6 +101,7 @@ class GraphLoader {
     graph_.root = manifest.root;
     graph_.manifest = manifest;
     append_unique(graph_.link_libs, manifest.link_libs);
+    append_unique(graph_.link_search_paths, manifest.link_search_paths);
     // Linker flags keep their order and repeats: `-L dir1 -L dir2` is two
     // flags with two operands, so dropping the second `-L` breaks the pair.
     append_all(graph_.link_args, manifest.link_args);
@@ -239,6 +240,8 @@ class GraphLoader {
       add_submodule_mappings(published, library, graph_.modules);
       loaded_.push_back(dependency_root);
       append_unique(graph_.link_libs, dependency_manifest.link_libs);
+      append_unique(graph_.link_search_paths,
+                    dependency_manifest.link_search_paths);
       append_all(graph_.link_args, dependency_manifest.link_args);
 
       const fs::path source_root = dependency_manifest.root / "src";

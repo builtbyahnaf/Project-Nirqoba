@@ -403,17 +403,36 @@ TEST(CliTest, ParsesLinkLibAndLinkArgFlags) {
     const char* argv[] = {"nirqoba", "build", "main.nrqba",
                           "--link-lib", "user32",
                           "--link-lib=gdi32.lib",
+                          "--link-search-path", "libs",
+                          "--link-search-path=native/lib",
                           "--link-arg", "/STACK:4194304",
                           "--link-arg=/OPT:REF"};
     CommandLineOptions opts;
     std::string err;
-    ASSERT_TRUE(parse_command_line(9, argv, opts, err));
+    ASSERT_TRUE(parse_command_line(11, argv, opts, err));
     ASSERT_EQ(opts.link_libs.size(), 2u);
     ASSERT_EQ(opts.link_libs[0], "user32");
     ASSERT_EQ(opts.link_libs[1], "gdi32.lib");
+    ASSERT_EQ(opts.link_search_paths.size(), 2u);
+    ASSERT_EQ(opts.link_search_paths[0], "libs");
+    ASSERT_EQ(opts.link_search_paths[1], "native/lib");
     ASSERT_EQ(opts.link_args.size(), 2u);
     ASSERT_EQ(opts.link_args[0], "/STACK:4194304");
     ASSERT_EQ(opts.link_args[1], "/OPT:REF");
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--link-search-path"};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--link-search-path="};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
   }
   {
     const char* argv[] = {"nirqoba", "build", "main.nrqba", "--link-lib"};
@@ -687,6 +706,58 @@ TEST(CliTest, ParseTargetCommand) {
     ASSERT_TRUE(parse_command_line(3, argv, opts, err));
     ASSERT_EQ(opts.command, CommandKind::Help);
     ASSERT_EQ(opts.help_topic, string("target"));
+  }
+}
+
+TEST(CliTest, ParseDepInfoAndMessageFormat) {
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--dep-info", "out.d", "--message-format=json"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(6, argv, opts, err));
+    ASSERT_EQ(opts.dep_info_path, string("out.d"));
+    ASSERT_TRUE(opts.json_diagnostics);
+  }
+  {
+    const char* argv[] = {"nirqoba", "check", "main.nrqba",
+                          "--dep-info=build/deps.txt",
+                          "--message-format", "json"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(6, argv, opts, err));
+    ASSERT_EQ(opts.dep_info_path, string("build/deps.txt"));
+    ASSERT_TRUE(opts.json_diagnostics);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--message-format=json", "--message-format=human"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(6, argv, opts, err));
+    ASSERT_FALSE(opts.json_diagnostics);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--message-format=xml"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("invalid message format") != string::npos);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--dep-info"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("missing path") != string::npos);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--dep-info="};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("empty path") != string::npos);
   }
 }
 

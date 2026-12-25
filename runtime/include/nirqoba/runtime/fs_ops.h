@@ -20,6 +20,13 @@ void nrq_fs_free_bytes(void* data);
 // Writes `len` raw bytes to `path` in binary mode ("wb"). Returns 0 on success.
 int32_t nrq_fs_write_bytes(const char* path, const void* data, int64_t len);
 
+// Atomically replaces `path` with `len` bytes from `data`: the bytes are
+// written to a temporary file in the destination directory, flushed to
+// storage, and renamed over the destination. On failure the destination is
+// left unchanged where the platform permits and the temporary file is removed.
+// Returns 0 on success or a non-zero error code.
+int32_t nrq_fs_write_atomic(const char* path, const void* data, int64_t len);
+
 // Returns 1 if `path` exists and can be opened for reading, 0 otherwise.
 int32_t nrq_fs_exists(const char* path);
 
@@ -174,6 +181,23 @@ int32_t nrq_fs_file_same(void* first, void* second, int32_t* out_same);
 // Resizes an open writable file to exactly `size` bytes without changing the
 // current file offset. A negative size or read-only handle is rejected.
 int32_t nrq_fs_file_truncate(void* file, int64_t size);
+
+// Acquires an advisory whole-file lock on an open handle. `exclusive` selects
+// an exclusive lock (nonzero) or a shared lock (zero). Blocks until the lock
+// is granted. Shared locks require a readable handle and exclusive locks
+// require a writable handle. Locking an already-locked handle is an error.
+int32_t nrq_fs_file_lock(void* file, int32_t exclusive);
+
+// Attempts to acquire an advisory whole-file lock without blocking. Sets
+// `*out_acquired` to 1 when the lock was granted and 0 when another handle
+// holds a conflicting lock; returns 0 in both cases. Other validation and I/O
+// failures return a non-zero error code and leave `*out_acquired` at 0.
+int32_t nrq_fs_file_try_lock(void* file, int32_t exclusive,
+                             int32_t* out_acquired);
+
+// Releases an advisory lock previously acquired on `file`. Unlocking a handle
+// that holds no lock is harmless and succeeds.
+int32_t nrq_fs_file_unlock(void* file);
 
 // Closes and frees a handle returned by nrq_fs_open. The pointer is invalid
 // after this call, whether it succeeds or fails. Returns 0 or a Win32 error.

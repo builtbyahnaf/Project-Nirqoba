@@ -44,6 +44,7 @@ struct ProjectGraph {
   // Linker libraries and extra linker flags aggregated from the project's and
   // its dependencies' `[build]` sections.
   std::vector<std::string> link_libs;
+  std::vector<std::string> link_search_paths;
   std::vector<std::string> link_args;
 };
 

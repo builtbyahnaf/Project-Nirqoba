@@ -2020,3 +2020,14 @@ as historical records and are not deleted.
   audited scope; the accepted/deferred limits in the table above remain
   explicitly open rather than claimed fixed. Native Linux validation and the
   stale Windows installer remain the principal deferred work.
+
+## Standalone Nirqoba Graphics (`lib/nirqoba_graphics`) requirements
+
+- **Vulkan bindings: dynamic rendering.** The standalone graphics
+  library's `0.3.0-beta` milestone records a missing shared-binding
+  capability: `lib/vulkan` does not expose `vkCmdBeginRendering`,
+  `vkCmdEndRendering`, `VkRenderingInfo`, or `VkRenderingAttachmentInfo`
+  (and no dynamic-rendering feature/core-version query). Render passes in
+  that library therefore remain on `VkRenderPass`/`VkFramebuffer`
+  objects; expose the dynamic-rendering commands and structures here so
+  the pass implementation can move to them without a public API change.

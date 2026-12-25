@@ -50,7 +50,9 @@ static void print_general_help() {
             << "  --warnings=<spec>    Select warnings (see 'nirqoba help warnings')\n"
             << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
             << "  --no-warnings        Disable all warnings\n"
-            << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n";
+            << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
+            << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
+            << "  --dep-info <path>    Write the source files read to <path>\n";
 }
 
 static void print_warning_help() {
@@ -125,11 +127,15 @@ static void print_command_help(string_view cmd) {
               << "                       events) for dev tooling\n"
               << "  --link-lib <name>    Link an additional system or static library\n"
               << "                       (e.g. user32, gdi32; adds .lib if omitted)\n"
+              << "  --link-search-path <dir> Add a directory searched for libraries\n"
+              << "                       (repeatable; passed as /LIBPATH or -L)\n"
               << "  --link-arg <arg>     Pass a raw flag directly to the system linker\n"
               << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
               << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
               << "  --no-warnings        Disable all warnings\n"
               << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
+              << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
+              << "  --dep-info <path>    Write the source files read to <path>\n"
               << "  --verbose            Enable verbose output\n";
   } else if (cmd == "run") {
     cout << "Usage: nirqoba run <file.nrqba>... [options] [-- <args>...]\n\n"
@@ -165,11 +171,15 @@ static void print_command_help(string_view cmd) {
               << "  --debug-enabled      Development configuration: link the debug\n"
               << "                       runtime and emit GC instrumentation\n"
               << "  --link-lib <name>    Link an additional system or static library\n"
+              << "  --link-search-path <dir> Add a directory searched for libraries\n"
+              << "                       (repeatable; passed as /LIBPATH or -L)\n"
               << "  --link-arg <arg>     Pass a raw flag directly to the system linker\n"
               << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
               << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
               << "  --no-warnings        Disable all warnings\n"
               << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
+              << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
+              << "  --dep-info <path>    Write the source files read to <path>\n"
               << "  --verbose            Enable verbose output\n";
   } else if (cmd == "check") {
     cout << "Usage: nirqoba check <file.nrqba>... [options]\n\n"
@@ -188,7 +198,9 @@ static void print_command_help(string_view cmd) {
               << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
               << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
               << "  --no-warnings        Disable all warnings\n"
-              << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n";
+              << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
+              << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
+              << "  --dep-info <path>    Write the source files read to <path>\n";
   } else if (cmd == "test") {
     cout << "Usage: nirqoba test [options] [-- <args>...]\n\n"
               << "Builds and runs every program under the current project's\n"
@@ -213,6 +225,7 @@ static void print_command_help(string_view cmd) {
               << "  --capability=<+|->name Override the compile-time capability set\n"
               << "  --cfg-symbol=<name>  Add a compile-time configuration symbol read by\n"
               << "                       @cfg(config(\"name\")) (repeatable)\n"
+              << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
               << "  --verbose            Enable verbose output\n";
   } else if (cmd == "new") {
     cout << "Usage: nirqoba new <dir>\n\n"
@@ -516,6 +529,19 @@ static int create_project(const string& directory) {
   return 0;
 }
 
+// Driver-level diagnostics (project loading, option validation, artifact
+// publishing) honour the same format selection as pipeline diagnostics.
+static DiagnosticRenderOptions cli_render_options(bool json) {
+  DiagnosticRenderOptions render_opts;
+  render_opts.format =
+      json ? DiagnosticFormat::Json : DiagnosticFormat::Human;
+  return render_opts;
+}
+
+static void render_cli_diagnostics(const DiagnosticEngine& diag, bool json) {
+  render_diagnostics(diag, nullptr, cli_render_options(json));
+}
+
 // The pipeline options every command starts from: the project graph's search
 // space and every compiler configuration flag. Each command adds its own inputs
 // and outputs to a copy, so a build and a test run set the same configuration
@@ -525,6 +551,8 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   pipe_opts.source_paths = options.source_paths;
   pipe_opts.module_search_paths = options.module_paths;
   pipe_opts.module_mappings = options.module_mappings;
+  pipe_opts.dep_info_path = options.dep_info_path;
+  pipe_opts.json_diagnostics = options.json_diagnostics;
   pipe_opts.verbose = options.verbose;
   pipe_opts.optimization_level = options.optimization_level;
   pipe_opts.ipo_mode = options.ipo_mode;
@@ -546,6 +574,7 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   pipe_opts.warning_confirmation = options.warning_confirmation;
   pipe_opts.emit_debug_info = options.emit_debug_info;
   pipe_opts.link_libs = options.link_libs;
+  pipe_opts.link_search_paths = options.link_search_paths;
   pipe_opts.link_args = options.link_args;
   // The flag is the only place the two configurations differ at the command
   // line; everything downstream is derived from this one value.
@@ -571,21 +600,21 @@ static int run_target_command(const CommandLineOptions& options) {
   TargetConfiguration target_config;
   DiagnosticEngine diag;
   if (!resolve_target_configuration(backend_options, target_config, diag)) {
-    render_diagnostics(diag, nullptr);
+    render_cli_diagnostics(diag, options.json_diagnostics);
     return 2;
   }
   TargetPlatform platform =
       build_target_platform(target_config.triple, host_target_triple());
   if (!apply_capability_overrides(platform, options.capability_overrides,
                                   diag)) {
-    render_diagnostics(diag, nullptr);
+    render_cli_diagnostics(diag, options.json_diagnostics);
     return 2;
   }
   for (const string& symbol : options.cfg_symbols) {
     string symbol_error;
     if (!parse_cfg_symbol_name(symbol, symbol_error)) {
       diag.error(diag::kInvalidCommandLine, SourceLocation{}, symbol_error);
-      render_diagnostics(diag, nullptr);
+      render_cli_diagnostics(diag, options.json_diagnostics);
       return 2;
     }
     platform.cfg_symbols.insert(symbol);
@@ -607,7 +636,7 @@ static int run_project_tests(const ProjectGraph& project,
                "project '" + project.manifest.package_name +
                    "' has no 'tests' directory beside '" +
                    project.manifest.manifest_path().string() + "'");
-    render_diagnostics(diag, nullptr);
+    render_cli_diagnostics(diag, options.json_diagnostics);
     return 1;
   }
 
@@ -630,7 +659,7 @@ static int run_project_tests(const ProjectGraph& project,
     diag.error(diag::kMissingEntryPoint, SourceLocation{},
                "project '" + project.manifest.package_name +
                    "' has no test programs under 'tests'");
-    render_diagnostics(diag, nullptr);
+    render_cli_diagnostics(diag, options.json_diagnostics);
     return 1;
   }
 
@@ -641,7 +670,7 @@ static int run_project_tests(const ProjectGraph& project,
     diag.error(diag::kInvalidCommandLine, SourceLocation{},
                "cannot use output directory '" + out_directory.string() +
                    "': " + ec.message());
-    render_diagnostics(diag, nullptr);
+    render_cli_diagnostics(diag, options.json_diagnostics);
     return 2;
   }
 
@@ -1230,6 +1259,28 @@ bool parse_command_line(int argc, const char* const* argv,
       options.link_libs.push_back(move(lib_name));
       continue;
     }
+    if (arg == "--link-search-path") {
+      if (idx >= argc) {
+        error_message = "missing directory after '--link-search-path'";
+        return false;
+      }
+      string directory = argv[idx++];
+      if (directory.empty()) {
+        error_message = "empty directory for '--link-search-path'";
+        return false;
+      }
+      options.link_search_paths.push_back(move(directory));
+      continue;
+    }
+    if (arg.rfind("--link-search-path=", 0) == 0) {
+      string directory = arg.substr(19);
+      if (directory.empty()) {
+        error_message = "empty directory for '--link-search-path'";
+        return false;
+      }
+      options.link_search_paths.push_back(move(directory));
+      continue;
+    }
     if (arg == "--link-arg") {
       if (idx >= argc) {
         error_message = "missing argument after '--link-arg'";
@@ -1260,6 +1311,46 @@ bool parse_command_line(int argc, const char* const* argv,
         return false;
       }
       options.emit_specified = true;
+      continue;
+    }
+    if (arg == "--message-format" || arg.rfind("--message-format=", 0) == 0) {
+      string format;
+      if (arg == "--message-format") {
+        if (idx >= argc) {
+          error_message = "missing format after '--message-format'";
+          return false;
+        }
+        format = argv[idx++];
+      } else {
+        format = arg.substr(17);
+      }
+      if (format == "human") {
+        options.json_diagnostics = false;
+      } else if (format == "json") {
+        options.json_diagnostics = true;
+      } else {
+        error_message = "invalid message format '" + format +
+                        "'; expected 'human' or 'json'";
+        return false;
+      }
+      continue;
+    }
+    if (arg == "--dep-info" || arg.rfind("--dep-info=", 0) == 0) {
+      string path;
+      if (arg == "--dep-info") {
+        if (idx >= argc) {
+          error_message = "missing path after '--dep-info'";
+          return false;
+        }
+        path = argv[idx++];
+      } else {
+        path = arg.substr(10);
+      }
+      if (path.empty()) {
+        error_message = "empty path for '--dep-info'";
+        return false;
+      }
+      options.dep_info_path = move(path);
       continue;
     }
     if (arg.rfind("-", 0) == 0) {
@@ -1337,7 +1428,7 @@ int run_driver(int argc, const char* const* argv) {
   if (!parse_command_line(argc, argv, options, error_message)) {
     DiagnosticEngine diag;
     diag.error(diag::kInvalidCommandLine, SourceLocation{}, error_message);
-    render_diagnostics(diag, nullptr);
+    render_cli_diagnostics(diag, options.json_diagnostics);
     return 2;  // Exit code 2: invalid usage
   }
 
@@ -1378,11 +1469,11 @@ int run_driver(int argc, const char* const* argv) {
                      ? "'test' needs a 'Nirqoba.toml' in the current directory"
                      : "no source file was named and the current directory "
                        "has no 'Nirqoba.toml'");
-      render_diagnostics(diag, nullptr);
+      render_cli_diagnostics(diag, options.json_diagnostics);
       return 2;
     }
     if (!load_project_graph(current_directory, project, diag)) {
-      render_diagnostics(diag, nullptr);
+      render_cli_diagnostics(diag, options.json_diagnostics);
       return 1;
     }
     project_mode = true;
@@ -1392,7 +1483,7 @@ int run_driver(int argc, const char* const* argv) {
                  "project '" + project.manifest.package_name +
                      "' has no binary entry point: add '[bin]' or "
                      "'src/main.nrqba'");
-      render_diagnostics(diag, nullptr);
+      render_cli_diagnostics(diag, options.json_diagnostics);
       return 1;
     }
     // The project's `src/` trees and its named dependency modules are the
@@ -1408,6 +1499,13 @@ int run_driver(int argc, const char* const* argv) {
         options.link_libs.push_back(lib);
       }
     }
+    for (const string& directory : project.link_search_paths) {
+      if (std::find(options.link_search_paths.begin(),
+                    options.link_search_paths.end(),
+                    directory) == options.link_search_paths.end()) {
+        options.link_search_paths.push_back(directory);
+      }
+    }
     options.link_args.insert(options.link_args.end(),
                              project.link_args.begin(),
                              project.link_args.end());
@@ -1421,12 +1519,25 @@ int run_driver(int argc, const char* const* argv) {
         diag.error(diag::kMissingEntryPoint, SourceLocation{},
                    "project '" + project.manifest.package_name +
                        "' has no entry point: add '[bin]' or '[lib]'");
-        render_diagnostics(diag, nullptr);
+        render_cli_diagnostics(diag, options.json_diagnostics);
         return 1;
       }
       options.source_paths.push_back(project.lib_entry.string());
     } else {
       options.source_paths.push_back(project.bin_entry.string());
+    }
+  }
+
+  // A search directory is a real input to the link step. Reject a bad path
+  // before compiling instead of letting the linker report it after codegen.
+  for (const string& search_path : options.link_search_paths) {
+    error_code search_error;
+    if (!fs::is_directory(search_path, search_error)) {
+      DiagnosticEngine diag;
+      diag.error(diag::kInvalidCommandLine, SourceLocation{},
+                 "link search path '" + search_path + "' is not a directory");
+      render_cli_diagnostics(diag, options.json_diagnostics);
+      return 2;
     }
   }
 
@@ -1447,7 +1558,7 @@ int run_driver(int argc, const char* const* argv) {
     diag.error(diag::kInvalidCommandLine, SourceLocation{},
                "cannot use output directory '" + out_directory.string() +
                    "': " + out_directory_error.message());
-    render_diagnostics(diag, nullptr);
+    render_cli_diagnostics(diag, options.json_diagnostics);
     return 2;
   }
 
@@ -1481,7 +1592,7 @@ int run_driver(int argc, const char* const* argv) {
                  "cannot create output directory '" +
                      output_parent.string() + "': " +
                      output_parent_error.message());
-      render_diagnostics(diag, nullptr);
+      render_cli_diagnostics(diag, options.json_diagnostics);
       return 2;
     }
   }
@@ -1550,7 +1661,7 @@ int run_driver(int argc, const char* const* argv) {
       diag.error(diag::kArtifactPublishFailed, SourceLocation{},
                  "could not publish build artifacts for '" + output_file +
                      "'");
-      render_diagnostics(diag, nullptr);
+      render_cli_diagnostics(diag, options.json_diagnostics);
       return 1;
     }
     return 0;
@@ -1569,7 +1680,7 @@ int run_driver(int argc, const char* const* argv) {
     if (!run_res.launched) {
       diag.error(diag::kProgramFailedToStart, SourceLocation{},
                  "failed to execute '" + executable + "': " + run_res.output);
-      render_diagnostics(diag, nullptr);
+      render_cli_diagnostics(diag, options.json_diagnostics);
       return 1;
     }
 
@@ -1590,7 +1701,7 @@ int run_driver(int argc, const char* const* argv) {
       if (!transaction.publish()) {
         diag.error(diag::kArtifactPublishFailed, SourceLocation{},
                    "could not keep the generated artifacts");
-        render_diagnostics(diag, nullptr);
+        render_cli_diagnostics(diag, options.json_diagnostics);
         return 1;
       }
     }

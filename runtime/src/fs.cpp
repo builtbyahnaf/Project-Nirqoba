@@ -578,6 +578,7 @@ struct NrqFile {
     bool readable;
     bool writable;
     bool append;
+    bool locked;
 };
 
 std::atomic<uint64_t> g_temp_counter{0};
@@ -806,6 +807,63 @@ int32_t nrq_fs_write_bytes(const char* path, const void* data, int64_t len) {
     }
     if (!CloseHandle(handle)) {
         return status_from(GetLastError());
+    }
+    return 0;
+}
+
+int32_t nrq_fs_write_atomic(const char* path, const void* data, int64_t len) {
+    if (path == nullptr || path[0] == '\0' || len < 0 ||
+        (len > 0 && data == nullptr)) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) return ERROR_INVALID_PARAMETER;
+    std::wstring full;
+    int32_t status = full_path_wide(wide, &full);
+    if (status != 0) return status;
+    const size_t separator = full.find_last_of(L'\\');
+    if (separator == std::wstring::npos || separator + 1 >= full.size()) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const std::wstring directory = full.substr(0, separator);
+
+    const unsigned long process_id = GetCurrentProcessId();
+    std::wstring temp_path;
+    HANDLE temp = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 256; ++attempt) {
+        const uint64_t counter = g_temp_counter.fetch_add(1);
+        std::wstring temp_name = L".nrq-tmp-";
+        temp_name += std::to_wstring(process_id);
+        temp_name += L"-";
+        temp_name += std::to_wstring(counter);
+        temp_path = join_child_path(directory, temp_name.c_str());
+        temp = CreateFileW(temp_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ,
+                           nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (temp != INVALID_HANDLE_VALUE) break;
+        const DWORD error = nonzero_error(GetLastError());
+        if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) {
+            continue;
+        }
+        return status_from(error);
+    }
+    if (temp == INVALID_HANDLE_VALUE) return ERROR_ALREADY_EXISTS;
+
+    status = write_all_bytes(temp, data, len);
+    if (status == 0 && !FlushFileBuffers(temp)) {
+        status = status_from(GetLastError());
+    }
+    if (!CloseHandle(temp) && status == 0) {
+        status = status_from(GetLastError());
+    }
+    if (status != 0) {
+        DeleteFileW(temp_path.c_str());
+        return status;
+    }
+    if (!MoveFileExW(temp_path.c_str(), full.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD error = nonzero_error(GetLastError());
+        DeleteFileW(temp_path.c_str());
+        return status_from(error);
     }
     return 0;
 }
@@ -1321,7 +1379,8 @@ int32_t nrq_fs_open(const char* path, int32_t mode, void** out_file) {
             }
         }
     }
-    auto* file = new (std::nothrow) NrqFile{handle, read, write_intent, append};
+    auto* file = new (std::nothrow) NrqFile{handle, read, write_intent, append,
+                                           false};
     if (file == nullptr) {
         CloseHandle(handle);
         return ERROR_NOT_ENOUGH_MEMORY;
@@ -1484,6 +1543,60 @@ int32_t nrq_fs_file_truncate(void* file_ptr, int64_t size) {
         SetFilePointerEx(file->handle, restore, nullptr, FILE_BEGIN);
     if (!ended) return status_from(end_error);
     return restored ? 0 : status_from(GetLastError());
+}
+
+int32_t nrq_fs_file_lock(void* file_ptr, int32_t exclusive) {
+    if (file_ptr == nullptr) return ERROR_INVALID_PARAMETER;
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    const bool want_exclusive = exclusive != 0;
+    if (want_exclusive && !file->writable) return ERROR_ACCESS_DENIED;
+    if (!want_exclusive && !file->readable) return ERROR_ACCESS_DENIED;
+    if (file->locked) return ERROR_LOCK_VIOLATION;
+    OVERLAPPED overlapped{};
+    const DWORD flags = want_exclusive ? LOCKFILE_EXCLUSIVE_LOCK : 0;
+    if (!LockFileEx(file->handle, flags, 0, MAXDWORD, MAXDWORD,
+                    &overlapped)) {
+        return status_from(GetLastError());
+    }
+    file->locked = true;
+    return 0;
+}
+
+int32_t nrq_fs_file_try_lock(void* file_ptr, int32_t exclusive,
+                             int32_t* out_acquired) {
+    if (out_acquired != nullptr) *out_acquired = 0;
+    if (file_ptr == nullptr || out_acquired == nullptr) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    const bool want_exclusive = exclusive != 0;
+    if (want_exclusive && !file->writable) return ERROR_ACCESS_DENIED;
+    if (!want_exclusive && !file->readable) return ERROR_ACCESS_DENIED;
+    if (file->locked) return ERROR_LOCK_VIOLATION;
+    OVERLAPPED overlapped{};
+    DWORD flags = LOCKFILE_FAIL_IMMEDIATELY;
+    if (want_exclusive) flags |= LOCKFILE_EXCLUSIVE_LOCK;
+    if (LockFileEx(file->handle, flags, 0, MAXDWORD, MAXDWORD,
+                   &overlapped)) {
+        file->locked = true;
+        *out_acquired = 1;
+        return 0;
+    }
+    const DWORD error = nonzero_error(GetLastError());
+    if (error == ERROR_LOCK_VIOLATION) return 0;
+    return status_from(error);
+}
+
+int32_t nrq_fs_file_unlock(void* file_ptr) {
+    if (file_ptr == nullptr) return ERROR_INVALID_PARAMETER;
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    if (!file->locked) return 0;
+    OVERLAPPED overlapped{};
+    if (!UnlockFileEx(file->handle, 0, MAXDWORD, MAXDWORD, &overlapped)) {
+        return status_from(GetLastError());
+    }
+    file->locked = false;
+    return 0;
 }
 
 int32_t nrq_fs_file_close(void* file_ptr) {

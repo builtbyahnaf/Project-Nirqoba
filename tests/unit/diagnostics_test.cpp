@@ -210,6 +210,39 @@ TEST(DiagnosticsTest, CapsReportedErrorsAndCountsSuppressed) {
   ASSERT_EQ(diag.diagnostics().size(), DiagnosticEngine::kMaxReportedErrors + 1);
 }
 
+TEST(DiagnosticsTest, JsonRendererProducesStableOneLineObject) {
+  Diagnostic d;
+  d.severity = Severity::Error;
+  d.code = "NRQ5002";
+  d.location.file = "src\\demo.nrqba";
+  d.location.line = 4;
+  d.location.column = 7;
+  d.message = "bad \"token\"\nhere";
+  d.help = "try \\path";
+  d.suggestion = "other";
+
+  DiagnosticRenderOptions options;
+  options.format = DiagnosticFormat::Json;
+  const std::string rendered = format_diagnostic(d, nullptr, options);
+  ASSERT_EQ(rendered,
+            std::string("{\"severity\":\"error\",\"code\":\"NRQ5002\","
+                        "\"file\":\"src\\\\demo.nrqba\",\"line\":4,"
+                        "\"column\":7,\"message\":\"bad \\\"token\\\"\\nhere\","
+                        "\"help\":\"try \\\\path\",\"suggestion\":\"other\"}\n"));
+
+  Diagnostic no_location;
+  no_location.severity = Severity::Warning;
+  no_location.code = "NRQ4001";
+  no_location.message = "plain";
+  const std::string no_loc_rendered =
+      format_diagnostic(no_location, nullptr, options);
+  ASSERT_EQ(no_loc_rendered,
+            std::string("{\"severity\":\"warning\",\"code\":\"NRQ4001\","
+                        "\"file\":\"\",\"line\":0,\"column\":0,"
+                        "\"message\":\"plain\",\"help\":\"\","
+                        "\"suggestion\":\"\"}\n"));
+}
+
 TEST(DiagnosticsTest, LongSourceLinesUseWindowedSnippet) {
   const std::string line(2000, 'a');
   SourceFile src("long.nrqba", line + "\n");

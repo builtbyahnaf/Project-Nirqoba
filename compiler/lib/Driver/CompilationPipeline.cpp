@@ -1,6 +1,7 @@
 #include "nirqoba/Driver/CompilationPipeline.h"
 #include "nirqoba/Lowering/TirToMlir.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
@@ -299,7 +300,50 @@ DiagnosticRenderOptions render_options_for(const PipelineOptions& options) {
   DiagnosticRenderOptions render_opts;
   render_opts.debug_style =
       options.emit_debug_info || is_development(options.runtime_configuration);
+  render_opts.format = options.json_diagnostics
+                           ? DiagnosticFormat::Json
+                           : DiagnosticFormat::Human;
   return render_opts;
+}
+
+// Writes the dependency list for every module file the resolver read. Paths are
+// made absolute and lexically normalized (no symlink resolution, so the output
+// does not depend on filesystem identity) and sorted for deterministic output.
+bool write_dep_info(const PipelineOptions& options,
+                    const vector<unique_ptr<ModuleUnit>>& units,
+                    DiagnosticEngine& diagnostics) {
+  vector<string> paths;
+  paths.reserve(units.size());
+  for (const auto& unit : units) {
+    if (!unit || unit->file_path.empty()) continue;
+    error_code ec;
+    fs::path normalized = fs::absolute(unit->file_path, ec);
+    if (ec) normalized = unit->file_path;
+    normalized = normalized.lexically_normal();
+    const string text = normalized.generic_string();
+    if (!text.empty()) paths.push_back(text);
+  }
+  sort(paths.begin(), paths.end());
+  paths.erase(unique(paths.begin(), paths.end()), paths.end());
+
+  ofstream out(options.dep_info_path, ios::binary | ios::trunc);
+  if (!out.is_open() || !out.good()) {
+    diagnostics.error(diag::kDependencyInfoFailed, SourceLocation{},
+                      "cannot write dependency information to '" +
+                          options.dep_info_path + "'");
+    return false;
+  }
+  for (const string& path : paths) {
+    out << path << "\n";
+  }
+  out.flush();
+  if (!out.good()) {
+    diagnostics.error(diag::kDependencyInfoFailed, SourceLocation{},
+                      "failed while writing dependency information to '" +
+                          options.dep_info_path + "'");
+    return false;
+  }
+  return true;
 }
 
 int fail_with(const DiagnosticEngine& diagnostics,
@@ -554,6 +598,13 @@ int run_pipeline(const PipelineOptions& options,
   sources.reserve(units.size());
   for (const auto& unit : units) {
     if (unit && unit->source_file) sources.push_back(unit->source_file.get());
+  }
+
+  // Dependency information is written once resolution has finished, even when
+  // later stages report errors, so callers learn the exact files read.
+  if (!options.dep_info_path.empty() &&
+      !write_dep_info(options, units, diagnostics)) {
+    return fail_with(diagnostics, sources, options);
   }
 
   if (units.empty() || diagnostics.has_errors()) {
@@ -862,6 +913,9 @@ int run_pipeline(const PipelineOptions& options,
     }
   }
 
+  for (const auto& lib_dir : options.link_search_paths) {
+    if (!lib_dir.empty()) link_args.push_back("/LIBPATH:" + lib_dir);
+  }
   for (const auto& lib : options.link_libs) {
     if (fs::path(lib).has_extension()) {
       link_args.push_back(lib);
@@ -941,6 +995,9 @@ int run_pipeline(const PipelineOptions& options,
     }
   }
 
+  for (const auto& lib_dir : options.link_search_paths) {
+    if (!lib_dir.empty()) link_args.push_back("-L" + lib_dir);
+  }
   for (const auto& lib : options.link_libs) {
     if (lib.empty()) continue;
     if (is_windows_only_link_library(lib)) continue;

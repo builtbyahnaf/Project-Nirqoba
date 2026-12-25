@@ -43,6 +43,8 @@ struct Manifest {
   std::string lib_name;
   std::vector<ManifestDependency> dependencies;
   std::vector<std::string> link_libs;
+  // Library search directories, resolved relative to the declaring manifest.
+  std::vector<std::string> link_search_paths;
   std::vector<std::string> link_args;
 
   std::filesystem::path manifest_path() const {

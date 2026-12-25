@@ -25,6 +25,7 @@
 #include <fcntl.h>
 #include <new>
 #include <string>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -193,6 +194,7 @@ struct NrqFile {
     bool readable;
     bool writable;
     bool append;
+    bool locked;
 };
 
 std::atomic<uint64_t> g_temp_counter{0};
@@ -511,6 +513,87 @@ int32_t nrq_fs_write_bytes(const char* path, const void* data, int64_t len) {
     if (close_result != 0) {
         write_status = status_from_last_errno();
         return nonzero_error(write_status);
+    }
+    return 0;
+}
+
+int32_t nrq_fs_write_atomic(const char* path, const void* data, int64_t len) {
+    if (path == nullptr || path[0] == '\0' || len < 0 ||
+        (len > 0 && data == nullptr)) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const std::string target(path);
+    if (target.empty() || target.back() == '/') {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const size_t separator = target.find_last_of('/');
+    std::string directory;
+    if (separator == std::string::npos) {
+        directory = ".";
+    } else if (separator == 0) {
+        directory = "/";
+    } else {
+        directory = target.substr(0, separator);
+    }
+
+    struct stat existing {};
+    const bool has_existing = ::stat(target.c_str(), &existing) == 0;
+    const mode_t existing_mode =
+        (has_existing && S_ISREG(existing.st_mode))
+            ? (existing.st_mode & 07777)
+            : static_cast<mode_t>(0666);
+
+    const unsigned long process_id = static_cast<unsigned long>(::getpid());
+    std::string temp_path;
+    int fd = -1;
+    for (int attempt = 0; attempt < 256; ++attempt) {
+        const uint64_t counter = g_temp_counter.fetch_add(1);
+        std::string temp_name = ".nrq-tmp-";
+        temp_name += std::to_string(process_id);
+        temp_name += "-";
+        temp_name += std::to_string(counter);
+        temp_path = join_child_path(directory, temp_name.c_str());
+        fd = ::open(temp_path.c_str(),
+                    O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, existing_mode);
+        if (fd >= 0) break;
+        if (errno == EEXIST) continue;
+        return status_from_last_errno();
+    }
+    if (fd < 0) return ERROR_ALREADY_EXISTS;
+
+    int32_t status = write_all_fd(fd, data, len);
+    if (status == 0) {
+        while (::fsync(fd) != 0) {
+            if (errno == EINTR) continue;
+            status = status_from_last_errno();
+            break;
+        }
+    }
+    if (status == 0 && has_existing) {
+        while (::fchmod(fd, existing_mode) != 0) {
+            if (errno == EINTR) continue;
+            status = status_from_last_errno();
+            break;
+        }
+    }
+    if (::close(fd) != 0 && status == 0) {
+        status = status_from_last_errno();
+    }
+    if (status != 0) {
+        ::unlink(temp_path.c_str());
+        return status;
+    }
+    if (::rename(temp_path.c_str(), target.c_str()) != 0) {
+        status = status_from_last_errno();
+        ::unlink(temp_path.c_str());
+        return status;
+    }
+    const int directory_fd =
+        ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory_fd >= 0) {
+        while (::fsync(directory_fd) != 0 && errno == EINTR) {
+        }
+        ::close(directory_fd);
     }
     return 0;
 }
@@ -927,7 +1010,8 @@ int32_t nrq_fs_open(const char* path, int32_t mode, void** out_file) {
         if (exclusive && errno == EEXIST) return ERROR_FILE_EXISTS;
         return status_from_last_errno();
     }
-    auto* file = new (std::nothrow) NrqFile{fd, read, write_intent, append};
+    auto* file = new (std::nothrow) NrqFile{fd, read, write_intent, append,
+                                           false};
     if (file == nullptr) {
         ::close(fd);
         return ERROR_NOT_ENOUGH_MEMORY;
@@ -1070,6 +1154,60 @@ int32_t nrq_fs_file_truncate(void* file_ptr, int64_t size) {
         if (errno == EINTR) continue;
         return status_from_last_errno();
     }
+    return 0;
+}
+
+int32_t nrq_fs_file_lock(void* file_ptr, int32_t exclusive) {
+    if (file_ptr == nullptr) return ERROR_INVALID_PARAMETER;
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    const bool want_exclusive = exclusive != 0;
+    if (want_exclusive && !file->writable) return ERROR_ACCESS_DENIED;
+    if (!want_exclusive && !file->readable) return ERROR_ACCESS_DENIED;
+    if (file->locked) return ERROR_LOCK_VIOLATION;
+    const int operation = want_exclusive ? LOCK_EX : LOCK_SH;
+    for (;;) {
+        if (::flock(file->fd, operation) == 0) break;
+        if (errno == EINTR) continue;
+        return status_from_last_errno();
+    }
+    file->locked = true;
+    return 0;
+}
+
+int32_t nrq_fs_file_try_lock(void* file_ptr, int32_t exclusive,
+                             int32_t* out_acquired) {
+    if (out_acquired != nullptr) *out_acquired = 0;
+    if (file_ptr == nullptr || out_acquired == nullptr) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    const bool want_exclusive = exclusive != 0;
+    if (want_exclusive && !file->writable) return ERROR_ACCESS_DENIED;
+    if (!want_exclusive && !file->readable) return ERROR_ACCESS_DENIED;
+    if (file->locked) return ERROR_LOCK_VIOLATION;
+    const int operation = (want_exclusive ? LOCK_EX : LOCK_SH) | LOCK_NB;
+    for (;;) {
+        if (::flock(file->fd, operation) == 0) {
+            file->locked = true;
+            *out_acquired = 1;
+            return 0;
+        }
+        if (errno == EINTR) continue;
+        if (errno == EWOULDBLOCK || errno == EAGAIN) return 0;
+        return status_from_last_errno();
+    }
+}
+
+int32_t nrq_fs_file_unlock(void* file_ptr) {
+    if (file_ptr == nullptr) return ERROR_INVALID_PARAMETER;
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    if (!file->locked) return 0;
+    for (;;) {
+        if (::flock(file->fd, LOCK_UN) == 0) break;
+        if (errno == EINTR) continue;
+        return status_from_last_errno();
+    }
+    file->locked = false;
     return 0;
 }
 

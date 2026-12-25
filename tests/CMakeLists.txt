@@ -94,6 +94,7 @@ add_executable(nirqoba_unit_tests
   unit/io_test.cpp
   unit/env_test.cpp
   unit/fs_stream_test.cpp
+  unit/fs_atomic_lock_test.cpp
   unit/fs_system_test.cpp
   unit/glob_test.cpp
   unit/process_test.cpp

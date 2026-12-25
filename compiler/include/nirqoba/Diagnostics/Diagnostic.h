@@ -194,6 +194,9 @@ inline constexpr const char* kTestFailed = "NRQ5014";
 // An executable was requested for a target that differs from the host; only
 // `--emit=obj` (or LLVM/assembly output) is available for cross targets.
 inline constexpr const char* kCrossTargetLinkUnsupported = "NRQ5015";
+// `--dep-info <path>` could not be written (missing parent directory, read-only
+// destination, or an I/O error).
+inline constexpr const char* kDependencyInfoFailed = "NRQ5016";
 }  // namespace diag
 
 struct Diagnostic {

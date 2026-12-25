@@ -45,12 +45,20 @@ struct SynchronousInstantiationGuard {
   int& depth_;
 };
 
+// Shared bounds for generic instantiation. The per-template budget counts
+// distinct work requests, not written mentions, so it is deliberately generous
+// enough for large generic programs; the nesting and synchronous-depth guards
+// remain the primary stop for polymorphic recursion that never converges.
+constexpr int kMaxTypeNesting = 32;
+constexpr int kMaxSynchronousDepth = 32;
+constexpr int kMaxTemplateInstances = 4096;
+
 // How deeply a type nests its own structure: each pointer, array, container and
 // type argument adds a level. Polymorphic recursion grows this without bound, so
-// the guards read it before any catalog or AST work. The walk stops itself at 33
-// levels, which is already past every budget: a cyclic type cannot spin it.
+// the guards read it before any catalog or AST work. The walk stops itself just
+// past the nesting budget: a cyclic type cannot spin it.
 static int type_nesting_depth(const Type& type, int depth = 0) {
-  constexpr int kGiveUpAt = 33;
+  constexpr int kGiveUpAt = kMaxTypeNesting + 1;
   if (depth >= kGiveUpAt) return depth;
   int deepest = depth;
   const auto visit = [&](const Type& nested) {
@@ -8485,6 +8493,23 @@ bool coverage_useful_impl(
   if (query.empty()) return matrix.empty();
   if (columns.empty()) return true;
 
+  // A row of wildcards covers every value of every remaining column. Without
+  // this check a bound payload (`Ok(project)`) still expands the payload's whole
+  // type graph, and a large struct with many bool/enum fields can exhaust the
+  // budget and be misreported as an uncovered variant (NRQ3037).
+  if (std::all_of(query.begin(), query.end(), [](const Pattern* pattern) {
+        return coverage_is_wildcard(pattern);
+      })) {
+    for (const auto& row : matrix) {
+      if (row.size() != query.size()) continue;
+      if (std::all_of(row.begin(), row.end(), [](const Pattern* pattern) {
+            return coverage_is_wildcard(pattern);
+          })) {
+        return false;
+      }
+    }
+  }
+
   std::vector<const Pattern*> query_alternatives;
   coverage_alternatives(query[0], query_alternatives);
   if (query_alternatives.size() > 1) {
@@ -12671,10 +12696,6 @@ bool TypeChecker::admit_instantiation(const std::string& template_key,
                                       const std::vector<Type>& type_args,
                                       const SourceLocation& location,
                                       bool charge) {
-  constexpr int kMaxTypeNesting = 32;
-  constexpr int kMaxSynchronousDepth = 32;
-  constexpr int kMaxTemplateInstances = 128;
-
   // (a) A type argument has to stay shallow: each instantiation of a template
   // that passes its own argument back in deeper grows this by one, forever.
   for (const Type& argument : type_args) {
@@ -12728,7 +12749,6 @@ bool TypeChecker::admit_instantiation(const std::string& template_key,
 
 bool TypeChecker::reserve_generic_instance(const std::string& template_key,
                                            const SourceLocation& location) {
-  constexpr int kMaxTemplateInstances = 128;
   int& count = template_instantiation_counts_[template_key];
   if (count >= kMaxTemplateInstances) {
     if (reported_unbounded_templates_.insert(template_key).second) {
@@ -20145,21 +20165,23 @@ Type TypeChecker::check_call(CallExpr& call) {
     // chain counts this lambda's own recursion, and the per-template counter is
     // consulted before expanding a template (it is raised only by the
     // instantiation front doors this lambda delegates to).
-    if (type_nesting_depth(type) > 32) {
+    if (type_nesting_depth(type) > kMaxTypeNesting) {
       if (reported_unbounded_templates_.insert("resolve_generic_type").second) {
         diagnostics_.error(
             diag::kGenericInstantiationUnbounded, call.location(),
-            "a type nests more than 32 levels deep while being resolved; the "
-            "instantiation does not converge");
+            "a type nests more than " + std::to_string(kMaxTypeNesting) +
+                " levels deep while being resolved; the instantiation does not "
+                "converge");
       }
       return Type::error();
     }
-    if (instantiation_depth_ > 32) {
+    if (instantiation_depth_ > kMaxSynchronousDepth) {
       if (reported_unbounded_templates_.insert("resolve_generic_type").second) {
         diagnostics_.error(
             diag::kGenericInstantiationUnbounded, call.location(),
-            "resolving a type recursed more than 32 synchronous levels deep; "
-            "the instantiation does not converge");
+            "resolving a type recursed more than " +
+                std::to_string(kMaxSynchronousDepth) +
+                " synchronous levels deep; the instantiation does not converge");
       }
       return Type::error();
     }
@@ -20168,7 +20190,7 @@ Type TypeChecker::check_call(CallExpr& call) {
     if (!template_name.empty()) {
       const auto count = template_instantiation_counts_.find(template_name);
       if (count != template_instantiation_counts_.end() &&
-          count->second > 128) {
+          count->second > kMaxTemplateInstances) {
         if (reported_unbounded_templates_.insert("resolve_generic_type").second) {
           diagnostics_.error(
               diag::kGenericInstantiationUnbounded, call.location(),

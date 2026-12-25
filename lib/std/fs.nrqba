@@ -29,6 +29,11 @@ extern "C" __cdecl int32 function nrq_fs_write_bytes(
     ptr void data,
     int64 len
 );
+extern "C" __cdecl int32 function nrq_fs_write_atomic(
+    ptr byte path,
+    ptr byte data,
+    int64 len
+);
 extern "C" __cdecl int32 function nrq_fs_exists(ptr byte path);
 extern "C" __cdecl int32 function nrq_fs_same_file(
     ptr byte first,
@@ -154,6 +159,16 @@ extern "C" __cdecl int32 function nrq_fs_file_truncate(
     ptr void file,
     int64 size
 );
+extern "C" __cdecl int32 function nrq_fs_file_lock(
+    ptr void file,
+    int32 exclusive
+);
+extern "C" __cdecl int32 function nrq_fs_file_try_lock(
+    ptr void file,
+    int32 exclusive,
+    ptr int32 out_acquired
+);
+extern "C" __cdecl int32 function nrq_fs_file_unlock(ptr void file);
 extern "C" __cdecl int32 function nrq_fs_file_close(ptr void file);
 
 // Metadata for one filesystem entry. `attributes` is a portable bit mask:
@@ -342,6 +357,44 @@ public Result<string_owned, int> function read_text(string path) {
 // Writes UTF-8 text to `path`, creating or truncating the file.
 public Result<bool, int> function write_text(string path, string content) {
     let int32 status = nrq_file_write_text(path, content);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Atomically replaces `path` with all bytes from `data`: the contents are
+// written to a temporary file in the same directory, flushed to storage, and
+// renamed over the destination, so readers observe either the old file or the
+// complete new one. Returns the number of bytes written.
+public Result<int, int> function write_atomic(
+    string path,
+    borrow ptr List<uint8> data
+) {
+    let int count = (*data).len;
+    var int32 status = 0 as int32;
+    if (count <= 0) {
+        status = nrq_fs_write_atomic(path, nullptr, 0 as int64);
+    } else {
+        status = nrq_fs_write_atomic(path, &(*data).items[0], count as int64);
+    }
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(count);
+}
+
+// Atomically replaces `path` with UTF-8 `content`, following the same
+// temp-file, flush, and rename contract as `write_atomic`.
+public Result<bool, int> function write_text_atomic(
+    string path,
+    string content
+) {
+    let int32 status = nrq_fs_write_atomic(
+        path,
+        content,
+        content.length as int64
+    );
     if (status != (0 as int32)) {
         return result.err(status as int);
     }
@@ -805,6 +858,83 @@ public class File {
             return result.err(6);
         }
         let int32 status = nrq_fs_file_truncate(self.handle, length);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Acquires a shared advisory whole-file lock, blocking until it is
+    // granted. The handle must be readable. Locking an already-locked handle
+    // is an error; closing the handle releases any lock it holds.
+    public Result<bool, int> function lock_shared() {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        let int32 status = nrq_fs_file_lock(self.handle, 0 as int32);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Acquires an exclusive advisory whole-file lock, blocking until it is
+    // granted. The handle must be writable. Other handles with conflicting
+    // locks cannot acquire them until this lock is released.
+    public Result<bool, int> function lock_exclusive() {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        let int32 status = nrq_fs_file_lock(self.handle, 1 as int32);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Attempts an exclusive advisory lock without blocking. Returns
+    // `Ok(true)` when acquired and `Ok(false)` when another lock conflicts.
+    public Result<bool, int> function try_lock() {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        var int32 acquired = 0 as int32;
+        let int32 status = nrq_fs_file_try_lock(
+            self.handle,
+            1 as int32,
+            &acquired
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(acquired != (0 as int32));
+    }
+
+    // Attempts a shared advisory lock without blocking. Returns `Ok(true)`
+    // when acquired and `Ok(false)` when an exclusive lock conflicts.
+    public Result<bool, int> function try_lock_shared() {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        var int32 acquired = 0 as int32;
+        let int32 status = nrq_fs_file_try_lock(
+            self.handle,
+            0 as int32,
+            &acquired
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(acquired != (0 as int32));
+    }
+
+    // Releases an advisory lock held by this handle. Unlocking an unlocked
+    // handle is harmless and returns `Ok(true)`.
+    public Result<bool, int> function unlock() {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        let int32 status = nrq_fs_file_unlock(self.handle);
         if (status != (0 as int32)) {
             return result.err(status as int);
         }

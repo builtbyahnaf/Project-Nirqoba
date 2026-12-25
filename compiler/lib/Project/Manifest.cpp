@@ -240,17 +240,30 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
     }
 
     if (section == "build") {
-      if (key == "link_libs" || key == "link_args") {
+      if (key == "link_libs" || key == "link_search_paths" ||
+          key == "link_args") {
         if (!is_array_value(value))
           return fail(line_number,
                       "expected an array of strings for '" + key + "'");
-        vector<string>& target =
-            (key == "link_libs") ? out.link_libs : out.link_args;
         for (const string& item : split_list(value.substr(1, value.size() - 2))) {
           if (!is_string_value(item))
             return fail(line_number,
                         "expected a quoted string inside '" + key + "'");
-          target.push_back(unquote(item));
+          const string entry = unquote(item);
+          if (key == "link_libs") {
+            out.link_libs.push_back(entry);
+          } else if (key == "link_args") {
+            out.link_args.push_back(entry);
+          } else {
+            // A library directory is read from the manifest that declares it,
+            // so a dependency's relative path keeps pointing at its own tree.
+            const fs::path directory(entry);
+            const fs::path resolved =
+                (directory.is_absolute() ? directory
+                                         : out.root / directory)
+                    .lexically_normal();
+            out.link_search_paths.push_back(resolved.string());
+          }
         }
       }
       continue;

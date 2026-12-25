@@ -1,0 +1,126 @@
+import fs;
+import list;
+import path;
+import result;
+
+// Atomic replacement and advisory locking through the standard library.
+int function expect(bool condition, int failures) {
+    if (condition) {
+        return failures;
+    }
+    return failures + 1;
+}
+
+int function main() {
+    var int failures = 0;
+    let result.Result<string_owned, int> temporary = fs.create_temp_dir("nrqfs-atomic-lock-");
+    switch (temporary) {
+        case Result.Ok(string_owned root): {
+            let string_owned target = path.join(root, "state.txt");
+            failures = expect(fs.write_text(target, "initial").is_ok(), failures);
+            failures = expect(fs.write_text_atomic(target, "replaced text").is_ok(), failures);
+
+            let result.Result<string_owned, int> loaded = fs.read_text(target);
+            switch (loaded) {
+                case Result.Ok(string_owned text): {
+                    failures = expect(text == "replaced text", failures);
+                }
+                case Result.Err(int code): { failures = failures + 1; }
+            }
+
+            var list.List<uint8> payload = list.list_new<uint8>(3);
+            list.list_push<uint8>(&payload, 0 as uint8);
+            list.list_push<uint8>(&payload, 65 as uint8);
+            list.list_push<uint8>(&payload, 255 as uint8);
+            let result.Result<int, int> atomic_bytes = fs.write_atomic(target, &payload);
+            switch (atomic_bytes) {
+                case Result.Ok(int count): {
+                    failures = expect(count == 3, failures);
+                }
+                case Result.Err(int code): { failures = failures + 1; }
+            }
+            let result.Result<list.List<uint8>, int> raw = fs.read_bytes(target);
+            switch (raw) {
+                case Result.Ok(list.List<uint8> bytes): {
+                    failures = expect(list.list_len<uint8>(&bytes) == 3, failures);
+                    failures = expect((list.list_get<uint8>(&bytes, 0) as int) == 0, failures);
+                    failures = expect((list.list_get<uint8>(&bytes, 1) as int) == 65, failures);
+                    failures = expect((list.list_get<uint8>(&bytes, 2) as int) == 255, failures);
+                }
+                case Result.Err(int code): { failures = failures + 1; }
+            }
+
+            let result.Result<fs.File, int> first_open = fs.File.open_existing(target);
+            let result.Result<fs.File, int> second_open = fs.File.open_existing(target);
+            let result.Result<fs.File, int> writer_open = fs.File.open(
+                target,
+                fs.open_read() | fs.open_write()
+            );
+            switch (first_open) {
+                case Result.Ok(fs.File first_file): {
+                    var fs.File first = first_file;
+                    switch (second_open) {
+                        case Result.Ok(fs.File second_file): {
+                            var fs.File second = second_file;
+                            switch (writer_open) {
+                                case Result.Ok(fs.File writer_file): {
+                                    var fs.File writer = writer_file;
+                                    failures = expect(first.lock_shared().is_ok(), failures);
+                                    let result.Result<bool, int> second_shared = second.try_lock_shared();
+                                    switch (second_shared) {
+                                        case Result.Ok(bool acquired): {
+                                            failures = expect(acquired, failures);
+                                        }
+                                        case Result.Err(int code): { failures = failures + 1; }
+                                    }
+                                    let result.Result<bool, int> writer_blocked = writer.try_lock();
+                                    switch (writer_blocked) {
+                                        case Result.Ok(bool acquired): {
+                                            failures = expect(acquired == false, failures);
+                                        }
+                                        case Result.Err(int code): { failures = failures + 1; }
+                                    }
+                                    failures = expect(first.unlock().is_ok(), failures);
+                                    failures = expect(second.unlock().is_ok(), failures);
+                                    failures = expect(writer.lock_exclusive().is_ok(), failures);
+                                    let result.Result<bool, int> shared_blocked = first.try_lock_shared();
+                                    switch (shared_blocked) {
+                                        case Result.Ok(bool acquired): {
+                                            failures = expect(acquired == false, failures);
+                                        }
+                                        case Result.Err(int code): { failures = failures + 1; }
+                                    }
+                                    failures = expect(writer.unlock().is_ok(), failures);
+                                    let result.Result<bool, int> shared_again = first.try_lock_shared();
+                                    switch (shared_again) {
+                                        case Result.Ok(bool acquired): {
+                                            failures = expect(acquired, failures);
+                                        }
+                                        case Result.Err(int code): { failures = failures + 1; }
+                                    }
+                                    failures = expect(first.unlock().is_ok(), failures);
+                                    failures = expect(first.unlock().is_ok(), failures);
+                                    writer.close();
+                                }
+                                case Result.Err(int code): { failures = failures + 1; }
+                            }
+                            second.close();
+                        }
+                        case Result.Err(int code): { failures = failures + 1; }
+                    }
+                    first.close();
+                }
+                case Result.Err(int code): { failures = failures + 1; }
+            }
+
+            failures = expect(fs.remove_dir_all(root).is_ok(), failures);
+        }
+        case Result.Err(int code): { failures = failures + 1; }
+    }
+    print(failures);
+    if (failures == 0) {
+        print("fs_atomic_lock_ok");
+        return 0;
+    }
+    return 1;
+}

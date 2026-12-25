@@ -49,6 +49,12 @@ struct PipelineOptions {
   std::vector<std::string> module_search_paths;
   std::string output_path;      // path for the final artifact (.obj or .exe)
   std::string obj_path;         // intermediate .obj (used when emit == Exe)
+  // `--dep-info <path>`: when non-empty, write the normalized absolute path of
+  // every source file read by module resolution (roots and transitive imports),
+  // sorted and unique, one per line.
+  std::string dep_info_path;
+  // `--message-format=json`: render diagnostics as newline-delimited JSON.
+  bool json_diagnostics = false;
   std::string toolchain_json;   // empty = use default location
   EmitKind emit = EmitKind::Exe;
   bool verbose = false;
@@ -82,6 +88,7 @@ struct PipelineOptions {
   // Extra libraries (`--link-lib`) and raw flags (`--link-arg`) appended to
   // the final system linker invocation.
   std::vector<std::string> link_libs;
+  std::vector<std::string> link_search_paths;
   std::vector<std::string> link_args;
   // Selects the runtime the program is built for. One value decides what the
   // lowering emits, which ABI symbol the module requires and which library the

@@ -48,6 +48,7 @@ compiling a source file (see [Platform and Target Report](#platform-and-target-r
 | `--debug-enabled` | Development configuration: link `nirqoba_runtime_debug.lib` and enable GC instrumentation/tags and Rust-style diagnostics. |
 | `--keep-artifacts` | Keep generated `.obj` and `.exe` after `nirqoba run`. |
 | `--link-lib <name>` | Link an additional native library (e.g., `user32`, `gdi32`, `vulkan-1`); repeatable. |
+| `--link-search-path <dir>` | Add a directory to the linker's library search path (`/LIBPATH:` on Windows, `-L` on POSIX); repeatable. |
 | `--link-arg <arg>` | Forward a custom argument or path flag to the native linker; repeatable. |
 | `--warnings=<spec>` | Warning selection: comma-separated baseline keywords (`all`, `none`, `low`, `medium`, `high`) and codes (`NRQ4001`, `+NRQ4001`, `-NRQ4001`). A positive-code-only spec selects exactly those codes. Also accepted as two arguments (`--warnings high`). |
 | `--warning-level=<l>` | Minimum displayed warning level: `low` (default), `medium`, `high`. |
