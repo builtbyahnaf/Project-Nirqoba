@@ -7,8 +7,16 @@ module terminal;
 // `FlushFileBuffers`) to provide raw-mode toggling, ANSI/24-bit TrueColor
 // sequence emission, and non-blocking keyboard event polling for TUI apps
 // and console games.
+//
+// Every declaration is guarded by `@cfg(capability("terminal"))`. The
+// capability catalog grants `terminal` only to Windows targets, so on a target
+// that does not claim it (for example Linux) this module is present as an
+// empty module and nothing in it is compiled. `--capability=-terminal` hides
+// it on Windows too; `--capability=+terminal` is an explicit opt-in that
+// includes it elsewhere.
 
 // Exact 20-byte Win32 `INPUT_RECORD` layout (KEY_EVENT_RECORD arm).
+@cfg(capability("terminal"))
 @repr(C)
 struct WinInputRecord {
     public uint16 event_type;
@@ -21,16 +29,25 @@ struct WinInputRecord {
     public uint32 control_key_state;
 }
 
+@cfg(capability("terminal"))
 extern "C" __stdcall ptr byte function GetStdHandle(int32 std_handle);
+@cfg(capability("terminal"))
 extern "C" __stdcall int32 function GetConsoleMode(ptr byte handle, ptr uint32 mode);
+@cfg(capability("terminal"))
 extern "C" __stdcall int32 function SetConsoleMode(ptr byte handle, uint32 mode);
+@cfg(capability("terminal"))
 extern "C" __stdcall int32 function GetNumberOfConsoleInputEvents(ptr byte handle, ptr uint32 count);
+@cfg(capability("terminal"))
 extern "C" __stdcall int32 function ReadConsoleInputA(ptr byte handle, ptr WinInputRecord buffer, uint32 length, ptr uint32 events_read);
+@cfg(capability("terminal"))
 extern "C" __stdcall int32 function FlushFileBuffers(ptr byte handle);
+@cfg(capability("terminal"))
 extern "C" __cdecl int32 function printf(ptr byte format, ...);
+@cfg(capability("terminal"))
 extern "C" __cdecl int32 function fflush(int64 stream);
 
 // High-level keyboard event returned by `Terminal.poll_key()`.
+@cfg(capability("terminal"))
 class KeyEvent {
     private bool present;
     private bool down;
@@ -71,6 +88,7 @@ class KeyEvent {
 
 // Manages Win32 console handles, original mode restoration, ANSI output,
 // and non-blocking key polling.
+@cfg(capability("terminal"))
 class Terminal {
     private ptr byte stdin_handle;
     private ptr byte stdout_handle;

@@ -1,0 +1,77 @@
+module platform;
+
+// Compile-time platform queries for portable code.
+//
+// Every function here wraps a compiler platform builtin as a `comptime`
+// function: the answer is fixed when the target is resolved, so these belong
+// in `const` initializers, `static_assert`, and comptime functions. For code
+// that must exist on only some targets, guard the declaration with `@cfg(...)`
+// instead; for runtime expressions, the builtins themselves fold to constants
+// during compilation.
+//
+// The queries describe the target selected by `--target`/`--target-profile`
+// (the host when nothing was named). `--capability=+name`/`-name` changes what
+// `supports_terminal()` reports without changing the target's identity.
+//
+// `has_capability("name")` is not wrapped here because the builtin requires a
+// string literal; call it directly for capabilities other than `terminal`.
+
+// The target operating system: "windows", "linux", "macos", "freebsd",
+// "other", or "unknown".
+public comptime string function current_os() {
+    return target_os();
+}
+
+// The target architecture name: "x86_64", "aarch64", "x86", "arm",
+// "riscv64", "other", or "unknown".
+public comptime string function current_arch() {
+    return target_arch();
+}
+
+// True when the compilation target is Windows.
+public comptime bool function is_windows() {
+    return target_os() == "windows";
+}
+
+// True when the compilation target is Linux.
+public comptime bool function is_linux() {
+    return target_os() == "linux";
+}
+
+// True when the target matches the host the compiler runs on.
+public comptime bool function is_host_target() {
+    return target_is_host();
+}
+
+// True when the target differs from the host (a cross compilation).
+public comptime bool function is_cross_target() {
+    return target_is_cross();
+}
+
+// True when the resolved target advertises the `terminal` capability.
+public comptime bool function supports_terminal() {
+    return has_capability("terminal");
+}
+
+// Pointer width of the target in bits (32 or 64).
+public comptime int function pointer_bits() {
+    return target_pointer_bits();
+}
+
+// The directory separator used by the target platform: `\` on Windows, `/`
+// everywhere else.
+public comptime string function path_separator() {
+    if (is_windows()) {
+        return "\\";
+    }
+    return "/";
+}
+
+// The conventional line ending of the target platform: CRLF on Windows, LF
+// everywhere else.
+public comptime string function line_ending() {
+    if (is_windows()) {
+        return "\r\n";
+    }
+    return "\n";
+}
