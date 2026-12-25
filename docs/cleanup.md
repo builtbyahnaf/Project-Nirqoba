@@ -113,6 +113,33 @@ manager.
   checks a 500-round native event create/drop loop against
   `GetProcessHandleCount`.
 
+## 5a. TIR cleanup audit (`1.151-beta`)
+
+The `1.151-beta` audit re-checked early returns, propagated errors, nesting,
+partial initialization, reassignment, aliasing and exceptional cleanup against
+the existing TIR cleanup implementation and its memory-model fixtures. No TIR
+cleanup change was made in this milestone, and no per-element runtime guard was
+added; the compiler remains responsible for proving cleanup at compile time.
+
+The documented limits therefore remain unchanged and are recorded in
+`docs/TODO.md`:
+
+- generic owning-element teardown for an `owned_array` stays with container
+  `Drop`/`OwnedSlab<T>` (the automatic scan covers `string_owned` slots);
+- foreign-returned nested managed aggregates skip cleanup to avoid invalid free
+  across allocator provenance;
+- borrowed/deferred temporary pointee cleanup stays live to scope exit instead
+  of expression exit;
+- QA2-03 dynamic-index fixed-array element moves, per-element owned/ADT
+  teardown guards, owned-array element overwrite destruction and full closure
+  nested-move support remain as recorded in `docs/TODO.md`; SC-02/SC-03 remain
+  source-only candidates without a concrete failing fixture.
+
+The existing targeted cleanup fixtures (early return, error propagation,
+partial initialization, drops, closures, ADT/attempt drop walks and owned-array
+overwrite) are re-run as regression evidence for the release; passing them does
+not turn the documented unsupported cases into closures.
+
 ## 5b. Runtime callback contexts, events and timers (`1.147-beta`)
 
 The explicit-context callback registrations and the `event.*`/`timer.*`
