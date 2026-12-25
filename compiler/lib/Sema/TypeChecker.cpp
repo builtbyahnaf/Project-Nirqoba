@@ -2930,7 +2930,53 @@ bool TypeChecker::try_check_impl_method_call(CallExpr& call,
   return true;
 }
 
+void TypeChecker::register_excluded_declarations(
+    const Program& program, const std::string& module_name) {
+  for (const Program::ExcludedDecl& declaration : program.excluded_decls()) {
+    if (declaration.name.empty()) continue;
+    excluded_decls_[declaration.name].push_back({&declaration, module_name});
+  }
+}
+
+bool TypeChecker::report_excluded_declaration(
+    std::initializer_list<std::string> candidates,
+    const SourceLocation& location) {
+  for (const std::string& candidate : candidates) {
+    if (candidate.empty()) continue;
+    const Program::ExcludedDecl* match = nullptr;
+    if (const auto it = excluded_decls_.find(candidate);
+        it != excluded_decls_.end() && !it->second.empty()) {
+      match = it->second.front().declaration;
+    } else {
+      // A qualified lookup (`module.Owner.member`) names the same declaration
+      // the module recorded as `Owner.member`.
+      for (const auto& entry : excluded_decls_) {
+        const std::string suffix = "." + entry.first;
+        if (candidate.size() > suffix.size() &&
+            candidate.compare(candidate.size() - suffix.size(), suffix.size(),
+                              suffix) == 0 &&
+            !entry.second.empty()) {
+          match = entry.second.front().declaration;
+          break;
+        }
+      }
+    }
+    if (match == nullptr) continue;
+    const string dedup = match->name + "@" + std::to_string(location.line);
+    if (!reported_excluded_decls_.insert(dedup).second) return true;
+    diagnostics_.error(
+        diag::kNoActiveCfgDeclaration, location,
+        match->kind + " '" + match->name + "' is not available for target '" +
+            target_platform_.triple + "': excluded by " + match->predicate);
+    return true;
+  }
+  return false;
+}
+
 bool TypeChecker::check(Program& program) {
+  excluded_decls_.clear();
+  reported_excluded_decls_.clear();
+  register_excluded_declarations(program, program.module_name());
   functions_.clear();
   structs_.clear();
   type_aliases_.clear();
@@ -3303,6 +3349,12 @@ void TypeChecker::analyze_struct_types() {
 }
 
 bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
+  excluded_decls_.clear();
+  reported_excluded_decls_.clear();
+  for (const auto& unit : modules) {
+    if (!unit || !unit->ast) continue;
+    register_excluded_declarations(*unit->ast, unit->name);
+  }
   functions_.clear();
   structs_.clear();
   type_aliases_.clear();
@@ -4539,6 +4591,19 @@ Type TypeChecker::check_readonly_working_call(CallExpr& call, Symbol* receiver) 
 void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaration) {
   // A `Result<T, E>` constructor learns T and E from the destination, and generic
   // structs / ADTs inherit expected type parameters from the binding annotation.
+  if (declaration.has_annotation()) {
+    const Type& annotation = declaration.annotation();
+    if (annotation.is_struct()) {
+      const string& name = annotation.struct_name();
+      if (find_struct(name) == nullptr && find_enum(name) == nullptr &&
+          find_adt(name) == nullptr && find_type_alias(name) == nullptr &&
+          find_generic_struct(name) == nullptr &&
+          find_generic_enum(name) == nullptr) {
+        report_excluded_declaration({name, annotation.to_string()},
+                                    declaration.location());
+      }
+    }
+  }
   Type declared_annotation = declaration.has_annotation()
                                  ? resolve_aggregate_type(declaration.annotation())
                                  : Type{};
@@ -9405,9 +9470,12 @@ void TypeChecker::check_pattern_variant(Pattern& pattern,
       }
     }
     if (!found) {
-      diagnostics_.error(diag::kUnknownField, pattern.location,
-                         "enum '" + info->name + "' has no variant '" +
-                             variant_name + "'");
+      if (!report_excluded_declaration(
+              {info->name + "." + variant_name}, pattern.location)) {
+        diagnostics_.error(diag::kUnknownField, pattern.location,
+                           "enum '" + info->name + "' has no variant '" +
+                               variant_name + "'");
+      }
       context.had_error = true;
     } else {
       pattern.literal_kind = PatternLiteralKind::EnumVariant;
@@ -9567,9 +9635,14 @@ void TypeChecker::check_pattern_struct(Pattern& pattern, const Type& expected,
       }
     }
     if (index < 0) {
-      diagnostics_.error(diag::kUnknownField, field.location,
-                         "struct '" + expected.to_string() +
-                             "' has no field '" + field.name + "'");
+      if (!report_excluded_declaration(
+              {expected.to_string() + "." + field.name,
+               expected.struct_name() + "." + field.name},
+              field.location)) {
+        diagnostics_.error(diag::kUnknownField, field.location,
+                           "struct '" + expected.to_string() +
+                               "' has no field '" + field.name + "'");
+      }
       context.had_error = true;
       if (field.pattern)
         check_pattern(*field.pattern, Type::error(), context);
@@ -11695,8 +11768,10 @@ Type TypeChecker::check_expression(Expr& expr) {
             name.set_ownership(ValueOwnership::Trivial);
           }
         } else {
-          diagnostics_.error(diag::kUndefinedName, name.location(),
-                             "use of undeclared variable '" + name.name() + "'");
+          if (!report_excluded_declaration({name.name()}, name.location())) {
+            diagnostics_.error(diag::kUndefinedName, name.location(),
+                               "use of undeclared variable '" + name.name() + "'");
+          }
         }
       } else {
         type = symbol->type;
@@ -16891,9 +16966,12 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
               used_generic_enum, expr.location());
           return adt_type;
         }
-        diagnostics_.error(diag::kUnknownField, expr.location(),
-                           "enum '" + adt_info->name + "' has no variant '" +
-                               expr.member() + "'");
+        if (!report_excluded_declaration(
+                {adt_info->name + "." + expr.member()}, expr.location())) {
+          diagnostics_.error(diag::kUnknownField, expr.location(),
+                             "enum '" + adt_info->name + "' has no variant '" +
+                                 expr.member() + "'");
+        }
         return Type::error();
       }
       if (const EnumInfo* info = find_enum(base_name)) {
@@ -16904,9 +16982,12 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
               base_name, expr.member(), {}, false, expr.location());
           return Type::enum_type(info->name);
         }
-        diagnostics_.error(diag::kUnknownField, expr.location(),
-                           "enum '" + info->name + "' has no enumerator '" +
-                               expr.member() + "'");
+        if (!report_excluded_declaration({info->name + "." + expr.member()},
+                                         expr.location())) {
+          diagnostics_.error(diag::kUnknownField, expr.location(),
+                             "enum '" + info->name + "' has no enumerator '" +
+                                 expr.member() + "'");
+        }
         return Type::error();
       }
       if (const ConstInfo* constant = find_const(base_name + "." + expr.member())) {
@@ -17011,9 +17092,13 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
       for (const auto& field : base_type.struct_fields()) {
         if (field.first == expr.member()) return field.second;
       }
-      diagnostics_.error(diag::kUnknownField, expr.location(),
-                         "'" + base_type.struct_name() + "' has no field '" +
-                             expr.member() + "'");
+      if (!report_excluded_declaration(
+              {base_type.struct_name() + "." + expr.member()},
+              expr.location())) {
+        diagnostics_.error(diag::kUnknownField, expr.location(),
+                           "'" + base_type.struct_name() + "' has no field '" +
+                               expr.member() + "'");
+      }
       return Type::error();
     }
     const string& sname = base_type.struct_name();
@@ -17080,8 +17165,14 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
         return field_type;
       }
     }
-    diagnostics_.error(diag::kUnknownField, expr.location(),
-                       "struct '" + sname + "' has no field '" + expr.member() + "'");
+    if (!report_excluded_declaration(
+            {canonical_struct_name(*info) + "." + expr.member(),
+             sname + "." + expr.member()},
+            expr.location())) {
+      diagnostics_.error(diag::kUnknownField, expr.location(),
+                         "struct '" + sname + "' has no field '" +
+                             expr.member() + "'");
+    }
     return Type::error();
   }
 
@@ -17211,8 +17302,10 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
   }
   const StructInfo* info = find_struct(expr.struct_name());
   if (info == nullptr) {
-    diagnostics_.error(diag::kUndefinedName, expr.location(),
-                       "undefined struct '" + expr.struct_name() + "'");
+    if (!report_excluded_declaration({expr.struct_name()}, expr.location())) {
+      diagnostics_.error(diag::kUndefinedName, expr.location(),
+                         "undefined struct '" + expr.struct_name() + "'");
+    }
     // Still check sub-expressions.
     if (expr.is_positional()) {
       for (const ExprPtr& e : expr.positional_inits())
@@ -17478,9 +17571,14 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       const Type init_type = check_expression(const_cast<Expr&>(*kv.second));
       expected_value_type_ = outer_expected;
       if (field_def == nullptr) {
-        diagnostics_.error(diag::kUnknownField, kv.second->location(),
-                           "struct '" + expr.struct_name() + "' has no field '" +
-                               field_name + "'");
+        if (!report_excluded_declaration(
+                {expr.struct_name() + "." + field_name,
+                 canonical_name + "." + field_name},
+                kv.second->location())) {
+          diagnostics_.error(diag::kUnknownField, kv.second->location(),
+                             "struct '" + expr.struct_name() + "' has no field '" +
+                                 field_name + "'");
+        }
       } else if (expected_field_type.is_c_function_pointer() &&
                  (init_type.is_function() || init_type.is_c_function_pointer())) {
         try_degrade_to_c_fn_ptr(const_cast<Expr&>(*kv.second),
@@ -17938,9 +18036,12 @@ Type TypeChecker::check_adt_constructor(CallExpr& call,
     if (tv == nullptr) {
       for (const ExprPtr& arg : call.arguments())
         check_expression(const_cast<Expr&>(*arg));
-      diagnostics_.error(diag::kUnknownField, call.location(),
-                         "enum '" + ge->name + "' has no variant '" +
-                             variant_name + "'");
+      if (!report_excluded_declaration({ge->name + "." + variant_name},
+                                       call.location())) {
+        diagnostics_.error(diag::kUnknownField, call.location(),
+                           "enum '" + ge->name + "' has no variant '" +
+                               variant_name + "'");
+      }
       return Type::error();
     }
     unordered_set<string> param_set(ge->type_parameters.begin(),
@@ -18012,9 +18113,12 @@ Type TypeChecker::check_adt_constructor(CallExpr& call,
   }
   if (variant == nullptr) {
     check_remaining_args();
-    diagnostics_.error(diag::kUnknownField, call.location(),
-                       "enum '" + adt_info->name + "' has no variant '" +
-                           variant_name + "'");
+    if (!report_excluded_declaration({adt_info->name + "." + variant_name},
+                                     call.location())) {
+      diagnostics_.error(diag::kUnknownField, call.location(),
+                         "enum '" + adt_info->name + "' has no variant '" +
+                             variant_name + "'");
+    }
     return Type::error();
   }
   if (!variant->has_payload()) {
@@ -18271,9 +18375,12 @@ Type TypeChecker::check_adt_method_call(CallExpr& call,
   }
   for (const ExprPtr& arg : call.arguments())
     check_expression(const_cast<Expr&>(*arg));
-  diagnostics_.error(diag::kUndefinedName, call.location(),
-                     "enum '" + adt_info->name + "' has no method '" +
-                         member + "'");
+  if (!report_excluded_declaration({adt_info->name + "." + member},
+                                   call.location())) {
+    diagnostics_.error(diag::kUndefinedName, call.location(),
+                       "enum '" + adt_info->name + "' has no method '" +
+                           member + "'");
+  }
   return Type::error();
 }
 
@@ -19407,9 +19514,12 @@ Type TypeChecker::check_call(CallExpr& call) {
           }
           // The receiver's type is a declared class, so a missing member is a
           // missing method rather than an unknown function.
-          diagnostics_.error(diag::kUnknownField, call.location(),
-                             "class '" + owner.struct_name() + "' has no method '" +
-                                 member + "'");
+          if (!report_excluded_declaration(
+                  {owner.struct_name() + "." + member}, call.location())) {
+            diagnostics_.error(diag::kUnknownField, call.location(),
+                               "class '" + owner.struct_name() +
+                                   "' has no method '" + member + "'");
+          }
           for (const ExprPtr& argument : call.arguments())
             check_expression(const_cast<Expr&>(*argument));
           return Type::error();
@@ -22396,8 +22506,16 @@ Type TypeChecker::check_call(CallExpr& call) {
     }
   }
   if (resolved == nullptr) {
-    diagnostics_.error(diag::kUndefinedName, call.location(),
-                       "call to undeclared function '" + call.callee() + "'");
+    std::string bare_callee = call.callee();
+    if (const std::size_t dot = bare_callee.rfind('.');
+        dot != std::string::npos) {
+      bare_callee = bare_callee.substr(dot + 1);
+    }
+    if (!report_excluded_declaration({call.callee(), bare_callee},
+                                     call.location())) {
+      diagnostics_.error(diag::kUndefinedName, call.location(),
+                         "call to undeclared function '" + call.callee() + "'");
+    }
     for (const ExprPtr& argument : call.arguments()) {
       check_expression(const_cast<Expr&>(*argument));
     }

@@ -870,6 +870,24 @@ class TypeChecker {
   // lowering sees the same type semantic analysis checked.
   void resolve_declaration_types(FunctionDecl& function);
 
+  // Declarations the parser removed for this target, keyed by name (`Owner.member`
+  // for members). When ordinary lookup fails, these turn a bare "undefined"
+  // diagnostic into NRQ2017 naming the `@cfg(...)` that excluded the declaration.
+  struct ExcludedDeclInfo {
+    const Program::ExcludedDecl* declaration = nullptr;
+    std::string module_name;
+  };
+  std::unordered_map<std::string, std::vector<ExcludedDeclInfo>>
+      excluded_decls_;
+  // One NRQ2017 per excluded declaration and source line: an annotation and a
+  // struct initializer on the same `let` line name the same missing type.
+  std::unordered_set<std::string> reported_excluded_decls_;
+  void register_excluded_declarations(const Program& program,
+                                      const std::string& module_name);
+  bool report_excluded_declaration(
+      std::initializer_list<std::string> candidates,
+      const SourceLocation& location);
+
   // Looks a function up by the spelling used at the call site, falling back to
   // the current module's namespace for unqualified names.
   const FunctionSignature* find_function(const std::string& name) const;
