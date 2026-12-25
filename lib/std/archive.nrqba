@@ -116,9 +116,11 @@ public ExtractOptions function default_extract_options() {
 
 // Outcome of `recover_extraction`. `complete` is true only when every planned
 // created target and directory was removed, every confirmed overwrite was
-// restored and verified, and the journal, backups and (when extraction created
-// it) the destination root were removed. A false value leaves the journal in
-// place for a later retry and identifies what could not be finished.
+// restored or already matched its recorded pre-image, and the journal, backups
+// and (when extraction created it) the destination root were removed. A false
+// value before journal commit retains the journal for a later retry; a final
+// backup-root or root-directory cleanup failure after the targets are restored
+// and the journal is gone reports false without a retry journal.
 public struct RecoveryReport {
     public int removed_files;
     public int restored_files;
@@ -2771,7 +2773,7 @@ bool function parse_journal_uint(string text, int64 max_value, borrow mut ptr in
     return false;
 }
 
-bool function verify_backup_file(string path, int64 expected_size, uint32 expected_crc) {
+bool function verify_file_matches(string path, int64 expected_size, uint32 expected_crc) {
     let result.Result<fs.File, int> opened =
         fs.File.open(path, fs.open_read() | fs.open_secure());
     switch (opened) {
@@ -3024,8 +3026,10 @@ bool function valid_recovery_target(string target) {
 
 // Recovers the interrupted extraction recorded in the destination-local
 // journal. Only canonical relative targets, planned backup names and confirmed
-// backup bytes are trusted. Callers must quiesce other writers to the
-// destination first; recovery is cooperative and never runs implicitly.
+// backup bytes are trusted. A retry after partial cleanup accepts a target only
+// when it already matches the recorded pre-image size and CRC while its backup
+// is gone. Callers must quiesce other writers to the destination first;
+// recovery is cooperative and never runs implicitly.
 public result.Result<RecoveryReport, int> function recover_extraction(string destination) {
     if (destination.length == 0) {
         return result.err(ERR_INVALID_ARGUMENT);
@@ -3113,7 +3117,7 @@ public result.Result<RecoveryReport, int> function recover_extraction(string des
                     case Result.Ok(fs.FileMetadata meta): {
                         if ((meta.attributes & attribute_reparse_point()) == 0 &&
                             (meta.attributes & attribute_directory()) == 0 &&
-                            verify_backup_file(backup_path, expected_size, expected_crc)) {
+                            verify_file_matches(backup_path, expected_size, expected_crc)) {
                             backup_ready = true;
                         }
                     }
@@ -3121,9 +3125,18 @@ public result.Result<RecoveryReport, int> function recover_extraction(string des
                 }
             }
             if (!backup_ready) {
-                // Never touch the target when its pre-image cannot be
-                // authenticated; leave the journal and backup for inspection.
-                report.complete = false;
+                // A retry after a partially completed cleanup may find the
+                // backup already removed while the target still holds the
+                // authenticated pre-image. Tolerate only that exact state;
+                // otherwise leave the target and journal untouched.
+                var bool target_is_preimage = false;
+                if (exists(target) && valid_recovery_target(target) &&
+                    verify_file_matches(target, expected_size, expected_crc)) {
+                    target_is_preimage = true;
+                }
+                if (!target_is_preimage) {
+                    report.complete = false;
+                }
             } else if (!valid_recovery_target(target)) {
                 report.complete = false;
             } else {
@@ -3174,17 +3187,9 @@ public result.Result<RecoveryReport, int> function recover_extraction(string des
         i = i - 1;
     }
     if (report.complete) {
-        // The journal is the commit point: once targets are back to their
-        // pre-extraction state it is removed before discarding backups.
-        let result.Result<bool, int> removed_journal = remove_file(journal);
-        switch (removed_journal) {
-            case Result.Ok(bool value): {
-                if (!value) { report.complete = false; }
-            }
-            case Result.Err(int code): { report.complete = false; }
-        }
-    }
-    if (report.complete) {
+        // Discard backups before the journal commit. A crash during this phase
+        // leaves a journal that a retry can still satisfy because every target
+        // already matches its recorded pre-image size and CRC.
         var int b = 0;
         while (b < string_count(&file_backups)) {
             let string_owned leaf = get_string(&file_backups, b);
@@ -3206,6 +3211,18 @@ public result.Result<RecoveryReport, int> function recover_extraction(string des
             }
             b = b + 1;
         }
+    }
+    if (report.complete) {
+        // The journal is the final commit point after backups are gone.
+        let result.Result<bool, int> removed_journal = remove_file(journal);
+        switch (removed_journal) {
+            case Result.Ok(bool value): {
+                if (!value) { report.complete = false; }
+            }
+            case Result.Err(int code): { report.complete = false; }
+        }
+    }
+    if (report.complete) {
         if (exists(backup_root)) {
             let result.Result<bool, int> removed_root = remove_dir(backup_root);
             switch (removed_root) {
