@@ -1,0 +1,18 @@
+// Constant, range, boundary, bitwise, unsigned and string-length facts are
+// proven statically by the strict verify engine.
+int function main() {
+    int a = 5;
+    uint64 u = 18446744073709551615u64;
+    int lo = -9223372036854775807 - 1;
+    verify {
+        require a == 5;
+        assert a + 1 == 6;
+        assert a > 0 && a < 10;
+        assert !(a == 6);
+        assert (a & 1) == 1;
+        assert u >= 0u64;
+        assert lo < 0;
+        assert "hello".length == 5;
+    }
+    return 0;
+}

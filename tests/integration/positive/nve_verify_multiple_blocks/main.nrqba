@@ -1,0 +1,9 @@
+int function main() {
+    int x = 1;
+    verify { require x == 1; }
+    x = 2;
+    verify { assert x == 2; }
+    x = 3;
+    verify { require x == 3; assert x - 3 == 0; }
+    return 0;
+}

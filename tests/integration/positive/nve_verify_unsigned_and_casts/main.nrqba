@@ -1,0 +1,11 @@
+int function main() {
+    uint64 u = 10u64;
+    int x = 300;
+    verify {
+        require u == 10u64;
+        assert (u - 5u64) == 5u64;
+        assert (x as int16) == (300 as int16);
+        assert (u as uint64) == 10u64;
+    }
+    return 0;
+}

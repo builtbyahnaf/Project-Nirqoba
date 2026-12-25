@@ -1,0 +1,11 @@
+int function main() {
+    int s = -5;
+    uint64 u = 5u64;
+    verify {
+        assert s < 0;
+        assert u > 0u64;
+        assert s + 10 == 5;
+        assert u + 10u64 == 15u64;
+    }
+    return 0;
+}
