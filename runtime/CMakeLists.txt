@@ -71,6 +71,10 @@ if(WIN32)
     src/async_sync.cpp
     src/future.cpp
     src/cancel.cpp
+    src/cancel_signal.h
+    src/cancel_signal_windows.cpp
+    src/event_windows.cpp
+    src/timer.cpp
     src/socket_windows.cpp
     src/gc.cpp
     src/gc_debug.cpp
@@ -133,6 +137,10 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/async_sync.cpp
     src/future.cpp
     src/cancel.cpp
+    src/cancel_signal.h
+    src/cancel_signal_linux.cpp
+    src/event_linux.cpp
+    src/timer.cpp
     src/alloc_hint.cpp
   )
 else()
