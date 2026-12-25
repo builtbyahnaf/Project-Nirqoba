@@ -12,6 +12,97 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.155-beta
+
+### Summary of Changes (since `1.151-beta`)
+
+Release label `1.151-beta` -> `1.155-beta`. This milestone is Reliability,
+Memory Safety & Limitation Mitigation: it closes or safely mitigates the
+highest-risk residual ownership, archive, process, DNS, cancellation,
+source-analysis and JSON performance gaps recorded in `1.151-beta`. Windows x64
+is the only validated target; native Linux validation is deferred in the
+`1.155-beta` section of `TODO_FOR_LINUX.md`, and macOS remains unsupported and
+unvalidated. Public contracts, HMMM + CDMM architecture, deterministic
+ownership and project boundaries are preserved; no functionality was added
+through C++/Rust/Python or external-runtime workarounds, and no Altair or
+Nirqoba-Graphics change was made.
+
+### Changes in the release
+
+- **Windows process containment and lifecycle hardening
+  (`runtime/include/nirqoba/runtime/process.h`, `runtime/src/process_windows.cpp`,
+  `lib/std/process.nrqba`):** each child is assigned to a per-child Job Object
+  with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, created `CREATE_SUSPENDED`,
+  assigned, then resumed. Reap/close terminates descendants before joining
+  reader threads; reader joins are bounded and use `CancelSynchronousIo`;
+  process handles stay open until free; waits no longer hold the process state
+  lock; named-pipe stdin is overlapped and interruptible through stop/io
+  events; `close_stdin` signals stop before taking the mutex; pipe-close is
+  normalized to `ERROR_BROKEN_PIPE`. Mode-1 capture and mode-3 unread spool are
+  capped at 16 MiB per stream, with explicit truncation reporting and spool
+  failure errors. Debug-only `nrq_debug_process_set_fail_spool(mode)` supports
+  failure-injection tests.
+- **Process ABI and std API additions
+  (`runtime/include/nirqoba/runtime/process.h`, `lib/std/process.nrqba`):**
+  added `nrq_process_wait_timeout`, `nrq_process_terminate_tree`,
+  `nrq_process_write_stdin_timeout` and `nrq_process_stream_truncated`, with
+  std `wait_timeout` (`Ok(true)` exited/reaped, `Ok(false)` timeout),
+  `terminate_tree`, `write_stdin_timeout`/`write_stdin_text_timeout` returning
+  `StdinWrite {written, timed_out}` (with `written` a lower bound on timeout),
+  and `stream_truncated`/`stdout_truncated`/`stderr_truncated`. Linux source
+  mirrors were updated; `terminate_tree` delegates to direct-child termination
+  on POSIX and was not compiled or validated natively. Process-level
+  cancellation tokens remain unintegrated; callers use timeouts plus
+  `terminate_tree`.
+- **Filesystem hard-link count
+  (`runtime/include/nirqoba/runtime/fs_ops.h`, `runtime/src/fs.cpp`,
+  `runtime/src/fs_linux.cpp`, `lib/std/fs.nrqba`):** added
+  `nrq_fs_link_count` (Windows and Linux source) exposed as `fs.link_count`,
+  with unit coverage for hard links, unlinked files, missing paths and null
+  arguments.
+- **Archive hard-link refusal, extraction journal and explicit recovery
+  (`lib/std/archive.nrqba`):** preflight refuses overwriting an existing target
+  whose link count is greater than one with `ERR_UNSAFE_PATH`. Extraction
+  writes and flushes the complete plan to
+  `<destination>/nrqba_archive_backup/journal.txt` before changing targets,
+  records `R`/`D`/`F` operations, confirms backups with size/CRC (`K` records)
+  before truncating a target, and blocks new extraction with
+  `ERR_RECOVERY_REQUIRED = 12` while a pending journal exists. Added
+  `archive.recover_extraction(destination)` returning `RecoveryReport
+  {removed_files, restored_files, removed_dirs, removed_backups, root_removed,
+  complete}`. The parser strictly rejects malformed/duplicate/non-canonical
+  records without touching targets; recovery preserves unconfirmed targets,
+  verifies backups before restoring confirmed overwrites, tolerates a missing
+  confirmed backup only when the target already matches the recorded size/CRC,
+  and deletes backups before the journal commit so cleanup can be retried.
+  Successful extraction removes the journal first (the success commit point),
+  then backups and the reserved backup root.
+- **Bounded DNS admission and explicit busy errors
+  (`runtime/include/nirqoba/runtime/net.h`, `runtime/src/dns_deadline.cpp`,
+  `runtime/src/socket_windows.cpp`, `lib/std/net.nrqba`, `lib/std/tls.nrqba`,
+  `lib/std/http.nrqba`):** resolver pools use four workers with a bounded
+  waiting queue (`kMaxQueuedWideDnsRequests = 32`, `kMaxQueuedDnsRequests =
+  32`); saturation immediately returns `NRQ_NET_ERR_BUSY = 14` with detail `0`,
+  surfaced as `NetError.Busy`/`TlsError.Busy`/`HttpError.Busy` (`error_name`
+  `busy`). Added debug `nrq_debug_dns_queue_capacity` and a persistent debug
+  hook for bounded-queue tests. Linux resolver-pool mirrors were updated as
+  source but not natively validated.
+- **JSON hot-path maintenance (`lib/std/json.nrqba`):** `index_remove` inlines
+  the shrink precondition before calling `index_shrink(capacity)` while
+  retaining `INDEX_SHRINK_MIN_CAPACITY = 1024`; `at`/`as_int` retain their
+  original bodies. An exploratory inline-accessor variant was rejected after a
+  paired run regressed `json_array_at_us` (`-15.4%`, `0/6`), and reverting the
+  accessors restored array access to flat.
+- **Documentation and evidence:** updated `docs/archive.md`, `docs/io.md`,
+  `docs/networking.md`, `docs/concurrency.md`, `docs/cleanup.md`,
+  `TODO_FOR_LINUX.md` (1.155 deferred Linux checklist), `docs/TODO.md`
+  (1.155 classification and validation record), `benchmarks/stdlib_perf/README.md`,
+  new `benchmarks/stdlib_perf/results-1.155-beta-windows-x64.json`,
+  `CMakeLists.txt` (version label `1.155-beta`), `README.md`, and this log.
+  Historical entries were preserved rather than deleted.
+
+---
+
 ## Version 1.151-beta
 
 ### Summary of Changes (since `1.147-beta`)
