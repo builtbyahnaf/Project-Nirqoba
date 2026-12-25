@@ -1,0 +1,177 @@
+import fs;
+import path;
+import result;
+
+// Handle-level identity and truncation: two handles on the same file compare
+// equal, a different file does not, closed handles report Err(6), and
+// truncation resizes without moving the offset while rejecting bad requests.
+int function expect(bool condition, int failures) {
+    if (condition) {
+        return failures;
+    }
+    return failures + 1;
+}
+
+int function main() {
+    var int failures = 0;
+    let result.Result<string_owned, int> temporary = fs.create_temp_dir("nrqfs-handle-");
+    switch (temporary) {
+        case Result.Ok(string_owned root): {
+            let string_owned first_path = path.join(root, "first.txt");
+            let string_owned second_path = path.join(root, "second.txt");
+            failures = expect(fs.write_text(first_path, "0123456789").is_ok(), failures);
+            failures = expect(fs.write_text(second_path, "other").is_ok(), failures);
+
+            let result.Result<fs.File, int> first_open = fs.File.open_existing(first_path);
+            switch (first_open) {
+                case Result.Ok(fs.File first_file): {
+                    var fs.File first = first_file;
+                    let result.Result<fs.File, int> second_open = fs.File.open_existing(first_path);
+                    switch (second_open) {
+                        case Result.Ok(fs.File second_file): {
+                            var fs.File second = second_file;
+                            let result.Result<bool, int> same = first.same_file(&second);
+                            switch (same) {
+                                case Result.Ok(bool value): { failures = expect(value, failures); }
+                                case Result.Err(int code): { failures = failures + 1; }
+                            }
+                            let result.Result<fs.File, int> other_open = fs.File.open_existing(second_path);
+                            switch (other_open) {
+                                case Result.Ok(fs.File other_file): {
+                                    var fs.File other = other_file;
+                                    let result.Result<bool, int> distinct = first.same_file(&other);
+                                    switch (distinct) {
+                                        case Result.Ok(bool value): {
+                                            failures = expect(value == false, failures);
+                                        }
+                                        case Result.Err(int code): { failures = failures + 1; }
+                                    }
+                                }
+                                case Result.Err(int code): { failures = failures + 1; }
+                            }
+                            second.close();
+                            let result.Result<bool, int> closed_same = first.same_file(&second);
+                            switch (closed_same) {
+                                case Result.Ok(bool value): { failures = failures + 1; }
+                                case Result.Err(int code): {
+                                    failures = expect(code == 6, failures);
+                                }
+                            }
+                        }
+                        case Result.Err(int code): { failures = failures + 1; }
+                    }
+                    first.close();
+                    let result.Result<bool, int> closed_truncate = first.truncate(1 as int64);
+                    switch (closed_truncate) {
+                        case Result.Ok(bool value): { failures = failures + 1; }
+                        case Result.Err(int code): { failures = expect(code == 6, failures); }
+                    }
+                }
+                case Result.Err(int code): { failures = failures + 1; }
+            }
+
+            let result.Result<fs.File, int> write_open = fs.File.open(
+                first_path,
+                fs.open_read() | fs.open_write()
+            );
+            switch (write_open) {
+                case Result.Ok(fs.File write_file): {
+                    var fs.File writer = write_file;
+                    let result.Result<int64, int> moved = writer.seek(4 as int64, fs.seek_begin());
+                    switch (moved) {
+                        case Result.Ok(int64 position): {
+                            failures = expect(position == 4 as int64, failures);
+                        }
+                        case Result.Err(int code): { failures = failures + 1; }
+                    }
+                    let result.Result<bool, int> shrunk = writer.truncate(6 as int64);
+                    switch (shrunk) {
+                        case Result.Ok(bool ok): { failures = expect(ok, failures); }
+                        case Result.Err(int code): { failures = failures + 1; }
+                    }
+                    let result.Result<int64, int> size = writer.size();
+                    switch (size) {
+                        case Result.Ok(int64 n): { failures = expect(n == 6 as int64, failures); }
+                        case Result.Err(int code): { failures = failures + 1; }
+                    }
+                    let result.Result<int64, int> tell = writer.tell();
+                    switch (tell) {
+                        case Result.Ok(int64 position): {
+                            failures = expect(position == 4 as int64, failures);
+                        }
+                        case Result.Err(int code): { failures = failures + 1; }
+                    }
+                    let result.Result<bool, int> negative = writer.truncate(-1 as int64);
+                    switch (negative) {
+                        case Result.Ok(bool ok): { failures = failures + 1; }
+                        case Result.Err(int code): { failures = expect(code != 0, failures); }
+                    }
+                    writer.close();
+                    let result.Result<string_owned, int> shrunk_text = fs.read_text(first_path);
+                    switch (shrunk_text) {
+                        case Result.Ok(string_owned text): {
+                            failures = expect(text == "012345", failures);
+                        }
+                        case Result.Err(int code): { failures = failures + 1; }
+                    }
+                }
+                case Result.Err(int code): { failures = failures + 1; }
+            }
+
+            let result.Result<fs.File, int> grow_open = fs.File.open(
+                first_path,
+                fs.open_read() | fs.open_write()
+            );
+            switch (grow_open) {
+                case Result.Ok(fs.File grow_file): {
+                    var fs.File grower = grow_file;
+                    let result.Result<bool, int> grown = grower.truncate(8 as int64);
+                    switch (grown) {
+                        case Result.Ok(bool ok): { failures = expect(ok, failures); }
+                        case Result.Err(int code): { failures = failures + 1; }
+                    }
+                    let result.Result<int64, int> size = grower.size();
+                    switch (size) {
+                        case Result.Ok(int64 n): { failures = expect(n == 8 as int64, failures); }
+                        case Result.Err(int code): { failures = failures + 1; }
+                    }
+                    let result.Result<bool, int> zeroed = grower.truncate(0 as int64);
+                    switch (zeroed) {
+                        case Result.Ok(bool ok): { failures = expect(ok, failures); }
+                        case Result.Err(int code): { failures = failures + 1; }
+                    }
+                    let result.Result<int64, int> empty_size = grower.size();
+                    switch (empty_size) {
+                        case Result.Ok(int64 n): { failures = expect(n == 0 as int64, failures); }
+                        case Result.Err(int code): { failures = failures + 1; }
+                    }
+                    grower.close();
+                }
+                case Result.Err(int code): { failures = failures + 1; }
+            }
+
+            let result.Result<fs.File, int> readonly_open = fs.File.open_existing(first_path);
+            switch (readonly_open) {
+                case Result.Ok(fs.File readonly_file): {
+                    var fs.File reader = readonly_file;
+                    let result.Result<bool, int> denied = reader.truncate(2 as int64);
+                    switch (denied) {
+                        case Result.Ok(bool ok): { failures = failures + 1; }
+                        case Result.Err(int code): { failures = expect(code != 0, failures); }
+                    }
+                    reader.close();
+                }
+                case Result.Err(int code): { failures = failures + 1; }
+            }
+
+            failures = expect(fs.remove_dir_all(root).is_ok(), failures);
+        }
+        case Result.Err(int code): { failures = failures + 1; }
+    }
+    print(failures);
+    if (failures == 0) {
+        print("fs_handle_ok");
+        return 0;
+    }
+    return 1;
+}
