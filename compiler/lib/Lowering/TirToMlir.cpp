@@ -1204,7 +1204,8 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "nrq_print_bool", "nrq_print_char", "nrq_print_string",
       "nrq_print_cstr", "nrq_strlen", "nrq_args_length", "nrq_args_get",
       "string.contains", "string.find", "string.trim", "string_builder.new",
-      "string_builder.append", "string_builder.build", "string_builder.free",
+      "string_builder.append", "string_builder.append_range",
+      "string_builder.build", "string_builder.free",
       "env.get", "env.variable", "env.has", "input",
       "math.sqrt", "sqrt", "math.sin", "sin", "math.cos", "cos",
       "math.abs", "abs", "math.floor", "floor", "math.ceil", "ceil",
@@ -10299,6 +10300,11 @@ class FunctionTranslator {
           runtime_sym = "nrq_string_builder_append";
           runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
           runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};
+        } else if (callee == "string_builder.append_range") {
+          runtime_sym = "nrq_string_builder_append_range";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {llvm_ptr_type(ctx_), llvm_ptr_type(ctx_),
+                             builder_.getI64Type(), builder_.getI64Type()};
         } else if (callee == "string_builder.build") {
           runtime_sym = "nrq_string_builder_build";
           runtime_ret_ty = llvm_ptr_type(ctx_);
