@@ -491,3 +491,34 @@ current runner.
   binary output is available through mode 3 chunks or mode 1 byte snapshots.
 - Only Windows x64 was built and validated for this phase. Linux process/io
   backends exist in source but were not validated here; macOS is unimplemented.
+
+
+## 6. `1.143-beta` output ordering and frame batching contract
+
+The `1.143-beta` audit verified the standard-stream path against the terminal
+helpers and added regression coverage:
+
+- `Terminal.write_ansi`, `clear_screen`, `move_cursor`, `set_fg_rgb`,
+  `set_bg_rgb`, `reset_style`, `hide_cursor` and `show_cursor` now build their
+  sequences and emit them through `io.write_stdout` instead of CRT
+  `printf`/`fflush`. Mixing these helpers with `io.write_stdout` and `print`
+  preserves call order on one thread; the old CRT-buffer reordering defect is
+  removed.
+- `Terminal.flush()` remains in the public API as a compatibility no-op. There
+  is no user-space buffer to flush; a successful `write_stdout` has already
+  handed every byte to the OS, which may retain its own console/filesystem
+  buffering.
+- `std_terminal_output_ordering` verifies exact bytes and ordering for
+  `set_fg_rgb` -> `io.write_stdout("A")` -> `move_cursor` -> `reset_style` ->
+  `io.write_stdout("B")` -> `write_ansi("C")` -> `print("D")` ->
+  `clear_screen` -> direct writes. All output paths use the same per-stream
+  mutex and complete-write loop.
+- For frame output, compose the full frame (text and SGR/ANSI bytes) into one
+  string and issue one `io.write_stdout(frame)` call, or one `WriteConsoleW`
+  call through FFI. One call keeps the frame contiguous under the stream lock.
+  NirqoTUI owns SGR serialization, color-depth fallback, alternate-screen
+  handling, synchronized output and frame batching.
+- Exact UTF-8 bytes, large buffers, partial-write completion, invalid-handle
+  failure and embedded NUL behavior remain covered by `IoTest` (**7/7** unit
+  tests passed on Windows x64 in this milestone) and the `std_io_*` fixtures.
+  No complete ANSI/style serializer was added to `std/terminal`.
