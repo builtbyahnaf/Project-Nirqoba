@@ -129,6 +129,12 @@ public class JsonDocument {
         return self.alloc_node_owned(node_kind, bval, nval, "" + sval);
     }
 
+    // Parser strings and keys were already UTF-8 validated as part of the
+    // complete input, so the parser can skip the per-node hint check.
+    int32 function make_parsed_string(string_owned value) {
+        return self.alloc_node_owned(JSON_STRING, false, 0.0, value);
+    }
+
     public int32 function make_null() {
         return self.alloc_node(JSON_NULL, false, 0.0, "");
     }
@@ -1110,7 +1116,7 @@ int32 function parse_value(string src, borrow mut ptr ParseState st, borrow mut 
         if ((*st).failed) {
             return JSON_NONE;
         }
-        return (*doc).make_string_owned(s);
+        return (*doc).make_parsed_string(s);
     }
     if (c == '-' || is_digit(c)) {
         return parse_number(src, st, doc);
@@ -1187,7 +1193,7 @@ int32 function parse_value(string src, borrow mut ptr ParseState st, borrow mut 
             if ((*st).failed) {
                 return JSON_NONE;
             }
-            (*doc).object_set_owned(obj, key, val);
+            (*doc).object_set_owned_parsed(obj, key, val);
             skip_ws(src, st);
             if ((*st).pos >= (*st).len) {
                 fail_at(st, "unterminated object");
