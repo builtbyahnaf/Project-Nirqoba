@@ -1048,3 +1048,141 @@ explicitly skipped rather than counted as passes, and any benchmark result is
 reported with paired dispersion/win counts and the same acceptance caveats as
 the Windows record. Until then, native Linux validation for `1.151-beta`
 remains deferred.
+
+---
+
+## `1.155-beta` deferred Linux validation (reliability, memory safety, limit mitigation) (not validated)
+
+Windows x64 was the only platform built and validated for `1.155-beta`.
+Several runtime changes carry POSIX/Linux source mirrors that were **not
+compiled or tested** on a Linux host in this milestone. The following section
+records exactly what must be revalidated before any Linux claim is made.
+
+### Scope of the `1.155-beta` changes that need Linux validation
+
+- **Process ABI additions and source mirrors:** new runtime entries in
+  `runtime/include/nirqoba/runtime/process.h`: `nrq_process_wait_timeout`,
+  `nrq_process_terminate_tree`, `nrq_process_write_stdin_timeout`, and
+  `nrq_process_stream_truncated`, plus std wrappers in
+  `lib/std/process.nrqba` (`wait_timeout`, `terminate_tree`,
+  `write_stdin_timeout`/`write_stdin_text_timeout` returning `StdinWrite`,
+  `stream_truncated`/`stdout_truncated`/`stderr_truncated`).
+  `runtime/src/process_linux.cpp` carries source stubs/mirrors for these
+  entries. On Linux, `terminate_tree` currently delegates to direct-child
+  termination only (no process-group/subreaper containment); the Windows Job
+  Object behavior (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, suspended create /
+  assign / resume, descendant termination before joining readers, bounded
+  reader join with `CancelSynchronousIo`, overlapped named-pipe stdin) has no
+  POSIX equivalent to validate. Compile and run the full
+  `ProcessRuntimeTest` suite on Linux (including its Linux-specific cases),
+  then verify the contract of the four new ABI entries on POSIX: bounded wait
+  without reaping/terminating on timeout, timeout lower-bound semantics for
+  `write_stdin_timeout`, `close_stdin` stopping a blocked writer, and
+  truncation reporting for the 16 MiB per-stream caps.
+- **Process truncation and spool-failure behavior:** mode-1 capture and mode-3
+  unread spool are capped at 16 MiB per stream on Windows; confirm the Linux
+  backend matches (drain-and-discard, `stream_truncated`, spool failure
+  surfaced as an `ERR` from `read_stream_bytes` rather than truncation). The
+  debug-only hook `nrq_debug_process_set_fail_spool` is Windows-test-only in
+  this milestone; add a Linux equivalent or a platform-neutral failure test if
+  the Linux backend needs the same fault injection.
+- **Process integration and memory-model fixtures:**
+  `tests/integration/positive/std_process_reliability`,
+  `std_process_api`, `std_process_io`, `std_process_run`,
+  `tests/integration/negative/std_process_errors`, and
+  `tests/memory_model/std_process_stream_cleanup` must pass natively on Linux
+  after the backend mirrors are compiled. Until then the new reliability
+  fixture is validated on Windows x64 only.
+- **Filesystem hard-link count:** `nrq_fs_link_count` in
+  `runtime/include/nirqoba/runtime/fs_ops.h` with Linux source in
+  `runtime/src/fs_linux.cpp` (POSIX `stat`/`st_nlink`) and std
+  `fs.link_count` in `lib/std/fs.nrqba`. The assertions in
+  `tests/unit/fs_stream_test.cpp`
+  (`FsStreamRuntimeTest.HandleIdentityDetectsHardLinksAndDistinctFiles`) cover
+  link count 2 through either name, link count 1 for an unlinked file,
+  missing-path errors, and null arguments; they must pass natively on Linux.
+- **Archive hard-link refusal, extraction journal, and recovery API:**
+  `lib/std/archive.nrqba` refuses overwriting an existing target whose link
+  count is greater than one (`ERR_UNSAFE_PATH`), writes and flushes a journal
+  before changing targets, confirms backups with size/CRC (`K` records), and
+  exposes `archive.recover_extraction` with `RecoveryReport`
+  (see `docs/archive.md`). `std_archive_recovery` and
+  `std_archive_hardlink_overwrite` currently carry `"platforms": ["win32"]`,
+  so Linux reports them as explicit skips. Linux validation must either make
+  those fixtures platform-neutral where the archive code is shared or add a
+  Linux-native equivalent covering: clean extraction leaves no journal,
+  successful recovery, tampered backup CRC, unconfirmed backup, created-root
+  removal, traversal rejection, malformed journal variants (14 cases), missing
+  confirmed backup refusal, and retry after backup removal. Existing archive
+  fixtures (`std_archive_preflight`, `std_archive_overwrite_rollback`,
+  `std_archive_adversarial`, `std_archive_reparse`, `std_archive_roundtrip`,
+  `std_archive_external`, `std_archive_interop`) must also be re-run on Linux
+  to confirm journaling and link-count preflight did not regress them. Note
+  that POSIX `stat` link counts and reparse-point behavior differ in source;
+  verify `fs.link_count` returns ENOENT-equivalent failures for missing paths
+  and that reparse/symlink checks map to the documented Linux errors.
+- **DNS bounded queue and `Busy` errors:** the finite-deadline resolver pools
+  in `runtime/src/dns_deadline.cpp` (Linux) and
+  `runtime/src/socket_windows.cpp` (Windows) both declare four workers and a
+  32-request waiting queue. Linux source returns `NRQ_NET_ERR_BUSY` with
+  detail `0` when admission fails. `tests/unit/net_test.cpp`
+  `DeadlineLookupsCoverBlockedDnsResolution` and
+  `DnsPoolBoundsQueueAndRecoversAfterSaturation` were validated on Windows
+  x64 in `1.155-beta`; re-run and confirm both on Linux. Also verify
+  `NetError.Busy` / `TlsError.Busy` / `HttpError.Busy` mappings and
+  `error_name`/`error_detail` in `lib/std/net.nrqba`, `lib/std/tls.nrqba`,
+  and `lib/std/http.nrqba`, and re-run the `std_url_api`, `std_net_api`,
+  `std_tls_api`, `std_http_api`, `std_http_security`, `std_http_streaming`,
+  `std_http_https`, and `std_networking_cleanup` fixtures.
+- **JSON accessors and mutation hot paths:** `lib/std/json.nrqba` changed in
+  `1.155-beta` (direct bounds/kind checks in `json_at`/`as_int`; inline
+  shrink precondition in `index_remove`, keeping
+  `INDEX_SHRINK_MIN_CAPACITY = 1024`). Validate `std_json_api`,
+  `std_json_conformance`, `std_json_index_invariants`,
+  `std_json_mutation_positions`, `std_json_roundtrip`, and
+  `std_json_serialization_checked` natively on Linux, including boundary
+  access kinds and removal shrink behavior.
+- **Async-sync cancellation rollback, TIR cleanup, QA2-03, SC-02/SC-03:**
+  no runtime TIR, QA2-03, SC-02/SC-03, or async-sync code change was made in
+  `1.155-beta`; the existing `1.151-beta` deferred Linux items above remain
+  pending. If Linux validation is run, include the existing
+  `async_sync_cancel_*`, cleanup/memory-model, and concurrency suites as
+  regression coverage.
+
+### Required native Linux checks for `1.155-beta`
+
+```sh
+# after a native Linux configure/build of this tree, for example build/linux-1155
+./build/linux-1155/tests/nirqoba_unit_tests ProcessRuntimeTest
+./build/linux-1155/tests/nirqoba_unit_tests FsStreamRuntimeTest
+./build/linux-1155/tests/nirqoba_unit_tests NetTest
+./build/linux-1155/tests/nirqoba_unit_tests
+
+python3 tests/run_tests.py --compiler build/linux-1155/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 \
+  --filter 'std_process_reliability|std_process_api|std_process_io|std_process_run|std_process_errors|std_process_stream_cleanup|std_archive_recovery|std_archive_hardlink_overwrite|std_archive_preflight|std_archive_overwrite_rollback|std_archive_adversarial|std_archive_roundtrip|std_url_api|std_net_api|std_tls_api|std_http_api|std_http_security|std_http_streaming|std_http_https|std_networking_cleanup|std_json_api|std_json_conformance|std_json_index_invariants|std_json_mutation_positions|std_json_roundtrip|std_json_serialization_checked'
+
+# Fixtures carrying "platforms": ["win32"] must be reported as explicit skips,
+# not passes. Add platform-neutral Linux equivalents where the std code is shared.
+```
+
+If a paired stdlib benchmark is desired on Linux, build with the native
+compiler and run:
+
+```sh
+python3 benchmarks/stdlib_perf/run_paired.py \
+  --baseline-rev fae67d81 --candidate-rev worktree \
+  --sessions 6 --warmup 1 \
+  --out benchmarks/stdlib_perf/results-1.155-beta-linux-x64.json
+```
+
+Record the distribution/kernel, CPU, compiler, CMake/Ninja/Python/LLVM
+versions and exact commit hash; do not reuse the Windows `1.155-beta` record or
+earlier Linux runs as validation. Expected exit criteria: the new process,
+filesystem-link-count, archive-recovery, and DNS-queue code compiles on Linux;
+the unit/integration filters above pass with only documented `win32` skips;
+`ProcessRuntimeTest` and `NetTest` prove the new timeout/tree/busy contracts on
+POSIX (or document the POSIX limitation explicitly in `docs/io.md` and
+`docs/networking.md`); and any benchmark is reported with paired dispersion and
+win counts. Until then, native Linux validation for `1.155-beta` remains
+deferred.
