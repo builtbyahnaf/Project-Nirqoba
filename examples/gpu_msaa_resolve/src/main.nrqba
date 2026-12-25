@@ -1,0 +1,410 @@
+// Multisample rendering and resolve example.
+//
+// Frame 1 draws a near red triangle and then a far green triangle into a 4x
+// MSAA RGBA8 color image with a 4x D32_SFLOAT depth attachment (depth test +
+// write, LESS compare) and resolves into a single-sample RGBA8 target with
+// `begin_offscreen_pass_resolve`. The resolve target is read back and checked
+// at a clear corner, a near-only point, the overlap and a far-only point.
+// Frame 2 runs a clear-only resolve pass and checks the averaged color.
+// Run from this directory:
+//
+//   nirqoba run
+import result;
+import list;
+import fs;
+import gpu_types;
+import gpu_descriptor;
+import gpu_shader;
+import gpu_pipeline;
+import gpu_command;
+import gpu_vulkan;
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+void function put_u32_le(borrow mut ptr uint8 dst, int offset, uint32 value) {
+    dst[offset] = (value & (0xFF as uint32)) as uint8;
+    dst[offset + 1] = ((value >> (8 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 2] = ((value >> (16 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 3] = ((value >> (24 as uint32)) & (0xFF as uint32)) as uint8;
+}
+
+void function put_vertex(
+    borrow mut ptr uint8 dst, int base,
+    uint32 px, uint32 py, uint32 pz,
+    uint32 cr, uint32 cg, uint32 cb
+) {
+    put_u32_le(dst, base, px);
+    put_u32_le(dst, base + 4, py);
+    put_u32_le(dst, base + 8, pz);
+    put_u32_le(dst, base + 12, 0x3F800000 as uint32);
+    put_u32_le(dst, base + 16, cr);
+    put_u32_le(dst, base + 20, cg);
+    put_u32_le(dst, base + 24, cb);
+    put_u32_le(dst, base + 28, 0x3F800000 as uint32);
+}
+
+ImageDesc function image_desc_with(uint32 samples, uint32 usage) {
+    return ImageDesc {
+        width: 64 as uint32, height: 64 as uint32, depth: 1 as uint32,
+        mip_levels: 1 as uint32, array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM, usage: usage, samples: samples
+    };
+}
+
+ImageDesc function depth_desc_with(uint32 samples) {
+    return ImageDesc {
+        width: 64 as uint32, height: 64 as uint32, depth: 1 as uint32,
+        mip_levels: 1 as uint32, array_layers: 1 as uint32,
+        format: GPU_FORMAT_D32_SFLOAT,
+        usage: GPU_IMAGE_USAGE_DEPTH_ATTACHMENT, samples: samples
+    };
+}
+
+int function load_shader(
+    borrow ptr VulkanGpu gpu, string path, borrow mut ptr GpuHandle out
+) {
+    let result.Result<ShaderModule, ShaderDiagnostic> parsed =
+        load_shader_module_file(path);
+    switch (parsed) {
+        case Result.Ok(ShaderModule meta): {
+            let result.Result<list.List<uint8>, int> raw = read_bytes(path);
+            switch (raw) {
+                case Result.Ok(list.List<uint8> bytes): {
+                    var list.List<uint8> shader_bytes = bytes;
+                    switch ((*gpu).create_shader_module(&meta, &shader_bytes)) {
+                        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+                        case Result.Err(int err): { return err; }
+                    }
+                }
+                case Result.Err(int err): { return err; }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): { return diag.code; }
+    }
+    return 1;
+}
+
+int function run_example(borrow ptr VulkanGpu gpu) {
+    let GpuCapabilities caps = (*gpu).capabilities();
+    print("caps");
+    print(caps.supports_multisample ? 1 : 0);
+    print(caps.max_samples);
+    if (!caps.supports_multisample
+        || caps.max_samples < (4 as uint32)) {
+        print("msaa_capability_missing");
+        return 1;
+    }
+
+    var GpuHandle vert = handle_null();
+    var GpuHandle frag = handle_null();
+    let int s0 = load_shader(gpu, "assets/spv/quad.vert.spv", &vert);
+    let int s1 = load_shader(gpu, "assets/spv/quad.frag.spv", &frag);
+    print("shaders");
+    print(s0 + s1);
+    if (s0 + s1 != 0) { return 1; }
+
+    var GpuHandle layout = handle_null();
+    var int layout_rc = 0;
+    switch (DescriptorLayout.create(4)) {
+        case Result.Ok(DescriptorLayout dl): {
+            if (bool_status(dl.add_binding(DescriptorBinding {
+                binding: 0 as uint32, kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+                count: 1 as uint32,
+                stages: GPU_SHADER_VERTEX | GPU_SHADER_FRAGMENT
+            })) != 0) { return 1; }
+            switch ((*gpu).create_descriptor_layout(&dl)) {
+                case Result.Ok(GpuHandle h): { layout = h; }
+                case Result.Err(int err): { layout_rc = layout_rc + err; }
+            }
+        }
+        case Result.Err(int err): { layout_rc = layout_rc + err; }
+    }
+    print("layout");
+    print(layout_rc);
+    if (layout_rc != 0) { return 1; }
+
+    var GpuHandle vbuf = handle_null();
+    var int buf_rc = 0;
+    switch ((*gpu).create_buffer(BufferDesc {
+        size: 192 as uint64,
+        usage: GPU_BUFFER_USAGE_VERTEX | GPU_BUFFER_USAGE_TRANSFER_DST,
+        memory_hint: GPU_MEMORY_DEVICE
+    })) {
+        case Result.Ok(GpuHandle h): { vbuf = h; }
+        case Result.Err(int err): { buf_rc = buf_rc + err; }
+    }
+    print("buffer");
+    print(buf_rc);
+    if (buf_rc != 0) { return 1; }
+
+    var ptr uint8 vb = memory.allocate<uint8>(192);
+    if (vb == nullptr) { return 1; }
+    let uint32 red_r = 0x3F800000 as uint32;
+    let uint32 zero = 0x00000000 as uint32;
+    let uint32 green_g = 0x3F800000 as uint32;
+    let uint32 z_near = 0x3E800000 as uint32;
+    let uint32 z_far = 0x3F4CCCCD as uint32;
+    // Near red triangle, drawn first.
+    put_vertex(vb, 0, 0xBF400000 as uint32, 0xBF400000 as uint32, z_near,
+        red_r, zero, zero);
+    put_vertex(vb, 32, 0x3E800000 as uint32, 0xBF400000 as uint32, z_near,
+        red_r, zero, zero);
+    put_vertex(vb, 64, 0xBE800000 as uint32, 0x3F400000 as uint32, z_near,
+        red_r, zero, zero);
+    // Far green triangle, drawn second.
+    put_vertex(vb, 96, 0xBF000000 as uint32, 0xBF000000 as uint32, z_far,
+        zero, green_g, zero);
+    put_vertex(vb, 128, 0x3F000000 as uint32, 0xBF000000 as uint32, z_far,
+        zero, green_g, zero);
+    put_vertex(vb, 160, 0x00000000 as uint32, 0x3F000000 as uint32, z_far,
+        zero, green_g, zero);
+    let int upload = (*gpu).upload_buffer(vbuf, vb, 192);
+    memory.deallocate(vb);
+    print("upload");
+    print(upload);
+    if (upload != 0) { return 1; }
+
+    // The legacy create_image keeps its single-sample contract; 4x images
+    // are created through create_image_ex.
+    var int legacy_code = 0;
+    let ImageDesc ms_desc = image_desc_with(
+        4 as uint32, GPU_IMAGE_USAGE_COLOR_ATTACHMENT);
+    switch ((*gpu).create_image(ms_desc)) {
+        case Result.Ok(GpuHandle h): { legacy_code = -1; }
+        case Result.Err(int err): { legacy_code = err; }
+    }
+    print("legacy_image_samples4");
+    print(legacy_code);
+
+    var GpuHandle msaa_color = handle_null();
+    var GpuHandle resolve_target = handle_null();
+    var GpuHandle msaa_depth = handle_null();
+    var int images_rc = 0;
+    switch ((*gpu).create_image_ex(
+        ms_desc, 0 as uint32
+    )) {
+        case Result.Ok(GpuHandle h): { msaa_color = h; }
+        case Result.Err(int err): { images_rc = images_rc + err; }
+    }
+    switch ((*gpu).create_image_ex(image_desc_with(
+        1 as uint32,
+        GPU_IMAGE_USAGE_COLOR_ATTACHMENT | GPU_IMAGE_USAGE_TRANSFER_SRC
+    ), 0 as uint32)) {
+        case Result.Ok(GpuHandle h): { resolve_target = h; }
+        case Result.Err(int err): { images_rc = images_rc + err; }
+    }
+    switch ((*gpu).create_image_ex(depth_desc_with(4 as uint32), 0 as uint32)) {
+        case Result.Ok(GpuHandle h): { msaa_depth = h; }
+        case Result.Err(int err): { images_rc = images_rc + err; }
+    }
+    print("images");
+    print(images_rc);
+    if (images_rc != 0) { return 1; }
+
+    var GraphicsPipelineDesc pipe = pipeline_desc_default(vert, frag, layout);
+    var int pdesc = 0;
+    pdesc = pdesc + pipeline_desc_add_binding(&pipe, VertexBindingDesc {
+        binding: 0 as uint32, stride: 32 as uint32,
+        input_rate: GPU_VERTEX_RATE_VERTEX
+    });
+    pdesc = pdesc + pipeline_desc_add_attribute(&pipe, VertexAttributeDesc {
+        location: 0 as uint32, binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT, offset: 0 as uint32
+    });
+    pdesc = pdesc + pipeline_desc_add_attribute(&pipe, VertexAttributeDesc {
+        location: 1 as uint32, binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT, offset: 16 as uint32
+    });
+    pdesc = pdesc + pipeline_desc_add_color_target(
+        &pipe, GPU_FORMAT_RGBA8_UNORM);
+    pdesc = pdesc + pipeline_desc_set_depth_target(
+        &pipe, GPU_FORMAT_D32_SFLOAT);
+    pdesc = pdesc + pipeline_desc_set_samples_count(&pipe, 4);
+    pipe.depth_test = true;
+    pipe.depth_write = true;
+    pipe.depth_compare = GPU_COMPARE_LESS;
+    print("pipeline_desc");
+    print(pdesc);
+    if (pdesc != 0) { return 1; }
+
+    var GpuHandle pipeline = handle_null();
+    switch ((*gpu).create_graphics_pipeline(pipe)) {
+        case Result.Ok(GpuHandle h): { pipeline = h; }
+        case Result.Err(int err): { print("pipeline_err"); print(err); return 1; }
+    }
+    print("pipeline");
+    print(handle_is_null(pipeline) ? 0 : 1);
+
+    var int slot = 0;
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int chosen): { slot = chosen; }
+        case Result.Err(int err): { print("begin_err"); print(err); return 1; }
+    }
+    switch (CommandList.create(16)) {
+        case Result.Ok(CommandList list): {
+            var int rc = 0;
+            rc = rc + list.begin();
+            rc = rc + list.begin_offscreen_pass_resolve(
+                msaa_color, resolve_target, msaa_depth,
+                0.0 as float, 0.0 as float, 0.0 as float, 1.0 as float,
+                1.0 as float, CMD_CLEAR_COLOR | CMD_CLEAR_DEPTH);
+            rc = rc + list.bind_graphics_pipeline(pipeline);
+            rc = rc + list.set_viewport(ViewportDesc {
+                x: 0.0 as float, y: 0.0 as float,
+                width: 64.0 as float, height: 64.0 as float,
+                min_depth: 0.0 as float, max_depth: 1.0 as float
+            });
+            rc = rc + list.set_scissor(0, 0, 64, 64);
+            rc = rc + list.bind_vertex_buffer(vbuf, 0 as uint32);
+            rc = rc + list.draw(
+                6 as uint32, 1 as uint32, 0 as uint32, 0 as uint32);
+            rc = rc + list.end_pass();
+            rc = rc + list.end();
+            rc = rc + (*gpu).execute_command_list(&list);
+            rc = rc + (*gpu).end_frame();
+            rc = rc + (*gpu).wait_slot(slot);
+            rc = rc + list.mark_complete();
+            print("frame");
+            print(rc);
+            if (rc != 0) { return 1; }
+        }
+        case Result.Err(int err): { print("list_err"); print(err); return 1; }
+    }
+
+    var ptr uint8 pixels = memory.allocate<uint8>(16384);
+    if (pixels == nullptr) { return 1; }
+    let int read_code = (*gpu).readback_image(
+        resolve_target, pixels, 16384);
+    print("readback_resolve");
+    print(read_code);
+    if (read_code != 0) { memory.deallocate(pixels); return 1; }
+    var int passed = 0;
+    let int corner = (2 * 64 + 2) * 4;
+    if ((pixels[corner] as int) <= 10
+        && (pixels[corner + 1] as int) <= 10
+        && (pixels[corner + 2] as int) <= 10
+        && (pixels[corner + 3] as int) >= 230) {
+        passed = passed + 1;
+    }
+    let int near_only = (32 * 64 + 20) * 4;
+    if ((pixels[near_only] as int) >= 200
+        && (pixels[near_only + 1] as int) <= 60
+        && (pixels[near_only + 2] as int) <= 60) {
+        passed = passed + 1;
+    }
+    let int overlap = (32 * 64 + 28) * 4;
+    if ((pixels[overlap] as int) >= 200
+        && (pixels[overlap + 1] as int) <= 60
+        && (pixels[overlap + 2] as int) <= 60) {
+        passed = passed + 1;
+    }
+    let int far_only = (32 * 64 + 36) * 4;
+    if ((pixels[far_only + 1] as int) >= 200
+        && (pixels[far_only] as int) <= 60
+        && (pixels[far_only + 2] as int) <= 60) {
+        passed = passed + 1;
+    }
+    print("checks");
+    print(passed);
+    memory.deallocate(pixels);
+    if (passed != 4) { return 1; }
+
+    // Frame 2: clear-only resolve pass with (0.25, 0.5, 0.75, 1.0).
+    var int slot2 = 0;
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int chosen): { slot2 = chosen; }
+        case Result.Err(int err): { print("begin2_err"); print(err); return 1; }
+    }
+    switch (CommandList.create(16)) {
+        case Result.Ok(CommandList list): {
+            var int rc = 0;
+            rc = rc + list.begin();
+            rc = rc + list.begin_offscreen_pass_resolve(
+                msaa_color, resolve_target, handle_null(),
+                0.25 as float, 0.5 as float, 0.75 as float, 1.0 as float,
+                1.0 as float, CMD_CLEAR_COLOR);
+            rc = rc + list.end_pass();
+            rc = rc + list.end();
+            rc = rc + (*gpu).execute_command_list(&list);
+            rc = rc + (*gpu).end_frame();
+            rc = rc + (*gpu).wait_slot(slot2);
+            rc = rc + list.mark_complete();
+            print("clear_frame");
+            print(rc);
+            if (rc != 0) { return 1; }
+        }
+        case Result.Err(int err): { print("list2_err"); print(err); return 1; }
+    }
+
+    var ptr uint8 cleared = memory.allocate<uint8>(16384);
+    if (cleared == nullptr) { return 1; }
+    let int clear_code = (*gpu).readback_image(
+        resolve_target, cleared, 16384);
+    print("readback_cleared");
+    print(clear_code);
+    if (clear_code != 0) { memory.deallocate(cleared); return 1; }
+    var int cpassed = 0;
+    let int c1 = (2 * 64 + 2) * 4;
+    if ((cleared[c1] as int) >= 54 && (cleared[c1] as int) <= 74
+        && (cleared[c1 + 1] as int) >= 118
+        && (cleared[c1 + 1] as int) <= 138
+        && (cleared[c1 + 2] as int) >= 181
+        && (cleared[c1 + 2] as int) <= 201
+        && (cleared[c1 + 3] as int) >= 245) {
+        cpassed = cpassed + 1;
+    }
+    let int c2 = (32 * 64 + 20) * 4;
+    if ((cleared[c2] as int) >= 54 && (cleared[c2] as int) <= 74
+        && (cleared[c2 + 1] as int) >= 118
+        && (cleared[c2 + 1] as int) <= 138
+        && (cleared[c2 + 2] as int) >= 181
+        && (cleared[c2 + 2] as int) <= 201
+        && (cleared[c2 + 3] as int) >= 245) {
+        cpassed = cpassed + 1;
+    }
+    print("clear_checks");
+    print(cpassed);
+    memory.deallocate(cleared);
+    if (cpassed != 2) { return 1; }
+
+    print("cleanup");
+    let int cleaned = bool_status((*gpu).release_resource(pipeline))
+        + bool_status((*gpu).release_resource(vbuf))
+        + bool_status((*gpu).release_resource(msaa_color))
+        + bool_status((*gpu).release_resource(resolve_target))
+        + bool_status((*gpu).release_resource(msaa_depth))
+        + bool_status((*gpu).release_resource(vert))
+        + bool_status((*gpu).release_resource(frag))
+        + bool_status((*gpu).release_resource(layout));
+    print(cleaned);
+    print("live");
+    print((*gpu).live_resource_count());
+    if (cleaned != 0 || (*gpu).live_resource_count() != 0) { return 1; }
+    return 0;
+}
+
+int function main() {
+    switch (VulkanGpu.create(64)) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            print(gpu.is_valid() ? 1 : 0);
+            let int status = run_example(&gpu);
+            print("shutdown");
+            print(gpu.shutdown());
+            if (status != 0) { return status; }
+            print("msaa_resolve_example_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_unavailable");
+            print(err);
+            return 0;
+        }
+    }
+    return 0;
+}
