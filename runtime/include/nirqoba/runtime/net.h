@@ -20,6 +20,7 @@
 #define NRQ_NET_ERR_TLS_IO 11
 #define NRQ_NET_ERR_BIND 12
 #define NRQ_NET_ERR_ACCEPT 13
+#define NRQ_NET_ERR_BUSY 14
 
 // TLS trust modes. Mode 0 uses the platform system trust store. Mode 1 trusts
 // only the supplied PEM/DER CA certificates and requires hostname and chain
@@ -47,8 +48,11 @@ void nrq_net_free_text(void* buffer);
 // address attempts (0 is an immediate timeout). A bounded lookup runs on a
 // fixed internal worker pool; the platform resolver itself cannot be
 // interrupted, so a stuck lookup may keep one worker occupied after the caller
-// has already received NRQ_NET_ERR_TIMEOUT. With timeout_ms < 0 resolution is
-// synchronous and may block. Handles are opaque tokens.
+// has already received NRQ_NET_ERR_TIMEOUT. The waiting queue is bounded; when
+// the worker set is exhausted and that queue is full, admission fails
+// immediately with NRQ_NET_ERR_BUSY (detail 0) instead of waiting until the
+// deadline. With timeout_ms < 0 resolution is synchronous and may block.
+// Handles are opaque tokens.
 int32_t nrq_net_tcp_connect(const char* host, uint16_t port, int32_t timeout_ms,
                             void** out_handle, int32_t* out_detail);
 int32_t nrq_net_tcp_read(void* handle, void* buffer, int32_t capacity,

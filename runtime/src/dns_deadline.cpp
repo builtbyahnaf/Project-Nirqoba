@@ -25,6 +25,11 @@ using Clock = std::chrono::steady_clock;
 // worker that is stuck inside getaddrinfo stays occupied until the platform
 // returns, but every finite-deadline caller still returns on time.
 constexpr int kResolverWorkers = 4;
+// Upper bound on requests waiting behind the worker set. A blocked platform
+// lookup cannot be cancelled, so when workers are exhausted an unbounded queue
+// would only accumulate callers that are guaranteed to time out. Admission
+// fails immediately with NRQ_NET_ERR_BUSY once this many requests are queued.
+constexpr size_t kMaxQueuedDnsRequests = 32;
 
 struct DnsRequest {
   std::string host;
@@ -43,7 +48,9 @@ std::atomic<void (*)()> debug_dns_hook{nullptr};
 std::atomic<int64_t> debug_dns_pending{0};
 
 void run_dns_hook() {
-  auto hook = debug_dns_hook.exchange(nullptr, std::memory_order_acq_rel);
+  // Persistent until the test clears it, so saturation tests can hold every
+  // worker in the pool rather than only the first request.
+  auto hook = debug_dns_hook.load(std::memory_order_acquire);
   if (hook != nullptr) hook();
 }
 
@@ -94,12 +101,14 @@ class DnsPool {
     return *pool;
   }
 
-  void enqueue(const std::shared_ptr<DnsRequest>& request) {
+  bool try_enqueue(const std::shared_ptr<DnsRequest>& request) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (queue_.size() >= kMaxQueuedDnsRequests) return false;
       queue_.push_back(request);
     }
     changed_.notify_one();
+    return true;
   }
 
   // Removes a request that timed out before a worker picked it up. Returns true
@@ -194,7 +203,11 @@ DnsLookupResult resolve_with_deadline(const char* host, const char* service,
   request->hints = hints;
   note_dns_queued();
   DnsPool& pool = DnsPool::instance();
-  pool.enqueue(request);
+  if (!pool.try_enqueue(request)) {
+    note_dns_finished();
+    result.busy = true;
+    return result;
+  }
 
   {
     std::unique_lock<std::mutex> lock(request->mutex);
@@ -234,6 +247,10 @@ void nrq_debug_set_dns_resolve_hook(void (*hook)(void)) {
 
 int64_t nrq_debug_dns_pending_count(void) {
   return debug_dns_pending.load(std::memory_order_relaxed);
+}
+
+int64_t nrq_debug_dns_queue_capacity(void) {
+  return static_cast<int64_t>(kMaxQueuedDnsRequests);
 }
 
 }  // extern "C"

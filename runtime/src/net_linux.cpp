@@ -387,6 +387,10 @@ int32_t nrq_net_tcp_connect(const char* host, uint16_t port, int32_t timeout_ms,
       nirq::net_internal::resolve_with_deadline(
           host, service.c_str(), hints,
           deadline.infinite ? -1 : deadline.at_ms);
+  if (lookup.busy) {
+    if (out_detail) *out_detail = 0;
+    return NRQ_NET_ERR_BUSY;
+  }
   if (lookup.timed_out) {
     if (out_detail) *out_detail = ETIMEDOUT;
     return NRQ_NET_ERR_TIMEOUT;
@@ -734,6 +738,10 @@ int32_t nrq_net_udp_send_to(void* handle, const char* host, uint16_t port,
       nirq::net_internal::resolve_with_deadline(
           host, service.c_str(), hints,
           deadline.infinite ? -1 : deadline.at_ms);
+  if (lookup.busy) {
+    if (out_detail) *out_detail = 0;
+    return NRQ_NET_ERR_BUSY;
+  }
   if (lookup.timed_out) {
     if (out_detail) *out_detail = ETIMEDOUT;
     return NRQ_NET_ERR_TIMEOUT;

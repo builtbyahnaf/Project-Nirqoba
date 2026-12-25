@@ -122,6 +122,10 @@ bool wide_to_utf8(const std::wstring& in, std::string& out) {
 // connect/send past its deadline. Platform lookups cannot be cancelled; an
 // abandoned lookup frees its result when the worker eventually returns.
 constexpr int kWideResolverWorkers = 4;
+// Requests allowed to wait for a worker. Beyond this, callers receive
+// NRQ_NET_ERR_BUSY immediately instead of sitting behind blocked lookups that
+// cannot be cancelled.
+constexpr size_t kMaxQueuedWideDnsRequests = 32;
 
 struct WideDnsRequest {
   std::wstring host;
@@ -137,6 +141,7 @@ struct WideDnsRequest {
 
 struct WideDnsResult {
   bool timed_out = false;
+  bool busy = false;
   int lookup_error = 0;
   ADDRINFOW* results = nullptr;
 };
@@ -146,7 +151,9 @@ std::atomic<void (*)()> debug_dns_hook{nullptr};
 std::atomic<int64_t> debug_dns_pending{0};
 
 void run_dns_hook() {
-  auto hook = debug_dns_hook.exchange(nullptr, std::memory_order_acq_rel);
+  // Persistent until a test clears it, so every worker in the pool can be
+  // held for saturation coverage.
+  auto hook = debug_dns_hook.load(std::memory_order_acquire);
   if (hook != nullptr) hook();
 }
 
@@ -195,12 +202,14 @@ class WideDnsPool {
     return *pool;
   }
 
-  void enqueue(const std::shared_ptr<WideDnsRequest>& request) {
+  bool try_enqueue(const std::shared_ptr<WideDnsRequest>& request) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
+      if (queue_.size() >= kMaxQueuedWideDnsRequests) return false;
       queue_.push_back(request);
     }
     changed_.notify_one();
+    return true;
   }
 
   bool remove_queued(const WideDnsRequest* request) {
@@ -286,7 +295,11 @@ WideDnsResult resolve_wide_with_deadline(const std::wstring& host,
   request->hints = hints;
   note_dns_queued();
   WideDnsPool& pool = WideDnsPool::instance();
-  pool.enqueue(request);
+  if (!pool.try_enqueue(request)) {
+    note_dns_finished();
+    result.busy = true;
+    return result;
+  }
 
   {
     std::unique_lock<std::mutex> lock(request->mutex);
@@ -1244,6 +1257,10 @@ int32_t nrq_net_tcp_connect(const char* host, uint16_t port, int32_t timeout_ms,
   const WideDnsResult lookup = resolve_wide_with_deadline(
       wide_host, wide_service, hints,
       deadline.infinite ? -1 : deadline.at_ms);
+  if (lookup.busy) {
+    if (out_detail) *out_detail = 0;
+    return NRQ_NET_ERR_BUSY;
+  }
   if (lookup.timed_out) {
     if (out_detail) *out_detail = WSAETIMEDOUT;
     return NRQ_NET_ERR_TIMEOUT;
@@ -1647,6 +1664,10 @@ int32_t nrq_net_udp_send_to(void* handle, const char* host, uint16_t port,
   const WideDnsResult lookup = resolve_wide_with_deadline(
       wide_host, wide_service, hints,
       deadline.infinite ? -1 : deadline.at_ms);
+  if (lookup.busy) {
+    if (out_detail) *out_detail = 0;
+    return NRQ_NET_ERR_BUSY;
+  }
   if (lookup.timed_out) {
     if (out_detail) *out_detail = WSAETIMEDOUT;
     return NRQ_NET_ERR_TIMEOUT;
@@ -1794,6 +1815,10 @@ int32_t nrq_tls_connect(const char* host, uint16_t port, int32_t timeout_ms,
   const WideDnsResult lookup = resolve_wide_with_deadline(
       wide_host, wide_service, hints,
       deadline.infinite ? -1 : deadline.at_ms);
+  if (lookup.busy) {
+    if (out_detail) *out_detail = 0;
+    return NRQ_NET_ERR_BUSY;
+  }
   if (lookup.timed_out) {
     if (out_detail) *out_detail = WSAETIMEDOUT;
     return NRQ_NET_ERR_TIMEOUT;
@@ -2001,6 +2026,10 @@ void nrq_debug_set_dns_resolve_hook(void (*hook)(void)) {
 
 int64_t nrq_debug_dns_pending_count(void) {
   return debug_dns_pending.load(std::memory_order_relaxed);
+}
+
+int64_t nrq_debug_dns_queue_capacity(void) {
+  return static_cast<int64_t>(kMaxQueuedWideDnsRequests);
 }
 #endif
 

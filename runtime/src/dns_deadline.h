@@ -14,6 +14,7 @@ namespace nirq::net_internal {
 
 struct DnsLookupResult {
   bool timed_out = false;
+  bool busy = false;
   int lookup_error = 0;
   addrinfo* results = nullptr;
 };
