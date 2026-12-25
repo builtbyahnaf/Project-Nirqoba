@@ -4,12 +4,17 @@
 
 **Status:** implemented in `lib/gpu/gpu_types.nrqba`,
 `lib/gpu/gpu_descriptor.nrqba`, and the Vulkan resource/descriptor methods of
-`lib/gpu/gpu_vulkan.nrqba`. Validated on Windows x64 in `1.117-beta` by the
-CPU-only fixtures `tests/integration/positive/gpu_descriptor_validation` (52
-expected output lines) and `gpu_types_basics`, and on a real GPU by
+`lib/gpu/gpu_vulkan.nrqba`; extended in `1.129-beta` with extended image
+creation, subresource/cube/array views, mipmap generation, per-mip readback,
+and capability/format-support queries. Validated on Windows x64 by the CPU-only
+fixtures `tests/integration/positive/gpu_descriptor_validation` (52 expected
+output lines) and `gpu_types_basics`, and on a real GPU by
 `tests/integration/projects/gpu_vulkan_resources`,
 `gpu_vulkan_sync_graph`, `gpu_vulkan_compute`, `gpu_vulkan_lifetime_stress`,
-and `gpu_vulkan_example`. Native Linux validation was not run.
+`gpu_vulkan_example`, `gpu_vulkan_capabilities`, `gpu_vulkan_cubemap_mips`,
+and `gpu_vulkan_texture_array_cube`. Native Linux validation was not run.
+See [gpu-advanced-rendering.md](gpu-advanced-rendering.md) for the `1.129-beta`
+view/mip/MSAA details.
 
 ## Buffer, image, and sampler descriptions
 
@@ -68,6 +73,11 @@ public struct SamplerDesc {
 | `GPU_FORMAT_R32_SFLOAT` (5) | 4 | yes | no | no |
 | `GPU_FORMAT_RGBA32_SFLOAT` (6) | 16 | yes | no | no |
 | `GPU_FORMAT_D32_SFLOAT` (7) | 4 | no | yes | no |
+| `GPU_FORMAT_BGRA8_SRGB` (8) | 4 | no | no | yes |
+| `GPU_FORMAT_RG32_SFLOAT` (9) | 8 | no | no | no |
+| `GPU_FORMAT_RGB32_SFLOAT` (10) | 12 | no | no | no |
+| `GPU_FORMAT_D24_UNORM_S8_UINT` (11) | 4 | no | yes (stencil) | no |
+| `GPU_FORMAT_RGBA16_SFLOAT` (12) | 8 | no | no | yes |
 
 Layouts: `GPU_LAYOUT_UNDEFINED` (0), `GENERAL` (1), `COLOR_ATTACHMENT` (2),
 `DEPTH_ATTACHMENT` (3), `SHADER_READ_ONLY` (4), `TRANSFER_SRC` (5),
@@ -76,11 +86,41 @@ Layouts: `GPU_LAYOUT_UNDEFINED` (0), `GENERAL` (1), `COLOR_ATTACHMENT` (2),
 Image usage rules from `image_format_supports_usage`:
 
 - `GPU_FORMAT_UNKNOWN` supports no usage.
-- Depth formats (`D32_SFLOAT`) support only `SAMPLED`,
-  `DEPTH_ATTACHMENT`, `TRANSFER_SRC`, and `TRANSFER_DST`.
+- Depth formats (`D32_SFLOAT`, `D24_UNORM_S8_UINT`) support only `SAMPLED`,
+  `DEPTH_ATTACHMENT`, `TRANSFER_SRC`, and `TRANSFER_DST`;
+  `format_has_stencil` identifies `D24_UNORM_S8_UINT`.
 - Every other known format accepts any combination of the six image usage
   bits. Only the three storage-capable formats may be used with
   `SHADER_WRITE` accesses in the render graph and with storage descriptors.
+- `format_is_hdr` covers `RGBA16_SFLOAT`, `RGBA32_SFLOAT`, and
+  `RGB32_SFLOAT`.
+
+Image flags: `GPU_IMAGE_FLAG_CUBE_COMPATIBLE` (`0x1`) is passed to
+`create_image_ex` for cubemap/cube-array sources. View types are
+`GPU_VIEW_TYPE_2D` (0), `2D_ARRAY` (1), `CUBE` (2), `CUBE_ARRAY` (3), and `3D`
+(4).
+
+`ImageViewDesc` selects a subresource view:
+
+```nirqoba
+public struct ImageViewDesc {
+    public GpuHandle image;
+    public int view_type;
+    public uint32 base_mip;
+    public uint32 mip_count;
+    public uint32 base_layer;
+    public uint32 layer_count;
+}
+```
+
+`image_view_desc_default(image)` creates a 2D view of mip 0, layer 0 (one mip,
+one layer); `image_view_desc_set_type`, `image_view_desc_set_mips`, and
+`image_view_desc_set_layers` adjust it. `image_view_desc_valid_for_image`
+checks mip/layer ranges and view-shape rules: `2D` requires `depth == 1` and one
+layer; `2D_ARRAY` requires `depth == 1`; `3D` requires `depth > 1`, one layer at
+base 0; `CUBE` requires a cube-compatible square image with exactly 6 layers
+starting at a multiple of 6; `CUBE_ARRAY` requires a cube-compatible image with
+a multiple of 6 layers starting at a multiple of 6.
 
 ### Validation helpers
 
@@ -89,16 +129,33 @@ Image usage rules from `image_format_supports_usage`:
 - `image_desc_valid(desc)` — non-zero width/height/depth/mip_levels/
   array_layers/samples, at least one known usage bit, no unknown usage bits,
   and format/usage compatibility.
+- `image_desc_valid_for_limits(desc, limits)` — the above plus 2D/3D/array
+  dimension and mip-count checks against `GpuDeviceLimits`
+  (`image_mip_count(width, height, depth)`).
+- `image_mip_dimension(base, level)` — the dimension of a mip level.
 - `image_byte_size(desc)` — `width * height * depth * bytes_per_pixel *
   array_layers`; zero for unknown formats. `mip_levels` is not included.
-- `format_byte_size`, `format_is_depth`, `format_is_color_target`,
-  `format_is_storage_capable`, `format_is_srgb`.
+- `format_byte_size`, `format_is_depth`, `format_has_stencil`,
+  `format_is_color_target`, `format_is_storage_capable`, `format_is_hdr`,
+  `format_is_srgb`.
 
 The CPU registry (`ResourceRegistry.create_buffer/create_image`) applies these
 validators and returns `GPU_ERR_INVALID_ARGUMENT` (1) on failure. The Vulkan
-backend applies them first, then adds device constraints (`samples == 1`,
-`array_layers == 1` for 3D images, known format) and returns
-`GPU_ERR_UNSUPPORTED` (10) for multisampling or an unmapped format.
+backend applies them first, then adds device constraints (known format,
+`array_layers == 1` for 3D images) and returns `GPU_ERR_UNSUPPORTED` (10) for
+an unmapped format. `create_image(ImageDesc)` keeps the pre-1.129 contract:
+`samples != 1` returns `GPU_ERR_UNSUPPORTED`. `create_image_ex(ImageDesc,
+image_flags)` supports sample counts `1/2/4/8/16/32/64` (validated through
+`vkGetPhysicalDeviceImageFormatProperties`; an unsupported count or format
+returns `GPU_ERR_UNSUPPORTED`, dimensions/mips/layers beyond device limits
+return `GPU_ERR_DEVICE_LIMIT` (45), unknown flags or `depth > 1` with
+`array_layers != 1` return `GPU_ERR_INVALID_ARGUMENT`).
+
+`VulkanGpu.format_support(format)` returns `GpuFormatSupport`: `supported`,
+`buffer_vertex`, `linear_filter`, `sampled_image`, `storage_image`,
+`color_attachment`, `depth_attachment`, `blend`, `transfer_src`,
+`transfer_dst`, `blit_src`, and `blit_dst`. `format_usage_supported(format,
+usage)` checks the usage bits against that support.
 
 ## Descriptor layouts
 
@@ -219,7 +276,12 @@ re-checked at write time in this version (see
 |---|---|
 | `create_buffer(BufferDesc)` | Validates, creates `VkBuffer` + memory for the requested hint, records slot + native token |
 | `create_image(ImageDesc)` | Validates, rejects `samples != 1` with `GPU_ERR_UNSUPPORTED` (10), creates `VkImage` + memory |
+| `create_image_ex(ImageDesc, image_flags)` | Extended creation with sample counts up to device support and `GPU_IMAGE_FLAG_CUBE_COMPATIBLE`; checks limits and format support (see above) |
 | `create_image_view(image)` | Creates a view and records a dependency on the image (release image first → `GPU_ERR_DEPENDENCY` 7) |
+| `create_image_view_ex(ImageViewDesc)` | Subresource/cube/array/3D view validated by `image_view_desc_valid_for_image`; records a dependency on the image |
+| `generate_mipmaps(image)` | Blit-based mip chain generation for color 2D/array/cube images with `mip_levels > 1`; rejects depth images and formats without blit support (`GPU_ERR_UNSUPPORTED`), leaves the image `SHADER_READ_ONLY` when sampled or `TRANSFER_SRC` otherwise |
+| `readback_image_mip(image, mip, base_layer, layer_count, out, byte_count)` | Reads one mip level over a layer range from a 2D/array/cube image (exact byte count, `TRANSFER_SRC` usage) |
+| `format_support(format)` / `format_usage_supported(format, usage)` | Queries `GpuFormatSupport` flags (including blit bits) and usage support |
 | `create_sampler(SamplerDesc)` | Validates filter (`GPU_FILTER_NEAREST`/`GPU_FILTER_LINEAR`), address mode (`GPU_ADDRESS_*`), `max_lod >= 0`; creates `VkSampler` |
 | `create_descriptor_layout(borrow ptr DescriptorLayout)` | Native `VkDescriptorSetLayout`; up to `VULKAN_GPU_MAX_DESC_BINDINGS = 16` bindings |
 | `create_descriptor_pool(layout_handle, max_sets)` | Native `VkDescriptorPool` bound to the layout handle |
@@ -290,10 +352,16 @@ examples; the snippet above mirrors their idioms.)
   descriptors exercised through graph barriers on `R32_SFLOAT` 4×4 image.
 - `gpu_vulkan_compute` (real GPU): one storage-buffer binding at set 0,
   binding 0, compute stage.
+- `gpu_vulkan_capabilities` (real GPU): capability/limit and format-support
+  discovery.
+- `gpu_vulkan_cubemap_mips` and `gpu_vulkan_texture_array_cube` (real GPU):
+  subresource views, cube-compatible images, mip generation, per-mip readback,
+  and sampling array/cube views.
 
 ## Related guides
 
 - [gpu-ownership-and-lifetime.md](gpu-ownership-and-lifetime.md)
 - [gpu-render-graph.md](gpu-render-graph.md)
 - [gpu-synchronization.md](gpu-synchronization.md)
+- [gpu-advanced-rendering.md](gpu-advanced-rendering.md)
 - [gpu-diagnostics.md](gpu-diagnostics.md)

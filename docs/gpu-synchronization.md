@@ -8,10 +8,14 @@ CPU-only fixture `tests/integration/positive/gpu_sync_planning` (300 expected
 output lines) and on a real GPU by
 `tests/integration/projects/gpu_vulkan_sync_graph` (10 invalid barrier shapes,
 barrier/transition/atomic-rejection checks) and
-`tests/integration/projects/gpu_vulkan_compute`. Vulkan validation layers were
-not available in the validation environment, so barrier correctness is verified
-by expected execution results and CPU-side validator fixtures, not by layer
-diagnostics. Native Linux validation was not run.
+`tests/integration/projects/gpu_vulkan_compute`. `1.129-beta` uses the same
+barrier vocabulary for recorded barrier ops, subresource/mip/depth-stencil
+range barriers, and mipmap generation, exercised by
+`gpu_vulkan_command_ops`, `gpu_vulkan_cubemap_mips`, and
+`gpu_vulkan_depth_stencil`. Vulkan validation layers were not available in the
+validation environment, so barrier correctness is verified by expected
+execution results and CPU-side validator fixtures, not by layer diagnostics.
+Native Linux validation was not run.
 
 ## Vocabulary
 
@@ -240,6 +244,26 @@ The Vulkan backend never trusts a barrier blindly:
 Failure is never downgraded: a rejected barrier returns its status to the
 caller and the backend does not fall back to an unfenced submission.
 
+### Recorded barriers and subresource ranges (`1.129-beta`)
+
+`CommandList.barrier(SyncBarrier)` records `CMD_OP_BARRIER` and applies the
+same `validate_barrier_shape` checks at record time; barriers are only allowed
+outside an active render pass (`GPU_ERR_COMMAND_SEQUENCE` otherwise). During
+playback the backend rebuilds the `SyncBarrier`, validates its shape again,
+rejects queue transfers or differing source/destination queues with
+`GPU_ERR_UNSUPPORTED`, requires an image barrier's `old_layout` to match the
+current tracked layout (or be `UNDEFINED`), records the native barrier, and
+updates the playback layout overlay. If playback fails later, the overlay is
+discarded so no layout change survives a failed list. `GPU_ACCESS_TRANSFER_READ`
+(`0x10`) participates in the same access masks (for blit/copy sources and
+per-mip readbacks).
+
+Backend-only helpers that generate mipmap and readback work
+(`generate_mipmaps`, `readback_image_mip`, depth-stencil clear) record range
+barriers with explicit `base_mip`/`mip_count`/`base_layer`/`layer_count` and
+use the combined depth+stencil aspect for `D24_UNORM_S8_UINT` in clears and
+barriers, while buffer↔image copies use the depth-only aspect.
+
 ### The 10 invalid-barrier cases in `gpu_vulkan_sync_graph`
 
 The real-GPU fixture exercises shape validation on the device-facing path:
@@ -301,9 +325,16 @@ let SyncTransition t1 = match tracker.plan_access(read1) {
   change.
 - `GPU_STAGE_ALL` (`0xFF`) is the widest stage mask accepted; vendor-specific
   stage bits above `0xFF` are outside this vocabulary.
+- Recorded `CMD_OP_BARRIER` playback only supports same-queue barriers; queue
+  ownership transfers remain available through `apply_barrier`/
+  `apply_barriers`.
 - Timeline and queue-ordering bookkeeping lives in `gpu_sync.SyncTimeline` and
   the Vulkan timeline semaphore; see
   [gpu-queues-and-timelines.md](gpu-queues-and-timelines.md).
+- Per-frame GPU timestamps (`begin_timestamp`/`end_timestamp` in a command
+  list, `read_timestamps` after `wait_slot`) are described in
+  [gpu-memory-and-transfers.md](gpu-memory-and-transfers.md) and
+  [gpu-execution-and-presentation.md](gpu-execution-and-presentation.md).
 
 ## Related guides
 
