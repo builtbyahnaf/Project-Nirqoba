@@ -664,13 +664,15 @@ public result.Result<string_owned, JsonError> function try_stringify(
 - Exact integer nodes emit `int64` decimal digits. Double nodes use
   `string.from_float` formatting.
 - Strings escape quote, backslash and control characters (`\b`, `\f`, `\n`,
-  `\r`, `\t`, and other controls as `\u00XX`). Valid UTF-8 is emitted directly
-  through a plain-run scan that copies each unescaped segment in one slice
-  append; valid text skips the sanitized copy, while invalid text is sanitized
-  to U+FFFD first. UTF-8 validation skips runs of ASCII bytes in a tight loop,
-  which covers the common JSON case before parsing and escaped-string output.
-  Control characters use a static two-digit hex table for `\u00XX` without
-  per-digit string allocation.
+  `\r`, `\t`, and other controls as `\u00XX`). Since `1.151-beta`, valid UTF-8
+  is emitted directly through a plain-run scan that copies each unescaped
+  segment into the builder with `string_builder.append_range` (a direct
+  range copy, no intermediate owned slice); valid text skips the sanitized
+  copy, while invalid text is sanitized to U+FFFD first. Parser plain string
+  segments use the same range-copy builtin. UTF-8 validation skips runs of ASCII
+  bytes in a tight loop, which covers the common JSON case before parsing and
+  escaped-string output. Control characters use a static two-digit hex table
+  for `\u00XX` without per-digit string allocation.
 - RFC 8259 has no NaN or Infinity. Plain serialization emits `null` for a
   non-finite number so output stays valid JSON. `try_stringify` rejects a
   non-finite number with `Err` at line 0, column 0.
