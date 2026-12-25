@@ -1,0 +1,9 @@
+{
+  "mode": "raw",
+  "args": ["target", "main.nrqba"],
+  "expect_exit": 2,
+  "expect_error_code": "NRQ5002",
+  "expect_stderr_contains": [
+    "'target' prints target information and takes no source file"
+  ]
+}

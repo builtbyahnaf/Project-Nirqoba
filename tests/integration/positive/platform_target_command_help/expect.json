@@ -1,0 +1,10 @@
+{
+  "mode": "raw",
+  "args": ["help", "target"],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "Usage: nirqoba target [options]",
+    "--target <triple>",
+    "--capability=<+|->name Override the compile-time capability set"
+  ]
+}

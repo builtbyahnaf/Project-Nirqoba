@@ -1,0 +1,15 @@
+{
+  "mode": "raw",
+  "args": [
+    "target",
+    "--target", "x86_64-unknown-linux-gnu",
+    "--capability", "+", "terminal"
+  ],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "target: x86_64-unknown-linux-gnu",
+    "os: linux",
+    "cross-compiling: yes",
+    "capabilities: allocator, async, console, core, environment, ffi, filesystem, memory, network, process, terminal, threading, time, tls"
+  ]
+}

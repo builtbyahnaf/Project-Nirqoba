@@ -1,0 +1,10 @@
+{
+  "mode": "raw",
+  "args": ["target", "--capability=terminal"],
+  "expect_exit": 2,
+  "expect_error_code": "NRQ5002",
+  "expect_stderr_contains": [
+    "malformed capability override 'terminal'",
+    "expected '+name' or '-name'"
+  ]
+}

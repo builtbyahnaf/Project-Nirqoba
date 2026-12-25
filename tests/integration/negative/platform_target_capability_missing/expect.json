@@ -1,0 +1,7 @@
+{
+  "mode": "raw",
+  "args": ["target", "--capability"],
+  "expect_exit": 2,
+  "expect_error_code": "NRQ5002",
+  "expect_stderr_contains": ["missing capability override after '--capability'"]
+}
