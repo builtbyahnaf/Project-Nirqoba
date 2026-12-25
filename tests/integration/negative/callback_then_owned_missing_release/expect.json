@@ -1,0 +1,7 @@
+{
+  "mode": "build",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "'future.then_owned' takes 4 arguments, found 3"
+  ]
+}

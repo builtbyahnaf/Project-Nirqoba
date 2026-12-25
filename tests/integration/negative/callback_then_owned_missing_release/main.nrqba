@@ -1,0 +1,10 @@
+void function record(int value, ptr void context) {
+}
+
+int function main() {
+    let ptr byte fut = future.create();
+    var int state = 0;
+    future.then_owned(fut, record, (&state) as ptr void);
+    future.destroy(fut);
+    return 0;
+}
