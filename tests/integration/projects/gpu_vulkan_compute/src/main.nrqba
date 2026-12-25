@@ -168,6 +168,52 @@ int function run_pipeline(
         case Result.Err(int err): { print(err); }
     }
 
+    print("pipeline_bad_workgroup");
+    let result.Result<ShaderModule, ShaderDiagnostic> overflow_meta =
+        load_shader_module_file("assets/spv/compute_overflow.spv");
+    switch (overflow_meta) {
+        case Result.Ok(ShaderModule overflow_shader_meta): {
+            let result.Result<list.List<uint8>, int> overflow_raw =
+                read_bytes("assets/spv/compute_overflow.spv");
+            switch (overflow_raw) {
+                case Result.Ok(list.List<uint8> raw_overflow): {
+                    var list.List<uint8> overflow_bytes = raw_overflow;
+                    var GpuHandle overflow_shader = handle_null();
+                    switch ((*gpu).create_shader_module(
+                        &overflow_shader_meta, &overflow_bytes)) {
+                        case Result.Ok(GpuHandle h): { overflow_shader = h; }
+                        case Result.Err(int err): {
+                            print("overflow_shader_err");
+                            print(err);
+                            return 1;
+                        }
+                    }
+                    switch ((*gpu).create_compute_pipeline(
+                        overflow_shader, &overflow_shader_meta, set_layout, "main", 4)) {
+                        case Result.Ok(GpuHandle h): { print("unexpected"); return 1; }
+                        case Result.Err(int err): { print(err); }
+                    }
+                    let int overflow_release =
+                        bool_status((*gpu).release_resource(overflow_shader));
+                    if (overflow_release != 0) {
+                        print(overflow_release);
+                        return 1;
+                    }
+                }
+                case Result.Err(int err): {
+                    print("overflow_read_err");
+                    print(err);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): {
+            print("overflow_parse_err");
+            print(diag.code);
+            return 1;
+        }
+    }
+
     var GpuHandle pipeline = handle_null();
     switch ((*gpu).create_compute_pipeline(
         shader, shader_meta, set_layout, "main", 4)) {
@@ -204,6 +250,16 @@ int function run_pipeline(
     push[1] = 0 as uint8;
     push[2] = 0 as uint8;
     push[3] = 0 as uint8;
+    print("dispatch_bad_dims");
+    var uint64 bad_serial = 0 as uint64;
+    let int zero_dispatch = (*gpu).dispatch_compute_async(
+        pipeline, set, 0 as uint32, 1 as uint32, 1 as uint32,
+        push, 4 as uint32, &bad_serial);
+    print(zero_dispatch);
+    let int huge_dispatch = (*gpu).dispatch_compute_async(
+        pipeline, set, 4294967295 as uint32, 1 as uint32, 1 as uint32,
+        push, 4 as uint32, &bad_serial);
+    print(huge_dispatch);
     let int dispatch_code = (*gpu).dispatch_compute(
         pipeline, set, 8 as uint32, 1 as uint32, 1 as uint32, push, 4 as uint32);
     memory.deallocate(push);

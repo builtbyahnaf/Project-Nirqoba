@@ -7545,6 +7545,13 @@ public class VulkanGpu {
                 return result.err(diag.code);
             }
         }
+        let GpuDeviceLimits workgroup_limits = self.device_limits_cache;
+        switch ((*meta).validate_workgroup(&workgroup_limits)) {
+            case Result.Ok(bool ok): { }
+            case Result.Err(gpu_shader.ShaderDiagnostic diag): {
+                return result.err(diag.code);
+            }
+        }
         let NativeSlot layout_slot = self.slots[layout_handle.index as int];
         let int layout_index = layout_handle.index as int;
         let int binding_base = layout_index * VULKAN_GPU_MAX_DESC_BINDINGS;
@@ -8140,6 +8147,10 @@ public class VulkanGpu {
         }
         if (x == (0 as uint32) || y == (0 as uint32) || z == (0 as uint32)) {
             return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let GpuDeviceLimits dispatch_limits = self.device_limits_cache;
+        if (!compute_dispatch_fits(dispatch_limits, x, y, z)) {
+            return GPU_ERR_DEVICE_LIMIT;
         }
         let NativeSlot pipeline_slot = self.slots[pipeline_handle.index as int];
         let NativeSlot set_slot = self.slots[set_handle.index as int];

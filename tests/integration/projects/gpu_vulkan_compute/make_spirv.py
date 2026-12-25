@@ -124,7 +124,7 @@ class Builder:
         return header + body
 
 
-def build_compute_module():
+def build_compute_module(local_x=1):
     b = Builder()
 
     # Types and constants.
@@ -158,7 +158,7 @@ def build_compute_module():
 
     fn_id = b.new_id()
     b.entry_point(5, fn_id, "main", [out_buf, pc, gl_inv])  # GLCompute
-    b.execution_mode(fn_id, 17, 1, 1, 1)  # LocalSize 1,1,1
+    b.execution_mode(fn_id, 17, local_x, 1, 1)  # LocalSize local_x,1,1
 
     words = []
     words += inst(OP_FUNCTION, void_t, fn_id, 0, fn_type)
@@ -190,7 +190,8 @@ def to_bytes(words):
 def main():
     out = Path(__file__).resolve().parent / "assets" / "spv"
     out.mkdir(parents=True, exist_ok=True)
-    (out / "compute.spv").write_bytes(to_bytes(build_compute_module()))
+    (out / "compute.spv").write_bytes(to_bytes(build_compute_module(1)))
+    (out / "compute_overflow.spv").write_bytes(to_bytes(build_compute_module(65535)))
 
 
 if __name__ == "__main__":
