@@ -1,0 +1,29 @@
+import unicode;
+
+// Probe 04: display-column width versus code-point count for wide and emoji text.
+int function show(string label, string text) {
+    print(label);
+    print(byte_length(text));
+    print(codepoint_count(text));
+    print(grapheme_count(text));
+    print(display_width(text));
+    return 0;
+}
+
+int function main() {
+    show("combining", "e\xCC\x81");
+    show("cjk", "中文");
+    show("emoji", "\xF0\x9F\x98\x80");
+    show("vs16", "\xC2\xA9\xEF\xB8\x8F");
+    show("flags", "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8");
+    show("modifier", "\xF0\x9F\x91\x8D\xF0\x9F\x8F\xBD");
+    show("zwj", "a\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7" + "b");
+
+    print(codepoint_width(101));
+    print(codepoint_width(769));
+    print(codepoint_width(20013));
+    print(codepoint_width(128512));
+    print(codepoint_width(10));
+    print(codepoint_width(55296));
+    return 0;
+}

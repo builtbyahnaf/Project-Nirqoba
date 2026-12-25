@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/nirqotui/04_display_width/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "combining\n3\n2\n1\n1\ncjk\n6\n2\n2\n4\nemoji\n4\n1\n1\n2\nvs16\n5\n2\n1\n2\nflags\n8\n2\n1\n2\nmodifier\n8\n2\n1\n2\nzwj\n20\n7\n3\n4\n1\n0\n2\n2\n0\n-1\n",
+  "platforms": ["win32"]
+}
