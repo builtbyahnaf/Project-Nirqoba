@@ -1119,6 +1119,30 @@ public class GraphicsPipelineCache {
         return removed;
     }
 
+    // Removes every entry whose vertex or fragment shader handle was released.
+    public function invalidate_shader(GpuHandle shader) -> int {
+        if (handle_is_null(shader)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        var int removed = 0;
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied
+                && (handle_equal(self.entries[i].desc.vertex_shader, shader)
+                    || handle_equal(self.entries[i].desc.fragment_shader, shader))) {
+                self.entries[i].occupied = false;
+                self.entries[i].pipeline = handle_null();
+                self.entries[i].layout = handle_null();
+                self.entries[i].fingerprint = 0 as uint64;
+                removed = removed + 1;
+            }
+            i = i + 1;
+        }
+        self.entry_count = self.entry_count - removed;
+        self.invalidation_count = self.invalidation_count + (removed as uint64);
+        return removed;
+    }
+
     public function clear() -> void {
         var int i = 0;
         while (i < self.capacity) {
@@ -1324,6 +1348,29 @@ public class ComputePipelineCache {
         var int i = 0;
         while (i < self.capacity) {
             if (self.entries[i].occupied && handle_equal(self.entries[i].layout, layout)) {
+                self.entries[i].occupied = false;
+                self.entries[i].pipeline = handle_null();
+                self.entries[i].layout = handle_null();
+                self.entries[i].fingerprint = 0 as uint64;
+                removed = removed + 1;
+            }
+            i = i + 1;
+        }
+        self.entry_count = self.entry_count - removed;
+        self.invalidation_count = self.invalidation_count + (removed as uint64);
+        return removed;
+    }
+
+    // Removes every entry whose compute shader handle was released.
+    public function invalidate_shader(GpuHandle shader) -> int {
+        if (handle_is_null(shader)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        var int removed = 0;
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied
+                && handle_equal(self.entries[i].desc.shader, shader)) {
                 self.entries[i].occupied = false;
                 self.entries[i].pipeline = handle_null();
                 self.entries[i].layout = handle_null();

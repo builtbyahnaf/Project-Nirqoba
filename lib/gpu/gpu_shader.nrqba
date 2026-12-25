@@ -2681,3 +2681,280 @@ public result.Result<ShaderModule, ShaderDiagnostic> function compile_glsl_to_mo
     }
     return result.err(shader_diagnostic(GPU_ERR_SHADER_FORMAT, 20, 0, 0 as uint32));
 }
+
+// Per-file status observed by a `ShaderDependencySet` after `poll`. The
+// combined `digest` is `shader_dependency_digest` over every registered file
+// in registration order; `changed` stays true until `commit` accepts the new
+// baseline so a failed rebuild can be retried on the next poll.
+public struct ShaderDependencyStatus {
+    public bool io_ok;
+    public bool changed;
+    public int io_error;
+    public int failed_index;
+    public int changed_index;
+    public int file_count;
+    public int total_bytes;
+    public uint64 digest;
+    public uint64 baseline_digest;
+    public int revision;
+    public int change_count;
+}
+
+struct ShaderDependencySlot {
+    public bool registered;
+    public uint64 path_hash;
+    public int path_length;
+    public string_owned path;
+    public uint64 digest;
+    public uint64 baseline_digest;
+    public int byte_size;
+}
+
+ShaderDependencySlot function shader_dependency_slot_empty() {
+    return ShaderDependencySlot {
+        registered: false,
+        path_hash: 0 as uint64,
+        path_length: 0,
+        path: "" + "",
+        digest: 0 as uint64,
+        baseline_digest: 0 as uint64,
+        byte_size: 0
+    };
+}
+
+// Tracks a shader artifact together with its include files as one
+// dependency set. `poll` re-reads every registered file and combines their
+// content hashes with `shader_dependency_digest`; `commit` accepts the last
+// successful poll as the new baseline. Together with `ShaderHotReloader` this
+// is the pure hot-reload foundation: callers poll, rebuild pipelines and
+// invalidate caches when the digest changes, then commit.
+public class ShaderDependencySet {
+    private owned ptr ShaderDependencySlot files;
+    private int capacity;
+    private int file_count;
+    private uint64 baseline_digest;
+    private uint64 last_digest;
+    private bool has_baseline;
+    private bool has_poll;
+    private int revision;
+    private int poll_count;
+    private int failure_count;
+    private int change_count;
+    private int last_io_error;
+
+    public static function create(int capacity) -> result.Result<ShaderDependencySet, int> {
+        if (capacity <= 0 || capacity > 64) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var ptr ShaderDependencySlot block = memory.allocate<ShaderDependencySlot>(
+            sizeof(ShaderDependencySlot) * capacity);
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < capacity) {
+            block[i] = shader_dependency_slot_empty();
+            i = i + 1;
+        }
+        return result.ok(ShaderDependencySet {
+            files: block,
+            capacity: capacity,
+            file_count: 0,
+            baseline_digest: 0 as uint64,
+            last_digest: 0 as uint64,
+            has_baseline: false,
+            has_poll: false,
+            revision: 0,
+            poll_count: 0,
+            failure_count: 0,
+            change_count: 0,
+            last_io_error: 0
+        });
+    }
+
+    // Registers a dependency file and returns its slot index. Registering a
+    // path that is already tracked returns the existing index without adding
+    // a duplicate entry.
+    public function add_file(string path) -> result.Result<int, int> {
+        if (path.length <= 0) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        let uint64 hash = shader_hash_text(path);
+        var int i = 0;
+        while (i < self.file_count) {
+            if (self.files[i].registered
+                && self.files[i].path_hash == hash
+                && self.files[i].path_length == path.length) {
+                return result.ok(i);
+            }
+            i = i + 1;
+        }
+        if (self.file_count >= self.capacity) {
+            return result.err(GPU_ERR_CAPACITY);
+        }
+        let int index = self.file_count;
+        self.files[index].registered = true;
+        self.files[index].path_hash = hash;
+        self.files[index].path_length = path.length;
+        self.files[index].path = "" + path;
+        self.files[index].digest = 0 as uint64;
+        self.files[index].baseline_digest = 0 as uint64;
+        self.files[index].byte_size = 0;
+        self.file_count = self.file_count + 1;
+        return result.ok(index);
+    }
+
+    public function capacity() -> int { return self.capacity; }
+    public function file_count() -> int { return self.file_count; }
+    public function baseline_digest() -> uint64 { return self.baseline_digest; }
+    public function last_digest() -> uint64 { return self.last_digest; }
+    public function has_baseline() -> bool { return self.has_baseline; }
+    public function has_poll() -> bool { return self.has_poll; }
+    public function revision() -> int { return self.revision; }
+    public function poll_count() -> int { return self.poll_count; }
+    public function failure_count() -> int { return self.failure_count; }
+    public function change_count() -> int { return self.change_count; }
+    public function last_io_error() -> int { return self.last_io_error; }
+
+    public function file_digest(int index) -> uint64 {
+        if (index < 0 || index >= self.file_count) {
+            return 0 as uint64;
+        }
+        return self.files[index].digest;
+    }
+
+    public function file_baseline_digest(int index) -> uint64 {
+        if (index < 0 || index >= self.file_count) {
+            return 0 as uint64;
+        }
+        return self.files[index].baseline_digest;
+    }
+
+    public function file_byte_size(int index) -> int {
+        if (index < 0 || index >= self.file_count) {
+            return 0;
+        }
+        return self.files[index].byte_size;
+    }
+
+    // Reads every registered dependency. A read failure leaves the previous
+    // digests and baseline untouched and reports the failing slot. On success
+    // `digest` is the combined dependency digest and `changed` is true while
+    // it differs from the committed baseline (or before the first commit).
+    public function poll() -> ShaderDependencyStatus {
+        self.poll_count = self.poll_count + 1;
+        var ShaderDependencyStatus status = ShaderDependencyStatus {
+            io_ok: true,
+            changed: false,
+            io_error: 0,
+            failed_index: -1,
+            changed_index: -1,
+            file_count: self.file_count,
+            total_bytes: 0,
+            digest: self.last_digest,
+            baseline_digest: self.baseline_digest,
+            revision: self.revision,
+            change_count: self.change_count
+        };
+        if (self.file_count == 0) {
+            self.has_poll = true;
+            self.last_digest = 0 as uint64;
+            status.digest = 0 as uint64;
+            return status;
+        }
+        var list.List<uint64> digests = list_new<uint64>(self.file_count);
+        var list.List<int> sizes = list_new<int>(self.file_count);
+        var int i = 0;
+        var int total = 0;
+        while (i < self.file_count) {
+            switch (read_bytes(self.files[i].path)) {
+                case Result.Ok(list.List<uint8> raw): {
+                    var list.List<uint8> bytes = raw;
+                    let uint64 d = shader_bytes_hash(&bytes);
+                    let int size = list_len<uint8>(&bytes);
+                    list_push<uint64>(&digests, d);
+                    list_push<int>(&sizes, size);
+                    total = total + size;
+                    i = i + 1;
+                }
+                case Result.Err(int io_error): {
+                    self.last_io_error = io_error;
+                    self.failure_count = self.failure_count + 1;
+                    status.io_ok = false;
+                    status.io_error = io_error;
+                    status.failed_index = i;
+                    status.changed = false;
+                    status.changed_index = -1;
+                    status.total_bytes = 0;
+                    status.digest = self.last_digest;
+                    status.revision = self.revision;
+                    status.change_count = self.change_count;
+                    return status;
+                }
+            }
+        }
+        let uint64 combined = shader_dependency_digest(&digests);
+        i = 0;
+        while (i < self.file_count) {
+            self.files[i].digest = list_get<uint64>(&digests, i);
+            self.files[i].byte_size = list_get<int>(&sizes, i);
+            i = i + 1;
+        }
+        self.last_digest = combined;
+        self.has_poll = true;
+        self.last_io_error = 0;
+        let bool changed = !self.has_baseline || combined != self.baseline_digest;
+        var int changed_index = -1;
+        if (changed) {
+            changed_index = 0;
+            if (self.has_baseline) {
+                var int k = 0;
+                while (k < self.file_count) {
+                    if (self.files[k].digest != self.files[k].baseline_digest) {
+                        changed_index = k;
+                        k = self.file_count;
+                    } else {
+                        k = k + 1;
+                    }
+                }
+            }
+        }
+        status.io_ok = true;
+        status.changed = changed;
+        status.changed_index = changed_index;
+        status.total_bytes = total;
+        status.digest = combined;
+        status.baseline_digest = self.baseline_digest;
+        status.revision = self.revision;
+        status.change_count = self.change_count;
+        return status;
+    }
+
+    // Accepts the most recent successful poll as the baseline. Returns 1 when
+    // the committed digest changed and 0 when there was nothing new or no
+    // successful poll to commit.
+    public function commit() -> int {
+        if (!self.has_poll) {
+            return 0;
+        }
+        if (self.file_count == 0) {
+            self.baseline_digest = 0 as uint64;
+            self.has_baseline = true;
+            return 0;
+        }
+        let bool differs = !self.has_baseline || self.last_digest != self.baseline_digest;
+        self.baseline_digest = self.last_digest;
+        self.has_baseline = true;
+        var int i = 0;
+        while (i < self.file_count) {
+            self.files[i].baseline_digest = self.files[i].digest;
+            i = i + 1;
+        }
+        if (differs) {
+            self.revision = self.revision + 1;
+            self.change_count = self.change_count + 1;
+            return 1;
+        }
+        return 0;
+    }
+}

@@ -358,11 +358,30 @@ int function run_cache(borrow ptr VulkanGpu gpu) {
     }
     print_cache(gpu, "cache6");
 
+    // Releasing a shader module must drop cached pipelines that were built
+    // from it, even though Vulkan itself allows the module to be destroyed.
+    print("shader_invalidation");
+    var GpuHandle p5 = handle_null();
+    switch ((*gpu).create_graphics_pipeline(pipe)) {
+        case Result.Ok(GpuHandle h): { p5 = h; }
+        case Result.Err(int err): { print("p5_err"); print(err); return 1; }
+    }
+    print(!handle_equal(p1, p5) ? 1 : 0);
+    print_cache(gpu, "cache7");
+    switch ((*gpu).release_resource(frag_shader)) {
+        case Result.Ok(bool ok): { print(ok ? 1 : 0); }
+        case Result.Err(int err): { print("release_frag_err"); print(err); return 1; }
+    }
+    print_cache(gpu, "cache8");
+    switch ((*gpu).release_resource(p5)) {
+        case Result.Ok(bool ok): { print(ok ? 1 : 0); }
+        case Result.Err(int err): { print("release_p5_err"); print(err); return 1; }
+    }
+
     print("cleanup");
     print(bool_status((*gpu).release_resource(vbuf)));
     print(bool_status((*gpu).release_resource(image)));
     print(bool_status((*gpu).release_resource(vert_shader)));
-    print(bool_status((*gpu).release_resource(frag_shader)));
     print(bool_status((*gpu).release_resource(set_layout)));
     print((*gpu).live_resource_count());
     return 0;

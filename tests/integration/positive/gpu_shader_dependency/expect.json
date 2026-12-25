@@ -1,0 +1,6 @@
+{
+    "mode": "build_and_run",
+    "cwd": ".",
+    "expect_exit": 0,
+    "expect_stdout": "set_create\n1\n1\n2\n0\n0\n0\n0\n0\nset_add\n-1\n0\n1\n0\n1\n1\n2\n-24\n2\nset_poll_initial\ninitial\n1\n1\n0\n-1\n0\n2\n1\n1\n1\n0\n0\n1\n1\n1\n180\n180\n0\n0\n1\n1\n0\n1\nset_poll_before_commit\n1\n0\n1\n1\n1\n1\n1\n1\n1\nset_committed\ncommitted\n1\n0\n0\n-1\n-1\n2\n1\n1\n0\n1\n1\n1\n1\n0\n1\n1\n3\n0\n0\nset_added_dependency\n0\n1\n0\n1\n1\n1\n0\n-1\n1\n1\n2\nadded\n1\n1\n0\n-1\n1\n2\n1\n1\n0\n1\n1\n1\n0\n1\n2\n2\n0\n-1\n1\n1\n4\n0\nset_missing_file\n0\n1\n1\n1\n2\nmissing\n0\n0\n1\n1\n-1\n2\n0\n1\n0\n1\n1\n1\n1\n1\n1\n1\n0\n1\n1\n1\n2\n0\n1\n2\nset_empty\n1\n0\n-1\n0\n1\n1\n0\n1\n0\n0\n2\ngfx_create\n1\n0\n0\n0\n0\n0\n4\ngfx_invalidate_vertex\n3\n1\n0\n0\n1\n0\n3\ngfx_invalidate_fragment\n1\n0\n0\n0\n0\n1\n4\ngfx_reinsert\n0\n1\n1\ncompute_create\n1\n0\n0\n0\n3\ncompute_invalidate_shader\n2\n1\n0\n0\n1\n2\n1\n0\n1\n0\n3\ncompute_reinsert\n0\n1\n1\nshader_dependency_done\n"
+}

@@ -12650,8 +12650,14 @@ public class VulkanGpu {
                 self.frame_swapchain = handle_null();
                 self.presentation.mark_destroyed();
             }
-        } else if (slot.kind == GPU_KIND_SHADER && slot.shader_module != nullptr) {
-            self.vk_device.destroy_shader_module(slot.shader_module);
+        } else if (slot.kind == GPU_KIND_SHADER) {
+            let int invalidated = self.pipeline_cache.invalidate_shader(
+                slot.self_handle);
+            let int compute_invalidated = self.compute_pipeline_cache.invalidate_shader(
+                slot.self_handle);
+            if (slot.shader_module != nullptr) {
+                self.vk_device.destroy_shader_module(slot.shader_module);
+            }
         } else if (slot.kind == GPU_KIND_DESCRIPTOR_SET) {
             if (slot.descriptor_set != nullptr && slot.parent.index > (0 as uint32)) {
                 let int pool_index = slot.parent.index as int;

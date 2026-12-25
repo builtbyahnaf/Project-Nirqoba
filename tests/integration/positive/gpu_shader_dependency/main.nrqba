@@ -1,0 +1,308 @@
+import result;
+import gpu_types;
+import gpu_shader;
+import gpu_pipeline;
+
+// CPU test for shader dependency tracking and shader-handle cache
+// invalidation: dependency-set registration, combined digests, baseline
+// commit semantics, changed-index reporting, read failures, and
+// `invalidate_shader` on both pipeline caches. No graphics device is involved.
+
+int function err_of_set(result.Result<ShaderDependencySet, int> value) {
+    return match value {
+        Result.Ok(ShaderDependencySet s) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_index(result.Result<int, int> value) {
+    return match value {
+        Result.Ok(int index) => index,
+        Result.Err(int err) => -err
+    };
+}
+
+int function err_of_gfx(result.Result<GraphicsPipelineCache, int> value) {
+    return match value {
+        Result.Ok(GraphicsPipelineCache c) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_compute(result.Result<ComputePipelineCache, int> value) {
+    return match value {
+        Result.Ok(ComputePipelineCache c) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+void function report_status(string tag, ShaderDependencyStatus s) {
+    print(tag);
+    print(s.io_ok ? 1 : 0);
+    print(s.changed ? 1 : 0);
+    print(s.io_error != 0 ? 1 : 0);
+    print(s.failed_index);
+    print(s.changed_index);
+    print(s.file_count);
+    print(s.total_bytes > 0 ? 1 : 0);
+    print(s.digest != (0 as uint64) ? 1 : 0);
+    print(s.baseline_digest == (0 as uint64) ? 1 : 0);
+    print(s.revision);
+    print(s.change_count);
+}
+
+int function run_dependency_set() {
+    let string path_a = "assets/a.spv";
+    let string path_b = "assets/b.spv";
+
+    print("set_create");
+    print(err_of_set(ShaderDependencySet.create(0)));
+    print(err_of_set(ShaderDependencySet.create(65)));
+    switch (ShaderDependencySet.create(2)) {
+        case Result.Ok(ShaderDependencySet deps): {
+            print(deps.capacity());
+            print(deps.file_count());
+            print(deps.has_baseline() ? 1 : 0);
+            print(deps.has_poll() ? 1 : 0);
+            print(deps.commit());
+            print(deps.revision());
+
+            print("set_add");
+            print(err_of_index(deps.add_file("")));
+            print(err_of_index(deps.add_file(path_a)));
+            print(deps.file_count());
+            print(err_of_index(deps.add_file(path_a)));
+            print(deps.file_count());
+            print(err_of_index(deps.add_file(path_b)));
+            print(deps.file_count());
+            print(err_of_index(deps.add_file("assets/c.spv")));
+            print(deps.file_count());
+
+            print("set_poll_initial");
+            let ShaderDependencyStatus s0 = deps.poll();
+            report_status("initial", s0);
+            print(deps.file_digest(0) != (0 as uint64) ? 1 : 0);
+            print(deps.file_digest(1) != (0 as uint64) ? 1 : 0);
+            print(deps.file_digest(0) != deps.file_digest(1) ? 1 : 0);
+            print(deps.file_byte_size(0));
+            print(deps.file_byte_size(1));
+            print(deps.file_byte_size(-1));
+            print(deps.file_byte_size(9));
+            print(deps.file_digest(9) == (0 as uint64) ? 1 : 0);
+            print(deps.file_baseline_digest(0) == (0 as uint64) ? 1 : 0);
+            print(deps.has_baseline() ? 1 : 0);
+            print(deps.has_poll() ? 1 : 0);
+
+            print("set_poll_before_commit");
+            let ShaderDependencyStatus s1 = deps.poll();
+            print(s1.changed ? 1 : 0);
+            print(s1.changed_index);
+            print(deps.commit());
+            print(deps.has_baseline() ? 1 : 0);
+            print(deps.revision());
+            print(deps.change_count());
+            print(deps.baseline_digest() == deps.last_digest() ? 1 : 0);
+            print(deps.file_baseline_digest(0) == deps.file_digest(0) ? 1 : 0);
+            print(deps.file_baseline_digest(1) == deps.file_digest(1) ? 1 : 0);
+
+            print("set_committed");
+            let ShaderDependencyStatus s2 = deps.poll();
+            report_status("committed", s2);
+            print(s2.baseline_digest != (0 as uint64) ? 1 : 0);
+            print(s2.digest == deps.baseline_digest() ? 1 : 0);
+            print(deps.commit());
+            print(deps.revision());
+            print(deps.change_count());
+            print(deps.poll_count());
+            print(deps.failure_count());
+            print(deps.last_io_error());
+        }
+        case Result.Err(int err): { print("set_create_failed"); print(err); }
+    }
+
+    print("set_added_dependency");
+    switch (ShaderDependencySet.create(4)) {
+        case Result.Ok(ShaderDependencySet deps): {
+            print(err_of_index(deps.add_file(path_a)));
+            let ShaderDependencyStatus a0 = deps.poll();
+            print(a0.changed ? 1 : 0);
+            print(a0.changed_index);
+            print(deps.commit());
+            print(deps.revision());
+            print(deps.change_count());
+            let uint64 first_baseline = deps.baseline_digest();
+            let ShaderDependencyStatus a1 = deps.poll();
+            print(a1.changed ? 1 : 0);
+            print(a1.changed_index);
+            print(a1.digest == first_baseline ? 1 : 0);
+            print(err_of_index(deps.add_file(path_b)));
+            print(deps.file_count());
+            let ShaderDependencyStatus a2 = deps.poll();
+            report_status("added", a2);
+            print(a2.digest != first_baseline ? 1 : 0);
+            print(a2.digest == deps.baseline_digest() ? 1 : 0);
+            print(deps.commit());
+            print(deps.revision());
+            print(deps.change_count());
+            let ShaderDependencyStatus a3 = deps.poll();
+            print(a3.changed ? 1 : 0);
+            print(a3.changed_index);
+            print(a3.digest == deps.baseline_digest() ? 1 : 0);
+            print(deps.file_baseline_digest(1) == deps.file_digest(1) ? 1 : 0);
+            print(deps.poll_count());
+            print(deps.failure_count());
+        }
+        case Result.Err(int err): { print("set2_create_failed"); print(err); }
+    }
+
+    print("set_missing_file");
+    switch (ShaderDependencySet.create(2)) {
+        case Result.Ok(ShaderDependencySet deps): {
+            print(err_of_index(deps.add_file(path_a)));
+            let ShaderDependencyStatus m0 = deps.poll();
+            print(m0.changed ? 1 : 0);
+            print(deps.commit());
+            let uint64 kept_baseline = deps.baseline_digest();
+            print(err_of_index(deps.add_file("assets/does_not_exist.spv")));
+            print(deps.file_count());
+            let ShaderDependencyStatus m1 = deps.poll();
+            report_status("missing", m1);
+            print(m1.baseline_digest == kept_baseline ? 1 : 0);
+            print(deps.has_poll() ? 1 : 0);
+            print(deps.failure_count());
+            print(deps.last_io_error() != 0 ? 1 : 0);
+            print(deps.baseline_digest() == kept_baseline ? 1 : 0);
+            print(deps.commit());
+            print(deps.revision());
+            print(deps.change_count());
+            print(deps.file_digest(1) == (0 as uint64) ? 1 : 0);
+            print(deps.poll_count());
+            let ShaderDependencyStatus m2 = deps.poll();
+            print(m2.io_ok ? 1 : 0);
+            print(m2.failed_index);
+            print(deps.failure_count());
+        }
+        case Result.Err(int err): { print("set3_create_failed"); print(err); }
+    }
+
+    print("set_empty");
+    switch (ShaderDependencySet.create(2)) {
+        case Result.Ok(ShaderDependencySet deps): {
+            let ShaderDependencyStatus e0 = deps.poll();
+            print(e0.io_ok ? 1 : 0);
+            print(e0.changed ? 1 : 0);
+            print(e0.changed_index);
+            print(e0.file_count);
+            print(e0.digest == (0 as uint64) ? 1 : 0);
+            print(deps.has_poll() ? 1 : 0);
+            print(deps.commit());
+            print(deps.has_baseline() ? 1 : 0);
+            print(deps.revision());
+            let ShaderDependencyStatus e1 = deps.poll();
+            print(e1.changed ? 1 : 0);
+            print(deps.poll_count());
+        }
+        case Result.Err(int err): { print("set4_create_failed"); print(err); }
+    }
+    return 0;
+}
+
+int function run_shader_invalidation() {
+    let GpuHandle vs = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+    let GpuHandle fs = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+    let GpuHandle other = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+    let GpuHandle layout = GpuHandle { index: 4 as uint32, generation: 1 as uint32 };
+    let GpuHandle p1 = GpuHandle { index: 10 as uint32, generation: 1 as uint32 };
+    let GpuHandle p2 = GpuHandle { index: 11 as uint32, generation: 1 as uint32 };
+    let GpuHandle p3 = GpuHandle { index: 12 as uint32, generation: 1 as uint32 };
+    let GpuHandle p4 = GpuHandle { index: 13 as uint32, generation: 1 as uint32 };
+
+    var GraphicsPipelineDesc d0 = pipeline_desc_default(vs, fs, layout);
+    let int t0 = pipeline_desc_add_color_target(&d0, GPU_FORMAT_RGBA8_UNORM);
+    var GraphicsPipelineDesc d1 = d0;
+    d1.blend_mode = GPU_BLEND_ALPHA;
+    var GraphicsPipelineDesc d2 = d0;
+    d2.vertex_shader = other;
+    var GraphicsPipelineDesc d3 = d0;
+    d3.fragment_shader = other;
+
+    print("gfx_create");
+    print(err_of_gfx(GraphicsPipelineCache.create(0)));
+    switch (GraphicsPipelineCache.create(4)) {
+        case Result.Ok(GraphicsPipelineCache cache): {
+            print(t0);
+            print(cache.insert(d0, p1, layout));
+            print(cache.insert(d1, p2, layout));
+            print(cache.insert(d2, p3, layout));
+            print(cache.insert(d3, p4, layout));
+            print(cache.entry_count());
+
+            print("gfx_invalidate_vertex");
+            print(cache.invalidate_shader(vs));
+            print(cache.entry_count());
+            print(cache.contains(d0) ? 1 : 0);
+            print(cache.contains(d1) ? 1 : 0);
+            print(cache.contains(d2) ? 1 : 0);
+            print(cache.contains(d3) ? 1 : 0);
+            print(cache.invalidation_count() as int);
+
+            print("gfx_invalidate_fragment");
+            print(cache.invalidate_shader(other));
+            print(cache.entry_count());
+            print(cache.contains(d2) ? 1 : 0);
+            print(cache.contains(d3) ? 1 : 0);
+            print(cache.invalidate_shader(other));
+            print(cache.invalidate_shader(handle_null()));
+            print(cache.invalidation_count() as int);
+
+            print("gfx_reinsert");
+            print(cache.insert(d0, p1, layout));
+            print(cache.entry_count());
+            print(handle_equal(cache.lookup(d0), p1) ? 1 : 0);
+        }
+        case Result.Err(int err): { print("gfx_create_failed"); print(err); }
+    }
+
+    var ComputePipelineDesc c0 = compute_pipeline_desc_default(vs, layout);
+    var ComputePipelineDesc c1 = c0;
+    c1.push_constant_bytes = 16;
+    var ComputePipelineDesc c2 = compute_pipeline_desc_default(other, layout);
+
+    print("compute_create");
+    print(err_of_compute(ComputePipelineCache.create(0)));
+    switch (ComputePipelineCache.create(4)) {
+        case Result.Ok(ComputePipelineCache cache): {
+            print(cache.insert(c0, p1, layout));
+            print(cache.insert(c1, p2, layout));
+            print(cache.insert(c2, p3, layout));
+            print(cache.entry_count());
+
+            print("compute_invalidate_shader");
+            print(cache.invalidate_shader(vs));
+            print(cache.entry_count());
+            print(cache.contains(c0) ? 1 : 0);
+            print(cache.contains(c1) ? 1 : 0);
+            print(cache.contains(c2) ? 1 : 0);
+            print(cache.invalidation_count() as int);
+            print(cache.invalidate_shader(handle_null()));
+            print(cache.invalidate_shader(fs));
+            print(cache.invalidate_shader(other));
+            print(cache.entry_count());
+            print(cache.invalidation_count() as int);
+
+            print("compute_reinsert");
+            print(cache.insert(c0, p4, layout));
+            print(cache.entry_count());
+            print(handle_equal(cache.lookup(c0), p4) ? 1 : 0);
+        }
+        case Result.Err(int err): { print("compute_create_failed"); print(err); }
+    }
+    return 0;
+}
+
+int function main() {
+    let int a = run_dependency_set();
+    let int b = run_shader_invalidation();
+    print("shader_dependency_done");
+    return a + b;
+}
