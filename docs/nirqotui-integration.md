@@ -1,0 +1,143 @@
+# NirqoTUI Integration Guidance
+
+**Status:** `1.143-beta` foundations validated on Windows x64. NirqoTUI is a
+separate repository/framework; no widgets, cell buffers, layout engine,
+rendering diff, style engine, event loop, or framework APIs were added to
+Nirqoba. No Nirqoba-Graphics functionality was duplicated.
+
+## 1. Boundary
+
+Nirqoba owns:
+
+- Unicode 15.1 strict UTF-8/UTF-16, grapheme segmentation, width and slicing.
+- Windows FFI/ABI foundations and real Win32 API reachability.
+- Monotonic nanosecond timing, high-resolution sleep, deadlines and timeout-
+  aware handle waits.
+- Exact-byte unbuffered standard-stream output and ordering.
+- Deterministic `Drop`/`defer`/ownership cleanup primitives and `Terminal` mode
+  rollback/`Drop`.
+- Compile-time capability/cfg contracts, with Linux terminal support explicitly
+  unavailable by default.
+
+NirqoTUI owns:
+
+- Terminal backend(s), including the future POSIX `termios`/`ioctl` backend.
+- Input record reading/filtering, key-up/repeat expansion, resize, mouse,
+  focus, bracketed paste and escape-sequence parsing.
+- Cell buffers, layout, style model/SGR serializer, color-depth fallback,
+  alternate screen, cursor visibility/title, synchronized output and
+  single-frame batching.
+- Frame pacing/optional spin compensation, cancellation policy, session guard
+  and control-handler restoration.
+
+## 2. Ten integration probes
+
+All probes are minimal, compilable Nirqoba programs under
+`examples/nirqotui/`. Their `expect.json` fixtures under
+`tests/integration/positive/nirqotui_*` reuse the example source directly
+(`source_file`), so the documented probes are the tested fixtures.
+
+| # | Example path | Primitive demonstrated |
+|---|---|---|
+| 01 | `examples/nirqotui/01_utf_roundtrip` | UTF-8/UTF-16 round trip and distinct byte/code-point/grapheme/width metrics |
+| 02 | `examples/nirqotui/02_surrogate_pair` | UTF-16 surrogate-pair decode/encode and malformed/truncated surrogate errors |
+| 03 | `examples/nirqotui/03_grapheme_segmentation` | Combining marks, emoji ZWJ family, regional indicators, safe grapheme slicing and boundary query |
+| 04 | `examples/nirqotui/04_display_width` | Display-column width for combining, CJK, emoji, VS16, RI flags, skin-tone modifiers and ZWJ clusters |
+| 05 | `examples/nirqotui/05_ffi_read_console_input_w` | Real `WriteConsoleInputW`/`ReadConsoleInputW` UTF-16 key event on a private console; `INPUT_RECORD` layout |
+| 06 | `examples/nirqotui/06_ffi_write_console_w` | Real `WriteConsoleW` with surrogate-pair text and `GetConsoleScreenBufferInfo` layout |
+| 07 | `examples/nirqotui/07_ffi_callback_lifetime` | `SetConsoleCtrlHandler` callback registration, private-console control event delivery, lifetime/unregistration |
+| 08 | `examples/nirqotui/08_deadline_calculations` | Monotonic nanosecond deadlines, saturation, remaining/expired arithmetic and `sleep_us` |
+| 09 | `examples/nirqotui/09_timeout_wait` | Timeout-aware native event wait, deadline wait, invalid handle and timeout overflow codes |
+| 10 | `examples/nirqotui/10_resource_cleanup` | RAII native handle ownership, `Drop` cleanup on normal/early/error paths, transfer, repeated close, handle-count leak check |
+
+Run an example directly:
+
+```sh
+./build/msvc-dev/bin/nirqoba.exe run examples/nirqotui/01_utf_roundtrip/main.nrqba
+```
+
+Run all probe fixtures through the integration runner:
+
+```sh
+python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe \
+  --configuration RelWithDebInfo --filter 'nirqotui_'
+```
+
+Console probes 05/06/07 detach from the parent console and allocate a private
+console, restoring captured stdout/stderr handles around `AllocConsole`. This
+keeps control-event generation isolated to the probe process. They are
+Windows-only fixtures (`platforms: ["win32"]`).
+
+## 3. Recommended integration patterns
+
+### Text and layout
+
+- Store text as strict UTF-8; validate incoming bytes with `unicode.utf8_valid`
+  before decoding.
+- Compute layout columns with `unicode.display_width` / `grapheme_info.width`,
+  never with `codepoint_count` or byte length.
+- Iterate clusters with `grapheme_boundary`/`grapheme_next` and cut text only
+  through `slice_graphemes` or on known cluster boundaries.
+- Keep grapheme/width data independent from drawing; NirqoTUI's cell buffer
+  should store already segmented clusters or offsets and track each cluster's
+  display width.
+
+### Output
+
+- Compose one complete frame in memory and issue one `io.write_stdout(frame)`
+  call so bytes are contiguous under the stream lock.
+- Alternatively use `WriteConsoleW` via FFI for a Windows console and convert
+  text with `unicode.utf8_to_utf16`; this avoids code-page issues for Unicode
+  output, at the cost of handling UTF-16 buffer lifetimes yourself.
+- Do not mix CRT `printf`-style output with Nirqoba output. Legacy
+  `Terminal` ANSI helpers now share `io.write_stdout`, but NirqoTUI should own
+  its own SGR serializer and frame writer.
+- Check the boolean result of `io.write_stdout`; false indicates a failed or
+  partial write was not completed.
+
+### Input and timing
+
+- Read Windows input with `ReadConsoleInputW` via FFI into a full record
+  layout; handle KEY_EVENT, WINDOW_BUFFER_SIZE_EVENT, MOUSE_EVENT and focus
+  records in your own queue. Filter key-up and expand `repeat_count` in
+  NirqoTUI.
+- Use `time.monotonic_ns` and `time.deadline_after_*` for frame deadlines.
+- Wait with `time.wait_handle_until(input_handle, deadline)` or combine a
+  native input handle and signal/cancel event; on timeout, render the next
+  frame as scheduled. Use `time.sleep_us` for short frame pacing and keep the
+  final compensation policy in the framework.
+- Never use wall-clock `now_unix_*` for elapsed time or deadlines.
+
+### Cleanup and session guard
+
+- Wrap the terminal session in a NirqoTUI-owned guard class with `Drop`.
+  Save original input/output modes, output code page (if changed), cursor
+  visibility, SGR state and alternate-screen state before modifying them.
+- Use `Terminal` only if its legacy Windows API meets the need; its `Drop`
+  restores console modes when raw mode is active. For full restoration, use
+  explicit FFI calls in the framework guard and restore in reverse order.
+- Register a stateless control handler via FFI while the session is active,
+  and unregister it before releasing session state. Because Nirqoba currently
+  has no mutable module-level callback context, store state in OS-provided
+  slots or plan a small runtime/FFI helper in a future milestone.
+- Cleanup is guaranteed on normal scope exit, early return and propagated
+  error/Result return. It is not guaranteed after panic/abort, `system.exit`,
+  forced process termination or OS crash; document and minimize that risk in
+  the framework.
+
+## 4. Deferred work and known gaps
+
+- **POSIX terminal backend:** no `termios`/`ioctl` backend in `1.143-beta`;
+  Linux terminal capability remains off by default. Requirements and exact VM
+  validation commands are recorded in `TODO_FOR_LINUX.md`.
+- **Language gaps recorded in `docs/TODO.md`:** C `union` declarations,
+  C bitfields, pointer-to-integer casts (handles stay opaque pointers), and
+  mutable callback context/global state for callbacks.
+- **Legacy `std/terminal` limits:** `poll_key` remains `ReadConsoleInputA`/
+  single-`char` for backward compatibility; it does not parse resize, mouse,
+  focus or paste; `Terminal` does not set CP65001. NirqoTUI's own backend should
+  use `ReadConsoleInputW`/`WriteConsoleW` and its own input/style/session
+  layers.
+- **Unicode scope:** no normalization, case folding, bidi, line breaking or
+  locale tailoring; width uses Unicode 15.1 terminal-column data and cannot
+  account for per-terminal font/ambiguous-width settings.
