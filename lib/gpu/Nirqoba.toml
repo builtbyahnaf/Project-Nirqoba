@@ -1,6 +1,6 @@
 [package]
 name = "gpu"
-version = "1.125.0"
+version = "1.129.0"
 authors = ["Muhammad Tahmid Ahnaf"]
 
 [lib]

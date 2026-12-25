@@ -2,9 +2,11 @@ module gpu;
 
 // Package facade for the GPU layer. The backend-independent vocabulary and
 // planners live in gpu_types, gpu_resource, gpu_descriptor, gpu_sync,
-// gpu_graph, gpu_asset, and gpu_shader; command recording, graphics pipelines,
-// presentation policy, and frame orchestration live in gpu_command,
-// gpu_pipeline, gpu_presentation, and gpu_frame; the Vulkan implementation
-// lives in gpu_vulkan and the Win32 surface bridge in gpu_win32. Consumers may
-// import those modules directly or depend on this package, which exposes the
-// same search path and transitive link flags.
+// gpu_graph, gpu_asset, gpu_shader, gpu_util, gpu_memory, and gpu_material;
+// command recording, graphics and compute pipelines, presentation policy, and
+// frame orchestration live in gpu_command, gpu_pipeline, gpu_presentation, and
+// gpu_frame; shader dependency tracking and hot-reload status live in
+// gpu_shader; the Vulkan implementation lives in gpu_vulkan and the Win32
+// surface bridge in gpu_win32. Consumers may import those modules directly or
+// depend on this package, which exposes the same search path and transitive
+// link flags.

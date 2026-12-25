@@ -2985,9 +2985,9 @@ public class VulkanGpu {
             sType: vulkan_types.VK_STRUCTURE_TYPE_APPLICATION_INFO,
             pNext: nullptr,
             pApplicationName: "NirqobaGPU" as vulkan_types.CStr,
-            applicationVersion: vulkan_types.vk_make_api_version(0 as uint32, 1 as uint32, 125 as uint32, 0 as uint32),
+            applicationVersion: vulkan_types.vk_make_api_version(0 as uint32, 1 as uint32, 129 as uint32, 0 as uint32),
             pEngineName: "Nirqoba" as vulkan_types.CStr,
-            engineVersion: vulkan_types.vk_make_api_version(0 as uint32, 1 as uint32, 125 as uint32, 0 as uint32),
+            engineVersion: vulkan_types.vk_make_api_version(0 as uint32, 1 as uint32, 129 as uint32, 0 as uint32),
             apiVersion: vulkan_types.vk_make_api_version(0 as uint32, 1 as uint32, 2 as uint32, 0 as uint32)
         };
         // Surface presentation is opportunistic. Request the surface extensions
