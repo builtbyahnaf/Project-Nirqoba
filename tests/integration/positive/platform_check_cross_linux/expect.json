@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "args": [
+    "--target-profile=explicit",
+    "--target", "x86_64-unknown-linux-gnu"
+  ],
+  "expect_exit": 0
+}

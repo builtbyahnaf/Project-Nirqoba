@@ -1,0 +1,21 @@
+// `nirqoba check` resolves the target before semantic analysis, so the
+// cross-target assertions and `@cfg` selection are checked without emitting
+// code or needing a Linux host.
+import platform;
+
+static_assert(target_os() == "linux", "cross target os");
+static_assert(target_arch() == "x86_64", "cross target arch");
+static_assert(target_is_cross(), "cross");
+static_assert(!has_capability("terminal"), "no terminal on linux");
+static_assert(platform.is_linux(), "stdlib query");
+static_assert(platform.pointer_bits() == 64, "pointer width");
+
+@cfg(os("windows"))
+int function platform_code() { return 1; }
+
+@cfg(os("linux"))
+int function platform_code() { return 2; }
+
+int function main() {
+    return platform_code();
+}
