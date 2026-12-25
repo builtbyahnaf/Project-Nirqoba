@@ -10645,6 +10645,12 @@ class FunctionTranslator {
           if (mapped("future.get", "nrq_future_get", rt_i64, {rt_ptr})) {}
           if (mapped("future.then", "nrq_future_then", rt_i32,
                      {rt_ptr, rt_ptr})) {}
+          if (mapped("future.then_ctx", "nrq_future_then_ctx", rt_i32,
+                     {rt_ptr, rt_ptr, rt_ptr})) {}
+          if (mapped("future.then_owned", "nrq_future_then_owned", rt_i32,
+                     {rt_ptr, rt_ptr, rt_ptr, rt_ptr})) {}
+          if (mapped("future.clear_then", "nrq_future_clear_then", rt_i32,
+                     {rt_ptr})) {}
           if (mapped("future.destroy", "nrq_future_destroy", rt_void,
                      {rt_ptr})) {}
           if (mapped("future.live_count", "nrq_future_live_count", rt_i64,
@@ -10657,10 +10663,74 @@ class FunctionTranslator {
                      rt_i32, {rt_ptr})) {}
           if (mapped("cancel.wait", "nrq_cancel_token_wait", rt_i32,
                      {rt_ptr, rt_i64})) {}
+          if (mapped("cancel.on_cancel_ctx", "nrq_cancel_token_on_cancel_ctx",
+                     rt_void, {rt_ptr, rt_ptr, rt_ptr})) {}
+          if (mapped("cancel.on_cancel_owned",
+                     "nrq_cancel_token_on_cancel_owned", rt_void,
+                     {rt_ptr, rt_ptr, rt_ptr, rt_ptr})) {}
+          if (mapped("cancel.clear_on_cancel",
+                     "nrq_cancel_token_clear_on_cancel", rt_i32, {rt_ptr})) {}
           if (mapped("cancel.destroy", "nrq_cancel_token_destroy", rt_void,
                      {rt_ptr})) {}
           if (mapped("cancel.live_count", "nrq_cancel_token_live_count",
                      rt_i64, {})) {}
+          if (mapped("event.create", "nrq_event_create", rt_ptr,
+                     {rt_i32, rt_i32})) {}
+          if (mapped("event.set", "nrq_event_set", rt_i32, {rt_ptr})) {}
+          if (mapped("event.reset", "nrq_event_reset", rt_i32, {rt_ptr})) {}
+          if (mapped("event.is_set", "nrq_event_is_set", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("event.wait", "nrq_event_wait", rt_i32,
+                     {rt_ptr, rt_i64})) {}
+          if (mapped("event.wait_cancel", "nrq_event_wait_cancel", rt_i32,
+                     {rt_ptr, rt_ptr, rt_i64})) {}
+          if (mapped("event.wait_until", "nrq_event_wait_until", rt_i32,
+                     {rt_ptr, rt_i64})) {}
+          if (mapped("event.wait_cancel_until", "nrq_event_wait_cancel_until",
+                     rt_i32, {rt_ptr, rt_ptr, rt_i64})) {}
+          if (mapped("event.wait_any", "nrq_event_wait_any", rt_i32,
+                     {rt_ptr, rt_i64, rt_i64})) {}
+          if (mapped("event.wait_any_cancel", "nrq_event_wait_any_cancel",
+                     rt_i32, {rt_ptr, rt_i64, rt_ptr, rt_i64})) {}
+          if (mapped("event.wait_any_until", "nrq_event_wait_any_until",
+                     rt_i32, {rt_ptr, rt_i64, rt_i64})) {}
+          if (mapped("event.wait_any_cancel_until",
+                     "nrq_event_wait_any_cancel_until", rt_i32,
+                     {rt_ptr, rt_i64, rt_ptr, rt_i64})) {}
+          if (mapped("event.wait_all", "nrq_event_wait_all", rt_i32,
+                     {rt_ptr, rt_i64, rt_i64})) {}
+          if (mapped("event.wait_all_until", "nrq_event_wait_all_until",
+                     rt_i32, {rt_ptr, rt_i64, rt_i64})) {}
+          if (mapped("event.native_handle", "nrq_event_native_handle", rt_ptr,
+                     {rt_ptr})) {}
+          if (mapped("event.destroy", "nrq_event_destroy", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("event.live_count", "nrq_event_live_count", rt_i64,
+                     {})) {}
+          if (mapped("timer.create", "nrq_timer_create", rt_ptr,
+                     {rt_i64, rt_i32})) {}
+          if (mapped("timer.create_at", "nrq_timer_create_at", rt_ptr,
+                     {rt_i64, rt_i64})) {}
+          if (mapped("timer.arm", "nrq_timer_arm", rt_i32,
+                     {rt_ptr, rt_i64, rt_i32})) {}
+          if (mapped("timer.cancel", "nrq_timer_cancel", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("timer.is_active", "nrq_timer_is_active", rt_i32,
+                     {rt_ptr})) {}
+          if (mapped("timer.deadline", "nrq_timer_deadline", rt_i64,
+                     {rt_ptr})) {}
+          if (mapped("timer.wait", "nrq_timer_wait", rt_i32,
+                     {rt_ptr, rt_i64})) {}
+          if (mapped("timer.wait_cancel", "nrq_timer_wait_cancel", rt_i32,
+                     {rt_ptr, rt_ptr, rt_i64})) {}
+          if (mapped("timer.wait_until", "nrq_timer_wait_until", rt_i32,
+                     {rt_ptr, rt_i64})) {}
+          if (mapped("timer.wait_cancel_until", "nrq_timer_wait_cancel_until",
+                     rt_i32, {rt_ptr, rt_ptr, rt_i64})) {}
+          if (mapped("timer.destroy", "nrq_timer_destroy", rt_void,
+                     {rt_ptr})) {}
+          if (mapped("timer.live_count", "nrq_timer_live_count", rt_i64,
+                     {})) {}
           if (mapped("group.create", "nrq_task_group_create", rt_ptr, {})) {}
           if (mapped("group.add", "nrq_task_group_add", rt_i32,
                      {rt_ptr, rt_ptr})) {}
