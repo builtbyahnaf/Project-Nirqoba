@@ -1,7 +1,9 @@
 module gpu_pipeline;
 
 import result;
+import list;
 import gpu_types;
+import gpu_shader;
 
 // Backend-independent graphics pipeline declarations.
 //
@@ -48,6 +50,16 @@ public const int GPU_PIPELINE_MAX_VERTEX_BINDINGS = 4;
 public const int GPU_PIPELINE_MAX_VERTEX_ATTRIBUTES = 8;
 public const int GPU_PIPELINE_MAX_COLOR_TARGETS = 4;
 public const int GPU_PIPELINE_MAX_PUSH_BYTES = 128;
+public const int GPU_PIPELINE_MAX_SPEC_OVERRIDES = 16;
+
+public const int GPU_STENCIL_OP_KEEP = 0;
+public const int GPU_STENCIL_OP_ZERO = 1;
+public const int GPU_STENCIL_OP_REPLACE = 2;
+public const int GPU_STENCIL_OP_INCREMENT_CLAMP = 3;
+public const int GPU_STENCIL_OP_DECREMENT_CLAMP = 4;
+public const int GPU_STENCIL_OP_INVERT = 5;
+public const int GPU_STENCIL_OP_INCREMENT_WRAP = 6;
+public const int GPU_STENCIL_OP_DECREMENT_WRAP = 7;
 
 public struct VertexBindingDesc {
     public uint32 binding;
@@ -69,6 +81,46 @@ public struct RenderTargetLayout {
     public int samples;
 }
 
+// Depth/stencil state for one stencil face.
+public struct StencilOpState {
+    public int compare;
+    public int fail_op;
+    public int pass_op;
+    public int depth_fail_op;
+    public uint32 compare_mask;
+    public uint32 write_mask;
+    public uint32 reference;
+}
+
+public StencilOpState function stencil_op_default() {
+    return StencilOpState {
+        compare: GPU_COMPARE_ALWAYS,
+        fail_op: GPU_STENCIL_OP_KEEP,
+        pass_op: GPU_STENCIL_OP_KEEP,
+        depth_fail_op: GPU_STENCIL_OP_KEEP,
+        compare_mask: 255 as uint32,
+        write_mask: 255 as uint32,
+        reference: 0 as uint32
+    };
+}
+
+public bool function stencil_op_valid(StencilOpState state) {
+    if (!compare_valid(state.compare)) {
+        return false;
+    }
+    if (state.fail_op < GPU_STENCIL_OP_KEEP || state.fail_op > GPU_STENCIL_OP_DECREMENT_WRAP) {
+        return false;
+    }
+    if (state.pass_op < GPU_STENCIL_OP_KEEP || state.pass_op > GPU_STENCIL_OP_DECREMENT_WRAP) {
+        return false;
+    }
+    if (state.depth_fail_op < GPU_STENCIL_OP_KEEP
+        || state.depth_fail_op > GPU_STENCIL_OP_DECREMENT_WRAP) {
+        return false;
+    }
+    return true;
+}
+
 public struct GraphicsPipelineDesc {
     public GpuHandle vertex_shader;
     public GpuHandle fragment_shader;
@@ -86,6 +138,40 @@ public struct GraphicsPipelineDesc {
     public uint32 attribute_count;
     public VertexBindingDesc[4] bindings;
     public VertexAttributeDesc[8] attributes;
+    // 1.129 additions. When `use_per_target_blend` is false the legacy single
+    // `blend_mode` applies to every color target; `pipeline_desc_set_color_blend`
+    // turns on per-target modes.
+    public bool use_per_target_blend;
+    public int[4] blend_modes;
+    public bool stencil_test;
+    public StencilOpState stencil_front;
+    public StencilOpState stencil_back;
+    public bool primitive_restart;
+}
+
+// Backend-independent compute pipeline declaration: shader, layout, push
+// constant bytes and specialization constant overrides.
+public struct ComputePipelineDesc {
+    public GpuHandle shader;
+    public GpuHandle pipeline_layout;
+    public int push_constant_bytes;
+    public uint32 spec_override_count;
+    public ShaderSpecOverride[16] spec_overrides;
+}
+
+public ComputePipelineDesc function compute_pipeline_desc_default(
+    GpuHandle shader, GpuHandle pipeline_layout
+) {
+    let ShaderSpecOverride zo = ShaderSpecOverride {
+        spec_id: 0 as uint32, value: 0 as uint32
+    };
+    return ComputePipelineDesc {
+        shader: shader,
+        pipeline_layout: pipeline_layout,
+        push_constant_bytes: 0,
+        spec_override_count: 0 as uint32,
+        spec_overrides: [zo, zo, zo, zo, zo, zo, zo, zo, zo, zo, zo, zo, zo, zo, zo, zo]
+    };
 }
 
 public string function topology_name(int topology) {
@@ -179,8 +265,8 @@ public RenderTargetLayout function render_target_layout_color_depth(int color_fo
 }
 
 public result.Result<bool, int> function validate_render_target_layout(RenderTargetLayout layout) {
-    if (layout.samples != 1) {
-        return result.err(GPU_ERR_UNSUPPORTED);
+    if (!sample_count_valid(layout.samples)) {
+        return result.err(GPU_ERR_PIPELINE_TARGET);
     }
     if (layout.color_count < 0 || layout.color_count > GPU_PIPELINE_MAX_COLOR_TARGETS) {
         return result.err(GPU_ERR_PIPELINE_TARGET);
@@ -215,6 +301,7 @@ public GraphicsPipelineDesc function pipeline_desc_default(
         location: 0 as uint32, binding: 0 as uint32,
         format: GPU_FORMAT_UNKNOWN, offset: 0 as uint32
     };
+    let StencilOpState zs = stencil_op_default();
     return GraphicsPipelineDesc {
         vertex_shader: vertex_shader,
         fragment_shader: fragment_shader,
@@ -231,7 +318,15 @@ public GraphicsPipelineDesc function pipeline_desc_default(
         binding_count: 0 as uint32,
         attribute_count: 0 as uint32,
         bindings: [zb, zb, zb, zb],
-        attributes: [za, za, za, za, za, za, za, za]
+        attributes: [za, za, za, za, za, za, za, za],
+        use_per_target_blend: false,
+        blend_modes: [
+            GPU_BLEND_REPLACE, GPU_BLEND_REPLACE, GPU_BLEND_REPLACE, GPU_BLEND_REPLACE
+        ],
+        stencil_test: false,
+        stencil_front: zs,
+        stencil_back: zs,
+        primitive_restart: false
     };
 }
 
@@ -321,6 +416,72 @@ public int function pipeline_desc_set_samples(
         return GPU_ERR_UNSUPPORTED;
     }
     (*desc).targets.samples = samples;
+    return GPU_OK;
+}
+
+// 1.129 multisample-capable sample count setter. The legacy
+// `pipeline_desc_set_samples` keeps rejecting counts other than 1 for
+// compatibility; this entry point accepts 1/2/4/8/16/32/64 and stores the
+// count in `desc.targets.samples`.
+public int function pipeline_desc_set_samples_count(
+    borrow mut ptr GraphicsPipelineDesc desc, int samples
+) {
+    if (!sample_count_valid(samples)) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    (*desc).targets.samples = samples;
+    return GPU_OK;
+}
+
+// Sets the blend mode for one color target and turns on per-target blending.
+public int function pipeline_desc_set_color_blend(
+    borrow mut ptr GraphicsPipelineDesc desc, int target_index, int mode
+) {
+    if (target_index < 0 || target_index >= GPU_PIPELINE_MAX_COLOR_TARGETS) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    if (!blend_mode_valid(mode)) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    (*desc).blend_modes[target_index] = mode;
+    (*desc).use_per_target_blend = true;
+    return GPU_OK;
+}
+
+// Resolves the blend mode that applies to one color target.
+public int function pipeline_desc_effective_blend(
+    GraphicsPipelineDesc desc, int target_index
+) {
+    if (target_index < 0 || target_index >= GPU_PIPELINE_MAX_COLOR_TARGETS) {
+        return GPU_BLEND_REPLACE;
+    }
+    if (desc.use_per_target_blend) {
+        return desc.blend_modes[target_index];
+    }
+    return desc.blend_mode;
+}
+
+// Configures stencil testing for front and back faces. Enabling stencil
+// testing requires a depth attachment with a stencil aspect.
+public int function pipeline_desc_set_stencil_state(
+    borrow mut ptr GraphicsPipelineDesc desc,
+    bool enabled,
+    StencilOpState front,
+    StencilOpState back
+) {
+    if (!stencil_op_valid(front) || !stencil_op_valid(back)) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    (*desc).stencil_test = enabled;
+    (*desc).stencil_front = front;
+    (*desc).stencil_back = back;
+    return GPU_OK;
+}
+
+public int function pipeline_desc_set_primitive_restart(
+    borrow mut ptr GraphicsPipelineDesc desc, bool enabled
+) {
+    (*desc).primitive_restart = enabled;
     return GPU_OK;
 }
 
@@ -414,7 +575,123 @@ public int function validate_graphics_pipeline_desc(GraphicsPipelineDesc desc) {
             return GPU_ERR_PIPELINE_TARGET;
         }
     }
+    var int ti = 0;
+    while (ti < desc.targets.color_count) {
+        if (!blend_mode_valid(pipeline_desc_effective_blend(desc, ti))) {
+            return GPU_ERR_PIPELINE_STATE;
+        }
+        ti = ti + 1;
+    }
+    if (!stencil_op_valid(desc.stencil_front) || !stencil_op_valid(desc.stencil_back)) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    if (desc.stencil_test) {
+        if (desc.targets.depth_format == GPU_FORMAT_UNKNOWN
+            || !format_has_stencil(desc.targets.depth_format)) {
+            return GPU_ERR_PIPELINE_TARGET;
+        }
+    }
     return GPU_OK;
+}
+
+public int function validate_compute_pipeline_desc(ComputePipelineDesc desc) {
+    if (handle_is_null(desc.shader) || handle_is_null(desc.pipeline_layout)) {
+        return GPU_ERR_PIPELINE_SHADER;
+    }
+    if (desc.push_constant_bytes < 0 || desc.push_constant_bytes > 65536) {
+        return GPU_ERR_PIPELINE_STATE;
+    }
+    if (desc.spec_override_count > (GPU_PIPELINE_MAX_SPEC_OVERRIDES as uint32)) {
+        return GPU_ERR_SPECIALIZATION;
+    }
+    var int i = 0;
+    while (i < (desc.spec_override_count as int)) {
+        let uint32 spec_id = desc.spec_overrides[i].spec_id;
+        var int j = i + 1;
+        while (j < (desc.spec_override_count as int)) {
+            if (desc.spec_overrides[j].spec_id == spec_id) {
+                return GPU_ERR_SPECIALIZATION;
+            }
+            j = j + 1;
+        }
+        i = i + 1;
+    }
+    return GPU_OK;
+}
+
+public int function compute_pipeline_add_spec_override(
+    borrow mut ptr ComputePipelineDesc desc, uint32 spec_id, uint32 value
+) {
+    var int i = 0;
+    while (i < ((*desc).spec_override_count as int)) {
+        if ((*desc).spec_overrides[i].spec_id == spec_id) {
+            return GPU_ERR_SPECIALIZATION;
+        }
+        i = i + 1;
+    }
+    if ((*desc).spec_override_count >= (GPU_PIPELINE_MAX_SPEC_OVERRIDES as uint32)) {
+        return GPU_ERR_CAPACITY;
+    }
+    let int slot = (*desc).spec_override_count as int;
+    (*desc).spec_overrides[slot] = ShaderSpecOverride {
+        spec_id: spec_id, value: value
+    };
+    (*desc).spec_override_count = (slot + 1) as uint32;
+    return GPU_OK;
+}
+
+// Validates a reflected compute module against a device and descriptor:
+// entry point, workgroup LocalSize, push constant size and specialization
+// constant overrides. Errors carry `GPU_ERR_DEVICE_LIMIT`,
+// `GPU_ERR_SPECIALIZATION`, `GPU_ERR_SHADER_FORMAT` or a descriptor code.
+public result.Result<bool, ShaderDiagnostic> function validate_compute_pipeline_shader(
+    borrow ptr ShaderModule meta,
+    string entry_name,
+    ComputePipelineDesc desc,
+    borrow ptr GpuDeviceLimits limits
+) {
+    let int desc_code = validate_compute_pipeline_desc(desc);
+    if (desc_code != GPU_OK) {
+        return result.err(shader_diagnostic(desc_code, 0, 0, 0 as uint32));
+    }
+    if (desc.push_constant_bytes > (limits.max_push_constants_size as int)) {
+        return result.err(shader_diagnostic(
+            GPU_ERR_DEVICE_LIMIT, 2, 0, desc.push_constant_bytes as uint32));
+    }
+    switch ((*meta).validate_entry(entry_name, GPU_SHADER_COMPUTE)) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(ShaderDiagnostic d): { return result.err(d); }
+    }
+    switch ((*meta).validate_push_constants(limits.max_push_constants_size as int)) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(ShaderDiagnostic d): { return result.err(d); }
+    }
+    let int required_push = (*meta).has_push_constant()
+        ? (*meta).push_constant_size()
+        : 0;
+    if (desc.push_constant_bytes != required_push) {
+        return result.err(shader_diagnostic(
+            GPU_ERR_INVALID_ARGUMENT, 1, 0, desc.push_constant_bytes as uint32));
+    }
+    switch ((*meta).validate_workgroup(limits)) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(ShaderDiagnostic d): { return result.err(d); }
+    }
+    switch ((*meta).validate_spec_constants()) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(ShaderDiagnostic d): { return result.err(d); }
+    }
+    var list.List<ShaderSpecOverride> overrides = list_new<ShaderSpecOverride>(8);
+    var int i = 0;
+    while (i < (desc.spec_override_count as int)) {
+        list_push<ShaderSpecOverride>(&overrides, desc.spec_overrides[i]);
+        i = i + 1;
+    }
+    switch ((*meta).validate_spec_overrides(&overrides)) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(ShaderDiagnostic d): { return result.err(d); }
+    }
+    return result.ok(true);
 }
 
 // Checks that a pipeline declaration matches the attachments of the pass or
@@ -463,6 +740,25 @@ uint64 function hash_handle(uint64 state, GpuHandle handle) {
 
 // Deterministic 64-bit fingerprint of every field that affects native pipeline
 // creation. Equal descriptions always produce the same value.
+uint64 function hash_stencil_op(uint64 seed, StencilOpState s) {
+    var uint64 h = seed;
+    h = mix_u64(h, s.compare as uint64);
+    h = mix_u64(h, s.fail_op as uint64);
+    h = mix_u64(h, s.pass_op as uint64);
+    h = mix_u64(h, s.depth_fail_op as uint64);
+    h = mix_u64(h, s.compare_mask as uint64);
+    h = mix_u64(h, s.write_mask as uint64);
+    h = mix_u64(h, s.reference as uint64);
+    return h;
+}
+
+bool function stencil_op_equal(StencilOpState a, StencilOpState b) {
+    return a.compare == b.compare && a.fail_op == b.fail_op
+        && a.pass_op == b.pass_op && a.depth_fail_op == b.depth_fail_op
+        && a.compare_mask == b.compare_mask && a.write_mask == b.write_mask
+        && a.reference == b.reference;
+}
+
 public uint64 function pipeline_desc_fingerprint(GraphicsPipelineDesc desc) {
     var uint64 h = 1469598103934665603 as uint64;
     h = hash_handle(h, desc.vertex_shader);
@@ -482,6 +778,16 @@ public uint64 function pipeline_desc_fingerprint(GraphicsPipelineDesc desc) {
     var int i = 0;
     while (i < desc.targets.color_count) {
         h = mix_u64(h, desc.targets.color_formats[i] as uint64);
+        i = i + 1;
+    }
+    h = mix_u64(h, desc.use_per_target_blend ? (1 as uint64) : (0 as uint64));
+    h = mix_u64(h, desc.stencil_test ? (1 as uint64) : (0 as uint64));
+    h = mix_u64(h, desc.primitive_restart ? (1 as uint64) : (0 as uint64));
+    h = hash_stencil_op(h, desc.stencil_front);
+    h = hash_stencil_op(h, desc.stencil_back);
+    i = 0;
+    while (i < desc.targets.color_count) {
+        h = mix_u64(h, pipeline_desc_effective_blend(desc, i) as uint64);
         i = i + 1;
     }
     h = mix_u64(h, desc.binding_count as uint64);
@@ -526,9 +832,19 @@ public bool function pipeline_desc_equal(GraphicsPipelineDesc a, GraphicsPipelin
         || a.targets.color_count != b.targets.color_count) {
         return false;
     }
+    if (a.use_per_target_blend != b.use_per_target_blend
+        || a.stencil_test != b.stencil_test
+        || a.primitive_restart != b.primitive_restart
+        || !stencil_op_equal(a.stencil_front, b.stencil_front)
+        || !stencil_op_equal(a.stencil_back, b.stencil_back)) {
+        return false;
+    }
     var int i = 0;
     while (i < a.targets.color_count) {
         if (a.targets.color_formats[i] != b.targets.color_formats[i]) {
+            return false;
+        }
+        if (pipeline_desc_effective_blend(a, i) != pipeline_desc_effective_blend(b, i)) {
             return false;
         }
         i = i + 1;
@@ -554,6 +870,49 @@ public bool function pipeline_desc_equal(GraphicsPipelineDesc a, GraphicsPipelin
             return false;
         }
         u = u + 1;
+    }
+    return true;
+}
+
+// Deterministic fingerprint of a compute pipeline description including all
+// specialization overrides. Returns 0 only for an all-zero hash, mapped to 1
+// like the graphics fingerprint.
+public uint64 function compute_pipeline_desc_fingerprint(ComputePipelineDesc desc) {
+    var uint64 h = 1469598103934665603 as uint64;
+    h = hash_handle(h, desc.shader);
+    h = hash_handle(h, desc.pipeline_layout);
+    h = mix_u64(h, desc.push_constant_bytes as uint64);
+    h = mix_u64(h, desc.spec_override_count as uint64);
+    var int i = 0;
+    while (i < (desc.spec_override_count as int)) {
+        h = mix_u64(h, desc.spec_overrides[i].spec_id as uint64);
+        h = mix_u64(h, desc.spec_overrides[i].value as uint64);
+        i = i + 1;
+    }
+    if (h == (0 as uint64)) {
+        return 1 as uint64;
+    }
+    return h;
+}
+
+public bool function compute_pipeline_desc_equal(
+    ComputePipelineDesc a, ComputePipelineDesc b
+) {
+    if (!handle_equal(a.shader, b.shader)
+        || !handle_equal(a.pipeline_layout, b.pipeline_layout)) {
+        return false;
+    }
+    if (a.push_constant_bytes != b.push_constant_bytes
+        || a.spec_override_count != b.spec_override_count) {
+        return false;
+    }
+    var int i = 0;
+    while (i < (a.spec_override_count as int)) {
+        if (a.spec_overrides[i].spec_id != b.spec_overrides[i].spec_id
+            || a.spec_overrides[i].value != b.spec_overrides[i].value) {
+            return false;
+        }
+        i = i + 1;
     }
     return true;
 }

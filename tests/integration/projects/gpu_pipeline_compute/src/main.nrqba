@@ -1,0 +1,178 @@
+import result;
+import gpu_types;
+import gpu_shader;
+import gpu_pipeline;
+
+void function report_pipeline(string tag, result.Result<bool, ShaderDiagnostic> value) {
+    print(tag);
+    switch (value) {
+        case Result.Ok(bool ok): {
+            print(1);
+            print(0);
+            print(0);
+            print(0 as uint32);
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            print(0);
+            print(d.code);
+            print(d.detail);
+            print(d.id);
+        }
+    }
+}
+
+int function main() {
+    let GpuHandle vs = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+    let GpuHandle fs = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+    let GpuHandle lay = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+
+    print("compute_desc");
+    var ComputePipelineDesc c = compute_pipeline_desc_default(vs, lay);
+    print(validate_compute_pipeline_desc(c));
+    print(c.push_constant_bytes);
+    print(c.spec_override_count as int);
+    let uint64 base_fp = compute_pipeline_desc_fingerprint(c);
+    print(base_fp != (0 as uint64) ? 1 : 0);
+    var ComputePipelineDesc c_copy = compute_pipeline_desc_default(vs, lay);
+    print(compute_pipeline_desc_equal(c, c_copy) ? 1 : 0);
+    print(compute_pipeline_desc_fingerprint(c) == compute_pipeline_desc_fingerprint(c_copy) ? 1 : 0);
+
+    print("compute_overrides");
+    print(compute_pipeline_add_spec_override(&c, 0 as uint32, 32 as uint32));
+    print(compute_pipeline_add_spec_override(&c, 0 as uint32, 64 as uint32));
+    print(c.spec_override_count as int);
+    print(validate_compute_pipeline_desc(c));
+    let uint64 fp1 = compute_pipeline_desc_fingerprint(c);
+    print(fp1 != base_fp ? 1 : 0);
+    var ComputePipelineDesc same_override = compute_pipeline_desc_default(vs, lay);
+    let int i1 = compute_pipeline_add_spec_override(&same_override, 0 as uint32, 32 as uint32);
+    print(compute_pipeline_desc_equal(c, same_override) ? 1 : 0);
+    print(compute_pipeline_desc_fingerprint(c) == compute_pipeline_desc_fingerprint(same_override) ? 1 : 0);
+    var ComputePipelineDesc diff_override = compute_pipeline_desc_default(vs, lay);
+    let int i2 = compute_pipeline_add_spec_override(&diff_override, 0 as uint32, 64 as uint32);
+    print(compute_pipeline_desc_equal(c, diff_override) ? 1 : 0);
+    print(compute_pipeline_desc_fingerprint(c) != compute_pipeline_desc_fingerprint(diff_override) ? 1 : 0);
+
+    var ComputePipelineDesc full = compute_pipeline_desc_default(vs, lay);
+    var int k = 0;
+    while (k < 16) {
+        let int add_code = compute_pipeline_add_spec_override(
+            &full, (100 + k) as uint32, (200 + k) as uint32);
+        if (add_code != 0) {
+            print(add_code);
+        }
+        k = k + 1;
+    }
+    print(full.spec_override_count as int);
+    print(compute_pipeline_add_spec_override(&full, 999 as uint32, 1 as uint32));
+    print(validate_compute_pipeline_desc(full));
+
+    print("compute_invalid");
+    var ComputePipelineDesc null_shader = compute_pipeline_desc_default(handle_null(), lay);
+    print(validate_compute_pipeline_desc(null_shader));
+    var ComputePipelineDesc bad_push = compute_pipeline_desc_default(vs, lay);
+    bad_push.push_constant_bytes = -1;
+    print(validate_compute_pipeline_desc(bad_push));
+    bad_push.push_constant_bytes = 65537;
+    print(validate_compute_pipeline_desc(bad_push));
+    bad_push.push_constant_bytes = 128;
+    print(validate_compute_pipeline_desc(bad_push));
+    var ComputePipelineDesc dup = compute_pipeline_desc_default(vs, lay);
+    dup.spec_override_count = 2 as uint32;
+    dup.spec_overrides[0] = ShaderSpecOverride { spec_id: 0 as uint32, value: 1 as uint32 };
+    dup.spec_overrides[1] = ShaderSpecOverride { spec_id: 0 as uint32, value: 2 as uint32 };
+    print(validate_compute_pipeline_desc(dup));
+
+    print("shader_validation");
+    let GpuDeviceLimits limits = device_limits_minimum();
+    switch (load_shader_module_file("assets/spv/compute.spv")) {
+        case Result.Ok(ShaderModule mod): {
+            report_pipeline("valid", validate_compute_pipeline_shader(&mod, "main", c, &limits));
+            report_pipeline("bad_entry", validate_compute_pipeline_shader(&mod, "nope", c, &limits));
+            var ComputePipelineDesc push16 = compute_pipeline_desc_default(vs, lay);
+            push16.push_constant_bytes = 16;
+            report_pipeline("push_mismatch", validate_compute_pipeline_shader(&mod, "main", push16, &limits));
+            var ComputePipelineDesc push4096 = compute_pipeline_desc_default(vs, lay);
+            push4096.push_constant_bytes = 4096;
+            report_pipeline("push_limit", validate_compute_pipeline_shader(&mod, "main", push4096, &limits));
+            var ComputePipelineDesc unknown_spec = compute_pipeline_desc_default(vs, lay);
+            let int i3 = compute_pipeline_add_spec_override(&unknown_spec, 99 as uint32, 1 as uint32);
+            report_pipeline("unknown_spec", validate_compute_pipeline_shader(&mod, "main", unknown_spec, &limits));
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            print("load_failed");
+            print(d.code);
+            return 1;
+        }
+    }
+
+    print("graphics_extensions");
+    var GraphicsPipelineDesc g = pipeline_desc_default(vs, fs, lay);
+    let int t0 = pipeline_desc_add_color_target(&g, GPU_FORMAT_RGBA8_UNORM);
+    print(t0);
+    print(validate_graphics_pipeline_desc(g));
+    print(pipeline_desc_set_samples_count(&g, 2));
+    print(g.targets.samples);
+    print(validate_graphics_pipeline_desc(g));
+    print(pipeline_desc_set_samples_count(&g, 3));
+    print(pipeline_desc_set_samples_count(&g, 8));
+    print(g.targets.samples);
+    print(validate_graphics_pipeline_desc(g));
+
+    print("blend");
+    print(pipeline_desc_effective_blend(g, 0));
+    g.blend_mode = GPU_BLEND_ALPHA;
+    print(pipeline_desc_effective_blend(g, 0));
+    print(pipeline_desc_set_color_blend(&g, 0, GPU_BLEND_ADDITIVE));
+    print(g.use_per_target_blend ? 1 : 0);
+    print(pipeline_desc_effective_blend(g, 0));
+    print(pipeline_desc_effective_blend(g, 1));
+    print(pipeline_desc_set_color_blend(&g, 4, GPU_BLEND_REPLACE));
+    print(pipeline_desc_set_color_blend(&g, 0, 99));
+    print(validate_graphics_pipeline_desc(g));
+    let uint64 fp_blend = pipeline_desc_fingerprint(g);
+    var GraphicsPipelineDesc g_rep = g;
+    g_rep.blend_modes[0] = GPU_BLEND_REPLACE;
+    print(pipeline_desc_fingerprint(g_rep) != fp_blend ? 1 : 0);
+    print(pipeline_desc_equal(g, g_rep) ? 1 : 0);
+
+    print("stencil");
+    var StencilOpState front = stencil_op_default();
+    front.compare = GPU_COMPARE_EQUAL;
+    front.pass_op = GPU_STENCIL_OP_REPLACE;
+    front.reference = 1 as uint32;
+    print(stencil_op_valid(front) ? 1 : 0);
+    print(pipeline_desc_set_stencil_state(&g, true, front, stencil_op_default()));
+    print(g.stencil_test ? 1 : 0);
+    print(validate_graphics_pipeline_desc(g));
+    print(pipeline_desc_set_depth_target(&g, GPU_FORMAT_D32_SFLOAT));
+    print(validate_graphics_pipeline_desc(g));
+    print(pipeline_desc_set_depth_target(&g, GPU_FORMAT_D24_UNORM_S8_UINT));
+    print(validate_graphics_pipeline_desc(g));
+    var StencilOpState bad_front = stencil_op_default();
+    bad_front.fail_op = 99;
+    print(stencil_op_valid(bad_front) ? 1 : 0);
+    print(pipeline_desc_set_stencil_state(&g, true, bad_front, stencil_op_default()));
+    let uint64 fp_stencil = pipeline_desc_fingerprint(g);
+    g.stencil_front = bad_front;
+    print(validate_graphics_pipeline_desc(g));
+    g.stencil_front = front;
+    print(validate_graphics_pipeline_desc(g));
+    g.stencil_back.reference = 2 as uint32;
+    print(pipeline_desc_fingerprint(g) != fp_stencil ? 1 : 0);
+    g.stencil_back = stencil_op_default();
+    print(pipeline_desc_fingerprint(g) == fp_stencil ? 1 : 0);
+
+    print("primitive_restart");
+    let uint64 fp_restart = pipeline_desc_fingerprint(g);
+    print(pipeline_desc_set_primitive_restart(&g, true));
+    print(g.primitive_restart ? 1 : 0);
+    print(pipeline_desc_fingerprint(g) != fp_restart ? 1 : 0);
+    var GraphicsPipelineDesc g_no_restart = g;
+    g_no_restart.primitive_restart = false;
+    print(pipeline_desc_equal(g, g_no_restart) ? 1 : 0);
+    print(validate_graphics_pipeline_desc(g));
+
+    print("pipeline_129_ok");
+    return 0;
+}
