@@ -172,11 +172,16 @@ public class FrameScheduler {
         return self.slot_frame[slot];
     }
 
+    // Counts slots whose GPU work has not been waited yet. A slot whose fence
+    // was waited stays marked in flight until it is reused by `begin_frame`,
+    // but its GPU work is already complete, so it no longer blocks a frame
+    // count change.
     public function in_flight_count() -> int {
         var int count = 0;
         var int i = 0;
         while (i < self.frames_in_flight) {
-            if (self.slot_in_flight[i] != (0 as uint8)) {
+            if (self.slot_in_flight[i] != (0 as uint8)
+                && self.slot_waited[i] == (0 as uint8)) {
                 count = count + 1;
             }
             i = i + 1;
