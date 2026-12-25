@@ -1,0 +1,21 @@
+import terminal;
+import io;
+
+// Terminal helpers and write_stdout share one unbuffered output path, so
+// interleaved calls must preserve exact call order and bytes.
+int function main() {
+    var Terminal term = Terminal.new();
+    term.set_fg_rgb(255 as int32, 128 as int32, 0 as int32);
+    write_stdout("A");
+    term.move_cursor(2 as int32, 3 as int32);
+    term.reset_style();
+    write_stdout("B");
+    term.write_ansi("C");
+    print("D");
+    term.clear_screen();
+    write_stdout("E");
+    term.hide_cursor();
+    term.show_cursor();
+    write_stdout("F");
+    return 0;
+}

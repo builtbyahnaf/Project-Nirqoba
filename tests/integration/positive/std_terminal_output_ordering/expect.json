@@ -1,0 +1,8 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "\u001b[38;2;255;128;0mA\u001b[2;3H\u001b[0mBCD\n\u001b[2J\u001b[HE\u001b[?25l\u001b[?25hF",
+  "platforms": [
+    "win32"
+  ]
+}
