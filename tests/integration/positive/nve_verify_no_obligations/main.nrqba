@@ -1,0 +1,5 @@
+// A program without verify blocks still emits the canonical empty manifest.
+int function main() {
+    print(42);
+    return 0;
+}

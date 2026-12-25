@@ -1,0 +1,9 @@
+{
+  "mode": "build_and_run",
+  "expect_stdout": "42\n",
+  "expect_ir_contains": [
+    "!nirqoba.nve",
+    "NVE-MANIFEST-V1|",
+    "|0\""
+  ]
+}
