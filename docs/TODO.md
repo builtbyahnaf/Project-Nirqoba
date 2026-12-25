@@ -9,6 +9,15 @@ deferred platform work and open capability gaps are retained.
 
 ## Residual limits from `1.1-stable` compiler/stdlib follow-ups
 
+> Historical record note: the bullets in this section preserve the limits as
+> recorded in `1.1-stable`. The `1.151-beta` section at the end of this file
+> classifies each relevant entry and records what was fixed, improved,
+> accepted, deferred or left unresolved. In particular, the path-level GZIP
+> identity-check TOCTOU for an existing destination, JSON index growth after
+> bulk removals, the full checked-serialization pre-pass for clean parsed
+> documents, and per-segment escaped-string copies were superseded in
+> `1.151-beta`; the remaining sub-limits are restated there.
+
 All follow-ups originally tracked here were closed in `1.1-stable` (see
 `docs/VERSION_LOG_v2.md`); only the documented residual limits remain:
 
@@ -1803,3 +1812,88 @@ Nirqoba-Graphics.
 - Linux: all event/cancellation-signal/timer validation items and the required
   POSIX backend work are listed in the dedicated `1.147-beta` section of
   `TODO_FOR_LINUX.md`; no Linux validation is claimed here.
+
+---
+
+## `1.151-beta` runtime hardening and HMMM/CDMM audit
+
+**Milestone:** Runtime Hardening & Peak Performance Model.
+**Validated target:** Windows x64 only. Native Linux validation for this
+milestone is deferred in the `1.151-beta` section of `TODO_FOR_LINUX.md`; macOS
+remains unsupported and unvalidated. The classification below is the current
+status of every TODO entry relevant to this milestone. Earlier sections remain
+as historical records and are not deleted.
+
+### Classification summary
+
+| Entry / area | Classification | Evidence or remaining action |
+|---|---|---|
+| GZIP same-path identity-check/open TOCTOU (existing destination) | **Fixed** | `gzip_compress_file_with_buffer` opens destination without `open_truncate`, compares the opened handles with `File.same_file` (`nrq_fs_file_same`), and only then calls `File.truncate(0)` (`nrq_fs_file_truncate`). Unit tests `HandleIdentityDetectsHardLinksAndDistinctFiles` / `HandleTruncateResizesAndPreservesOffset`, plus `std_fs_handle_identity_truncate` and `std_compression_gzip_truncate_existing`; see `docs/compression.md`. |
+| GZIP residual alias/missing-path behavior | **Accepted** | The lexical precheck still conservatively rejects ASCII case variants on case-sensitive filesystems; missing files still produce the normal open error; only Windows handle identity/truncation was run natively. No atomic compare-and-open primitive is claimed. |
+| JSON object index capacity after removals | **Fixed (large tables), Accepted (small-table floor)** | `index_rehash` moves only occupied slots and `index_shrink` rehashes tables above 1024 slots down to the larger of 1024 and the half-load power of two when live entries are at most `capacity / 64`. Tables at or below 1024 slots are deliberately retained. `std_json_index_invariants` removes 2490 of 2500 keys and checks order/lookups/serialization; see `docs/serialization.md`. |
+| JSON `alloc_node` parallel-list append overhead | **Accepted** | No data-layout change was made; the node pool remains flat parallel lists. Paired `json_wide_parse_us` and small-parse medians were flat/slightly slower on this host, so no speedup or regression-independent win is claimed. |
+| JSON checked-serialization full validation pass | **Improved (clean parsed documents), Accepted (flagged documents)** | Parsed documents leave `may_be_unserializable` clear and `try_stringify` uses one strict encode/validate traversal (`write_node_strict`). Public builders/mutators set the conservative hint without scanning text; a flagged document validates first so a late invalid value fails before formatting the prefix. `std_json_serialization_checked` has `expect.json` and passes; the paired checked-serialization timings were flat/noisy, so no speedup claim is made. |
+| JSON escaped-string per-segment slice allocation | **Fixed** | New `string_builder.append_range` runtime builtin copies `(text, start, length)` directly into the builder; `append_escaped_valid` and parser plain segments use it. Fixture `string_builder_append_range`; paired `json_escaped_stringify_us` improved `10.8%` with `5/6` session wins. |
+| JSON positional-access regression (`json_at_us`) | **Unresolved (observed regression, follow-up)** | Paired median worsened `13.6%` with `0/6` wins; timed `at`/`as_int` methods were unchanged, pointing at module code-layout/inlining changes from the added JSON paths. No correctness issue; recorded as a follow-up optimization limit rather than hidden or claimed as noise. |
+| JSON mutation regression (`json_mutation_us`) | **Unresolved (observed tradeoff, follow-up)** | Paired median worsened `5.8%` with `1/6` wins. The 512-entry benchmark object stays at the 1024-slot floor (no shrink/regrow); added hint updates and the shrink check are not free. Revisit together with module-size/inlining tuning rather than adding per-element runtime guards. |
+| SHA partial-block and per-byte incremental copies | **Accepted** | No SHA implementation change in this milestone. Paired SHA-256/SHA-512 block and incremental timings were mixed/flat; no incremental or one-shot speedup is claimed. |
+| SHA-NI/hardware-accelerated hashing | **Deferred** | Existing runtime exposes no SHA-NI detection or crypto dispatch dependency; no hardware path was implemented or verified, so none is claimed. |
+| TIR cleanup limits (generic owning-element `owned_array` teardown; foreign-returned nested aggregates; borrowed/deferred temporary pointee lifetime) | **Accepted** | Re-audited in `docs/cleanup.md` §5a; no TIR cleanup change was made. Compiler-proven cleanup remains the rule; no expensive per-element runtime guard was added. Existing early-return, propagated-error, partial-init, reassignment, aliasing, ADT/attempt and owned-array overwrite fixtures are rerun as regression evidence. |
+| QA2-03 dynamic-index fixed-array element moves | **Unresolved** | Remains rejected rather than tracked; no compiler change or new closure is claimed. |
+| QA2-03 dynamic/owned array element teardown loops and ADT nested-drop guards | **Accepted** | Automatic teardown stays with container `Drop`/`OwnedSlab<T>` and proven ownership; no per-element runtime guard was added. |
+| QA2-03 `owned_array` element overwrite auto-destruction | **Accepted** | Existing explicit/`Drop` behavior retained; overwrite auto-destroy is not newly implemented or claimed closed. |
+| QA2-03 closure environment nested moves | **Unresolved** | Still only partly supported; no closure/TIR code changed in this milestone. |
+| SC-02 / SC-03 borrow-flow candidates | **Unresolved** | Still source-only candidates without a concrete failing regression fixture; no speculative compiler change was made. |
+| Archive rollback/restore, backup cleanup, duplicate detection, hard-link targets, concurrent modification | **Unresolved** | Audited against `docs/archive.md` and existing tests only; no archive runtime change or new deterministic failure-injection test was added in this milestone. Existing limits (rollback reports only `ERR_IO`, leftover `backup_<n>.tmp` possible, restore/backup races with destination writers, hard-link targets overwritten through the link, no process-kill/power-loss recovery, non-ASCII duplicates caught at exclusive-create recheck) remain documented above. Extract untrusted archives into a fresh destination with `overwrite=false`. |
+| Archive secure-open extraction cost | **Accepted** | Measured ~1.57x slower for ZIP/TAR and ~2.81x for directory ZIP as the retained security cost of pinned-handle validation; no optimization was attempted. |
+| Archive untrusted extraction security | **Accepted** | Secure-open path validation and destination-local rollback backups are unchanged; no regression was claimed. Deterministic failure-injection coverage remains part of the unresolved archive item above. |
+| F-09 DNS worker exhaustion by permanently stuck lookups | **Accepted** | Resolver cannot be cancelled; a stuck lookup can occupy one bounded worker after caller timeout. Windows worker-pool mirror remains unvalidated in this milestone; no DNS code was changed. |
+| Async-sync cancellation rollback for indirect resource acquisition | **Accepted** | Rollback covers only direct awaited `mutex.lock`/`semaphore.acquire`; aliases/call results are captured once, but indirect wrappers or arbitrary user code acquiring resources internally are not rolled back. No async/runtime change was made. |
+| Process cancellation integration, blocking stdin writes, child termination/reaping/shutdown, captured-pipe inheritance and reader-thread lifetime, timeout/cancellation races/leaks/deadlocks | **Accepted / Unresolved** | Audited from `docs/io.md`, `docs/TODO.md` and runtime source. No process code was changed and no new failure-injection or race test was added. Process operations remain synchronous with no process-level cancel token; `write_stdin` can block until close/terminate/reap; inherited capture-pipe handles keep reader threads alive after direct child exit; mode-1 capture remains capped at 16 MiB per stream; no child-process-tree timeout/kill guarantee is claimed (Altair item 7 remains blocked). |
+| Process output text embedded NUL truncation | **Accepted** | Existing documented limit; exact binary capture uses `stdout_bytes`/`stderr_bytes` or mode-3 stream reads; no API change was made. |
+| Multi-thread allocator / fragmentation / peak-memory benchmark dimensions for HMMM/CDMM | **Deferred** | No new synthetic harness or allocator algorithm was added. HMMM/CDMM documentation uses the existing `benchmarks/phase5_arena/`, `benchmarks/aor/phase7/` and new paired stdlib results; no unsupported multithread-allocator claim is made. |
+| Windows installer executable rebuild | **Unresolved** | Packaging payload remains stale relative to source as recorded earlier; installer was not rebuilt in this milestone. |
+| Native Linux validation for `1.151-beta` | **Deferred** | Details and commands are appended to `TODO_FOR_LINUX.md`; no Linux compilation, unit, integration, stress or benchmark result is claimed for this milestone. |
+| macOS backend and validation | **Deferred / unsupported** | No Darwin backend exists; macOS remains unsupported and unvalidated. |
+
+### Implemented and verified in `1.151-beta`
+
+- **Opened-handle filesystem identity and truncation:** runtime APIs
+  `nrq_fs_file_same` and `nrq_fs_file_truncate` plus std `File.same_file` and
+  `File.truncate`; Windows uses `GetFileInformationByHandle` and
+  `SetEndOfFile` while preserving the current offset, POSIX has `fstat`/
+  `ftruncate` source (not natively validated in this milestone). GZIP file
+  compression uses the handle flow described above.
+- **Direct builder range copy:** compiler/Sema/lowering builtin
+  `string_builder.append_range(builder, text, start, length)` and runtime
+  `nrq_string_builder_append_range` on Windows and Linux source; caller
+  guarantees the range is within the source bytes. Used by JSON escaped/plain
+  segment output.
+- **JSON hot paths and checked serialization:** slot-table `index_rehash` and
+  large-index shrink-to-floor, conservative `may_be_unserializable` hint,
+  fused strict serializer for clean documents, validate-first fallback for
+  flagged documents, and parser-internal helpers that bypass redundant hint
+  updates after full-input validation.
+- **HMMM + CDMM architecture record:** new
+  `docs/memory-model/hmmm-performance.md` defines HMMM as the system lifetime
+  policy implemented by CDMM, records allocation/lifetime policies,
+  strategy-selection rules, compiler/runtime responsibilities, ownership/
+  cleanup/GC interaction, existing benchmark evidence and acceptance
+  thresholds. HMMM is not a second memory model, allocator or collector; no
+  per-element runtime guards, hidden copies, headers or refcounts were added
+  where static ownership suffices.
+- **Configuration is not CLI-only:** version/release metadata, docs, fixtures
+  and the paired benchmark record are updated in the same milestone.
+
+### Validation and deferred record
+
+- Windows x64 validation counts are recorded in `docs/VERSION_LOG_v2.md` under
+  `Version 1.151-beta` and in `benchmarks/stdlib_perf/README.md`.
+- Linux: the `1.151-beta` deferred checklist in `TODO_FOR_LINUX.md` lists the
+  handle identity/truncate, `append_range`, JSON/compression and paired
+  benchmark validation required on a native Linux host. Do not reuse the
+  historical `1.1-stable` Linux run as validation for these changes.
+- The HMMM/CDMM regression thresholds and all observed benchmark deltas
+  (including the `json_at_us` and `json_mutation_us` regressions above) are
+  recorded in `docs/memory-model/hmmm-performance.md` and
+  `benchmarks/stdlib_perf/README.md`; no unsupported performance claim is made.
