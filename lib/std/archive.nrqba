@@ -31,6 +31,7 @@ import time;
 //   9: destination entry already exists and overwrite is disabled
 //  10: operating-system file input/output failure
 //  11: input path does not exist
+//  12: an interrupted extraction journal must be recovered first
 
 public const int ERR_INVALID_ARGUMENT = 1;
 public const int ERR_UNSUPPORTED = 2;
@@ -43,6 +44,7 @@ public const int ERR_CHECKSUM = 8;
 public const int ERR_EXISTS = 9;
 public const int ERR_IO = 10;
 public const int ERR_NOT_FOUND = 11;
+public const int ERR_RECOVERY_REQUIRED = 12;
 
 public const int FORMAT_UNKNOWN = 0;
 public const int FORMAT_ZIP = 1;
@@ -1428,142 +1430,440 @@ void function discard_backup_file(string backup_path, string destination) {
     }
 }
 
-// Copies an existing target into the destination-local backup directory before
-// it is replaced. The backup handle is opened exclusively with secure path
-// handling and receives every byte through that same handle; the target is
-// never reopened through a system-temp path. The returned path is removed after
-// a successful extraction, or after the backup has been restored during
-// rollback.
-result.Result<string_owned, int> function backup_existing_target(
-    string target,
-    string destination
-) {
+struct BackupOutcome {
+    string_owned path;
+    int64 size;
+    uint32 crc32;
+}
+
+string_owned function journal_path_for(string destination) {
+    return join_entry_path(backup_directory_for(destination), "journal.txt");
+}
+
+string_owned function leaf_name_of(string path) {
+    var int cut = 0 - 1;
+    var int i = path.length - 1;
+    while (i >= 0) {
+        let int code = (path[i] as int) & 255;
+        if (code == 47 || code == 92) {
+            cut = i;
+            break;
+        }
+        i = i - 1;
+    }
+    if (cut < 0) {
+        return "" + path;
+    }
+    return string.slice(path, cut + 1, path.length);
+}
+
+int function prepare_backup_root(string destination, borrow mut ptr int created) {
+    *created = 0;
     let string_owned backup_root = backup_directory_for(destination);
-    var bool backup_root_created = false;
     if (exists(backup_root)) {
         let result.Result<fs.FileMetadata, int> info = metadata(backup_root);
         switch (info) {
             case Result.Ok(fs.FileMetadata meta): {
                 if ((meta.attributes & attribute_reparse_point()) != 0 ||
                     (meta.attributes & attribute_directory()) == 0) {
-                    return result.err(ERR_IO);
+                    return ERR_IO;
                 }
+                return 0;
             }
-            case Result.Err(int code): { return result.err(ERR_IO); }
-        }
-    } else {
-        let result.Result<bool, int> made = create_dir(backup_root);
-        switch (made) {
-            case Result.Ok(bool value): { backup_root_created = true; }
-            case Result.Err(int code): { return result.err(ERR_IO); }
+            case Result.Err(int code): { return ERR_IO; }
         }
     }
+    let result.Result<bool, int> made = create_dir(backup_root);
+    switch (made) {
+        case Result.Ok(bool value): { *created = 1; return 0; }
+        case Result.Err(int code): { return map_extract_io_error(code); }
+    }
+    return ERR_IO;
+}
+
+void function remove_empty_backup_root(string destination) {
+    let string_owned backup_root = backup_directory_for(destination);
+    if (exists(backup_root)) {
+        let result.Result<bool, int> removed_root = remove_dir(backup_root);
+        switch (removed_root) {
+            case Result.Ok(bool value): { }
+            case Result.Err(int code): { }
+        }
+    }
+}
+
+void function remove_journal_if_present(string destination) {
+    let string_owned journal = journal_path_for(destination);
+    if (exists(journal)) {
+        let result.Result<bool, int> removed = remove_file(journal);
+        switch (removed) {
+            case Result.Ok(bool value): { }
+            case Result.Err(int code): { }
+        }
+    }
+}
+
+// Appends one flushed confirmation line after a backup has been fully written.
+// The confirmation is what permits recovery to treat the backup as a valid
+// pre-image; an unconfirmed backup belongs to a target that was never modified.
+int function append_journal_record(string destination, string line) {
+    let string_owned journal = journal_path_for(destination);
+    let result.Result<fs.File, int> opened = fs.File.open(
+        journal,
+        fs.open_write() | fs.open_append() | fs.open_secure()
+    );
+    switch (opened) {
+        case Result.Ok(fs.File file): {
+            var bool ok = true;
+            var list.List<uint8> bytes = string_to_bytes(line);
+            let result.Result<int, int> wrote = file.write_bytes(&bytes);
+            switch (wrote) {
+                case Result.Ok(int written): {
+                    if (written != line.length) { ok = false; }
+                }
+                case Result.Err(int code): { ok = false; }
+            }
+            if (ok) {
+                let result.Result<bool, int> flushed = file.flush();
+                switch (flushed) {
+                    case Result.Ok(bool value): {
+                        if (!value) { ok = false; }
+                    }
+                    case Result.Err(int code): { ok = false; }
+                }
+            }
+            let result.Result<bool, int> closed = file.close();
+            switch (closed) {
+                case Result.Ok(bool value): {
+                    if (!value) { ok = false; }
+                }
+                case Result.Err(int code): { ok = false; }
+            }
+            return ok ? 0 : ERR_IO;
+        }
+        case Result.Err(int code): { return ERR_IO; }
+    }
+    return ERR_IO;
+}
+
+int function confirm_backup(
+    string destination,
+    string backup_path,
+    int64 size,
+    uint32 crc
+) {
+    let string_owned leaf = leaf_name_of(backup_path);
+    var sb = string_builder.new();
+    string_builder.append(sb, "K\t");
+    string_builder.append(sb, leaf);
+    string_builder.append(sb, "\t");
+    string_builder.append(sb, string.from_int(size as int));
+    string_builder.append(sb, "\t");
+    string_builder.append(sb, string.from_int((crc as int64) as int));
+    string_builder.append(sb, "\n");
+    return append_journal_record(destination, string_builder.build(sb));
+}
+
+// Copies an existing target into the destination-local backup directory before
+// it is replaced. The backup handle is opened exclusively with secure path
+// handling and receives every byte through that same handle; the target is
+// never reopened through a system-temp path. The caller supplies the planned
+// backup path so the journal mapping is fixed before any target is modified.
+result.Result<BackupOutcome, int> function backup_existing_target(
+    string target,
+    string destination,
+    string backup_path
+) {
     let result.Result<fs.File, int> source_opened =
         fs.File.open(target, fs.open_read() | fs.open_secure());
     switch (source_opened) {
         case Result.Ok(fs.File source_file): {
             let int backup_mode = fs.open_write() | fs.open_create() |
                 fs.open_exclusive() | fs.open_secure();
-            var int backup_index = 0;
-            while (backup_index < 1024) {
-                let string_owned backup_path = join_entry_path(
-                    backup_root,
-                    "backup_" + string.from_int(backup_index) + ".tmp"
-                );
-                let result.Result<fs.File, int> backup_opened =
-                    fs.File.open(backup_path, backup_mode);
-                switch (backup_opened) {
-                    case Result.Ok(fs.File backup_file): {
-                        var bool copied = true;
-                        var bool at_end = false;
-                        while (copied && !at_end) {
-                            let result.Result<list.List<uint8>, int> read =
-                                source_file.read_chunk(65536);
-                            switch (read) {
-                                case Result.Ok(list.List<uint8> data): {
-                                    var list.List<uint8> chunk = data;
-                                    let int count = list_len<uint8>(&chunk);
-                                    if (count == 0) {
-                                        at_end = true;
-                                    } else {
-                                        let result.Result<int, int> wrote =
-                                            backup_file.write_bytes(&chunk);
-                                        switch (wrote) {
-                                            case Result.Ok(int written): {
-                                                if (written != count) { copied = false; }
+            let result.Result<fs.File, int> backup_opened =
+                fs.File.open(backup_path, backup_mode);
+            switch (backup_opened) {
+                case Result.Ok(fs.File backup_file): {
+                    var bool copied = true;
+                    var bool at_end = false;
+                    var int64 copied_size = 0;
+                    var compression.Crc32 crc_ctx = Crc32.create();
+                    while (copied && !at_end) {
+                        let result.Result<list.List<uint8>, int> read =
+                            source_file.read_chunk(65536);
+                        switch (read) {
+                            case Result.Ok(list.List<uint8> data): {
+                                var list.List<uint8> chunk = data;
+                                let int count = list_len<uint8>(&chunk);
+                                if (count == 0) {
+                                    at_end = true;
+                                } else {
+                                    crc_ctx.update(&chunk);
+                                    let result.Result<int, int> wrote =
+                                        backup_file.write_bytes(&chunk);
+                                    switch (wrote) {
+                                        case Result.Ok(int written): {
+                                            if (written != count) {
+                                                copied = false;
+                                            } else {
+                                                copied_size = copied_size + (count as int64);
                                             }
-                                            case Result.Err(int code): { copied = false; }
                                         }
+                                        case Result.Err(int code): { copied = false; }
                                     }
                                 }
-                                case Result.Err(int code): { copied = false; }
                             }
+                            case Result.Err(int code): { copied = false; }
                         }
-                        if (copied) {
-                            let result.Result<bool, int> flushed = backup_file.flush();
-                            switch (flushed) {
-                                case Result.Ok(bool value): {
-                                    if (!value) { copied = false; }
-                                }
-                                case Result.Err(int code): { copied = false; }
-                            }
-                        }
-                        let result.Result<bool, int> backup_closed = backup_file.close();
-                        switch (backup_closed) {
+                    }
+                    if (copied) {
+                        let result.Result<bool, int> flushed = backup_file.flush();
+                        switch (flushed) {
                             case Result.Ok(bool value): {
                                 if (!value) { copied = false; }
                             }
                             case Result.Err(int code): { copied = false; }
                         }
-                        let result.Result<bool, int> source_closed = source_file.close();
-                        switch (source_closed) {
+                    }
+                    let result.Result<bool, int> backup_closed = backup_file.close();
+                    switch (backup_closed) {
+                        case Result.Ok(bool value): {
+                            if (!value) { copied = false; }
+                        }
+                        case Result.Err(int code): { copied = false; }
+                    }
+                    let result.Result<bool, int> source_closed = source_file.close();
+                    switch (source_closed) {
+                        case Result.Ok(bool value): { }
+                        case Result.Err(int code): { }
+                    }
+                    if (!copied) {
+                        let result.Result<bool, int> removed = remove_file(backup_path);
+                        switch (removed) {
                             case Result.Ok(bool value): { }
-                            case Result.Err(int code): { }
+                            case Result.Err(int close_code): { }
                         }
-                        if (!copied) {
-                            discard_backup_file(backup_path, destination);
-                            return result.err(ERR_IO);
-                        }
-                        return result.ok(backup_path);
+                        return result.err(ERR_IO);
                     }
-                    case Result.Err(int code): {
-                        if (code == 80 || code == 183) {
-                            backup_index = backup_index + 1;
-                        } else {
-                            let result.Result<bool, int> source_closed = source_file.close();
-                            switch (source_closed) {
-                                case Result.Ok(bool value): { }
-                                case Result.Err(int close_code): { }
-                            }
-                            if (backup_root_created && exists(backup_root)) {
-                                let result.Result<bool, int> removed_root = remove_dir(backup_root);
-                                switch (removed_root) {
-                                    case Result.Ok(bool value): { }
-                                    case Result.Err(int close_code): { }
-                                }
-                            }
-                            return result.err(ERR_IO);
-                        }
+                    return result.ok(BackupOutcome {
+                        path: "" + backup_path,
+                        size: copied_size,
+                        crc32: crc_ctx.finalize()
+                    });
+                }
+                case Result.Err(int code): {
+                    let result.Result<bool, int> source_closed = source_file.close();
+                    switch (source_closed) {
+                        case Result.Ok(bool value): { }
+                        case Result.Err(int close_code): { }
                     }
+                    return result.err(ERR_IO);
                 }
             }
-            let result.Result<bool, int> source_closed = source_file.close();
-            switch (source_closed) {
-                case Result.Ok(bool value): { }
-                case Result.Err(int code): { }
-            }
-            if (backup_root_created && exists(backup_root)) {
-                let result.Result<bool, int> removed_root = remove_dir(backup_root);
-                switch (removed_root) {
-                    case Result.Ok(bool value): { }
-                    case Result.Err(int code): { }
-                }
-            }
-            return result.err(ERR_IO);
         }
         case Result.Err(int code): { return result.err(ERR_IO); }
     }
     return result.err(ERR_IO);
+}
+
+// Adds each missing-in-plan directory component once, recording whether it
+// already existed before extraction began. Recovery removes only components
+// marked as created (0); pre-existing empty directories are preserved.
+int function collect_planned_directories(
+    string destination,
+    string canonical_dir,
+    borrow mut ptr list.List<string_owned> dir_names,
+    borrow mut ptr list.List<uint64> dir_existed
+) {
+    if (canonical_dir.length == 0) {
+        return 0;
+    }
+    var int i = 1;
+    while (i <= canonical_dir.length) {
+        let int code = (canonical_dir[i - 1] as int) & 255;
+        let bool boundary = (i == canonical_dir.length) || code == 47 || code == 92;
+        if (boundary) {
+            let string_owned prefix = string.slice(canonical_dir, 0, i);
+            var bool known = false;
+            var int j = 0;
+            let int n = string_count(dir_names);
+            while (j < n) {
+                let string_owned other = get_string(dir_names, j);
+                if (ascii_equal_fold(prefix, other)) {
+                    known = true;
+                    break;
+                }
+                j = j + 1;
+            }
+            if (!known) {
+                var int64 marked = 0;
+                let string_owned full = join_entry_path(destination, prefix);
+                if (exists(full)) {
+                    let result.Result<fs.FileMetadata, int> info = metadata(full);
+                    switch (info) {
+                        case Result.Ok(fs.FileMetadata meta): {
+                            if ((meta.attributes & attribute_reparse_point()) != 0) {
+                                return ERR_UNSAFE_PATH;
+                            }
+                            if ((meta.attributes & attribute_directory()) == 0) {
+                                return ERR_EXISTS;
+                            }
+                            marked = 1;
+                        }
+                        case Result.Err(int error_code): { return ERR_IO; }
+                    }
+                }
+                push_string(dir_names, "" + prefix);
+                push_i64(dir_existed, marked);
+            }
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+// Writes the complete extraction plan before any target is created, truncated
+// or replaced. `R` records whether the destination root existed, `D` records
+// directory components that may be created, and `F` records file targets and
+// the exact backup path reserved for an overwritten target. Initial backup
+// paths are allocated only after checking occupied names, so stale unjournaled
+// backups are never overwritten.
+int function begin_extraction_journal(
+    string destination,
+    bool root_existed,
+    borrow ptr list.List<ArchiveEntry> entries,
+    borrow ptr list.List<string_owned> canonical_names,
+    borrow ptr list.List<uint64> existed_flags,
+    borrow mut ptr list.List<string_owned> out_backup_paths
+) {
+    var int backup_root_created = 0;
+    let int prepared = prepare_backup_root(destination, &backup_root_created);
+    if (prepared != 0) {
+        return prepared;
+    }
+    let string_owned journal = journal_path_for(destination);
+    if (exists(journal)) {
+        if (backup_root_created != 0) { remove_empty_backup_root(destination); }
+        return ERR_RECOVERY_REQUIRED;
+    }
+    let string_owned backup_root = backup_directory_for(destination);
+    var list.List<string_owned> dir_names = new_string_list(16);
+    var list.List<uint64> dir_existed = new_i64_list(16);
+    let int count = entry_count_of(entries);
+    var int i = 0;
+    while (i < count) {
+        let ArchiveEntry item = list_get<ArchiveEntry>(entries, i);
+        let string_owned name = get_string(canonical_names, i);
+        var string_owned dir_name = "" + "";
+        if (item.kind == ENTRY_DIRECTORY) {
+            dir_name = "" + name;
+        } else {
+            dir_name = parent_of_entry_name(name);
+        }
+        let int collected = collect_planned_directories(
+            destination, dir_name, &dir_names, &dir_existed);
+        if (collected != 0) {
+            if (backup_root_created != 0) { remove_empty_backup_root(destination); }
+            return collected;
+        }
+        i = i + 1;
+    }
+    var sb = string_builder.new();
+    string_builder.append(sb, "nrqba-extract-journal-v1\n");
+    string_builder.append(sb, "R\t");
+    string_builder.append(sb, root_existed ? "1" : "0");
+    string_builder.append(sb, "\n");
+    i = 0;
+    let int dir_count = string_count(&dir_names);
+    while (i < dir_count) {
+        let string_owned dir_name = get_string(&dir_names, i);
+        string_builder.append(sb, "D\t");
+        string_builder.append(sb, get_i64(&dir_existed, i) != 0 ? "1" : "0");
+        string_builder.append(sb, "\t");
+        string_builder.append(sb, dir_name);
+        string_builder.append(sb, "\n");
+        i = i + 1;
+    }
+    var int64 backup_index = 0;
+    i = 0;
+    while (i < count) {
+        let ArchiveEntry item = list_get<ArchiveEntry>(entries, i);
+        let string_owned name = get_string(canonical_names, i);
+        var string_owned planned_backup = "" + "";
+        if (item.kind == ENTRY_FILE) {
+            let bool existed = get_i64(existed_flags, i) != 0;
+            string_builder.append(sb, "F\t");
+            string_builder.append(sb, existed ? "1" : "0");
+            string_builder.append(sb, "\t");
+            string_builder.append(sb, name);
+            if (existed) {
+                var bool found = false;
+                while (backup_index < 1024) {
+                    let string_owned candidate = join_entry_path(
+                        backup_root,
+                        "backup_" + string.from_int(backup_index as int) + ".tmp"
+                    );
+                    backup_index = backup_index + 1;
+                    if (!exists(candidate)) {
+                        planned_backup = "" + candidate;
+                        found = true;
+                        break;
+                    }
+                }
+                if (!found) {
+                    if (backup_root_created != 0) { remove_empty_backup_root(destination); }
+                    return ERR_LIMIT;
+                }
+                let string_owned backup_leaf = leaf_name_of(planned_backup);
+                string_builder.append(sb, "\t");
+                string_builder.append(sb, backup_leaf);
+            }
+            string_builder.append(sb, "\n");
+        }
+        push_string(out_backup_paths, planned_backup);
+        i = i + 1;
+    }
+    let list.List<uint8> plan_bytes = string_to_bytes(string_builder.build(sb));
+    let result.Result<fs.File, int> opened = fs.File.open(
+        journal,
+        fs.open_write() | fs.open_create() | fs.open_exclusive() | fs.open_secure()
+    );
+    switch (opened) {
+        case Result.Ok(fs.File file): {
+            var bool ok = true;
+            var list.List<uint8> content = plan_bytes;
+            let int expected = list_len<uint8>(&content);
+            let result.Result<int, int> wrote = file.write_bytes(&content);
+            switch (wrote) {
+                case Result.Ok(int written): { if (written != expected) { ok = false; } }
+                case Result.Err(int code): { ok = false; }
+            }
+            if (ok) {
+                let result.Result<bool, int> flushed = file.flush();
+                switch (flushed) {
+                    case Result.Ok(bool value): { if (!value) { ok = false; } }
+                    case Result.Err(int code): { ok = false; }
+                }
+            }
+            let result.Result<bool, int> closed = file.close();
+            switch (closed) {
+                case Result.Ok(bool value): { if (!value) { ok = false; } }
+                case Result.Err(int code): { ok = false; }
+            }
+            if (!ok) {
+                remove_journal_if_present(destination);
+                if (backup_root_created != 0) { remove_empty_backup_root(destination); }
+                return ERR_IO;
+            }
+            return 0;
+        }
+        case Result.Err(int code): {
+            if (backup_root_created != 0) { remove_empty_backup_root(destination); }
+            if (code == 80 || code == 183) { return ERR_RECOVERY_REQUIRED; }
+            return map_extract_io_error(code);
+        }
+    }
+    return ERR_IO;
 }
 
 // Removes destination-local backups and the reserved backup directory once
@@ -1586,16 +1886,24 @@ bool function cleanup_extraction_backups(
         }
         i = i + 1;
     }
-    if (count > 0) {
-        let string_owned backup_root = backup_directory_for(destination);
-        if (exists(backup_root)) {
-            let result.Result<bool, int> removed_root = remove_dir(backup_root);
-            switch (removed_root) {
-                case Result.Ok(bool value): {
-                    if (!value) { clean = false; }
-                }
-                case Result.Err(int code): { clean = false; }
+    let string_owned journal = journal_path_for(destination);
+    if (exists(journal)) {
+        let result.Result<bool, int> removed_journal = remove_file(journal);
+        switch (removed_journal) {
+            case Result.Ok(bool value): {
+                if (!value) { clean = false; }
             }
+            case Result.Err(int code): { clean = false; }
+        }
+    }
+    let string_owned backup_root = backup_directory_for(destination);
+    if (exists(backup_root)) {
+        let result.Result<bool, int> removed_root = remove_dir(backup_root);
+        switch (removed_root) {
+            case Result.Ok(bool value): {
+                if (!value) { clean = false; }
+            }
+            case Result.Err(int code): { clean = false; }
         }
     }
     return clean;
@@ -1645,18 +1953,6 @@ bool function rollback_extraction(
         }
         i = i - 1;
     }
-    if (string_count(overwritten_backups) > 0) {
-        let string_owned backup_root = backup_directory_for(destination);
-        if (exists(backup_root)) {
-            let result.Result<bool, int> removed_root = remove_dir(backup_root);
-            switch (removed_root) {
-                case Result.Ok(bool value): {
-                    if (!value) { clean = false; }
-                }
-                case Result.Err(int code): { clean = false; }
-            }
-        }
-    }
     i = string_count(created_dirs) - 1;
     while (i >= 0) {
         let string_owned path = get_string(created_dirs, i);
@@ -1669,7 +1965,31 @@ bool function rollback_extraction(
         }
         i = i - 1;
     }
-    if (root_created) {
+    // Keep the journal and its backup directory when any rollback action
+    // failed, so the explicit recovery API can retry from the recorded plan.
+    if (clean) {
+        let string_owned journal = journal_path_for(destination);
+        if (exists(journal)) {
+            let result.Result<bool, int> removed_journal = remove_file(journal);
+            switch (removed_journal) {
+                case Result.Ok(bool value): {
+                    if (!value) { clean = false; }
+                }
+                case Result.Err(int code): { clean = false; }
+            }
+        }
+        let string_owned backup_root = backup_directory_for(destination);
+        if (exists(backup_root)) {
+            let result.Result<bool, int> removed_root = remove_dir(backup_root);
+            switch (removed_root) {
+                case Result.Ok(bool value): {
+                    if (!value) { clean = false; }
+                }
+                case Result.Err(int code): { clean = false; }
+            }
+        }
+    }
+    if (root_created && clean) {
         let result.Result<bool, int> removed = remove_dir(destination);
         switch (removed) {
             case Result.Ok(bool value): {
@@ -1718,6 +2038,10 @@ int function preflight_extraction(
                 }
             }
             case Result.Err(int code): { return ERR_IO; }
+        }
+        let string_owned pending_journal = journal_path_for(destination);
+        if (exists(pending_journal)) {
+            return ERR_RECOVERY_REQUIRED;
         }
     }
     let int count = entry_count_of(entries);
@@ -1893,6 +2217,7 @@ int function write_extracted_entry(
     int64 expanded_size,
     uint32 expected_crc,
     int64 max_entry_size,
+    string planned_backup,
     borrow mut ptr list.List<string_owned> created_files,
     borrow mut ptr list.List<string_owned> overwritten_targets,
     borrow mut ptr list.List<string_owned> overwritten_backups
@@ -1905,10 +2230,23 @@ int function write_extracted_entry(
             let int64 expected = list_len<uint8>(&content) as int64;
             var string_owned backup_path = "" + "";
             if (existed) {
-                let result.Result<string_owned, int> backed_up =
-                    backup_existing_target(target, destination);
+                let result.Result<BackupOutcome, int> backed_up =
+                    backup_existing_target(target, destination, planned_backup);
                 switch (backed_up) {
-                    case Result.Ok(string_owned path): { backup_path = path; }
+                    case Result.Ok(BackupOutcome outcome): {
+                        let int confirmed = confirm_backup(
+                            destination, outcome.path, outcome.size, outcome.crc32);
+                        if (confirmed != 0) {
+                            let result.Result<bool, int> removed =
+                                remove_file(planned_backup);
+                            switch (removed) {
+                                case Result.Ok(bool value): { }
+                                case Result.Err(int close_code): { }
+                            }
+                            return confirmed;
+                        }
+                        backup_path = outcome.path;
+                    }
                     case Result.Err(int code): { return code; }
                 }
             }
@@ -1988,8 +2326,9 @@ result.Result<bool, int> function extract_parsed_entries(
     if (preflight != 0) {
         return result.err(preflight);
     }
+    let bool root_existed = exists(destination);
     var bool root_created = false;
-    if (!exists(destination)) {
+    if (!root_existed) {
         let result.Result<bool, int> made_root = create_dir_all(destination);
         switch (made_root) {
             case Result.Ok(bool ok): { root_created = true; }
@@ -1997,6 +2336,21 @@ result.Result<bool, int> function extract_parsed_entries(
                 return result.err(map_extract_io_error(code));
             }
         }
+    }
+    var list.List<string_owned> planned_backups =
+        new_string_list(count > 0 ? count : 1);
+    let int journal_status = begin_extraction_journal(
+        destination, root_existed, entries,
+        &canonical_names, &existed_flags, &planned_backups);
+    if (journal_status != 0) {
+        if (root_created) {
+            let result.Result<bool, int> removed = remove_dir(destination);
+            switch (removed) {
+                case Result.Ok(bool value): { }
+                case Result.Err(int code): { }
+            }
+        }
+        return result.err(journal_status);
     }
     var list.List<string_owned> created_files = new_string_list(16);
     var list.List<string_owned> created_dirs = new_string_list(16);
@@ -2033,6 +2387,7 @@ result.Result<bool, int> function extract_parsed_entries(
             let int64 offset = get_i64(offsets, i);
             let int method = get_i64(methods, i) as int;
             let int64 existed = get_i64(&existed_flags, i);
+            let string_owned planned_backup = get_string(&planned_backups, i);
             let int write_status = write_extracted_entry(
                 target,
                 destination,
@@ -2044,6 +2399,7 @@ result.Result<bool, int> function extract_parsed_entries(
                 item.size,
                 item.crc32,
                 options.max_entry_size,
+                planned_backup,
                 &created_files,
                 &overwritten_targets,
                 &overwritten_backups
