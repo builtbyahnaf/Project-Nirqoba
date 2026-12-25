@@ -20,6 +20,51 @@ namespace {
 // the key folds ASCII letters there; otherwise the same file reached through
 // different spellings would load twice. A failed canonicalization still yields
 // a stable absolute lexical key rather than an empty one.
+// Returns how many target components a `lib/platform/<selector>` directory
+// matches, or -1 when the selector does not apply to this target. `common`
+// matches everything with specificity 0. Order inside a selector is free:
+// `windows-x86_64-msvc` and `x86_64-windows-msvc` are the same specificity.
+int platform_selector_specificity(const string& selector,
+                                  const TargetPlatform& target) {
+  string lower = selector;
+  for (char& ch : lower) {
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+  }
+  if (lower == "common") return 0;
+  if (lower.empty()) return -1;
+  const string os_name(target_os_name(target.os));
+  const string arch_name(target_arch_name(target.arch));
+  const string abi_name(target_abi_name(target.abi));
+  string environment = target.environment;
+  for (char& ch : environment) {
+    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+  }
+  int specificity = 0;
+  size_t start = 0;
+  unordered_set<string> matched_categories;
+  while (start <= lower.size()) {
+    const size_t dash = lower.find('-', start);
+    const string token = lower.substr(
+        start, dash == string::npos ? string::npos : dash - start);
+    if (token.empty()) return -1;
+    if (token == os_name) {
+      matched_categories.insert("os");
+    } else if (token == arch_name) {
+      matched_categories.insert("arch");
+    } else if (token == abi_name) {
+      matched_categories.insert("abi");
+    } else if (!environment.empty() && token == environment) {
+      matched_categories.insert("environment");
+    } else {
+      return -1;
+    }
+    if (dash == string::npos) break;
+    start = dash + 1;
+  }
+  specificity = static_cast<int>(matched_categories.size());
+  return specificity > 0 ? specificity : -1;
+}
+
 string canonical_path_key(const filesystem::path& path) {
   error_code canonical_error;
   filesystem::path key = filesystem::weakly_canonical(path, canonical_error);
@@ -156,7 +201,11 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
           submodule_import ? imp->dotted_path() : imp->module_name();
 
       const filesystem::path target_file =
-          find_module_file(target_mod, it->second->file_path);
+          find_module_file(target_mod, it->second->file_path,
+                           imp->location());
+      if (target_file.empty() && diagnostics_.has_errors()) {
+        return partial_modules();
+      }
 
       // A builtin's namespace used to be only virtual (`file` was a set of
       // intrinsics and nothing to import). It stays virtual only while no
@@ -171,13 +220,23 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
       }
 
       if (target_file.empty()) {
-        diagnostics_.error(
-            diag::kModuleNotFound, imp->location(),
-            "module '" + target_mod +
-                "' not found in the project's 'src' tree or its path "
-                "dependencies (imported by '" +
-                current_name + "'; import chain: " +
-                import_chain(current_name, target_mod) + ")");
+        if (!platform_overlays_.empty()) {
+          diagnostics_.error(
+              diag::kMissingPlatformModule, imp->location(),
+              "module '" + target_mod +
+                  "' has no applicable platform implementation for target '" +
+                  target_platform_.triple + "' under lib/platform (imported by '" +
+                  current_name + "'; import chain: " +
+                  import_chain(current_name, target_mod) + ")");
+        } else {
+          diagnostics_.error(
+              diag::kModuleNotFound, imp->location(),
+              "module '" + target_mod +
+                  "' not found in the project's 'src' tree or its path "
+                  "dependencies (imported by '" +
+                  current_name + "'; import chain: " +
+                  import_chain(current_name, target_mod) + ")");
+        }
         return partial_modules();
       }
 
@@ -409,14 +468,93 @@ bool ModuleResolver::load_module(const filesystem::path& file_path, bool is_root
   return true;
 }
 
+filesystem::path ModuleResolver::find_platform_overlay_file(
+    const string& module_name, const SourceLocation& import_location) {
+  if (platform_overlays_.empty()) return {};
+  const string ext = ".nrqba";
+  const string rel = (module_name.size() > ext.size() &&
+                      module_name.compare(module_name.size() - ext.size(),
+                                          ext.size(), ext) == 0)
+                         ? module_name
+                         : module_name + ext;
+  struct Match {
+    filesystem::path file;
+    int specificity = 0;
+    string selector;
+  };
+  vector<Match> matches;
+  for (const auto& overlay : platform_overlays_) {
+    std::error_code ec;
+    if (!filesystem::is_directory(overlay, ec)) continue;
+    vector<filesystem::path> selectors;
+    for (const auto& entry : filesystem::directory_iterator(overlay, ec)) {
+      if (ec) break;
+      if (entry.is_directory(ec)) selectors.push_back(entry.path());
+    }
+    sort(selectors.begin(), selectors.end());
+    for (const auto& selector_dir : selectors) {
+      const string selector = selector_dir.filename().string();
+      const int specificity =
+          platform_selector_specificity(selector, target_platform_);
+      if (specificity < 0) continue;
+      const filesystem::path candidate = selector_dir / rel;
+      std::error_code file_error;
+      if (!filesystem::is_regular_file(candidate, file_error)) continue;
+      matches.push_back({candidate, specificity, selector});
+    }
+  }
+  if (matches.empty()) return {};
+  int best = 0;
+  for (const Match& match : matches) best = max(best, match.specificity);
+  vector<Match> winners;
+  for (const Match& match : matches) {
+    if (match.specificity == best) winners.push_back(match);
+  }
+  // The same file reached through one base directory twice is not a conflict.
+  sort(winners.begin(), winners.end(), [](const Match& a, const Match& b) {
+    if (a.file.generic_string() != b.file.generic_string())
+      return a.file.generic_string() < b.file.generic_string();
+    return a.selector < b.selector;
+  });
+  winners.erase(unique(winners.begin(), winners.end(),
+                       [](const Match& a, const Match& b) {
+                         return a.file.generic_string() ==
+                                b.file.generic_string();
+                       }),
+                winners.end());
+  if (winners.size() > 1) {
+    string candidates;
+    for (const Match& match : winners) {
+      if (!candidates.empty()) candidates += ", ";
+      candidates += "'" + match.selector + "' (" +
+                    match.file.generic_string() + ")";
+    }
+    diagnostics_.error(
+        diag::kAmbiguousPlatformModule, import_location,
+        "ambiguous platform implementation for module '" + module_name +
+            "': target '" + target_platform_.triple +
+            "' matches equally specific selectors " + candidates +
+            "; keep one selector or use a more specific directory name");
+    return {};
+  }
+  return winners.front().file;
+}
+
 filesystem::path ModuleResolver::find_module_file(
-    const string& module_name, const filesystem::path& referencing_file) {
+    const string& module_name, const filesystem::path& referencing_file,
+    const SourceLocation& import_location) {
   // A named module is resolved by its name: the project graph records which
   // file a dependency exposes before any directory is searched.
   if (const auto mapping = module_mappings_.find(module_name);
       mapping != module_mappings_.end()) {
     return mapping->second;
   }
+
+  // Platform overlay directories take precedence over ordinary source paths:
+  // `import platform_file;` picks `lib/platform/windows/platform_file.nrqba`
+  // before `src/platform_file.nrqba`, and falls back to `common` when no
+  // more specific selector matches. Only the winning file is loaded, so files
+  // under directories for other targets are never opened.
 
   // Lookup order depends on the referencing directory and the module name, so
   // both are part of the key. Only found files are cached; a missing module
@@ -448,6 +586,13 @@ filesystem::path ModuleResolver::find_module_file(
     std::error_code error;
     return filesystem::is_regular_file(p, error) ? p : filesystem::path{};
   };
+
+  if (const filesystem::path overlay =
+          find_platform_overlay_file(module_name, import_location);
+      !overlay.empty()) {
+    return remember(overlay);
+  }
+  if (diagnostics_.has_errors()) return {};
 
   // First, check directory of referencing file.
   if (!referencing_file.empty()) {

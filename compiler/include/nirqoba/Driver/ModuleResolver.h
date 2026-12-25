@@ -36,6 +36,15 @@ class ModuleResolver {
     search_paths_.push_back(path);
   }
 
+  // Adds a `lib/platform` directory. Its subdirectories are target selectors:
+  // `common`, `windows`, `windows-x86_64`, `windows-x86_64-msvc`, `msvc`, ...
+  // For an import, the most specific selector that matches the target wins.
+  // Two equally specific matches are an ambiguity (NRQ2019); no match anywhere
+  // is a missing platform implementation (NRQ2020).
+  void add_platform_overlay(const std::filesystem::path& directory) {
+    platform_overlays_.push_back(directory);
+  }
+
   // A path dependency names the module it exposes, so `import <name>;`
   // resolves to this file before any directory is searched.
   void add_module_mapping(std::string name, std::filesystem::path file) {
@@ -58,7 +67,10 @@ class ModuleResolver {
   bool load_module(const std::filesystem::path& file_path, bool is_root,
                    const std::string& import_hint, std::string& out_module_name);
   std::filesystem::path find_module_file(const std::string& module_name,
-                                         const std::filesystem::path& referencing_file);
+                                         const std::filesystem::path& referencing_file,
+                                         const SourceLocation& import_location);
+  std::filesystem::path find_platform_overlay_file(
+      const std::string& module_name, const SourceLocation& import_location);
   bool dfs_sort(const std::string& module_name,
                 std::unordered_map<std::string, NodeState>& states,
                 std::vector<std::string>& current_path,
@@ -82,6 +94,7 @@ class ModuleResolver {
   DiagnosticEngine& diagnostics_;
   TargetPlatform target_platform_ = default_target_platform();
   std::vector<std::filesystem::path> search_paths_;
+  std::vector<std::filesystem::path> platform_overlays_;
   std::unordered_map<std::string, std::unique_ptr<ModuleUnit>> loaded_modules_;
   std::unordered_map<std::string, std::vector<std::string>> dependency_edges_;
   std::unordered_map<std::string, std::filesystem::path> module_mappings_;
