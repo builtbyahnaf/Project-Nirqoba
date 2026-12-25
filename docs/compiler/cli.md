@@ -40,6 +40,7 @@ compiling a source file (see [Platform and Target Report](#platform-and-target-r
 | `--target-cpu <cpu>` | Explicit CPU model or `native`. |
 | `--target-features <f>` | Explicit LLVM target feature string (e.g. `+avx2`). |
 | `--capability=<+\|->name` | Add (`+name`) or remove (`-name`) a compile-time capability for this invocation; repeatable; also accepted as `--capability <spec>` or `--capability + name`/`- name`. Affects `@cfg`, `has_capability(...)`, `platform.supports_terminal()` and `nirqoba target`; does not change the target triple/OS. |
+| `--cfg-symbol=<name>` | Add a compile-time configuration symbol readable with `@cfg(config("name"))`; repeatable; also accepted as `--cfg-symbol <name>`. Names must start with a letter or `_` followed by letters, digits or `_`; invalid or missing values are `NRQ5002` exit 2. Does not change the target triple/OS/ABI/capabilities; shown as `cfg-symbols: ...` in `nirqoba target` when present. |
 | `--fast-math` | Allow FP reassociation and FMA contraction. |
 | `--remarks[=mode]` | Print LLVM optimization remarks (`all`, `missed`, or a pass name like `loop-vectorize`). |
 | `--inspect-cdmm` | Print every automated CDMM memory strategy decision to stderr. |
@@ -88,9 +89,9 @@ skips in the Windows x64 and native Linux x86_64 validation for `1.1-stable`.
 
 ### Platform and Target Report
 
-`nirqoba target [target options] [--capability ...]` resolves the target
-profile, triple, host triple and capability overrides exactly as `build`
-does, then prints:
+`nirqoba target [target options] [--capability ...] [--cfg-symbol ...]` resolves
+the target profile, triple, host triple, capability overrides and
+configuration symbols exactly as `build` does, then prints:
 
 ```text
 target: x86_64-pc-windows-msvc
@@ -110,10 +111,13 @@ capabilities: allocator, async, console, core, environment, ffi, filesystem, mem
 ```
 
 - It accepts `--target-profile`, `--target`/`--target-triple`,
-  `--target-cpu`, `--target-features`, `--native`, `--capability` and
-  `--verbose`; it takes no source files (`NRQ5002` exit 2).
-- Target or capability errors (unsupported triple, malformed override,
-  unknown capability) exit with code 2.
+  `--target-cpu`, `--target-features`, `--native`, `--capability`,
+  `--cfg-symbol` and `--verbose`; it takes no source files (`NRQ5002` exit
+  2).
+- When at least one `--cfg-symbol` is given, `cfg-symbols: a, b` is printed
+  after the `capabilities:` line; without symbols that line is omitted.
+- Target, capability or config-symbol errors (unsupported triple, malformed
+  override, unknown capability, invalid config symbol) exit with code 2.
 - Target profiles and platform builtins are documented in
   [target-model.md](target-model.md), `@cfg` in
   [conditional-compilation.md](conditional-compilation.md), capabilities in
