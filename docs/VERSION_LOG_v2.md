@@ -12,6 +12,119 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.125-beta
+
+### Summary of Changes (since `1.117-beta`)
+
+Release label `1.117-beta` -> `1.125-beta`. This pass adds GPU command
+recording and playback, graphics pipelines, offscreen rendering, swapchain
+presentation and multi-frame orchestration on top of the `1.117-beta` GPU
+foundation. It is additive: no language syntax changed, existing public `gpu`
+APIs remain compatible, CPU-only builds/programs that never touch presentation
+keep working, and the legacy `lib/vulkan`/`lib/win32` modules are unchanged.
+
+### Changes in the release
+
+- **Command recording and playback (`lib/gpu/gpu_command.nrqba`,
+  `lib/gpu/gpu_vulkan.nrqba`):** `CommandList` with fixed capacity (`1..4096`
+  ops, payload `capacity * 128` bytes), operations for graphics and offscreen
+  passes, pipeline and descriptor binding, vertex/index binding, viewport,
+  scissor, draws and indexed draws, compute dispatch, push constants, barriers
+  and buffer/image copies; explicit state machine
+  (`NEW/RECORDING/READY/SUBMITTED/COMPLETE/INVALID`), record-time validation
+  with `CommandDiagnostic`, and playback through per-frame command buffers and
+  pools. Playback validates state, bindings, attachments, layouts, usages,
+  bounds and synchronization, tracks touched handles, applies layout changes
+  through an overlay, and on failure restores frame state, invalidates the list
+  at the failing op and stores a frame error for `abort_frame()` cleanup.
+- **Graphics pipelines and render passes (`lib/gpu/gpu_pipeline.nrqba`,
+  `lib/gpu/gpu_vulkan.nrqba`):** `GraphicsPipelineDesc` helpers and validation
+  (vertex input up to 4 bindings/8 attributes, triangle topology, cull mode,
+  depth test/write/compare, blend modes, dynamic viewport/scissor, 128-byte
+  vertex|fragment push constants, up to 4 color targets and optional D32 depth),
+  render-target layout validation and `RenderTargetLayout` matching against the
+  active pass (`GPU_ERR_PIPELINE_TARGET`), cached `VkRenderPass`/framebuffer
+  creation (64-entry cache), `GraphicsPipelineCache` (128 entries, round-robin
+  eviction, invalidation on pipeline/layout release) and cached native graphics
+  pipeline creation. Samplers, descriptor layout/pool/set creation and
+  `update_descriptor_set` (combined image sampler support) are added for
+  textured pipelines; shader modules load from SPIR-V files with reflection
+  metadata.
+- **Surfaces, swapchains and presentation (`lib/gpu/gpu_presentation.nrqba`,
+  `lib/gpu/gpu_win32.nrqba`, `lib/gpu/gpu_vulkan.nrqba`):** optional
+  `VK_KHR_surface`/`VK_KHR_win32_surface`/`VK_KHR_swapchain` negotiation with
+  fallback to headless operation and zero-extension support, native Win32
+  surface creation through a small `gpu_win32` bridge requiring the `win32`
+  dependency, surface capabilities, format/present-mode/extent resolution
+  (`resolve_swapchain_config`), single active swapchain creation, acquire,
+  present, resize/recreation (`request_resize`, `swapchain_resize`,
+  `swapchain_recreate`) with minimized/out-of-date/suboptimal/lost handling,
+  presentation state tracking, acquire/present semaphores, image lifetime and
+  graceful `GPU_ERR_UNSUPPORTED` when presentation extensions or functions are
+  unavailable.
+- **Frame orchestration (`lib/gpu/gpu_frame.nrqba`, `lib/gpu/gpu_vulkan.nrqba`):**
+  `FrameScheduler` and `FrameResources` with configurable frames in flight
+  (`1..4`, default 2), per-slot command buffers/fences/acquire semaphores,
+  per-slot bound frame resources and framelocals, `begin_frame`, `end_frame`,
+  `abort_frame`, `present_frame`/`present_frame_slot`, slot wait with timeout,
+  `wait_all_frames`, `set_frames_in_flight` guarded by in-flight state, resize
+  pending/resolution integrated with swapchain recreation, reuse bookkeeping
+  and `FrameDiagnostic` error reporting. Headless frames follow the same
+  lifecycle without acquisition.
+- **Vocabulary and diagnostics (`lib/gpu/gpu_types.nrqba`,
+  `lib/gpu/gpu_vulkan.nrqba`):** new resource kinds for graphics pipelines,
+  surfaces and swapchains, status codes `33..44` (command state/sequence,
+  pipeline state/target/shader, surface, swapchain, out-of-date, suboptimal,
+  frame state, frame in flight, minimized), pipeline/swapchain/render-pass
+  helpers and diagnostics, and `docs/gpu-diagnostics.md` with code and state
+  tables and failure-handling recipes.
+- **Fixtures:** 6 new CPU-only policy fixtures (`gpu_command_recording`,
+  `gpu_command_diagnostics`, `gpu_pipeline_basics`, `gpu_pipeline_cache`,
+  `gpu_presentation_policy`, `gpu_frame_scheduler`) and 11 new hardware
+  fixtures (`gpu_vulkan_offscreen`, `gpu_vulkan_indexed`, `gpu_vulkan_texture`,
+  `gpu_vulkan_depth`, `gpu_vulkan_multipass`, `gpu_vulkan_mrt`,
+  `gpu_vulkan_command_validation`, `gpu_vulkan_pipeline_cache`,
+  `gpu_win32_swapchain`, `gpu_win32_clear_present`, `gpu_win32_multiframe`),
+  with per-fixture pure-Python SPIR-V builders and no committed `.spv` files.
+- **Documentation:** new `docs/gpu-execution-and-presentation.md`,
+  `docs/gpu-diagnostics.md`, `docs/gpu-validation-matrix.md`,
+  `docs/gpu-limitations.md` and `docs/gpu-examples.md`; updated
+  `docs/gpu-architecture.md`, `docs/gpu-backends.md`, `TODO.md` and this log.
+
+### Validation and limits
+
+- **Hardware-tested (Windows x64, Intel Iris Xe, Vulkan Loader 1.4.313.0):**
+  all 16 `lib/gpu` hardware fixtures passed (8 new `gpu_vulkan_*` execution
+  fixtures, 3 `gpu_win32_*` presentation/frame fixtures, and the 5 re-verified
+  `1.117-beta` compute/resource/sync/lifetime/example fixtures) together with
+  the legacy `win32_vulkan_3d` regression case (17 selected, 17 passed,
+  0 failed, 0 skipped).
+- **CPU-only tested:** all 11 `positive/gpu_*` fixtures passed, including the 6
+  new policy fixtures for command recording/diagnostics, pipelines/cache,
+  presentation policy and frame scheduling; the 3 CPU project fixtures
+  (`gpu_asset_mesh_material`, `gpu_asset_pipeline`, `gpu_shader_tooling`) also
+  passed (11/11 and 3/3, `Skipped: 0`).
+- **Not validated:** Vulkan validation layers and a Vulkan SDK were unavailable
+  (`VULKAN_SDK` unset), no software Vulkan ICD was installed or run, device
+  loss/swapchain loss/OOM paths were not fault-injected on hardware, and native
+  Linux x86_64 builds/runs were not performed. None of these is claimed as
+  passing.
+- **Unsupported/deferred:** multisampling, stencil, dynamic rendering,
+  secondary command buffers, geometry/tessellation/mesh shaders, descriptor set
+  index > 0 binding, more than 2 MRT attachments in the command API,
+  per-attachment MRT clear colors, swapchain depth, multi-mip/array/cube upload
+  helpers, sub-rect copies, backend transient memory aliasing, non-Windows
+  surface paths, a software backend, automatic device-loss recovery and
+  automatic swapchain recreation. See `docs/gpu-limitations.md` and the GPU
+  section of `TODO.md`.
+- **Examples and tooling:** runnable fixtures under
+  `tests/integration/projects` cover clear+present, indexed geometry, texture
+  sampling, depth, offscreen rendering, multiple dependent passes, MRT, resize
+  and recreation, multi-frame orchestration and failure recovery. No scene
+  engine, editor or game framework is included.
+
+---
+
 ## Version 1.117-beta
 
 ### Summary of Changes (since `1.103-beta`)
