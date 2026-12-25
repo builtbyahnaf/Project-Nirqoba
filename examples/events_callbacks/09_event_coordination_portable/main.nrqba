@@ -1,0 +1,27 @@
+// Portable event coordination between a structured async worker and main.
+async int function worker(borrow ptr byte ready, borrow ptr byte done) {
+    event.set(ready);
+    return event.wait(done, 3000);
+}
+
+int function main() {
+    task.configure(2, 2);
+    let ptr byte ready = event.create(0, 0);
+    let ptr byte done = event.create(0, 0);
+    int ready_code = -99;
+    int worker_code = -99;
+    task_scope {
+        Task<int> job = launch_io worker(ready, done);
+        ready_code = event.wait(ready, 3000);
+        event.set(done);
+        worker_code = await job;
+    }
+    print(ready_code);
+    print(worker_code);
+    event.destroy(ready);
+    event.destroy(done);
+    print(event.live_count());
+    print(task.active_count());
+    print("event_coordination_portable_ok");
+    return 0;
+}
