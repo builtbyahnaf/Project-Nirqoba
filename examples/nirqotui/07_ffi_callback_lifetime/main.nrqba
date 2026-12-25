@@ -1,0 +1,39 @@
+import time;
+
+extern "C" __stdcall ptr void function GetStdHandle(int32 which);
+extern "C" __stdcall int32 function SetStdHandle(int32 which, ptr void handle);
+extern "C" __stdcall int32 function FreeConsole();
+extern "C" __stdcall int32 function AllocConsole();
+extern "C" __stdcall int32 function SetConsoleCtrlHandler(fn(uint32) -> int32 handler, int32 add);
+extern "C" __stdcall int32 function GenerateConsoleCtrlEvent(uint32 event, uint32 group);
+
+// Capture-free callback with a C function-pointer ABI. It stays valid while
+// registered with the process; registration must be removed before unload.
+int32 function ctrl_handler(uint32 ctrl_type) {
+    return 1i32;
+}
+
+// Probe 07: native callback registration, invocation and lifetime handling.
+int function main() {
+    // Detach from the test runner's console and allocate a private console so
+    // the generated CTRL_C_EVENT can only reach this process. Save and restore
+    // the captured stdout/stderr handles around AllocConsole.
+    let ptr void saved_out = GetStdHandle((0 - 11) as int32);
+    let ptr void saved_err = GetStdHandle((0 - 12) as int32);
+    FreeConsole();
+    let int32 allocated = AllocConsole();
+    SetStdHandle((0 - 11) as int32, saved_out);
+    SetStdHandle((0 - 12) as int32, saved_err);
+    print(allocated);
+
+    let int32 registered = SetConsoleCtrlHandler(ctrl_handler, 1i32);
+    print(registered);
+    let int32 generated = GenerateConsoleCtrlEvent(0 as uint32, 0 as uint32);
+    print(generated);
+    // Leave the handler registered while the control event is delivered.
+    sleep_ms(100 as int32);
+    print("alive");
+    let int32 unregistered = SetConsoleCtrlHandler(ctrl_handler, 0i32);
+    print(unregistered);
+    return 0;
+}
