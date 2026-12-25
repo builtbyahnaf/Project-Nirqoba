@@ -1,13 +1,13 @@
 # Linux Support
 
-**Status:** deferred for `1.134-beta`. No Linux host build, test run or
+**Status:** deferred for `1.138-beta`. No Linux host build, test run or
 runtime validation was performed for this milestone, and none is claimed
 here. The compiler's Linux *target* behavior was exercised only from a
 Windows x64 host (cross-target `check`, IR and object emission). The complete
 list of unfinished Linux work and the exact future VM commands are recorded in
 `TODO_FOR_LINUX.md`; earlier native Linux validation results for
 `1.1-stable` remain recorded there as history, not as validation of
-`1.134-beta`.
+`1.138-beta`.
 
 ## What Is Implemented for Linux Targets
 
@@ -27,7 +27,13 @@ answers:
 portable call sites fall back through `@cfg(not(capability("terminal")))`.
 `lib/std/platform.nrqba` reports `current_os() == "linux"`, `is_linux() ==
 true`, `path_separator() == "/"` and `line_ending() == "\n"` for a Linux
-target, and `supports_terminal()` is `false` unless overridden.
+target, and `supports_terminal()` is `false` unless overridden. The
+`1.138-beta` additions (`current_abi()`, `current_vendor()`,
+`current_environment()`, `current_endian()`, nested `@cfg` members,
+`lib/platform/<selector>/` overlays with `linux`/`x86_64` selectors, and
+`--cfg-symbol`) are also validated only through Windows-hosted cross-target
+checks; native Linux validation still needs the VM run recorded in
+`TODO_FOR_LINUX.md`.
 
 The existing runtime and standard library already contain POSIX/Linux
 backends from the `1.061-beta` and `1.1-stable` work (filesystem, process,
