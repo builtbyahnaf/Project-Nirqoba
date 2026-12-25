@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/events_callbacks/08_cleanup_outstanding_registrations/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "0\ntrue\n1\n0\n0\n1\n0\ntrue\ntrue\ncleanup_outstanding_registrations_ok\n"
+}
