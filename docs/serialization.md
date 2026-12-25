@@ -680,6 +680,17 @@ public result.Result<string_owned, JsonError> function try_stringify(
   U+FFFD. `try_stringify` rejects invalid strings or keys with `Err` at line 0,
   column 0. Use `try_stringify` when the input must be valid without silent
   replacement.
+- Since `1.151-beta`, checked serialization tracks a conservative
+  `may_be_unserializable` hint on the document. Parsing a complete validated
+  input leaves the hint clear, so `try_stringify` uses a single strict
+  traversal (`write_node_strict`) that validates numbers and UTF-8 while
+  encoding. Public builders and mutators that accept text set the hint without
+  scanning it, and a non-finite `make_number` sets it immediately. A flagged
+  document first runs a validation-only pass and then the original non-strict
+  serializer, so a late invalid value does not pay for serializing the whole
+  prefix. Ordinary `stringify` remains the non-strict traversal with no
+  validation branches. Parser-internal helpers bypass the public-API hint
+  update because the parser already validated the complete UTF-8 input.
 
 ### 3.4 `JsonDocument` API
 
