@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <csignal>
 #include <cstdint>
@@ -1114,6 +1115,37 @@ int32_t nrq_process_wait(void* handle) {
     return update_status_locked(process, true, &running);
 }
 
+// Linux source mirror for the bounded wait ABI. Not validated on Linux (see
+// TODO_FOR_LINUX.md): it polls waitpid(WNOHANG) and sleeps between polls.
+int32_t nrq_process_wait_timeout(void* handle, int64_t timeout_ms,
+                                 int32_t* out_timed_out) {
+    if (out_timed_out != nullptr) *out_timed_out = 0;
+    if (handle == nullptr || timeout_ms < -1) return ERROR_INVALID_PARAMETER;
+    auto* process = static_cast<Process*>(handle);
+    const auto deadline =
+        timeout_ms < 0 ? std::chrono::steady_clock::time_point::max()
+                       : std::chrono::steady_clock::now() +
+                             std::chrono::milliseconds(timeout_ms);
+    for (;;) {
+        {
+            std::lock_guard<std::mutex> lock(process->state_mutex);
+            bool running = false;
+            const int32_t status =
+                update_status_locked(process, false, &running);
+            if (status != 0) return status;
+            if (!running) {
+                return update_status_locked(process, true, &running);
+            }
+        }
+        if (timeout_ms >= 0 &&
+            std::chrono::steady_clock::now() >= deadline) {
+            if (out_timed_out != nullptr) *out_timed_out = 1;
+            return 0;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+
 int32_t nrq_process_status(void* handle, int32_t* out_running,
                            int64_t* out_code, int32_t* out_abnormal) {
     if (out_running != nullptr) *out_running = 0;
@@ -1157,6 +1189,13 @@ int32_t nrq_process_terminate(void* handle, int32_t* out_requested) {
     return 0;
 }
 
+// Linux source mirror for tree termination. Not validated on Linux; the POSIX
+// backend does not create process groups, so this currently terminates only
+// the direct child. Tracked in TODO_FOR_LINUX.md.
+int32_t nrq_process_terminate_tree(void* handle, int32_t* out_requested) {
+    return nrq_process_terminate(handle, out_requested);
+}
+
 int32_t nrq_process_write_stdin(void* handle, const void* data, int64_t len) {
     if (handle == nullptr || len < 0 || (len > 0 && data == nullptr)) {
         return ERROR_INVALID_PARAMETER;
@@ -1173,6 +1212,98 @@ int32_t nrq_process_write_stdin(void* handle, const void* data, int64_t len) {
         return error;
     }
     return 0;
+}
+
+// Linux source mirror for the bounded stdin write ABI. Not validated on Linux
+// (see TODO_FOR_LINUX.md): uses O_NONBLOCK plus poll() under stdin_mutex and
+// restores the flags before returning.
+int32_t nrq_process_write_stdin_timeout(void* handle, const void* data,
+                                        int64_t len, int64_t timeout_ms,
+                                        int64_t* out_written,
+                                        int32_t* out_timed_out) {
+    if (out_written != nullptr) *out_written = 0;
+    if (out_timed_out != nullptr) *out_timed_out = 0;
+    if (handle == nullptr || len < 0 || (len > 0 && data == nullptr) ||
+        timeout_ms < -1) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    auto* process = static_cast<Process*>(handle);
+    std::lock_guard<std::mutex> lock(process->stdin_mutex);
+    if (process->stdin_fd < 0) return ERROR_INVALID_HANDLE;
+    if (len == 0) return 0;
+    if (timeout_ms < 0) {
+        int32_t error = 0;
+        if (!write_all_no_sigpipe(process->stdin_fd, data,
+                                  static_cast<size_t>(len), error)) {
+            return error;
+        }
+        if (out_written != nullptr) *out_written = len;
+        return 0;
+    }
+    const int flags = ::fcntl(process->stdin_fd, F_GETFL);
+    if (flags < 0) {
+        return status_from(nirq::posix::win32_from_last_errno());
+    }
+    if (::fcntl(process->stdin_fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+        return status_from(nirq::posix::win32_from_last_errno());
+    }
+    sigset_t blocked;
+    sigset_t previous;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGPIPE);
+    const bool masked =
+        ::pthread_sigmask(SIG_BLOCK, &blocked, &previous) == 0;
+    const auto* bytes = static_cast<const uint8_t*>(data);
+    size_t total = 0;
+    int32_t result = 0;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeout_ms);
+    while (total < static_cast<size_t>(len)) {
+        const ssize_t written =
+            ::write(process->stdin_fd, bytes + total,
+                    static_cast<size_t>(len) - total);
+        if (written > 0) {
+            total += static_cast<size_t>(written);
+            continue;
+        }
+        if (written < 0 && errno == EINTR) continue;
+        if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) {
+                if (out_timed_out != nullptr) *out_timed_out = 1;
+                break;
+            }
+            const auto remaining =
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - now)
+                    .count();
+            pollfd entry{};
+            entry.fd = process->stdin_fd;
+            entry.events = POLLOUT;
+            const int polled = ::poll(
+                &entry, 1, remaining > 0 ? static_cast<int>(remaining) : 0);
+            if (polled > 0) continue;
+            if (polled == 0) {
+                if (out_timed_out != nullptr) *out_timed_out = 1;
+                break;
+            }
+            if (errno == EINTR) continue;
+            result = status_from(nirq::posix::win32_from_last_errno());
+            break;
+        }
+        if (written == 0) {
+            result = ERROR_WRITE_FAULT;
+        } else if (errno == EPIPE) {
+            result = ERROR_BROKEN_PIPE;
+        } else {
+            result = status_from(nirq::posix::win32_from_last_errno());
+        }
+        break;
+    }
+    if (masked) ::pthread_sigmask(SIG_SETMASK, &previous, nullptr);
+    ::fcntl(process->stdin_fd, F_SETFL, flags);
+    if (out_written != nullptr) *out_written = static_cast<int64_t>(total);
+    return result;
 }
 
 int32_t nrq_process_close_stdin(void* handle) {
