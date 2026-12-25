@@ -204,3 +204,90 @@ TEST(PlatformBuiltinTest, ComptimeFunctionCallsPlatformBuiltins) {
   ASSERT_TRUE(analysis->checked);
   ASSERT_FALSE(analysis->diag.has_errors());
 }
+
+TEST(PlatformBuiltinTest, CrossTargetReportsVendorEnvironmentAndHostTriple) {
+  const string source =
+      "static_assert(target_vendor() == \"unknown\", \"vendor\");\n"
+      "static_assert(target_environment() == \"gnu\", \"environment\");\n"
+      "static_assert(target_arch() == \"x86_64\", \"arch\");\n"
+      "static_assert(target_pointer_bits() == 64, \"pointer width\");\n"
+      "static_assert(host_arch() == \"x86_64\", \"host arch\");\n"
+      "static_assert(host_triple() == \"x86_64-pc-windows-msvc\", "
+      "\"host triple\");\n"
+      "static_assert(has_capability(\"network\"), \"network\");\n"
+      "static_assert(has_capability(\"threading\"), \"threading\");\n"
+      "static_assert(has_capability(\"terminal\") == false, \"no terminal\");\n"
+      "int function main() { return 0; }\n";
+  auto analysis = analyze(source, linux_on_windows_platform());
+  ASSERT_TRUE(analysis->checked);
+  ASSERT_FALSE(analysis->diag.has_errors());
+}
+
+TEST(PlatformBuiltinTest, CrossTargetMismatchFailsAssertion) {
+  const string source =
+      "static_assert(target_is_host() == false, \"cross\");\n"
+      "static_assert(host_os() == \"linux\", \"wrong host assertion\");\n"
+      "int function main() { return 0; }\n";
+  auto analysis = analyze(source, linux_on_windows_platform());
+  ASSERT_FALSE(analysis->checked);
+  ASSERT_TRUE(has_code(analysis->diag, diag::kTypeMismatch));
+  ASSERT_TRUE(has_message_containing(analysis->diag, "wrong host assertion"));
+}
+
+TEST(PlatformBuiltinTest, HasCapabilityRejectsExtraArguments) {
+  auto analysis = analyze(
+      "int function main() {\n"
+      "  print(has_capability(\"core\", \"terminal\"));\n"
+      "  return 0;\n"
+      "}\n",
+      windows_platform());
+  ASSERT_FALSE(analysis->checked);
+  ASSERT_TRUE(has_code(analysis->diag, diag::kPrintArity));
+  ASSERT_TRUE(has_message_containing(analysis->diag, "takes one string literal"));
+}
+
+TEST(PlatformBuiltinTest, StaticAssertWithUnknownCapabilityReportsError) {
+  auto analysis = analyze(
+      "static_assert(has_capability(\"gpu\"), \"discovery\");\n"
+      "int function main() { return 0; }\n",
+      windows_platform());
+  ASSERT_FALSE(analysis->checked);
+  ASSERT_TRUE(has_code(analysis->diag, diag::kTypeMismatch));
+  ASSERT_TRUE(has_message_containing(analysis->diag, "unknown capability 'gpu'"));
+}
+
+TEST(PlatformBuiltinTest, RemovedCapabilityFailsStaticAssert) {
+  TargetPlatform platform = windows_platform();
+  platform.capabilities.erase("terminal");
+  auto analysis = analyze(
+      "static_assert(has_capability(\"terminal\"), \"terminal required\");\n"
+      "int function main() { return 0; }\n",
+      platform);
+  ASSERT_FALSE(analysis->checked);
+  ASSERT_TRUE(has_code(analysis->diag, diag::kTypeMismatch));
+  ASSERT_TRUE(has_message_containing(analysis->diag, "terminal required"));
+}
+
+TEST(PlatformBuiltinTest, ComptimeFunctionsUseCapabilities) {
+  TargetPlatform platform = windows_platform();
+  platform.capabilities.erase("terminal");
+  const string source =
+      "comptime bool function terminal_available() {\n"
+      "  return has_capability(\"terminal\");\n"
+      "}\n"
+      "comptime int function capability_count() {\n"
+      "  if (terminal_available()) { return 2; }\n"
+      "  return 1;\n"
+      "}\n"
+      "static_assert(terminal_available() == false, \"terminal removed\");\n"
+      "static_assert(capability_count() == 1, \"comptime branch\");\n"
+      "const int COUNT = capability_count();\n"
+      "int function main() {\n"
+      "  print(COUNT);\n"
+      "  return 0;\n"
+      "}\n";
+  auto analysis = analyze(source, platform);
+  ASSERT_TRUE(analysis->checked);
+  ASSERT_FALSE(analysis->diag.has_errors());
+  ASSERT_EQ(analysis->program->consts().size(), 1u);
+}
