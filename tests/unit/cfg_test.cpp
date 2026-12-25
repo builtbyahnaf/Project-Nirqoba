@@ -441,3 +441,43 @@ TEST(CfgTest, ReprCAndCfgCombineInEitherOrder) {
   ASSERT_TRUE(program->structs()[0]->is_repr_c());
   ASSERT_TRUE(program->structs()[1]->is_repr_c());
 }
+
+TEST(CfgTest, CapabilityOverrideDrivesCfgSelection) {
+  const string source =
+      "@cfg(capability(\"terminal\"))\n"
+      "int function terminal_only() { return 1; }\n"
+      "@cfg(not(capability(\"terminal\")))\n"
+      "int function portable_only() { return 2; }\n"
+      "int function main() { return 0; }\n";
+
+  TargetPlatform windows = windows_platform();
+  windows.capabilities.erase("terminal");
+  DiagnosticEngine removed_diag;
+  auto removed = parse_with(source, windows, removed_diag);
+  ASSERT_FALSE(removed_diag.has_errors());
+  ASSERT_EQ(removed->functions().size(), 2u);
+  ASSERT_EQ(removed->functions()[0]->name(), "portable_only");
+
+  TargetPlatform linux = linux_on_windows_platform();
+  linux.capabilities.insert("terminal");
+  DiagnosticEngine added_diag;
+  auto added = parse_with(source, linux, added_diag);
+  ASSERT_FALSE(added_diag.has_errors());
+  ASSERT_EQ(added->functions().size(), 2u);
+  ASSERT_EQ(added->functions()[0]->name(), "terminal_only");
+}
+
+TEST(CfgTest, ExcludedComptimeFunctionIsNotRegistered) {
+  const string source =
+      "@cfg(os(\"linux\"))\n"
+      "comptime int function linux_comptime() { return target_pointer_bits(); }\n"
+      "@cfg(os(\"windows\"))\n"
+      "comptime int function windows_comptime() { return target_pointer_bits(); }\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine diag;
+  auto program = parse_with(source, windows_platform(), diag);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(program->functions().size(), 2u);
+  ASSERT_EQ(program->functions()[0]->name(), "windows_comptime");
+  ASSERT_TRUE(program->functions()[0]->is_comptime());
+}
