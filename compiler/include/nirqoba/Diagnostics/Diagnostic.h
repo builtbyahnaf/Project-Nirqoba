@@ -149,6 +149,20 @@ inline constexpr const char* kLoweringNestingLimit = "NRQ3046";
 // `--capability` or `has_capability("...")` names a capability that is not in
 // the platform capability catalog.
 inline constexpr const char* kUnknownCapability = "NRQ3047";
+// A `verify` condition or context is invalid: a non-boolean condition,
+// `verify` inside a compile-time or async function, or an expression that
+// cannot be used as a specification.
+inline constexpr const char* kInvalidVerifyContext = "NRQ3049";
+// An NVE obligation is unproven: the available analysis cannot establish it.
+inline constexpr const char* kVerifyUnproven = "NRQ3050";
+// An NVE obligation is contradicted: valid analysis proves it false.
+inline constexpr const char* kVerifyContradicted = "NRQ3051";
+// An NVE obligation uses an expression or operation outside the supported
+// static analysis subset.
+inline constexpr const char* kVerifyUnsupported = "NRQ3052";
+// Pipeline integrity failure: a verification obligation or manifest was lost
+// or changed between compiler stages.
+inline constexpr const char* kVerifyPipelineIntegrity = "NRQ3053";
 // A `@cfg(...)` annotation uses a predicate the language does not define.
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.
@@ -164,6 +178,12 @@ inline constexpr const char* kConflictingCfgDeclaration = "NRQ2018";
 inline constexpr const char* kAmbiguousPlatformModule = "NRQ2019";
 // A module has no common or target-specific implementation for the target.
 inline constexpr const char* kMissingPlatformModule = "NRQ2020";
+// A `verify { ... }` block is malformed: an empty block, a clause without a
+// condition, or a clause other than `require`/`assert`.
+inline constexpr const char* kInvalidVerifySyntax = "NRQ2021";
+// `verify runtime`, `verify hybrid`, or a clause such as `assume`/`ensure`
+// names an NVE construct that 1.159-beta does not implement.
+inline constexpr const char* kUnsupportedVerifyMode = "NRQ2022";
 // High: `module.symbol` qualifies a public symbol that is already reachable
 // without qualification in this module through a whole-module import.
 inline constexpr const char* kRedundantModuleQualification = "NRQ4001";

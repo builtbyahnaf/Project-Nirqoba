@@ -98,6 +98,11 @@ void derive_debug_fix(const Diagnostic& diag, string& help, string& suggestion) 
 string format_release(const Diagnostic& diag, const SourceFile* source) {
   ostringstream out;
   const bool is_note = (diag.severity == Severity::Note);
+  const bool is_nve_diagnostic =
+      diag.code == "NRQ2021" || diag.code == "NRQ2022" ||
+      diag.code == "NRQ3049" || diag.code == "NRQ3050" ||
+      diag.code == "NRQ3051" || diag.code == "NRQ3052" ||
+      diag.code == "NRQ3053";
 
   string header;
   if (diag.location.is_valid()) {
@@ -129,8 +134,10 @@ string format_release(const Diagnostic& diag, const SourceFile* source) {
     }
   }
   // Warnings carry actionable help and replacement suggestions even on the
-  // compact release path; error output keeps its historical shape.
-  if (diag.severity == Severity::Warning) {
+  // compact release path; error output keeps its historical shape except for
+  // NVE diagnostics, which always include proof status, explanation and fix
+  // guidance in both human and structured output.
+  if (diag.severity == Severity::Warning || is_nve_diagnostic) {
     if (!diag.help.empty()) out << "  = help: " << diag.help << "\n";
     if (!diag.suggestion.empty())
       out << "  = suggestion: " << diag.suggestion << "\n";
