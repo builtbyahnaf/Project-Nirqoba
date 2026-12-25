@@ -1,0 +1,26 @@
+// Cancellation-aware event and timer waits report cancellation separately from
+// timeout and success, and leave an auto-reset signal unconsumed.
+int function main() {
+    let ptr byte token = cancel.create();
+    let ptr byte flag = event.create(1, 1);
+    cancel.cancel(token);
+
+    // The event is set, but an already-cancelled token has priority.
+    print(event.wait_cancel(flag, token, 100));
+    // The manual-reset signal is still set after the cancelled wait.
+    print(event.wait(flag, 0));
+
+    // The local handle is named `tick` so `timer.*` stays the namespace.
+    let ptr byte tick = timer.create(1000 * 1000000, 0);
+    print(timer.wait_cancel(tick, token, 100));
+    let ptr byte live_token = cancel.create();
+    print(timer.wait_cancel(tick, live_token, 10));
+    print(timer.wait(tick, 10));
+
+    event.destroy(flag);
+    timer.destroy(tick);
+    cancel.destroy(token);
+    cancel.destroy(live_token);
+    print("cancel_aware_wait_ok");
+    return 0;
+}
