@@ -1,10 +1,12 @@
 # Cross-Compilation
 
-**Status:** partial and explicitly bounded in `1.134-beta`. Cross-target
-resolution, conditional compilation, checking, IR emission and object
-emission are implemented and were validated on a Windows x64 host targeting
-Linux x86_64. Cross-target linking and execution are not implemented. Native
-Linux validation of the compiler is deferred (`TODO_FOR_LINUX.md`).
+**Status:** partial and explicitly bounded; extended in `1.138-beta` with
+nested `@cfg`, configuration symbols and portable platform overlays.
+Cross-target resolution, conditional compilation, checking, IR emission and
+object emission are implemented and were validated on a Windows x64 host
+targeting Linux x86_64. Cross-target linking and execution are not
+implemented. Native Linux validation of the compiler is deferred
+(`TODO_FOR_LINUX.md`).
 
 ## What Works
 
@@ -25,6 +27,10 @@ verified:
 | Inspect LLVM module metadata | `nirqoba build --emit=llvm --target-profile=explicit --target x86_64-unknown-linux-gnu file.nrqba` | `target triple = "x86_64-unknown-linux-gnu"` and Linux data layout, no `x86_64-pc-windows` |
 | Emit an object file | `nirqoba build --emit=obj --target-profile=explicit --target x86_64-unknown-linux-gnu file.nrqba` | Writes an ELF64 x86-64 object (`file format elf64-x86-64`), not COFF |
 | Override capabilities for the cross target | add `--capability=+terminal` (or `-name`) | Capability set in parser, checks and `nirqoba target` reflects the override without changing OS identity |
+| Select target-specific members and layout | `nirqoba check --target-profile=explicit --target x86_64-unknown-linux-gnu examples/portable/main.nrqba` | Nested fields/methods/impls for Linux are active, Windows members are excluded from layout and conformance; emitted object for `abi_record.nrqba` uses Linux layout |
+| Resolve portable module overlays for the cross target | same `examples/portable/main.nrqba` with an import resolved from `lib/platform/` | Linux selector file is loaded; Windows selector and Windows-only modules are never opened |
+| Combine configuration symbols with a cross target | add `--cfg-symbol=<name>` to `check`/`build` | `@cfg(config("..."))` sees the symbol without changing the target triple or ABI |
+| Validate target identity separately from host | `@cfg(host_os("windows"))` / `@cfg(host_abi("msvc"))` on the Windows host cross target | Host predicates stay true for the Windows host while `os("linux")`, `vendor`, `environment`, `pointer_bits` see the Linux target |
 
 The output name for `--emit=obj` is `main.obj` regardless of the target's
 object format; the format follows the target triple (COFF for Windows, ELF
@@ -99,6 +105,7 @@ x64 x86_64 targets as experimental.
 | `--target-cpu <cpu>` | Target CPU model (or `native` under the explicit profile) |
 | `--target-features <f>` | LLVM feature string such as `+avx2` |
 | `--capability=<+|->name` (repeatable) | Add/remove compile-time capabilities for the target |
+| `--cfg-symbol=<name>` (repeatable) | Add compile-time configuration symbols for `@cfg(config("..."))`; never changes the target |
 | `--emit=<kind>` | Choose `obj`/IR/check stages instead of linking |
 
 ## How Cross-Target State Is Kept Honest
@@ -111,6 +118,12 @@ x64 x86_64 targets as experimental.
 - Capability defaults are computed from the target OS, then overrides apply.
   A cross build never inherits the host's `terminal` capability.
 - The `lib/win32` search path is excluded unless the target OS is Windows.
+- Platform overlay files are selected from `lib/platform/<selector>/` using
+  the resolved target's OS, arch, ABI and environment; selector files for
+  other targets are never opened. Missing applicable implementations report
+  `NRQ2020` and ambiguous equal-specificity selectors report `NRQ2019`.
+- Configuration symbols are applied to the same target platform passed to the
+  parser and type checker; they do not alter triple, OS, ABI or capabilities.
 - The emitted LLVM module carries the target triple and data layout selected
   by the resolved target configuration.
 
@@ -118,8 +131,10 @@ x64 x86_64 targets as experimental.
 
 Validated on Windows x64 only: target reports, cross-target checking, raw IR
 branch selection, LLVM triple/data layout, ELF object output, capability
-override on a cross target, and negative fixtures for rejected executable
-linking and rejected triples.
+override on a cross target, negative fixtures for rejected executable linking
+and rejected triples, and for `1.138-beta` nested conditional declarations,
+configuration symbols, portable overlay selection/missing/ambiguous/cycle
+diagnostics and cross-target conditional layout/object emission.
 
 Not validated: building a Linux executable from Windows, running Linux output,
 building the compiler or runtime natively on Linux for this milestone, native
