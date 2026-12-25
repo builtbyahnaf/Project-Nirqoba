@@ -1084,3 +1084,44 @@ stdout/stderr capture, and Micro-Phase 18 memory modes (`capture-memory`,
 records correctness flags, byte counts, and timings in
 `benchmarks/io_process/results.json`; see its `README.md` for workload and
 interpretation details. The measured results are machine-dependent.
+
+## 9. Platform Abstraction and Portable Code (1.134-beta)
+
+The system modules above remain the portable runtime surface over the Windows
+and POSIX backends. The `1.134-beta` platform architecture adds compile-time
+tools for code that must adapt per target without giving up that surface:
+
+- `@cfg(os("windows"))`, `@cfg(arch("..."))`, `@cfg(abi("..."))`,
+  `@cfg(endian("..."))`, `@cfg(capability("..."))`, `host_os(...)`,
+  `host_arch(...)`, `triple(...)` and the `all`/`any`/`not` combinators
+  exclude declarations or imports from the AST before resolution. Use them to
+  guard Win32 imports or declarations that only exist on one target. See
+  [compiler/conditional-compilation.md](compiler/conditional-compilation.md).
+- Platform builtins (`target_os()`, `host_os()`, `has_capability("...")`,
+  ...) fold to constants in `const`, `static_assert`, comptime code and
+  runtime expressions; `import platform;` wraps the common ones as `comptime`
+  functions (`is_windows()`, `supports_terminal()`, `pointer_bits()`,
+  `path_separator()`, `line_ending()`, ...). See
+  [compiler/target-model.md](compiler/target-model.md) and
+  [platform.md](platform.md).
+- Capabilities describe what the target can provide independently of its OS
+  identity. Windows targets advertise 14 capabilities including `terminal`;
+  Linux targets advertise 13 and omit `terminal`
+  (`lib/std/terminal.nrqba` is fully guarded with
+  `@cfg(capability("terminal"))`). `--capability=+name`/`-name` adjusts the
+  compile-time contract for one invocation without changing the target. See
+  [compiler/capability-model.md](compiler/capability-model.md).
+- `nirqoba target` prints the resolved target, host, capability set and
+  whether executable linking is supported; `--target-profile=explicit
+  --target x86_64-unknown-linux-gnu` lets a Windows host check Linux branches
+  and emit Linux IR/ELF objects, while cross-target executable linking is
+  rejected (`NRQ5015`). See
+  [compiler/cross-compilation.md](compiler/cross-compilation.md).
+- Win32 modules under `lib/win32/` stay OS-specific and are searched only for
+  Windows targets; keep them behind a portable `@cfg` facade as shown in
+  [compiler/platform-abstraction.md](compiler/platform-abstraction.md) and
+  [portable-programming.md](portable-programming.md).
+
+These facilities were validated on Windows x64 for `1.134-beta`. Linux native
+validation is deferred and recorded in `TODO_FOR_LINUX.md`; the historical
+Linux and Windows contract notes in this guide are unchanged.
