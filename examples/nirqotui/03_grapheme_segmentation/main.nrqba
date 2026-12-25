@@ -1,0 +1,48 @@
+import unicode;
+import result;
+
+// Probe 03: extended grapheme-cluster segmentation and grapheme-safe slicing.
+int function main() {
+    let string combining = "e\xCC\x81";
+    print(grapheme_count(combining));
+    print(codepoint_count(combining));
+    print(display_width(combining));
+
+    let string family = "\xF0\x9F\x91\xA8\xE2\x80\x8D\xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x91\xA7";
+    print(grapheme_count(family));
+    print(codepoint_count(family));
+    print(display_width(family));
+
+    let string flags = "\xF0\x9F\x87\xBA\xF0\x9F\x87\xB8";
+    print(grapheme_count(flags));
+    print(display_width(flags));
+
+    let string_owned mixed = "a" + combining + "中";
+    print(grapheme_count(mixed));
+    print(grapheme_boundary(mixed, 1));
+    print(grapheme_next(mixed, 0));
+    let unicode.GraphemeInfo info = grapheme_info(mixed, 1);
+    print(info.valid);
+    print(info.width);
+
+    let Result<string_owned, int> sliced = slice_graphemes(mixed, 1, 3);
+    switch (sliced) {
+        case Result.Ok(string_owned part): {
+            print(part.length);
+            print(part == combining + "中");
+        }
+        case Result.Err(int code): {
+            print(code);
+        }
+    }
+    let Result<string_owned, int> bad = slice_graphemes(mixed, 0, 99);
+    switch (bad) {
+        case Result.Ok(string_owned part): {
+            print("unexpected");
+        }
+        case Result.Err(int code): {
+            print(code);
+        }
+    }
+    return 0;
+}

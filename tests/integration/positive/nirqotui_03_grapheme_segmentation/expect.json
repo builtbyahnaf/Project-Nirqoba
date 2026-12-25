@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/nirqotui/03_grapheme_segmentation/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "1\n2\n1\n1\n5\n2\n1\n2\n3\n1\n1\ntrue\n1\n6\ntrue\n2\n",
+  "platforms": ["win32"]
+}
