@@ -10,12 +10,14 @@
 #include "llvm/IR/DebugInfoMetadata.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/Instruction.h"
+#include "llvm/IR/Metadata.h"
 #include "llvm/IR/Verifier.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/TargetParser/Triple.h"
 #include "mlir/Target/LLVMIR/Export.h"
 
 #include "nirqoba/Backend/TargetInfo.h"
+#include "nirqoba/NVE/VerificationIR.h"
 #include "nirqoba/Diagnostics/Diagnostic.h"
 #include "nirqoba/Diagnostics/SourceLocation.h"
 #include "nirqoba/Version.h"
@@ -235,6 +237,19 @@ unique_ptr<llvm::Module> translate_mlir_to_llvm_ir(
     diagnostics.error(diag::kInternalError, SourceLocation{},
                       "failed to translate MLIR to LLVM IR");
     return nullptr;
+  }
+
+  // Durable NVE verification metadata: the MLIR module manifest travels into
+  // LLVM IR as a named metadata string, which LLVM passes preserve and the
+  // driver re-checks after optimization.
+  if (auto manifest =
+          mlir_module.getOperation()->getAttrOfType<mlir::StringAttr>(
+              "nirqoba.nve_manifest")) {
+    llvm::NamedMDNode* metadata =
+        llvm_module->getOrInsertNamedMetadata("nirqoba.nve");
+    metadata->addOperand(llvm::MDNode::get(
+        llvm_context,
+        {llvm::MDString::get(llvm_context, manifest.getValue())}));
   }
 
   // Production path: bypass DIBuilder and debug metadata emission completely.
