@@ -81,6 +81,7 @@ add_executable(nirqoba_unit_tests
   unit/fs_dir_test.cpp
   unit/file_unicode_test.cpp
   unit/time_wallclock_test.cpp
+  unit/unicode_test.cpp
   unit/sqlite_shim_test.cpp
   unit/image_shim_test.cpp
   unit/audio_shim_test.cpp
