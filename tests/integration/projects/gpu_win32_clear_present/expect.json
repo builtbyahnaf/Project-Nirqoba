@@ -1,0 +1,19 @@
+{
+  "mode": "project_run",
+  "module_paths": [
+    "../../../../lib/gpu",
+    "../../../../lib/win32"
+  ],
+  "pre_run": [
+    [
+      "{python}",
+      "make_spirv.py"
+    ]
+  ],
+  "requires_vulkan": true,
+  "expect_exit": 0,
+  "platforms": [
+    "win32"
+  ],
+  "expect_stdout": "window_ok\npresentation_ok\nsurface_ok\ncaps_ok\n1\nswapchain_ok\nconfig\n1\nshaders\n2\nlayout\n1\nbuffer\n1\npipeline_desc\n0\npipeline\n1\nframe_slot\n0\nrecord\n0\nops\n7\n0\n0\n3\n0\n0\n0\n4\ncounters\n1\n1\nfirst_ok\n1\nresize\n1\n1\nresize_ok\n1\nconfig2\n1\nframe_slot\n1\nrecord\n0\nops\n7\n0\n0\n3\n0\n0\n0\n4\ncounters2\n1\n1\nloop_ok\n1\ncleanup\n0\n0\n0\n0\n0\n0\n0\n0\nshutdown\n0\nclear_present_ok\n"
+}
