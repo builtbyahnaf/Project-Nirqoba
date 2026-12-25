@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/nirqotui/09_timeout_wait/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "true\n1\n1\n0\n1\n1\n1\ntrue\n1\n-1\n-2\n",
+  "platforms": ["win32"]
+}

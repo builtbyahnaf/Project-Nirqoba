@@ -1,0 +1,28 @@
+import time;
+
+extern "C" __stdcall ptr void function CreateEventW(ptr void attrs, int32 manual_reset, int32 initial_state, ptr uint16 name);
+extern "C" __stdcall int32 function SetEvent(ptr void handle);
+extern "C" __stdcall int32 function ResetEvent(ptr void handle);
+extern "C" __stdcall int32 function CloseHandle(ptr void handle);
+
+// Probe 09: timeout-aware native waiting with monotonic deadline checks.
+int function main() {
+    let ptr void event = CreateEventW(nullptr, 1 as int32, 0 as int32, nullptr);
+    print(event != nullptr);
+    print(wait_handle_ms(event, 0 as int64));
+    print(SetEvent(event));
+    print(wait_handle_ms(event, 100 as int64));
+    print(ResetEvent(event));
+    print(wait_handle_ms(event, 5 as int64));
+
+    let int64 deadline = deadline_after_us(30000 as int64);
+    let int deadline_code = wait_handle_until(event, deadline);
+    print(deadline_code);
+    print(deadline_expired(deadline));
+
+    print(CloseHandle(event));
+    @Nullable var ptr void no_handle = nullptr;
+    print(wait_handle_ms(no_handle, 0 as int64));
+    print(wait_handle_ms(event, (0 as int64) - (2 as int64)));
+    return 0;
+}
