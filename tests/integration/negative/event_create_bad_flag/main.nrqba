@@ -1,0 +1,5 @@
+int function main() {
+    let ptr byte handle = event.create("manual", 0);
+    event.destroy(handle);
+    return 0;
+}

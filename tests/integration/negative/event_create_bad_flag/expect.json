@@ -1,0 +1,8 @@
+{
+  "mode": "build",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "[NRQ3015]",
+    "'event.create' expects a manual-reset flag, got 'string'"
+  ]
+}
