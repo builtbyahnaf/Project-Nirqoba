@@ -10,6 +10,7 @@
 #include "nirqoba/Common/CallingConvention.h"
 #include "nirqoba/Common/Type.h"
 #include "nirqoba/Diagnostics/SourceLocation.h"
+#include "nirqoba/NVE/VerificationIR.h"
 
 namespace nirq {
 
@@ -880,7 +881,8 @@ class Stmt {
     TaskScope,
     StreamFor,
     Timeout,
-    Expression
+    Expression,
+    Verify
   };
 
   Stmt(Kind kind, SourceLocation location) : kind_(kind), location_(std::move(location)) {}
@@ -895,6 +897,31 @@ class Stmt {
 };
 
 using StmtPtr = std::unique_ptr<Stmt>;
+
+// One clause inside a strict static `verify { ... }` scope: a mandatory
+// precondition (`require`) or a local correctness obligation (`assert`).
+// `source_text` is the exact original source slice of the condition; lowering
+// never evaluates it at runtime, it only carries the obligation for integrity.
+enum class VerifyClauseKind { Require, Assert };
+
+struct VerifyClause {
+  VerifyClauseKind kind = VerifyClauseKind::Assert;
+  ExprPtr condition;
+  SourceLocation location;
+  SourceLocation condition_location;
+  std::string source_text;
+};
+
+class VerifyStmt : public Stmt {
+ public:
+  VerifyStmt(SourceLocation location, std::vector<VerifyClause> clauses)
+      : Stmt(Kind::Verify, std::move(location)), clauses_(std::move(clauses)) {}
+  const std::vector<VerifyClause>& clauses() const { return clauses_; }
+  std::vector<VerifyClause>& clauses() { return clauses_; }
+
+ private:
+  std::vector<VerifyClause> clauses_;
+};
 
 class BlockStmt : public Stmt {
  public:
@@ -2079,6 +2106,31 @@ class Program {
     return interfaces_;
   }
 
+  // NVE verification obligations proved (or rejected) by the static engine.
+  // One record per function that contains at least one `verify` clause.
+  std::vector<nve::FunctionVerification>& verifications() { return verifications_; }
+  const std::vector<nve::FunctionVerification>& verifications() const {
+    return verifications_;
+  }
+  nve::FunctionVerification& verification_for_or_create(
+      const std::string& symbol, const std::string& name) {
+    for (nve::FunctionVerification& entry : verifications_) {
+      if (entry.function_symbol == symbol) {
+        if (entry.function_name.empty()) entry.function_name = name;
+        return entry;
+      }
+    }
+    verifications_.push_back(nve::FunctionVerification{symbol, name, {}});
+    return verifications_.back();
+  }
+  const nve::FunctionVerification* verification_for(
+      const std::string& symbol) const {
+    for (const nve::FunctionVerification& entry : verifications_) {
+      if (entry.function_symbol == symbol) return &entry;
+    }
+    return nullptr;
+  }
+
  private:
   std::unique_ptr<ModuleDecl> module_;
   std::vector<std::unique_ptr<ImportDecl>> imports_;
@@ -2096,6 +2148,7 @@ class Program {
   std::vector<MethodLink> methods_;
   std::vector<AsyncLink> async_links_;
   std::vector<ExcludedDecl> excluded_decls_;
+  std::vector<nve::FunctionVerification> verifications_;
 };
 
 // An anonymous function written where a value is expected:
