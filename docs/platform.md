@@ -1,8 +1,9 @@
 # `platform` Standard Module
 
-**Status:** implemented in `lib/std/platform.nrqba` in `1.134-beta` and
-validated on Windows x64; Linux native validation is deferred
-(`TODO_FOR_LINUX.md`).
+**Status:** implemented in `lib/std/platform.nrqba` in `1.134-beta`; expanded
+in `1.138-beta` with `current_abi()`, `current_vendor()`,
+`current_environment()` and `current_endian()`. Validated on Windows x64;
+Linux native validation is deferred (`TODO_FOR_LINUX.md`).
 
 `import platform;` exposes named compile-time queries over the resolved target
 platform. Each function is a `comptime` wrapper around a compiler platform
@@ -31,6 +32,10 @@ int function main() {
 |---|---|---|---|
 | `current_os()` | `string` | `target_os()` | Target OS name: `windows`, `linux`, `macos`, `freebsd`, `other` or `unknown` |
 | `current_arch()` | `string` | `target_arch()` | Target architecture: `x86_64`, `aarch64`, `x86`, `arm`, `riscv64`, `other` or `unknown` |
+| `current_abi()` | `string` | `target_abi()` | Target ABI: `msvc`, `gnu`, `musl`, `android`, `macos`, `other` or `unknown` |
+| `current_vendor()` | `string` | `target_vendor()` | Target triple vendor component, such as `pc` or `unknown` |
+| `current_environment()` | `string` | `target_environment()` | Target triple environment component, such as `msvc` or `gnu` |
+| `current_endian()` | `string` | `target_endian()` | Target byte order: `little` or `big` |
 | `is_windows()` | `bool` | `target_os() == "windows"` | Target is Windows |
 | `is_linux()` | `bool` | `target_os() == "linux"` | Target is Linux |
 | `is_host_target()` | `bool` | `target_is_host()` | Target matches the compiler's host platform |
@@ -56,6 +61,9 @@ string literal; call it directly for other capabilities.
 - `path_separator()` and `line_ending()` are compile-time values for
   generated text; portable runtime filesystem operations should still use the
   path/fs/glob modules.
+- Configuration symbols passed with `--cfg-symbol=<name>` are not exposed as
+  runtime functions or `platform` wrappers; they are read only by the
+  `@cfg(config("..."))` predicate.
 
 ```nirqoba
 import platform;
@@ -86,6 +94,9 @@ int function terminal_only() { return 2; }
 
 @cfg(not(capability("terminal")))
 int function portable_only() { return 3; }
+
+@cfg(all(os("windows"), abi("msvc"), pointer_bits(64)))
+int function windows_x64_only() { return 4; }
 ```
 
 For ordinary runtime expressions, use the builtins directly
