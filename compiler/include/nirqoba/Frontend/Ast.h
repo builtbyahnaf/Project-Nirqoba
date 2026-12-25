@@ -2017,6 +2017,22 @@ class Program {
     return static_asserts_;
   }
 
+  // One declaration the parser dropped because its `@cfg(...)` predicate was
+  // false for the target. Sema reads these records to explain why a name that
+  // exists in the source has no active implementation for this target.
+  struct ExcludedDecl {
+    std::string kind;
+    // For a member the name is qualified with its owner (`PlatformFile.fd`,
+    // `Color.Orange`); a top-level declaration keeps its plain name.
+    std::string name;
+    std::string predicate;
+    SourceLocation location;
+  };
+  std::vector<ExcludedDecl>& excluded_decls() { return excluded_decls_; }
+  const std::vector<ExcludedDecl>& excluded_decls() const {
+    return excluded_decls_;
+  }
+
   std::vector<std::unique_ptr<ClassDecl>>& classes() { return classes_; }
   const std::vector<std::unique_ptr<ClassDecl>>& classes() const { return classes_; }
 
@@ -2079,6 +2095,7 @@ class Program {
   std::vector<ImplMethodLink> impl_methods_;
   std::vector<MethodLink> methods_;
   std::vector<AsyncLink> async_links_;
+  std::vector<ExcludedDecl> excluded_decls_;
 };
 
 // An anonymous function written where a value is expected:
