@@ -4,6 +4,7 @@
 #include "nirqoba/runtime/cancel.h"
 #include "nirqoba/runtime/fatal.h"
 
+#include "cancel_signal.h"
 #include "runtime_shutdown.h"
 
 #include <atomic>
@@ -19,21 +20,38 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 using Callback = void (*)(void*);
+using Release = void (*)(void*);
+
+struct CancelRegistration {
+  Callback callback = nullptr;
+  void* context = nullptr;
+  Release release = nullptr;
+
+  bool has_callback() const { return callback != nullptr; }
+};
 
 struct CancelResource {
   std::mutex state;
   std::condition_variable cv;
   bool cancelled = false;
   bool closing = false;
-  Callback callback = nullptr;
-  void* context = nullptr;
-  // Threads currently parked in `cancel.wait`; explicit destroy rejects a token
-  // that is still in use, matching futures and synchronization primitives.
+  CancelRegistration registration;
+  void* wait_signal = nullptr;
+  // Threads currently parked in `cancel.wait` or in a native event wait using
+  // this token's cancellation signal; explicit destroy rejects a token that is
+  // still in use, matching futures and synchronization primitives.
   int64_t waiters = 0;
   // Threads currently executing a callback for this token. `destroy` waits for
   // every callback except one running on the calling thread, so a callback may
   // still destroy its own token without deadlocking.
   std::vector<std::thread::id> active_callbacks;
+
+  CancelResource() : wait_signal(nirq::runtime::cancel_signal_create()) {}
+  ~CancelResource() {
+    nirq::runtime::cancel_signal_destroy(wait_signal);
+  }
+  CancelResource(const CancelResource&) = delete;
+  CancelResource& operator=(const CancelResource&) = delete;
 };
 
 std::mutex registry_mutex;
@@ -84,9 +102,7 @@ void begin_callback_locked(CancelResource& resource) {
   resource.active_callbacks.push_back(std::this_thread::get_id());
 }
 
-void run_tracked_callback(CancelResource& resource, Callback callback,
-                          void* context) {
-  callback(context);
+void end_callback(CancelResource& resource) {
   bool wake_destroy = false;
   {
     std::lock_guard<std::mutex> lock(resource.state);
@@ -100,7 +116,61 @@ void run_tracked_callback(CancelResource& resource, Callback callback,
     }
     wake_destroy = resource.closing;
   }
-  if (wake_destroy) resource.cv.notify_all();
+  // `clear_on_cancel` may be waiting for a callback on another thread to finish
+  // before it lets the caller release a borrowed context.
+  resource.cv.notify_all();
+  (void)wake_destroy;
+}
+
+void run_tracked_callback(CancelResource& resource, Callback callback,
+                          void* context) {
+  callback(context);
+  end_callback(resource);
+}
+
+void release_context(const CancelRegistration& registration) {
+  if (registration.release != nullptr) registration.release(registration.context);
+}
+
+// Installs a cancellation registration, running it immediately when the token
+// is already cancelled. A replaced pending registration is removed first and
+// its owned context released outside the lock before the replacement is
+// installed, so a release callback may destroy the token or register its own
+// callback; the loop re-reads the state after every release.
+void install_registration(CancelResource& resource, Callback callback,
+                          void* context, Release release, const char* who) {
+  for (;;) {
+    CancelRegistration replaced;
+    bool release_replaced = false;
+    bool run_now = false;
+    {
+      std::lock_guard<std::mutex> lock(resource.state);
+      if (resource.closing) nrq_runtime_fatal(who);
+      if (resource.cancelled) {
+        begin_callback_locked(resource);
+        run_now = true;
+      } else if (resource.registration.has_callback()) {
+        replaced = resource.registration;
+        resource.registration = CancelRegistration{};
+        release_replaced = true;
+      } else {
+        resource.registration.callback = callback;
+        resource.registration.context = context;
+        resource.registration.release = release;
+        return;
+      }
+    }
+    if (release_replaced) {
+      release_context(replaced);
+      continue;
+    }
+    run_tracked_callback(resource, callback, context);
+    // Ownership cleanup runs after the callback is no longer tracked, so a
+    // release function may destroy the token without being mistaken for the
+    // callback itself.
+    if (release != nullptr) release(context);
+    return;
+  }
 }
 
 Clock::time_point deadline_from(int64_t milliseconds) {
@@ -120,21 +190,36 @@ void release_cancel_resources(bool wait) noexcept {
   std::vector<std::shared_ptr<CancelResource>> doomed;
   {
     std::unique_lock<std::mutex> lock(registry_mutex, std::defer_lock);
-    if (wait) lock.lock();
-    else if (!lock.try_lock()) return;
-    for (auto& slot : slots) {
-      if (slot) doomed.push_back(std::move(slot));
+    if (wait) {
+      lock.lock();
+      // Keep the registry entries alive on the waiting path until every waiter
+      // has released its reference through `release_wait_signal`; that lookup
+      // must still find the closing token to decrement its waiter count.
+      for (auto& slot : slots) {
+        if (slot) doomed.push_back(slot);
+      }
+    } else {
+      if (!lock.try_lock()) return;
+      for (auto& slot : slots) {
+        if (slot) doomed.push_back(std::move(slot));
+      }
+      slots.clear();
+      generations.clear();
     }
-    slots.clear();
-    generations.clear();
   }
   for (auto& resource : doomed) {
+    CancelRegistration pending;
     {
       std::lock_guard<std::mutex> lock(resource->state);
       resource->closing = true;
-      resource->callback = nullptr;
-      resource->context = nullptr;
+      pending = resource->registration;
+      resource->registration = CancelRegistration{};
     }
+    // The normal shutdown path honors ownership transfer for a registration
+    // that never ran. The forced-exit path documents that user release code is
+    // not invoked; the OS reclaims the context.
+    if (wait) release_context(pending);
+    cancel_signal_set(resource->wait_signal);
     resource->cv.notify_all();
     if (wait) {
       std::unique_lock<std::mutex> lock(resource->state);
@@ -148,9 +233,18 @@ void release_cancel_resources(bool wait) noexcept {
         }
         return true;
       };
-      if (!only_self()) resource->cv.wait(lock, only_self);
+      if (!only_self() || resource->waiters != 0) {
+        resource->cv.wait(lock, [&] {
+          return only_self() && resource->waiters == 0;
+        });
+      }
     }
     live_tokens.fetch_sub(1, std::memory_order_relaxed);
+  }
+  if (wait) {
+    std::lock_guard<std::mutex> lock(registry_mutex);
+    slots.clear();
+    generations.clear();
   }
 }
 
@@ -182,8 +276,7 @@ void* nrq_cancel_token_create(void) {
 
 int32_t nrq_cancel_token_cancel(void* handle) {
   auto resource = find_token(handle, "cancel.cancel received an invalid or destroyed token");
-  Callback callback = nullptr;
-  void* context = nullptr;
+  CancelRegistration registration;
   bool run_callback = false;
   bool notify = false;
   {
@@ -191,18 +284,21 @@ int32_t nrq_cancel_token_cancel(void* handle) {
     if (resource->closing) nrq_runtime_fatal("cancel.cancel received a destroyed token");
     if (resource->cancelled) return 0;
     resource->cancelled = true;
-    callback = resource->callback;
-    context = resource->context;
-    resource->callback = nullptr;
-    resource->context = nullptr;
-    if (callback != nullptr) {
+    registration = resource->registration;
+    resource->registration = CancelRegistration{};
+    if (registration.has_callback()) {
       begin_callback_locked(*resource);
       run_callback = true;
     }
     notify = resource->waiters > 0;
   }
+  // The native signal is set after the state transition, so any waiter woken by
+  // it observes `cancelled` (or closing) when it takes the token lock again.
+  nirq::runtime::cancel_signal_set(resource->wait_signal);
   if (notify) resource->cv.notify_all();
-  if (run_callback) run_tracked_callback(*resource, callback, context);
+  if (run_callback) run_tracked_callback(*resource, registration.callback,
+                                         registration.context);
+  release_context(registration);
   return 1;
 }
 
@@ -232,34 +328,97 @@ int32_t nrq_cancel_token_wait(void* handle, int64_t timeout_ms) {
 
 void nrq_cancel_token_on_cancel(void* handle, void (*callback)(void* context),
                                 void* context) {
+  nrq_cancel_token_on_cancel_ctx(handle, callback, context);
+}
+
+void nrq_cancel_token_on_cancel_ctx(void* handle, void (*callback)(void* context),
+                                    void* context) {
   auto resource = find_token(handle, "cancel.on_cancel received an invalid or destroyed token");
   if (callback == nullptr) nrq_runtime_fatal("cancel.on_cancel received a null callback");
-  bool run_now = false;
+  install_registration(*resource, callback, context, nullptr,
+                       "cancel.on_cancel received a destroyed token");
+}
+
+void nrq_cancel_token_on_cancel_owned(void* handle,
+                                      void (*callback)(void* context),
+                                      void* context,
+                                      void (*release)(void* context)) {
+  auto resource = find_token(handle, "cancel.on_cancel_owned received an invalid or destroyed token");
+  if (callback == nullptr)
+    nrq_runtime_fatal("cancel.on_cancel_owned received a null callback");
+  if (release == nullptr)
+    nrq_runtime_fatal("cancel.on_cancel_owned received a null release function");
+  install_registration(*resource, callback, context, release,
+                       "cancel.on_cancel_owned received a destroyed token");
+}
+
+int32_t nrq_cancel_token_clear_on_cancel(void* handle) {
+  auto resource = find_token(handle, "cancel.clear_on_cancel received an invalid or destroyed token");
+  CancelRegistration removed;
+  bool removed_pending = false;
   {
-    std::lock_guard<std::mutex> lock(resource->state);
-    if (resource->closing) nrq_runtime_fatal("cancel.on_cancel received a destroyed token");
-    if (resource->cancelled) {
-      begin_callback_locked(*resource);
-      run_now = true;
+    std::unique_lock<std::mutex> lock(resource->state);
+    if (resource->closing)
+      nrq_runtime_fatal("cancel.clear_on_cancel received a destroyed token");
+    if (resource->registration.has_callback()) {
+      removed = resource->registration;
+      resource->registration = CancelRegistration{};
+      removed_pending = true;
     } else {
-      resource->callback = callback;
-      resource->context = context;
+      // A callback has already been taken for execution. If it is running on
+      // this thread, return 0 without waiting for our own return; if it is
+      // running on another thread, wait for it before the caller frees the
+      // borrowed context.
+      const auto self = std::this_thread::get_id();
+      auto only_self = [&] {
+        for (const auto& id : resource->active_callbacks) {
+          if (id != self) return false;
+        }
+        return true;
+      };
+      if (!only_self()) resource->cv.wait(lock, only_self);
     }
   }
-  if (run_now) run_tracked_callback(*resource, callback, context);
+  if (!removed_pending) return 0;
+  release_context(removed);
+  return 1;
+}
+
+void* nrq_cancel_token_acquire_wait_signal(void* handle) {
+  auto resource = find_token(handle, "event wait received an invalid or destroyed cancellation token");
+  std::lock_guard<std::mutex> lock(resource->state);
+  if (resource->closing || resource->wait_signal == nullptr) return nullptr;
+  ++resource->waiters;
+  return resource->wait_signal;
+}
+
+void nrq_cancel_token_release_wait_signal(void* handle) {
+  auto resource = find_token(handle, "event wait released an invalid or destroyed cancellation token");
+  bool wake = false;
+  bool was_waiter = false;
+  {
+    std::lock_guard<std::mutex> lock(resource->state);
+    if (resource->waiters > 0) {
+      --resource->waiters;
+      was_waiter = true;
+    }
+    wake = resource->closing && was_waiter && resource->waiters == 0;
+  }
+  if (wake) resource->cv.notify_all();
 }
 
 void nrq_cancel_token_destroy(void* handle) {
   if (!handle) return;
   auto resource = find_token(handle, "cancel.destroy received an invalid or destroyed token");
+  CancelRegistration pending;
   {
     std::unique_lock<std::mutex> lock(resource->state);
     if (resource->closing) nrq_runtime_fatal("cancel.destroy received a destroyed token");
     if (resource->waiters != 0)
       nrq_runtime_fatal("cancel.destroy cannot destroy a token with blocked waiters");
     resource->closing = true;
-    resource->callback = nullptr;
-    resource->context = nullptr;
+    pending = resource->registration;
+    resource->registration = CancelRegistration{};
     // Wait for callbacks on other threads before returning. A callback running
     // on this thread is not waited on, preserving the documented ability for a
     // callback to destroy the token being cancelled.
@@ -273,6 +432,8 @@ void nrq_cancel_token_destroy(void* handle) {
       });
     }
   }
+  release_context(pending);
+  nirq::runtime::cancel_signal_set(resource->wait_signal);
   // Wake waiters so a thread parked in cancel.wait reports the destroyed token
   // instead of sleeping until its timeout (or forever). The resource stays alive
   // through the waiter's shared_ptr until the waiter wakes and takes its own
