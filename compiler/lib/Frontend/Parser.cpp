@@ -131,8 +131,9 @@ string_view phase_for_keyword(TokenKind kind) {
 }
 
 Parser::Parser(vector<Token> tokens, DiagnosticEngine& diagnostics,
-               TargetPlatform platform)
+               TargetPlatform platform, std::string source_text)
     : tokens_(move(tokens)),
+      source_text_(move(source_text)),
       diagnostics_(diagnostics),
       target_platform_(move(platform)) {}
 
@@ -635,6 +636,12 @@ class AsyncBindingRewriter {
       case Stmt::Kind::Label:
         rewrite_statement(static_cast<LabelStmt&>(*statement).body_ref());
         return;
+      case Stmt::Kind::Verify: {
+        auto& verify = static_cast<VerifyStmt&>(*statement);
+        for (VerifyClause& clause : verify.clauses())
+          rewrite_expression(clause.condition);
+        return;
+      }
       case Stmt::Kind::Return:
         rewrite_expression(static_cast<ReturnStmt&>(*statement).value_ref());
         return;
@@ -1121,6 +1128,12 @@ void collect_async_locals(
         walk_expression(
             static_cast<DestructuringStmt&>(statement).value_ref().get());
         return;
+      case Stmt::Kind::Verify: {
+        auto& verify = static_cast<VerifyStmt&>(statement);
+        for (VerifyClause& clause : verify.clauses())
+          walk_expression(clause.condition.get());
+        return;
+      }
       case Stmt::Kind::Return:
         walk_expression(static_cast<ReturnStmt&>(statement).value_ref().get());
         return;
@@ -1147,10 +1160,81 @@ void collect_async_locals(
   walk_block(body);
 }
 
+// Finds the first `verify` scope inside a statement tree, including nested
+// blocks. The coroutine transform rewrites locals into state-machine fields, so
+// a verification obligation must be rejected before the body is taken apart.
+bool find_verify_statement(const Stmt& statement, SourceLocation& where) {
+  std::function<bool(const Stmt&)> search = [&](const Stmt& current) -> bool {
+    switch (current.kind()) {
+      case Stmt::Kind::Verify:
+        where = current.location();
+        return true;
+      case Stmt::Kind::Block: {
+        for (const StmtPtr& child :
+             static_cast<const BlockStmt&>(current).statements()) {
+          if (child && search(*child)) return true;
+        }
+        return false;
+      }
+      case Stmt::Kind::If: {
+        const auto& branch = static_cast<const IfStmt&>(current);
+        if (branch.has_else() && branch.else_branch() &&
+            search(*branch.else_branch()))
+          return true;
+        return search(branch.then_branch());
+      }
+      case Stmt::Kind::While:
+        return search(static_cast<const WhileStmt&>(current).body());
+      case Stmt::Kind::For: {
+        const auto& loop = static_cast<const ForStmt&>(current);
+        if (loop.initializer() && search(*loop.initializer())) return true;
+        if (loop.step() && search(*loop.step())) return true;
+        return search(loop.body());
+      }
+      case Stmt::Kind::ForIn:
+        return search(static_cast<const ForInStmt&>(current).body());
+      case Stmt::Kind::DoWhile:
+        return search(static_cast<const DoWhileStmt&>(current).body());
+      case Stmt::Kind::Switch: {
+        for (const SwitchCase& arm : static_cast<const SwitchStmt&>(current).cases()) {
+          if (arm.body && search(*arm.body)) return true;
+        }
+        return false;
+      }
+      case Stmt::Kind::Match: {
+        for (const MatchStmtArm& arm : static_cast<const MatchStmt&>(current).arms()) {
+          if (arm.body && search(*arm.body)) return true;
+        }
+        return false;
+      }
+      case Stmt::Kind::Label: {
+        const Stmt* labeled = static_cast<const LabelStmt&>(current).body();
+        return labeled != nullptr && search(*labeled);
+      }
+      case Stmt::Kind::Timeout:
+        return search(static_cast<const TimeoutStmt&>(current).body());
+      case Stmt::Kind::TaskScope:
+        return search(static_cast<const TaskScopeStmt&>(current).body());
+      case Stmt::Kind::StreamFor:
+        return search(static_cast<const StreamForStmt&>(current).body());
+      default:
+        return false;
+    }
+  };
+  return search(statement);
+}
+
 void desugar_async_function(FunctionDecl& function, Program& program,
                             DiagnosticEngine& diagnostics) {
   if (!function.has_body()) return;
   const SourceLocation location = function.location();
+  SourceLocation verify_location;
+  if (find_verify_statement(function.body(), verify_location)) {
+    diagnostics.error(diag::kInvalidVerifyContext, verify_location,
+                      "'verify' is not supported in an async function; the "
+                      "coroutine transform would rewrite the verified locals");
+    return;
+  }
 
   // A method's receiver is a `borrow ptr` (or `borrow mut ptr`) to the
   // instance. It is hoisted like every other parameter: the machine is the
@@ -4666,6 +4750,123 @@ unique_ptr<BlockStmt> Parser::parse_block() {
   return block;
 }
 
+StmtPtr Parser::parse_verify() {
+  const Token keyword = advance();  // `verify`
+  const Token open = advance();     // `{`
+  std::vector<VerifyClause> clauses;
+  bool saw_error = false;
+
+  auto skip_clause = [&]() {
+    int depth = 0;
+    while (!check(TokenKind::EndOfFile)) {
+      if (check(TokenKind::LBrace)) {
+        ++depth;
+      } else if (check(TokenKind::RBrace)) {
+        if (depth == 0) break;
+        --depth;
+      } else if (check(TokenKind::Semicolon) && depth == 0) {
+        advance();
+        break;
+      }
+      advance();
+    }
+  };
+
+  while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+    const bool require_clause = check(TokenKind::Identifier) && peek().text == "require";
+    const bool assert_clause = check(TokenKind::Identifier) && peek().text == "assert";
+    if (require_clause || assert_clause) {
+      const Token clause_keyword = advance();
+      if (check(TokenKind::Semicolon)) {
+        error_at(peek(), diag::kInvalidVerifySyntax,
+                 "expected a condition expression after '" + clause_keyword.text + "'");
+        advance();
+        saw_error = true;
+        continue;
+      }
+      const std::size_t expression_start = position_;
+      const Token start_token = peek();
+      ExprPtr condition = parse_expression();
+      const std::size_t expression_end = position_;
+      if (!condition) {
+        saw_error = true;
+        skip_clause();
+        if (position_ == expression_start) advance();
+        continue;
+      }
+      const Token& end_token = previous();
+      const bool had_semicolon = check(TokenKind::Semicolon);
+      if (!had_semicolon) {
+        error_at(peek(), diag::kInvalidVerifySyntax,
+                 "expected ';' after the verification condition");
+        saw_error = true;
+        skip_clause();
+      } else {
+        advance();
+      }
+      if (position_ == expression_start) advance();
+
+      VerifyClause clause;
+      clause.kind = require_clause ? VerifyClauseKind::Require : VerifyClauseKind::Assert;
+      clause.location = clause_keyword.location;
+      clause.condition_location = start_token.location;
+      const std::size_t start_offset = start_token.location.offset;
+      const std::size_t end_offset = end_token.location.offset + end_token.location.length;
+      if (!source_text_.empty() && start_offset <= end_offset &&
+          end_offset <= source_text_.size()) {
+        clause.source_text = source_text_.substr(start_offset, end_offset - start_offset);
+      } else {
+        std::string joined;
+        const std::size_t limit = expression_end <= tokens_.size() ? expression_end : tokens_.size();
+        for (std::size_t i = expression_start; i < limit; ++i) {
+          if (!joined.empty()) joined.push_back(' ');
+          joined += tokens_[i].text;
+        }
+        clause.source_text = std::move(joined);
+      }
+      clause.condition = std::move(condition);
+      clauses.push_back(std::move(clause));
+      continue;
+    }
+
+    const bool unsupported_clause =
+        check(TokenKind::Identifier) &&
+        (peek().text == "assume" || peek().text == "ensure" ||
+         peek().text == "invariant" || peek().text == "old" ||
+         peek().text == "reject" || peek().text == "runtime" ||
+         peek().text == "hybrid");
+    if (unsupported_clause) {
+      const Token bad = advance();
+      error_at(bad, diag::kUnsupportedVerifyMode,
+               "'" + bad.text +
+                   "' is not available in NVE 1.159-beta; a strict static verify "
+                   "block accepts only 'require' and 'assert' clauses");
+      saw_error = true;
+      skip_clause();
+      continue;
+    }
+
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "a verify block may contain only 'require' and 'assert' clauses");
+    saw_error = true;
+    const std::size_t before = position_;
+    skip_clause();
+    if (position_ == before) advance();
+  }
+
+  if (!check(TokenKind::RBrace)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected '}' to close the verify block");
+  } else {
+    advance();
+  }
+  if (clauses.empty() && !saw_error) {
+    error_at(open, diag::kInvalidVerifySyntax,
+             "a verify block must contain at least one 'require' or 'assert' clause");
+  }
+  return make_unique<VerifyStmt>(keyword.location, move(clauses));
+}
+
 StmtPtr Parser::parse_statement() {
   if (at_parse_depth_limit()) {
     report_parse_depth_limit();
@@ -4677,6 +4878,39 @@ StmtPtr Parser::parse_statement() {
   // A copy: a nested generic in the statement can split `>>` and grow tokens_.
   const Token token = peek();
 
+  // `verify { ... }` is a strict static verification scope. `verify` stays a
+  // contextual keyword: any other use of the identifier is parsed as before.
+  if (check(TokenKind::Identifier) && token.text == "verify") {
+    const Token& next = peek(1);
+    if (next.kind == TokenKind::LBrace) return parse_verify();
+    if (next.kind == TokenKind::Identifier &&
+        (next.text == "runtime" || next.text == "hybrid")) {
+      const Token keyword = advance();
+      const Token mode = advance();
+      error_at(mode, diag::kUnsupportedVerifyMode,
+               "'verify " + mode.text +
+                   "' is not available in NVE 1.159-beta; strict static "
+                   "'verify { ... }' is the only verification scope");
+      if (check(TokenKind::LBrace)) {
+        // Skip the unsupported block without parsing its clauses: a runtime or
+        // hybrid block has a grammar of its own, so parsing it as statements
+        // would only bury the single NRQ2022 diagnostic under syntax errors.
+        int depth = 0;
+        do {
+          if (check(TokenKind::LBrace)) {
+            ++depth;
+          } else if (check(TokenKind::RBrace)) {
+            --depth;
+          }
+          advance();
+        } while (depth > 0 && !check(TokenKind::EndOfFile));
+      } else {
+        synchronize();
+      }
+      (void)keyword;
+      return nullptr;
+    }
+  }
   if (check(TokenKind::Identifier) && peek().text == "fallback")
     return parse_fallback();
   // `resolve` yields to the enclosing grouped attempt. A call to a function with

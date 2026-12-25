@@ -18,7 +18,8 @@ namespace nirq {
 class Parser {
  public:
   Parser(std::vector<Token> tokens, DiagnosticEngine& diagnostics,
-         TargetPlatform platform = default_target_platform());
+         TargetPlatform platform = default_target_platform(),
+         std::string source_text = {});
 
   std::unique_ptr<Program> parse_program();
 
@@ -210,6 +211,8 @@ class Parser {
   PatternPtr parse_pattern_range_endpoint();
   StmtPtr parse_assignment_or_expression();
   StmtPtr parse_if();
+  // Strict static verification scope: `verify { require cond; assert cond; }`.
+  StmtPtr parse_verify();
   StmtPtr parse_while();
   StmtPtr parse_for();
   StmtPtr parse_switch();
@@ -278,6 +281,10 @@ class Parser {
   void report_parse_depth_limit();
 
   std::vector<Token> tokens_;
+  // Original source text of the module, used to slice the exact expression a
+  // `verify` clause was written with. Empty when the parser is driven directly
+  // from tokens by a unit test; the slice then falls back to token spelling.
+  std::string source_text_;
   std::size_t position_ = 0;
   // The delimiter nesting at each conditional true branch or `case` label whose
   // terminating `:` has not been read yet. A `?` may only claim a colon once
