@@ -320,3 +320,124 @@ TEST(CfgTest, UnsupportedTargetKeepsOnlyCoreCapability) {
   ASSERT_EQ(program->functions().size(), 2u);
   ASSERT_EQ(program->functions()[0]->name(), "core_ok");
 }
+
+TEST(CfgTest, ExcludedStaticAssertIsNotRegistered) {
+  const string source =
+      "@cfg(os(\"linux\"))\n"
+      "static_assert(false, \"never evaluated on windows\");\n"
+      "@cfg(os(\"windows\"))\n"
+      "static_assert(true, \"windows only\");\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine diag;
+  auto program = parse_with(source, windows_platform(), diag);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(program->static_asserts().size(), 1u);
+  ASSERT_EQ(program->static_asserts()[0].message, string("windows only"));
+}
+
+TEST(CfgTest, ExcludedExternFunctionIsNotRegistered) {
+  const string source =
+      "@cfg(os(\"linux\"))\n"
+      "extern \"C\" int32 function getpid();\n"
+      "@cfg(os(\"windows\"))\n"
+      "extern \"C\" int32 function GetCurrentProcessId();\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine win_diag;
+  auto win_program = parse_with(source, windows_platform(), win_diag);
+  ASSERT_FALSE(win_diag.has_errors());
+  ASSERT_EQ(win_program->functions().size(), 2u);
+  ASSERT_EQ(win_program->functions()[0]->name(), "GetCurrentProcessId");
+
+  DiagnosticEngine linux_diag;
+  auto linux_program =
+      parse_with(source, linux_on_windows_platform(), linux_diag);
+  ASSERT_FALSE(linux_diag.has_errors());
+  ASSERT_EQ(linux_program->functions().size(), 2u);
+  ASSERT_EQ(linux_program->functions()[0]->name(), "getpid");
+}
+
+TEST(CfgTest, ExcludedImplDoesNotDesugarMethods) {
+  const string source =
+      "struct Guard { int id; }\n"
+      "@cfg(os(\"linux\"))\n"
+      "impl Drop for Guard {\n"
+      "    void function drop() { print(self.id); }\n"
+      "}\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine diag;
+  auto program = parse_with(source, windows_platform(), diag);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(program->impls().size(), 0u);
+  ASSERT_EQ(program->impl_methods().size(), 0u);
+  ASSERT_EQ(program->functions().size(), 1u);
+}
+
+TEST(CfgTest, NestedCombinatorsEvaluateToWindows) {
+  const string source =
+      "@cfg(not(any(os(\"linux\"), os(\"macos\"))))\n"
+      "int function desktop_windows() { return 1; }\n"
+      "@cfg(any(all(os(\"linux\"), arch(\"x86_64\")), "
+      "all(os(\"windows\"), arch(\"aarch64\"))))\n"
+      "int function odd_target() { return 2; }\n"
+      "@cfg(all(not(os(\"linux\")), not(os(\"macos\")), os(\"windows\")))\n"
+      "int function windows_too() { return 3; }\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine diag;
+  auto program = parse_with(source, windows_platform(), diag);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(program->functions().size(), 3u);
+  ASSERT_EQ(program->functions()[0]->name(), "desktop_windows");
+  ASSERT_EQ(program->functions()[1]->name(), "windows_too");
+  ASSERT_EQ(program->functions()[2]->name(), "main");
+}
+
+TEST(CfgTest, MalformedPredicateArgumentsReportNRQ2015) {
+  const vector<string> cases = {
+      "@cfg(all())\nint function main() { return 0; }\n",
+      "@cfg(not())\nint function main() { return 0; }\n",
+      "@cfg(os(1))\nint function main() { return 0; }\n",
+      "@cfg(os)\nint function main() { return 0; }\n",
+      "@cfg(not(os(\"windows\"), os(\"linux\")))\n"
+      "int function main() { return 0; }\n",
+  };
+  for (const string& source : cases) {
+    DiagnosticEngine diag;
+    parse_with(source, windows_platform(), diag);
+    ASSERT_TRUE(diag.has_errors());
+    ASSERT_TRUE(has_code(diag, diag::kInvalidCfgPredicate));
+  }
+}
+
+TEST(CfgTest, InvalidArchAbiEndianReportNRQ2015) {
+  const vector<string> cases = {
+      "@cfg(arch(\"amd64\"))\nint function main() { return 0; }\n",
+      "@cfg(abi(\"elf\"))\nint function main() { return 0; }\n",
+      "@cfg(endian(\"middle\"))\nint function main() { return 0; }\n",
+  };
+  for (const string& source : cases) {
+    DiagnosticEngine diag;
+    parse_with(source, windows_platform(), diag);
+    ASSERT_TRUE(diag.has_errors());
+    ASSERT_TRUE(has_code(diag, diag::kInvalidCfgPredicate));
+  }
+}
+
+TEST(CfgTest, ReprCAndCfgCombineInEitherOrder) {
+  const string source =
+      "@repr(C)\n"
+      "@cfg(os(\"windows\"))\n"
+      "struct First { int x; }\n"
+      "@cfg(os(\"windows\"))\n"
+      "@repr(C)\n"
+      "struct Second { int x; }\n"
+      "@cfg(os(\"linux\"))\n"
+      "@repr(C)\n"
+      "struct Ghost { int x; }\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine diag;
+  auto program = parse_with(source, windows_platform(), diag);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(program->structs().size(), 2u);
+  ASSERT_TRUE(program->structs()[0]->is_repr_c());
+  ASSERT_TRUE(program->structs()[1]->is_repr_c());
+}
