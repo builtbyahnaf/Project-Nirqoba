@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/events_callbacks/03_event_wait_timeout/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "0\n-1\n1\n0\n0\n-1\n-1\n0\n-1\n1\n-1\n0\ntrue\nevent_wait_timeout_ok\n",
+  "platforms": ["win32"]
+}
