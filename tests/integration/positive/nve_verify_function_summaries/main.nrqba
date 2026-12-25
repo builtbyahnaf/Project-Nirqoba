@@ -1,0 +1,13 @@
+int function inc(int v) { return v + 1; }
+int function inc2(int v) { return inc(inc(v)); }
+int function half(int v) { return v / 2; }
+
+int function main() {
+    int x = 5;
+    verify {
+        require inc2(x) == 7;
+        assert half(10) == 5;
+        assert inc(1) == 2;
+    }
+    return 0;
+}

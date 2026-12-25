@@ -1,0 +1,30 @@
+int function classify(int n) {
+    if (n < 0) {
+        return -1;
+    }
+    verify { assert n >= 0; }
+    var int v = 0;
+    if (n > 10) {
+        v = 2;
+    } else {
+        v = 1;
+    }
+    verify { assert v > 0; }
+    return v;
+}
+
+int function main() {
+    var int x = 5;
+    x = 6;
+    verify { assert x == 6; }
+    var int i = 0;
+    while (i < 3) {
+        i = i + 1;
+    }
+    verify { assert i == 3; }
+    if (x > 10) {
+        verify { assert x == 0; }
+    }
+    verify { assert x == 6; }
+    return classify(5) - 1;
+}
