@@ -160,6 +160,15 @@ int32_t nrq_fs_file_size(void* file, int64_t* out_size);
 // Flushes buffered OS data to the underlying device.
 int32_t nrq_fs_file_flush(void* file);
 
+// Compares the operating-system identity of two open handles. Sets `*out_same`
+// to 1 when both handles refer to the same file. Returns 0 on success or a
+// non-zero error code when an argument is null or an identity query fails.
+int32_t nrq_fs_file_same(void* first, void* second, int32_t* out_same);
+
+// Resizes an open writable file to exactly `size` bytes without changing the
+// current file offset. A negative size or read-only handle is rejected.
+int32_t nrq_fs_file_truncate(void* file, int64_t size);
+
 // Closes and frees a handle returned by nrq_fs_open. The pointer is invalid
 // after this call, whether it succeeds or fails. Returns 0 or a Win32 error.
 int32_t nrq_fs_file_close(void* file);

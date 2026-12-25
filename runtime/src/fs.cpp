@@ -1415,6 +1415,53 @@ int32_t nrq_fs_file_flush(void* file_ptr) {
     return 0;
 }
 
+int32_t nrq_fs_file_same(void* first_ptr, void* second_ptr, int32_t* out_same) {
+    if (out_same != nullptr) *out_same = 0;
+    if (first_ptr == nullptr || second_ptr == nullptr || out_same == nullptr) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const auto* first = static_cast<const NrqFile*>(first_ptr);
+    const auto* second = static_cast<const NrqFile*>(second_ptr);
+    BY_HANDLE_FILE_INFORMATION first_info{};
+    BY_HANDLE_FILE_INFORMATION second_info{};
+    if (!GetFileInformationByHandle(first->handle, &first_info)) {
+        return status_from(GetLastError());
+    }
+    if (!GetFileInformationByHandle(second->handle, &second_info)) {
+        return status_from(GetLastError());
+    }
+    if (first_info.dwVolumeSerialNumber == second_info.dwVolumeSerialNumber &&
+        first_info.nFileIndexHigh == second_info.nFileIndexHigh &&
+        first_info.nFileIndexLow == second_info.nFileIndexLow) {
+        *out_same = 1;
+    }
+    return 0;
+}
+
+int32_t nrq_fs_file_truncate(void* file_ptr, int64_t size) {
+    if (file_ptr == nullptr || size < 0) return ERROR_INVALID_PARAMETER;
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    if (!file->writable) return ERROR_ACCESS_DENIED;
+    LARGE_INTEGER zero{};
+    LARGE_INTEGER saved{};
+    if (!SetFilePointerEx(file->handle, zero, &saved, FILE_CURRENT)) {
+        return status_from(GetLastError());
+    }
+    LARGE_INTEGER target{};
+    target.QuadPart = size;
+    if (!SetFilePointerEx(file->handle, target, nullptr, FILE_BEGIN)) {
+        return status_from(GetLastError());
+    }
+    const BOOL ended = SetEndOfFile(file->handle);
+    const DWORD end_error = ended ? ERROR_SUCCESS : GetLastError();
+    LARGE_INTEGER restore{};
+    restore.QuadPart = saved.QuadPart;
+    const BOOL restored =
+        SetFilePointerEx(file->handle, restore, nullptr, FILE_BEGIN);
+    if (!ended) return status_from(end_error);
+    return restored ? 0 : status_from(GetLastError());
+}
+
 int32_t nrq_fs_file_close(void* file_ptr) {
     if (file_ptr == nullptr) return ERROR_INVALID_PARAMETER;
     auto* file = static_cast<NrqFile*>(file_ptr);

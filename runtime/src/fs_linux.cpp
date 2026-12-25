@@ -1033,6 +1033,35 @@ int32_t nrq_fs_file_flush(void* file_ptr) {
     return 0;
 }
 
+int32_t nrq_fs_file_same(void* first_ptr, void* second_ptr, int32_t* out_same) {
+    if (out_same != nullptr) *out_same = 0;
+    if (first_ptr == nullptr || second_ptr == nullptr || out_same == nullptr) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const auto* first = static_cast<const NrqFile*>(first_ptr);
+    const auto* second = static_cast<const NrqFile*>(second_ptr);
+    struct stat first_info {};
+    struct stat second_info {};
+    if (::fstat(first->fd, &first_info) != 0) return status_from_last_errno();
+    if (::fstat(second->fd, &second_info) != 0) return status_from_last_errno();
+    if (first_info.st_dev == second_info.st_dev &&
+        first_info.st_ino == second_info.st_ino) {
+        *out_same = 1;
+    }
+    return 0;
+}
+
+int32_t nrq_fs_file_truncate(void* file_ptr, int64_t size) {
+    if (file_ptr == nullptr || size < 0) return ERROR_INVALID_PARAMETER;
+    auto* file = static_cast<NrqFile*>(file_ptr);
+    if (!file->writable) return ERROR_ACCESS_DENIED;
+    while (::ftruncate(file->fd, static_cast<off_t>(size)) != 0) {
+        if (errno == EINTR) continue;
+        return status_from_last_errno();
+    }
+    return 0;
+}
+
 int32_t nrq_fs_file_close(void* file_ptr) {
     if (file_ptr == nullptr) return ERROR_INVALID_PARAMETER;
     auto* file = static_cast<NrqFile*>(file_ptr);
