@@ -18,6 +18,17 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+struct ContinuationRegistration {
+  nrq_future_continuation_fn plain = nullptr;
+  nrq_future_continuation_ctx_fn with_context = nullptr;
+  void* context = nullptr;
+  nrq_future_release_fn release = nullptr;
+
+  bool has_callback() const {
+    return plain != nullptr || with_context != nullptr;
+  }
+};
+
 struct FutureResource {
   std::mutex state;
   std::condition_variable cv;
@@ -25,7 +36,7 @@ struct FutureResource {
   int64_t value = 0;
   int64_t error = 0;
   int64_t waiters = 0;
-  nrq_future_continuation_fn continuation = nullptr;
+  ContinuationRegistration continuation;
   int64_t active_continuations = 0;
   bool closing = false;
 };
@@ -95,7 +106,7 @@ void* insert_future(std::shared_ptr<FutureResource> resource) {
 // Applies a settlement and extracts any continuation that must run outside the
 // lock. Returns 0 when the future was already settled.
 int32_t settle(FutureResource& resource, int64_t terminal_status, int64_t value,
-               int64_t error, nrq_future_continuation_fn& continuation) {
+               int64_t error, ContinuationRegistration& continuation) {
   bool notify = false;
   {
     std::lock_guard<std::mutex> lock(resource.state);
@@ -105,8 +116,8 @@ int32_t settle(FutureResource& resource, int64_t terminal_status, int64_t value,
     resource.value = value;
     resource.error = error;
     continuation = resource.continuation;
-    resource.continuation = nullptr;
-    if (continuation != nullptr) ++resource.active_continuations;
+    resource.continuation = ContinuationRegistration{};
+    if (continuation.has_callback()) ++resource.active_continuations;
     notify = resource.waiters > 0;
   }
   if (notify) resource.cv.notify_all();
@@ -127,20 +138,73 @@ void finish_continuation(FutureResource& resource) {
   {
     std::lock_guard<std::mutex> lock(resource.state);
     if (resource.active_continuations > 0) --resource.active_continuations;
-    wake = resource.active_continuations == 0 && resource.closing;
+    wake = resource.closing && resource.active_continuations == 0;
   }
-  if (wake) resource.cv.notify_all();
+  resource.cv.notify_all();
+  (void)wake;
+}
+
+void release_context(const ContinuationRegistration& registration) {
+  if (registration.release != nullptr) registration.release(registration.context);
 }
 
 void run_tracked_continuation(FutureResource& resource,
-                              nrq_future_continuation_fn continuation,
+                              const ContinuationRegistration& registration,
                               int64_t status, int64_t value) {
-  if (continuation == nullptr) return;
+  if (!registration.has_callback()) return;
   FutureResource* previous = tls_continuation_resource;
   tls_continuation_resource = &resource;
-  continuation(status == NRQ_FUTURE_COMPLETED ? value : 0);
+  const int64_t callback_value = status == NRQ_FUTURE_COMPLETED ? value : 0;
+  if (registration.plain != nullptr) {
+    registration.plain(callback_value);
+  } else {
+    registration.with_context(callback_value, registration.context);
+  }
   tls_continuation_resource = previous;
   finish_continuation(resource);
+  // Ownership cleanup runs after the continuation is no longer tracked, so a
+  // release function may destroy the now-idle future without being mistaken for
+  // the continuation itself.
+  release_context(registration);
+}
+
+// Installs a continuation, running it immediately when the future is already
+// settled. A replaced pending registration is removed first and its owned
+// context released outside the lock before the replacement is installed, so a
+// release callback may safely settle the future or register its own
+// continuation; the loop re-reads the state after every release.
+void install_continuation(FutureResource& resource,
+                          const ContinuationRegistration& replacement,
+                          const char* who) {
+  for (;;) {
+    ContinuationRegistration replaced;
+    bool release_replaced = false;
+    int64_t settled_status = NRQ_FUTURE_PENDING;
+    int64_t settled_value = 0;
+    {
+      std::lock_guard<std::mutex> lock(resource.state);
+      if (resource.closing) nrq_runtime_fatal(who);
+      if (resource.status != NRQ_FUTURE_PENDING) {
+        settled_status = resource.status;
+        settled_value = resource.value;
+        ++resource.active_continuations;
+      } else if (resource.continuation.has_callback()) {
+        replaced = resource.continuation;
+        resource.continuation = ContinuationRegistration{};
+        release_replaced = true;
+      } else {
+        resource.continuation = replacement;
+        return;
+      }
+    }
+    if (release_replaced) {
+      release_context(replaced);
+      continue;
+    }
+    run_tracked_continuation(resource, replacement, settled_status,
+                             settled_value);
+    return;
+  }
 }
 
 }  // namespace
@@ -160,10 +224,14 @@ void release_future_resources(bool wait) noexcept {
     generations.clear();
   }
   for (auto& resource : doomed) {
+    ContinuationRegistration pending;
     {
       std::lock_guard<std::mutex> lock(resource->state);
       resource->closing = true;
+      pending = resource->continuation;
+      resource->continuation = ContinuationRegistration{};
     }
+    if (wait) release_context(pending);
     resource->cv.notify_all();
     if (wait) {
       std::unique_lock<std::mutex> lock(resource->state);
@@ -192,27 +260,27 @@ void* nrq_future_create(void) {
 
 int32_t nrq_future_complete(void* handle, int64_t value) {
   auto resource = find_future(handle, "future.complete received an invalid or destroyed future");
-  nrq_future_continuation_fn continuation = nullptr;
+  ContinuationRegistration continuation;
   const int32_t won = settle(*resource, NRQ_FUTURE_COMPLETED, value, 0, continuation);
-  if (won && continuation != nullptr)
+  if (won && continuation.has_callback())
     run_tracked_continuation(*resource, continuation, NRQ_FUTURE_COMPLETED, value);
   return won;
 }
 
 int32_t nrq_future_fail(void* handle, int64_t error_code) {
   auto resource = find_future(handle, "future.fail received an invalid or destroyed future");
-  nrq_future_continuation_fn continuation = nullptr;
+  ContinuationRegistration continuation;
   const int32_t won = settle(*resource, NRQ_FUTURE_FAILED, 0, error_code, continuation);
-  if (won && continuation != nullptr)
+  if (won && continuation.has_callback())
     run_tracked_continuation(*resource, continuation, NRQ_FUTURE_FAILED, 0);
   return won;
 }
 
 int32_t nrq_future_cancel(void* handle) {
   auto resource = find_future(handle, "future.cancel received an invalid or destroyed future");
-  nrq_future_continuation_fn continuation = nullptr;
+  ContinuationRegistration continuation;
   const int32_t won = settle(*resource, NRQ_FUTURE_CANCELLED, 0, 0, continuation);
-  if (won && continuation != nullptr)
+  if (won && continuation.has_callback())
     run_tracked_continuation(*resource, continuation, NRQ_FUTURE_CANCELLED, 0);
   return won;
 }
@@ -271,23 +339,68 @@ int64_t nrq_future_get(void* handle) {
 int32_t nrq_future_then(void* handle, nrq_future_continuation_fn continuation) {
   auto resource = find_future(handle, "future.then received an invalid or destroyed future");
   if (continuation == nullptr) nrq_runtime_fatal("future.then received a null continuation");
-  int64_t settled_status = NRQ_FUTURE_PENDING;
-  int64_t settled_value = 0;
+  ContinuationRegistration replacement;
+  replacement.plain = continuation;
+  // Replacing a pending continuation is the documented contract: only the
+  // latest registration runs, so a caller can chain on without a list.
+  install_continuation(*resource, replacement,
+                       "future.then received a destroyed future");
+  return 1;
+}
+
+int32_t nrq_future_then_ctx(void* handle,
+                            nrq_future_continuation_ctx_fn continuation,
+                            void* context) {
+  auto resource = find_future(handle, "future.then_ctx received an invalid or destroyed future");
+  if (continuation == nullptr)
+    nrq_runtime_fatal("future.then_ctx received a null continuation");
+  ContinuationRegistration replacement;
+  replacement.with_context = continuation;
+  replacement.context = context;
+  install_continuation(*resource, replacement,
+                       "future.then_ctx received a destroyed future");
+  return 1;
+}
+
+int32_t nrq_future_then_owned(void* handle,
+                              nrq_future_continuation_ctx_fn continuation,
+                              void* context, nrq_future_release_fn release) {
+  auto resource = find_future(handle, "future.then_owned received an invalid or destroyed future");
+  if (continuation == nullptr)
+    nrq_runtime_fatal("future.then_owned received a null continuation");
+  if (release == nullptr)
+    nrq_runtime_fatal("future.then_owned received a null release function");
+  ContinuationRegistration replacement;
+  replacement.with_context = continuation;
+  replacement.context = context;
+  replacement.release = release;
+  install_continuation(*resource, replacement,
+                       "future.then_owned received a destroyed future");
+  return 1;
+}
+
+int32_t nrq_future_clear_then(void* handle) {
+  auto resource = find_future(handle, "future.clear_then received an invalid or destroyed future");
+  ContinuationRegistration removed;
+  bool removed_pending = false;
   {
-    std::lock_guard<std::mutex> lock(resource->state);
-    if (resource->closing) nrq_runtime_fatal("future.then received a destroyed future");
-    if (resource->status == NRQ_FUTURE_PENDING) {
-      // Replacing a pending continuation is the documented contract: only the
-      // latest registration runs, so a caller can chain on without a list.
-      resource->continuation = continuation;
-      return 1;
+    std::unique_lock<std::mutex> lock(resource->state);
+    if (resource->closing)
+      nrq_runtime_fatal("future.clear_then received a destroyed future");
+    if (resource->continuation.has_callback()) {
+      removed = resource->continuation;
+      resource->continuation = ContinuationRegistration{};
+      removed_pending = true;
+    } else if (resource->active_continuations > 0) {
+      // A continuation on another thread must finish before the caller may
+      // free a borrowed context. Our own continuation returns 0 immediately.
+      if (tls_continuation_resource != resource.get()) {
+        resource->cv.wait(lock, [&] { return resource->active_continuations == 0; });
+      }
     }
-    settled_status = resource->status;
-    settled_value = resource->value;
-    ++resource->active_continuations;
   }
-  run_tracked_continuation(*resource, continuation, settled_status,
-                           settled_value);
+  if (!removed_pending) return 0;
+  release_context(removed);
   return 1;
 }
 

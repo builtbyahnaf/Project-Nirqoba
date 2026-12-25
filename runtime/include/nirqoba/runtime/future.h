@@ -53,6 +53,28 @@ int64_t nrq_future_get(void* future);
 typedef void (*nrq_future_continuation_fn)(int64_t value);
 int32_t nrq_future_then(void* future, nrq_future_continuation_fn continuation);
 
+// Explicit-context continuation variants. The callback receives the same value
+// as `nrq_future_then` plus an opaque context pointer. `then_ctx` borrows the
+// context: the caller keeps it alive until the continuation has run or
+// `clear_then` has returned. `then_owned` transfers ownership: the future
+// releases the context exactly once with `release(context)` after the callback
+// returns, after `clear_then` removes a pending registration, or immediately
+// after the callback when registering on an already-settled future. A replaced
+// registration's owned context is released before the replacement is
+// installed. `clear_then` answers 1 when a pending continuation was removed
+// and 0 otherwise; it waits for a continuation running on another thread before
+// returning, and returns 0 without deadlocking when called from inside its own
+// continuation. A continuation remains non-destructive to its own future.
+typedef void (*nrq_future_continuation_ctx_fn)(int64_t value, void* context);
+typedef void (*nrq_future_release_fn)(void* context);
+int32_t nrq_future_then_ctx(void* future,
+                            nrq_future_continuation_ctx_fn continuation,
+                            void* context);
+int32_t nrq_future_then_owned(void* future,
+                              nrq_future_continuation_ctx_fn continuation,
+                              void* context, nrq_future_release_fn release);
+int32_t nrq_future_clear_then(void* future);
+
 // Destroying requires the future to be settled and idle.
 void nrq_future_destroy(void* future);
 int64_t nrq_future_live_count(void);
