@@ -1,0 +1,182 @@
+import result;
+import list;
+import fs;
+import gpu_types;
+import gpu_shader;
+
+int function copy_file(string src, string dst) {
+    switch (read_bytes(src)) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> bytes = raw;
+            switch (write_bytes(dst, &bytes)) {
+                case Result.Ok(int written): { return 0; }
+                case Result.Err(int code): { return code; }
+            }
+        }
+        case Result.Err(int code): { return code; }
+    }
+    return -1;
+}
+
+int function write_garbage(string dst) {
+    var list.List<uint8> bytes = list_new<uint8>(4);
+    list_push<uint8>(&bytes, 1 as uint8);
+    list_push<uint8>(&bytes, 2 as uint8);
+    list_push<uint8>(&bytes, 3 as uint8);
+    switch (write_bytes(dst, &bytes)) {
+        case Result.Ok(int written): { return 0; }
+        case Result.Err(int code): { return code; }
+    }
+    return -1;
+}
+
+int function main() {
+    let result.Result<ShaderHotReloader, int> made =
+        ShaderHotReloader.create("assets/spv/target.spv");
+    switch (made) {
+        case Result.Ok(ShaderHotReloader reloader): {
+            print("created");
+            print(reloader.enabled() ? 1 : 0);
+            print(reloader.loaded() ? 1 : 0);
+            print(reloader.revision());
+            print(reloader.path_length() > 0 ? 1 : 0);
+            let ShaderReloadStatus s0 = reloader.poll();
+            print("poll_initial");
+            print(s0.io_ok ? 1 : 0);
+            print(s0.changed ? 1 : 0);
+            print(s0.loaded ? 1 : 0);
+            print(s0.revision);
+            print(s0.byte_size > 0 ? 1 : 0);
+            var uint64 first_hash = 0 as uint64;
+            var uint64 first_digest = 0 as uint64;
+            switch (reloader.load()) {
+                case Result.Ok(ShaderModule mod): {
+                    first_hash = mod.words_hash();
+                    print("load_initial");
+                    print(1);
+                    switch (mod.spec_constant_at(0)) {
+                        case Result.Ok(ShaderSpecConstantInfo s): {
+                            print(s.spec_id);
+                            print(s.default_value);
+                        }
+                        case Result.Err(int err): { print(err); }
+                    }
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    print("load_initial_failed");
+                    print(d.code);
+                    return 1;
+                }
+            }
+            first_digest = reloader.loaded_digest();
+            print(reloader.revision());
+            print(reloader.reload_count());
+            print(reloader.failure_count());
+            print(first_digest != (0 as uint64) ? 1 : 0);
+            let ShaderReloadStatus s1 = reloader.poll();
+            print("poll_unchanged");
+            print(s1.io_ok ? 1 : 0);
+            print(s1.changed ? 1 : 0);
+            print(s1.loaded ? 1 : 0);
+            print(s1.revision);
+            print(s1.digest == first_digest ? 1 : 0);
+            print("replace");
+            print(copy_file("assets/spv/b.spv", "assets/spv/target.spv"));
+            let ShaderReloadStatus s2 = reloader.poll();
+            print(s2.changed ? 1 : 0);
+            print(s2.digest == first_digest ? 1 : 0);
+            print(s2.revision);
+            switch (reloader.load()) {
+                case Result.Ok(ShaderModule mod): {
+                    print("loaded_second");
+                    print(mod.words_hash() != first_hash ? 1 : 0);
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    print("load_second_failed");
+                    print(d.code);
+                }
+            }
+            print(reloader.revision());
+            print(reloader.reload_count());
+            let uint64 second_digest = reloader.loaded_digest();
+            print(second_digest != first_digest ? 1 : 0);
+            let ShaderReloadStatus s3 = reloader.poll();
+            print(s3.changed ? 1 : 0);
+            print("garbage");
+            print(write_garbage("assets/spv/target.spv"));
+            let ShaderReloadStatus s4 = reloader.poll();
+            print(s4.io_ok ? 1 : 0);
+            print(s4.changed ? 1 : 0);
+            print(s4.byte_size);
+            switch (reloader.load()) {
+                case Result.Ok(ShaderModule mod): {
+                    print("unexpected_garbage_ok");
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    print("garbage_rejected");
+                    print(d.code);
+                }
+            }
+            print(reloader.failure_count());
+            print(reloader.revision());
+            print(reloader.loaded_digest() == second_digest ? 1 : 0);
+            let ShaderDiagnostic last = reloader.last_diagnostic();
+            print(last.code);
+            print("disable");
+            print(reloader.set_enabled(false) ? 1 : 0);
+            let ShaderReloadStatus s5 = reloader.poll();
+            print(s5.io_ok ? 1 : 0);
+            print(s5.changed ? 1 : 0);
+            switch (reloader.load()) {
+                case Result.Ok(ShaderModule mod): { print("unexpected_disabled_ok"); }
+                case Result.Err(ShaderDiagnostic d): {
+                    print(d.code);
+                    print(d.detail);
+                }
+            }
+            print(reloader.set_enabled(true) ? 1 : 0);
+            print(reloader.poll_count());
+            print("missing");
+            let result.Result<ShaderHotReloader, int> missing_made =
+                ShaderHotReloader.create("assets/spv/does_not_exist.spv");
+            switch (missing_made) {
+                case Result.Ok(ShaderHotReloader missing): {
+                    let ShaderReloadStatus m0 = missing.poll();
+                    print(m0.io_ok ? 1 : 0);
+                    print(m0.changed ? 1 : 0);
+                    print(m0.io_error != 0 ? 1 : 0);
+                    switch (missing.load()) {
+                        case Result.Ok(ShaderModule mod): { print("unexpected_missing_ok"); }
+                        case Result.Err(ShaderDiagnostic d): {
+                            print("missing_rejected");
+                            print(d.code);
+                            print(d.detail != 0 ? 1 : 0);
+                        }
+                    }
+                    print(missing.failure_count());
+                }
+                case Result.Err(int err): { print(err); }
+            }
+            switch (ShaderHotReloader.create("")) {
+                case Result.Ok(ShaderHotReloader bad): { print("unexpected_empty_ok"); }
+                case Result.Err(int err): { print("empty_path"); print(err); }
+            }
+            var list.List<uint64> deps = list_new<uint64>(4);
+            list_push<uint64>(&deps, 0x1111111111111111 as uint64);
+            list_push<uint64>(&deps, 0x2222222222222222 as uint64);
+            let uint64 combined = shader_dependency_digest(&deps);
+            print("deps");
+            print(combined == shader_dependency_digest(&deps) ? 1 : 0);
+            print(combined != (0 as uint64) ? 1 : 0);
+            list_push<uint64>(&deps, 0x3333333333333333 as uint64);
+            print(combined != shader_dependency_digest(&deps) ? 1 : 0);
+        }
+        case Result.Err(int err): {
+            print("create_failed");
+            print(err);
+            return 1;
+        }
+    }
+    print("hot_reload_ok");
+    return 0;
+}

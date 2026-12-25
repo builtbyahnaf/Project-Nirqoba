@@ -1,0 +1,14 @@
+{
+  "mode": "project_run",
+  "module_paths": [
+    "../../../../lib/gpu"
+  ],
+  "pre_run": [
+    [
+      "{python}",
+      "make_spirv.py"
+    ]
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "created\n1\n0\n0\n1\npoll_initial\n1\n1\n0\n0\n1\nload_initial\n1\n0\n16\n1\n1\n0\n1\npoll_unchanged\n1\n0\n1\n1\n1\nreplace\n0\n1\n0\n1\nloaded_second\n1\n2\n2\n1\n0\ngarbage\n0\n1\n1\n3\ngarbage_rejected\n21\n1\n2\n1\n21\ndisable\n0\n1\n0\n50\n1\n1\n6\nmissing\n0\n0\n1\nmissing_rejected\n31\n1\n1\nempty_path\n1\ndeps\n1\n1\n1\nhot_reload_ok\n"
+}

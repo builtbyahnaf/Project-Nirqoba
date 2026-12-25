@@ -2032,6 +2032,198 @@ uint64 function shader_bytes_hash(borrow ptr list.List<uint8> bytes) {
     return h;
 }
 
+// Combines dependency content digests (for example a shader plus its include
+// files) into one deterministic revision hash. Order is significant.
+public uint64 function shader_dependency_digest(
+    borrow ptr list.List<uint64> dependency_digests
+) {
+    var uint64 h = 14695981039346656037 as uint64;
+    let int count = list_len<uint64>(dependency_digests);
+    var int i = 0;
+    while (i < count) {
+        let uint64 part = list_get<uint64>(dependency_digests, i);
+        h = shader_hash_u64(h, part);
+        i = i + 1;
+    }
+    return h;
+}
+
+// Result of polling a shader artifact for changes. `io_ok` is false when the
+// file could not be read and `io_error` then carries the native error code.
+public struct ShaderReloadStatus {
+    public bool io_ok;
+    public bool changed;
+    public bool loaded;
+    public int io_error;
+    public uint64 digest;
+    public int revision;
+    public int byte_size;
+}
+
+// Tracks one SPIR-V artifact file for hot reload. `poll` reads the file and
+// compares its content digest with the last successfully loaded build;
+// `load` parses the current file and advances the revision only on success.
+// No file handle or GPU resource stays open between calls. This is the pure
+// foundation only: rebuilding pipelines from a reloaded module is left to the
+// caller.
+public class ShaderHotReloader {
+    private string_owned path;
+    private uint64 loaded_digest;
+    private bool loaded;
+    private bool enabled;
+    private int revision;
+    private int poll_count;
+    private int reload_count;
+    private int failure_count;
+    private int last_io_error;
+    private ShaderDiagnostic last_diagnostic;
+
+    public static function create(string path) -> result.Result<ShaderHotReloader, int> {
+        if (path.length <= 0) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        return result.ok(ShaderHotReloader {
+            path: "" + path,
+            loaded_digest: 0 as uint64,
+            loaded: false,
+            enabled: true,
+            revision: 0,
+            poll_count: 0,
+            reload_count: 0,
+            failure_count: 0,
+            last_io_error: 0,
+            last_diagnostic: shader_diagnostic(0, 0, 0, 0 as uint32)
+        });
+    }
+
+    public function path_length() -> int {
+        return self.path.length;
+    }
+
+    public function enabled() -> bool {
+        return self.enabled;
+    }
+
+    public function set_enabled(bool on) -> bool {
+        self.enabled = on;
+        return self.enabled;
+    }
+
+    public function loaded() -> bool {
+        return self.loaded;
+    }
+
+    public function revision() -> int {
+        return self.revision;
+    }
+
+    public function loaded_digest() -> uint64 {
+        return self.loaded_digest;
+    }
+
+    public function poll_count() -> int {
+        return self.poll_count;
+    }
+
+    public function reload_count() -> int {
+        return self.reload_count;
+    }
+
+    public function failure_count() -> int {
+        return self.failure_count;
+    }
+
+    public function last_io_error() -> int {
+        return self.last_io_error;
+    }
+
+    public function last_diagnostic() -> ShaderDiagnostic {
+        return self.last_diagnostic;
+    }
+
+    public function poll() -> ShaderReloadStatus {
+        self.poll_count = self.poll_count + 1;
+        var ShaderReloadStatus status = ShaderReloadStatus {
+            io_ok: false,
+            changed: false,
+            loaded: self.loaded,
+            io_error: 0,
+            digest: 0 as uint64,
+            revision: self.revision,
+            byte_size: 0
+        };
+        if (!self.enabled) {
+            status.io_ok = true;
+            status.digest = self.loaded_digest;
+            return status;
+        }
+        switch (read_bytes(self.path)) {
+            case Result.Ok(list.List<uint8> raw): {
+                var list.List<uint8> bytes = raw;
+                let uint64 digest = shader_bytes_hash(&bytes);
+                status.io_ok = true;
+                status.io_error = 0;
+                status.digest = digest;
+                status.byte_size = list_len<uint8>(&bytes);
+                status.changed = !self.loaded || digest != self.loaded_digest;
+                status.revision = self.revision;
+                self.last_io_error = 0;
+                return status;
+            }
+            case Result.Err(int io_error): {
+                self.last_io_error = io_error;
+                status.io_ok = false;
+                status.io_error = io_error;
+                status.changed = false;
+                status.revision = self.revision;
+                return status;
+            }
+        }
+        return status;
+    }
+
+    // Parses the current file contents as a module. When disabled, returns
+    // `GPU_ERR_HOT_RELOAD` detail 1. On any failure the previous loaded digest
+    // and revision are kept and the failure counters advance.
+    public function load() -> result.Result<ShaderModule, ShaderDiagnostic> {
+        if (!self.enabled) {
+            return result.err(shader_diagnostic(GPU_ERR_HOT_RELOAD, 1, 0, 0 as uint32));
+        }
+        switch (read_bytes(self.path)) {
+            case Result.Ok(list.List<uint8> raw): {
+                var list.List<uint8> bytes = raw;
+                let uint64 digest = shader_bytes_hash(&bytes);
+                switch (parse_spirv_bytes(&bytes)) {
+                    case Result.Ok(ShaderModule mod): {
+                        self.loaded_digest = digest;
+                        self.loaded = true;
+                        self.revision = self.revision + 1;
+                        self.reload_count = self.reload_count + 1;
+                        self.last_io_error = 0;
+                        self.last_diagnostic = shader_diagnostic(0, 0, 0, 0 as uint32);
+                        return result.ok(mod);
+                    }
+                    case Result.Err(ShaderDiagnostic d): {
+                        let ShaderDiagnostic failed = d;
+                        self.failure_count = self.failure_count + 1;
+                        self.last_diagnostic = failed;
+                        return result.err(failed);
+                    }
+                }
+            }
+            case Result.Err(int io_error): {
+                self.last_io_error = io_error;
+                self.failure_count = self.failure_count + 1;
+                let ShaderDiagnostic failed = shader_diagnostic(
+                    GPU_ERR_SHADER_IO, io_error, 0, 0 as uint32);
+                self.last_diagnostic = failed;
+                return result.err(failed);
+            }
+        }
+        return result.err(shader_diagnostic(GPU_ERR_HOT_RELOAD, 2, 0, 0 as uint32));
+    }
+}
+
 // Writes a cache artifact header and payload. The header records the full
 // `ShaderCacheKey` plus the payload digest and byte size; `read_shader_cache_file`
 // rejects any header/payload mismatch before handing bytes back.

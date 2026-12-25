@@ -1,0 +1,11 @@
+[package]
+name = "gpu_shader_hot_reload"
+version = "1.129.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "gpu_shader_hot_reload"
+path = "src/main.nrqba"
+
+[dependencies]
+gpu = { path = "../../../../lib/gpu" }
