@@ -37,6 +37,19 @@ public const int CMD_OP_COPY_BUFFER = 15;
 public const int CMD_OP_COPY_BUFFER_TO_IMAGE = 16;
 public const int CMD_OP_COPY_IMAGE_TO_BUFFER = 17;
 public const int CMD_OP_BARRIER = 18;
+public const int CMD_OP_DISPATCH_INDIRECT = 19;
+public const int CMD_OP_DRAW_INDIRECT = 20;
+public const int CMD_OP_DRAW_INDEXED_INDIRECT = 21;
+public const int CMD_OP_FILL_BUFFER = 22;
+public const int CMD_OP_CLEAR_COLOR_IMAGE = 23;
+public const int CMD_OP_CLEAR_DEPTH_IMAGE = 24;
+public const int CMD_OP_COPY_IMAGE = 25;
+public const int CMD_OP_BLIT_IMAGE = 26;
+public const int CMD_OP_TIMESTAMP_BEGIN = 27;
+public const int CMD_OP_TIMESTAMP_END = 28;
+public const int CMD_OP_DEBUG_LABEL_BEGIN = 29;
+public const int CMD_OP_DEBUG_LABEL_END = 30;
+public const int CMD_OP_BEGIN_OFFSCREEN_PASS_MRT = 31;
 
 public const int CMD_CLEAR_COLOR = 1;
 public const int CMD_CLEAR_DEPTH = 2;
@@ -44,8 +57,13 @@ public const int CMD_CLEAR_DEPTH = 2;
 public const int CMD_INDEX_UINT16 = 0;
 public const int CMD_INDEX_UINT32 = 1;
 
+public const int CMD_FILTER_NEAREST = 0;
+public const int CMD_FILTER_LINEAR = 1;
+
 public const int CMD_MAX_PUSH_BYTES = 128;
 public const int CMD_MAX_DESCRIPTOR_SETS = 4;
+public const int CMD_MAX_DEBUG_LABEL_BYTES = 64;
+public const int CMD_MAX_DEBUG_LABEL_DEPTH = 8;
 
 // One recorded operation. Only the fields relevant to `op` are meaningful.
 public struct CommandOp {
@@ -53,12 +71,18 @@ public struct CommandOp {
     public GpuHandle a;
     public GpuHandle b;
     public GpuHandle c;
+    public GpuHandle d;
+    public GpuHandle e;
     public int i0;
     public int i1;
     public int i2;
     public int i3;
     public int i4;
     public int i5;
+    public int x0;
+    public int x1;
+    public int x2;
+    public int x3;
     public uint32 u0;
     public uint32 u1;
     public uint32 u2;
@@ -83,12 +107,18 @@ CommandOp function zero_op() {
         a: handle_null(),
         b: handle_null(),
         c: handle_null(),
+        d: handle_null(),
+        e: handle_null(),
         i0: 0,
         i1: 0,
         i2: 0,
         i3: 0,
         i4: 0,
         i5: 0,
+        x0: 0,
+        x1: 0,
+        x2: 0,
+        x3: 0,
         u0: 0 as uint32,
         u1: 0 as uint32,
         u2: 0 as uint32,
@@ -128,6 +158,19 @@ public string function command_op_name(int op) {
     if (op == CMD_OP_COPY_BUFFER_TO_IMAGE) { return "copy_buffer_to_image"; }
     if (op == CMD_OP_COPY_IMAGE_TO_BUFFER) { return "copy_image_to_buffer"; }
     if (op == CMD_OP_BARRIER) { return "barrier"; }
+    if (op == CMD_OP_DISPATCH_INDIRECT) { return "dispatch_indirect"; }
+    if (op == CMD_OP_DRAW_INDIRECT) { return "draw_indirect"; }
+    if (op == CMD_OP_DRAW_INDEXED_INDIRECT) { return "draw_indexed_indirect"; }
+    if (op == CMD_OP_FILL_BUFFER) { return "fill_buffer"; }
+    if (op == CMD_OP_CLEAR_COLOR_IMAGE) { return "clear_color_image"; }
+    if (op == CMD_OP_CLEAR_DEPTH_IMAGE) { return "clear_depth_image"; }
+    if (op == CMD_OP_COPY_IMAGE) { return "copy_image"; }
+    if (op == CMD_OP_BLIT_IMAGE) { return "blit_image"; }
+    if (op == CMD_OP_TIMESTAMP_BEGIN) { return "timestamp_begin"; }
+    if (op == CMD_OP_TIMESTAMP_END) { return "timestamp_end"; }
+    if (op == CMD_OP_DEBUG_LABEL_BEGIN) { return "debug_label_begin"; }
+    if (op == CMD_OP_DEBUG_LABEL_END) { return "debug_label_end"; }
+    if (op == CMD_OP_BEGIN_OFFSCREEN_PASS_MRT) { return "begin_offscreen_pass_mrt"; }
     return "unknown";
 }
 
@@ -152,6 +195,8 @@ public class CommandList {
     private int last_error;
     private int error_op;
     private int error_operation;
+    private bool timestamp_open;
+    private int debug_label_depth;
 
     public static function create(int capacity) -> result.Result<CommandList, int> {
         if (capacity <= 0 || capacity > 4096) {
@@ -185,7 +230,9 @@ public class CommandList {
             pass_id: 0 as uint32,
             last_error: GPU_OK,
             error_op: -1,
-            error_operation: 0
+            error_operation: 0,
+            timestamp_open: false,
+            debug_label_depth: 0
         });
     }
 
@@ -204,6 +251,8 @@ public class CommandList {
         self.last_error = GPU_OK;
         self.error_op = -1;
         self.error_operation = 0;
+        self.timestamp_open = false;
+        self.debug_label_depth = 0;
     }
 
     private function fail(int code, int operation) -> int {
@@ -238,6 +287,8 @@ public class CommandList {
     public function is_empty() -> bool { return self.op_count == 0; }
     public function full() -> bool { return self.op_count >= self.op_capacity; }
     public function capacity() -> int { return self.op_capacity; }
+    public function timestamp_open() -> bool { return self.timestamp_open; }
+    public function debug_label_depth() -> int { return self.debug_label_depth; }
 
     public function diagnostic() -> CommandDiagnostic {
         return CommandDiagnostic {
@@ -282,6 +333,12 @@ public class CommandList {
         }
         if (self.pass_active) {
             return self.fail(GPU_ERR_COMMAND_SEQUENCE, CMD_OP_END_PASS);
+        }
+        if (self.timestamp_open) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, CMD_OP_TIMESTAMP_END);
+        }
+        if (self.debug_label_depth > 0) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, CMD_OP_DEBUG_LABEL_END);
         }
         if (self.compute_bound && !self.graphics_bound) {
             // Compute work is allowed to finish with its pipeline bound.
@@ -385,6 +442,55 @@ public class CommandList {
             return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
         }
         if (handle_is_null(color0)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        if ((clear_flags & (~(CMD_CLEAR_COLOR | CMD_CLEAR_DEPTH))) != 0) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        self.pass_active = true;
+        self.pass_swapchain = false;
+        self.graphics_bound = false;
+        self.compute_bound = false;
+        self.viewport_set = false;
+        self.scissor_set = false;
+        self.vertex_bound = false;
+        self.index_bound = false;
+        self.descriptor_mask = 0 as uint32;
+        return self.push_op(op);
+    }
+
+    // Begins an offscreen pass with up to four color attachments
+    // (color0..color3, contiguous from color0; color1 must be present,
+    // color3 requires color2) and an optional depth/stencil attachment.
+    public function begin_offscreen_pass_mrt(
+        GpuHandle color0, GpuHandle color1, GpuHandle color2,
+        GpuHandle color3, GpuHandle depth,
+        float r, float g, float b, float a,
+        float clear_depth, int clear_flags
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_BEGIN_OFFSCREEN_PASS_MRT;
+        op.a = color0;
+        op.b = color1;
+        op.c = color2;
+        op.d = color3;
+        op.e = depth;
+        op.i0 = clear_flags;
+        op.values[0] = r;
+        op.values[1] = g;
+        op.values[2] = b;
+        op.values[3] = a;
+        op.values[4] = clear_depth;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(color0) || handle_is_null(color1)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        if (!handle_is_null(color3) && handle_is_null(color2)) {
             return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
         }
         if ((clear_flags & (~(CMD_CLEAR_COLOR | CMD_CLEAR_DEPTH))) != 0) {
@@ -687,6 +793,285 @@ public class CommandList {
             return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
         }
         return self.push_op(op);
+    }
+
+    public function dispatch_indirect(GpuHandle buffer, uint64 offset) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_DISPATCH_INDIRECT;
+        op.a = buffer;
+        op.n0 = offset;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active || !self.compute_bound) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(buffer) || (offset % (4 as uint64)) != (0 as uint64)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function draw_indirect(
+        GpuHandle buffer, uint64 offset, uint32 draw_count, uint32 stride
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_DRAW_INDIRECT;
+        op.a = buffer;
+        op.n0 = offset;
+        op.u0 = draw_count;
+        op.u1 = stride;
+        let int ok = self.graphics_draw_state_ok(op.op, false);
+        if (ok != GPU_OK) { return ok; }
+        if (handle_is_null(buffer) || draw_count == (0 as uint32)
+            || (offset % (4 as uint64)) != (0 as uint64)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        if (stride != (0 as uint32)
+            && (stride < (16 as uint32) || (stride % (4 as uint32)) != (0 as uint32))) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function draw_indexed_indirect(
+        GpuHandle buffer, uint64 offset, uint32 draw_count, uint32 stride
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_DRAW_INDEXED_INDIRECT;
+        op.a = buffer;
+        op.n0 = offset;
+        op.u0 = draw_count;
+        op.u1 = stride;
+        let int ok = self.graphics_draw_state_ok(op.op, true);
+        if (ok != GPU_OK) { return ok; }
+        if (handle_is_null(buffer) || draw_count == (0 as uint32)
+            || (offset % (4 as uint64)) != (0 as uint64)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        if (stride != (0 as uint32)
+            && (stride < (20 as uint32) || (stride % (4 as uint32)) != (0 as uint32))) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function fill_buffer(
+        GpuHandle buffer, uint64 offset, uint64 size, uint32 value
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_FILL_BUFFER;
+        op.a = buffer;
+        op.n0 = offset;
+        op.n1 = size;
+        op.u0 = value;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(buffer) || size == (0 as uint64)
+            || (offset % (4 as uint64)) != (0 as uint64)
+            || (size % (4 as uint64)) != (0 as uint64)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function clear_color_image(
+        GpuHandle image, float r, float g, float b, float a
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_CLEAR_COLOR_IMAGE;
+        op.a = image;
+        op.values[0] = r;
+        op.values[1] = g;
+        op.values[2] = b;
+        op.values[3] = a;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(image)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function clear_depth_image(
+        GpuHandle image, float depth, uint32 stencil
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_CLEAR_DEPTH_IMAGE;
+        op.a = image;
+        op.values[0] = depth;
+        op.u0 = stencil;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(image) || stencil > (255 as uint32)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function copy_image(
+        GpuHandle src, GpuHandle dst,
+        uint32 width, uint32 height, uint32 depth,
+        uint32 src_x, uint32 src_y, uint32 src_z,
+        uint32 dst_x, uint32 dst_y, uint32 dst_z
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_COPY_IMAGE;
+        op.a = src;
+        op.b = dst;
+        op.u0 = width;
+        op.u1 = height;
+        op.u2 = depth;
+        op.i0 = src_x as int;
+        op.i1 = src_y as int;
+        op.i2 = src_z as int;
+        op.i3 = dst_x as int;
+        op.i4 = dst_y as int;
+        op.i5 = dst_z as int;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(src) || handle_is_null(dst)
+            || width == (0 as uint32) || height == (0 as uint32)
+            || depth == (0 as uint32)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function blit_image(
+        GpuHandle src, GpuHandle dst,
+        uint32 src_x0, uint32 src_y0, uint32 src_x1, uint32 src_y1,
+        uint32 dst_x0, uint32 dst_y0, uint32 dst_x1, uint32 dst_y1,
+        int filter
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_BLIT_IMAGE;
+        op.a = src;
+        op.b = dst;
+        op.i0 = src_x0 as int;
+        op.i1 = src_y0 as int;
+        op.i2 = src_x1 as int;
+        op.i3 = src_y1 as int;
+        op.i4 = dst_x0 as int;
+        op.i5 = dst_y0 as int;
+        op.x0 = dst_x1 as int;
+        op.x1 = dst_y1 as int;
+        op.x2 = filter;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(src) || handle_is_null(dst)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        if (filter != CMD_FILTER_NEAREST && filter != CMD_FILTER_LINEAR) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        if (src_x1 <= src_x0 || src_y1 <= src_y0
+            || dst_x1 <= dst_x0 || dst_y1 <= dst_y0) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        return self.push_op(op);
+    }
+
+    public function begin_timestamp() -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_TIMESTAMP_BEGIN;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.timestamp_open) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        let int res = self.push_op(op);
+        if (res == GPU_OK) {
+            self.timestamp_open = true;
+        }
+        return res;
+    }
+
+    public function end_timestamp() -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_TIMESTAMP_END;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (!self.timestamp_open) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        let int res = self.push_op(op);
+        if (res == GPU_OK) {
+            self.timestamp_open = false;
+        }
+        return res;
+    }
+
+    // Records a debug label begin marker. The label is a UTF-8 byte sequence
+    // of 1..CMD_MAX_DEBUG_LABEL_BYTES bytes copied into the command payload
+    // so recording stays allocation-free.
+    public function begin_debug_label(borrow ptr uint8 utf8, int bytes) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_DEBUG_LABEL_BEGIN;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (utf8 == nullptr || bytes <= 0 || bytes > CMD_MAX_DEBUG_LABEL_BYTES) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        if (self.debug_label_depth >= CMD_MAX_DEBUG_LABEL_DEPTH) {
+            return self.fail(GPU_ERR_CAPACITY, op.op);
+        }
+        if (self.payload_count + bytes > self.payload_capacity) {
+            return self.fail(GPU_ERR_CAPACITY, op.op);
+        }
+        op.i0 = bytes;
+        op.i1 = self.payload_count;
+        let int res = self.push_op(op);
+        if (res != GPU_OK) {
+            return res;
+        }
+        var int i = 0;
+        while (i < bytes) {
+            self.payload[self.payload_count + i] = utf8[i];
+            i = i + 1;
+        }
+        self.payload_count = self.payload_count + bytes;
+        self.debug_label_depth = self.debug_label_depth + 1;
+        return GPU_OK;
+    }
+
+    public function end_debug_label() -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_DEBUG_LABEL_END;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.debug_label_depth <= 0) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        let int res = self.push_op(op);
+        if (res == GPU_OK) {
+            self.debug_label_depth = self.debug_label_depth - 1;
+        }
+        return res;
     }
 
     public function copy_buffer(
