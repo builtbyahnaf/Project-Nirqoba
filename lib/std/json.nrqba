@@ -61,6 +61,14 @@ public class JsonDocument {
     private int32 root_id;
     private list.List<int32> index_slots;
     private int index_used;
+    // Set once the document has held a non-finite number or was built/mutated
+    // through the public string/key builders, which do not scan text just to
+    // set the hint. Parsed documents leave it clear because the complete input
+    // was already validated as UTF-8. Clean documents use the fused
+    // validate-and-write checked serializer; flagged documents first validate
+    // without formatting so a late invalid value does not pay for serializing
+    // the whole prefix.
+    private bool may_be_unserializable;
 
     public static function create() -> JsonDocument {
         var JsonDocument doc = JsonDocument {
@@ -79,7 +87,8 @@ public class JsonDocument {
             child_order: list_new<int32>(16),
             root_id: JSON_NONE,
             index_slots: list_new<int32>(0),
-            index_used: 0
+            index_used: 0,
+            may_be_unserializable: false
         };
         return doc;
     }
@@ -129,6 +138,9 @@ public class JsonDocument {
     }
 
     public int32 function make_number(double value) {
+        if (!double_is_finite(value)) {
+            self.may_be_unserializable = true;
+        }
         return self.alloc_node(JSON_NUMBER, false, value, "");
     }
 
@@ -143,11 +155,13 @@ public class JsonDocument {
     }
 
     public int32 function make_string(string value) {
+        self.may_be_unserializable = true;
         return self.alloc_node(JSON_STRING, false, 0.0, value);
     }
 
     // Adds a string node by taking ownership of `value` instead of copying it.
     public int32 function make_string_owned(string_owned value) {
+        self.may_be_unserializable = true;
         return self.alloc_node_owned(JSON_STRING, false, 0.0, value);
     }
 
@@ -508,6 +522,13 @@ public class JsonDocument {
     // instead of copying it. The key is only moved once the node is attached
     // and the lookup index has been updated with the borrowed view.
     public bool function object_set_owned(int32 obj_id, string_owned key, int32 child_id) {
+        self.may_be_unserializable = true;
+        return self.object_set_owned_parsed(obj_id, key, child_id);
+    }
+
+    // Parser keys were validated with the complete input, so the parser enters
+    // the body directly without the public-API hint update.
+    bool function object_set_owned_parsed(int32 obj_id, string_owned key, int32 child_id) {
         let int count = self.kinds.len;
         if (obj_id < (0 as int32) || (obj_id as int) >= count ||
             child_id < (0 as int32) || (child_id as int) >= count) {
@@ -536,7 +557,8 @@ public class JsonDocument {
     }
 
     public bool function object_set(int32 obj_id, string key, int32 child_id) {
-        return self.object_set_owned(obj_id, "" + key, child_id);
+        self.may_be_unserializable = true;
+        return self.object_set_owned_parsed(obj_id, "" + key, child_id);
     }
 
     bool function valid_id(int32 id) {
