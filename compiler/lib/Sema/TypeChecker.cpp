@@ -1,4 +1,5 @@
 #include "nirqoba/Sema/TypeChecker.h"
+#include "nirqoba/NVE/StaticVerifier.h"
 
 #include <algorithm>
 #include <functional>
@@ -3293,6 +3294,10 @@ bool TypeChecker::check(Program& program) {
   flush_generic_worklist(&program);
   current_program_ = nullptr;
 
+  if (!diagnostics_.has_errors()) {
+    std::vector<Program*> verified_programs{&program};
+    run_static_verification(std::move(verified_programs));
+  }
   return !diagnostics_.has_errors();
 }
 
@@ -3988,7 +3993,43 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
   // call another generic function, which queue work of their own.
   flush_generic_worklist(nullptr);
 
+  if (!diagnostics_.has_errors()) {
+    std::vector<Program*> verified_programs;
+    for (const auto& unit : modules) {
+      if (unit && unit->ast) verified_programs.push_back(unit->ast.get());
+    }
+    run_static_verification(std::move(verified_programs));
+  }
   return !diagnostics_.has_errors();
+}
+
+void TypeChecker::run_static_verification(std::vector<Program*> programs) {
+  if (diagnostics_.has_errors()) return;
+  std::unordered_map<std::string, const FunctionDecl*> by_symbol;
+  std::unordered_map<const FunctionDecl*, std::string> by_declaration;
+  for (const auto& entry : functions_) {
+    const FunctionSignature& signature = entry.second;
+    if (signature.declaration == nullptr) continue;
+    const std::string symbol =
+        signature.symbol.empty() ? signature.name : signature.symbol;
+    by_symbol[symbol] = signature.declaration;
+    by_declaration.emplace(signature.declaration, symbol);
+  }
+  for (Program* program : programs) {
+    if (program == nullptr) continue;
+    for (const std::unique_ptr<FunctionDecl>& function : program->functions()) {
+      if (!function) continue;
+      if (by_declaration.count(function.get()) != 0) continue;
+      const std::string symbol = function->has_link_symbol()
+                                     ? function->link_symbol()
+                                     : function->name();
+      by_declaration.emplace(function.get(), symbol);
+      by_symbol.emplace(symbol, function.get());
+    }
+  }
+  nve::StaticVerifier verifier(diagnostics_, std::move(by_symbol),
+                               std::move(by_declaration));
+  verifier.run(std::move(programs));
 }
 
 void TypeChecker::check_function(FunctionDecl& function) {
@@ -4023,6 +4064,7 @@ void TypeChecker::check_function(FunctionDecl& function) {
   // Nirqoba scope, so there is no scope to open and no cleanup to prove.
   if (function.is_external()) return;
   checking_comptime_function_ = function.is_comptime();
+  checking_async_function_ = function.is_async();
   if (function.return_type().is_readonly_reference()) {
     diagnostics_.error(
         diag::kTypeMismatch, function.location(),
@@ -4293,6 +4335,9 @@ void TypeChecker::check_statement(Stmt& statement) {
       return;
     case Stmt::Kind::CompoundAssignment:
       check_compound_assignment(static_cast<CompoundAssignmentStmt&>(statement));
+      return;
+    case Stmt::Kind::Verify:
+      check_verify(static_cast<VerifyStmt&>(statement));
       return;
     case Stmt::Kind::If:
       check_if(static_cast<IfStmt&>(statement));
@@ -7610,6 +7655,30 @@ void TypeChecker::apply_null_facts(const NullFacts& facts) {
     nonnull_proven_.insert(name);
     symbols_.set_definitely_null(name, false);
     symbols_.refine_conditional_borrow(name);
+  }
+}
+
+void TypeChecker::check_verify(VerifyStmt& statement) {
+  if (checking_comptime_function_) {
+    diagnostics_.error(diag::kInvalidVerifyContext, statement.location(),
+                       "'verify' is not supported in a compile-time function; "
+                       "NVE obligations are checked on runtime function bodies");
+  } else if (checking_async_function_) {
+    diagnostics_.error(diag::kInvalidVerifyContext, statement.location(),
+                       "'verify' is not supported in an async function; "
+                       "the coroutine transform would rewrite the verified locals");
+  }
+  for (VerifyClause& clause : statement.clauses()) {
+    Expr& condition = const_cast<Expr&>(*clause.condition);
+    const Type type = check_expression(condition);
+    if (!type.is_valid()) continue;
+    if (!type.is_bool()) {
+      diagnostics_.error(
+          diag::kInvalidVerifyContext, clause.condition_location,
+          std::string(clause.kind == VerifyClauseKind::Require ? "'require'"
+                                                               : "'assert'") +
+              " condition must be 'bool', not '" + type.to_string() + "'");
+    }
   }
 }
 
@@ -16612,6 +16681,7 @@ TypeChecker::FunctionStateSnapshot TypeChecker::capture_function_state() const {
   state.active_closures = active_closures_;
   state.current_module = current_module_;
   state.checking_comptime_function = checking_comptime_function_;
+  state.checking_async_function = checking_async_function_;
   state.active_associated_bindings = active_associated_bindings_;
   return state;
 }
@@ -16650,6 +16720,7 @@ void TypeChecker::restore_function_state(FunctionStateSnapshot& state) {
   active_closures_ = std::move(state.active_closures);
   current_module_ = std::move(state.current_module);
   checking_comptime_function_ = state.checking_comptime_function;
+  checking_async_function_ = state.checking_async_function;
   active_associated_bindings_ = state.active_associated_bindings;
 }
 

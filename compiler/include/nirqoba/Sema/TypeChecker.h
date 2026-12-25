@@ -291,6 +291,10 @@ class TypeChecker {
 
   bool check(Program& program);
   bool check_modules(const std::vector<std::unique_ptr<ModuleUnit>>& modules);
+  // Runs the NVE static verification engine over the checked programs when
+  // semantic analysis produced no errors. The engine records obligations in
+  // each Program's verification table and reports failed obligations itself.
+  void run_static_verification(std::vector<Program*> programs);
   // Reports the Phase 10 structural primitives the parser accepts but Sema and
   // lowering do not implement yet. Both entry points call it, so a declaration is
   // never silently dropped by the one that is not in use.
@@ -651,6 +655,7 @@ class TypeChecker {
   void check_assignment(AssignmentStmt& assignment);
   void check_compound_assignment(CompoundAssignmentStmt& assignment);
   void check_if(IfStmt& statement);
+  void check_verify(VerifyStmt& statement);
   void check_while(WhileStmt& statement);
   void check_for(ForStmt& statement);
   void check_for_in(ForInStmt& statement);
@@ -1261,6 +1266,7 @@ class TypeChecker {
   // pending key, so evaluation is shared between the two spellings.
   std::unordered_map<std::string, std::string> pending_const_alias_;
   bool checking_comptime_function_ = false;
+  bool checking_async_function_ = false;
   // Registers a module's const declarations without evaluating them yet; values
   // are produced on demand so forward and cross-module references work.
   void declare_consts_in_module(Program& program, bool register_bare);
@@ -1361,6 +1367,7 @@ class TypeChecker {
     std::vector<ActiveClosure> active_closures;
     std::string current_module;
     bool checking_comptime_function = false;
+    bool checking_async_function = false;
     const std::unordered_map<std::string, Type>* active_associated_bindings =
         nullptr;
   };
