@@ -1,0 +1,22 @@
+import unicode;
+
+// Probe 01: UTF-8 and UTF-16 round trip with distinct length metrics.
+int function main() {
+    let string text = "Aé中😀";
+    print(byte_length(text));
+    print(codepoint_count(text));
+    print(grapheme_count(text));
+    print(display_width(text));
+    print(utf8_valid(text));
+    print(utf16_length(text));
+
+    var uint16[16] units = [0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16];
+    let int units_written = utf8_to_utf16(text, &units[0], 16);
+    print(units_written);
+
+    var byte[16] out = [0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte];
+    let int bytes_written = utf16_to_utf8(&units[0], units_written, &out[0], 16);
+    print(bytes_written);
+    print(bytes_written == byte_length(text));
+    return 0;
+}
