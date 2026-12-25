@@ -1426,30 +1426,48 @@ public result.Result<bool, int> function gzip_compress_file_with_buffer(
         }
         case Result.Err(int code): { }
     }
-    // Compare the physical file identities as well: the lexical check above is
-    // skipped when either path cannot be absolutised and cannot see hard links,
-    // symlinks, junctions, 8.3 names, trailing dot/space aliases, `\\?\`
-    // prefixes or non-ASCII case variants. A missing file returns Err and is
-    // left to the normal open path below.
-    let result.Result<bool, int> same_identity = fs.same_file(source_path, destination_path);
-    switch (same_identity) {
-        case Result.Ok(bool same): {
-            if (same) {
-                return result.err(ERR_INVALID_ARGUMENT);
-            }
-        }
-        case Result.Err(int code): { }
-    }
+    // Compare the physical file identities through the opened handles: the
+    // lexical check above cannot see hard links, symlinks, junctions, 8.3
+    // names, trailing dot/space aliases or non-ASCII case variants. The
+    // destination is opened without `open_truncate`, then the two handles are
+    // compared and only a distinct file is truncated. This removes the window
+    // between a path-level identity check and truncation: the handle that was
+    // compared is the handle that is later written.
     let result.Result<fs.File, int> source_open = File.open_existing(source_path);
     switch (source_open) {
         case Result.Ok(fs.File source_file): {
             var fs.File reader = source_file;
-            let int mode = open_read() | open_write() | open_create() | open_truncate();
+            let int mode = open_read() | open_write() | open_create();
             let result.Result<fs.File, int> destination_open =
                 File.open(destination_path, mode);
             switch (destination_open) {
                 case Result.Ok(fs.File destination_file): {
                     var fs.File writer = destination_file;
+                    let result.Result<bool, int> same_handle = reader.same_file(&writer);
+                    switch (same_handle) {
+                        case Result.Ok(bool same): {
+                            if (same) {
+                                writer.close();
+                                reader.close();
+                                return result.err(ERR_INVALID_ARGUMENT);
+                            }
+                        }
+                        case Result.Err(int code): {
+                            writer.close();
+                            reader.close();
+                            return result.err(ERR_IO);
+                        }
+                    }
+                    let result.Result<bool, int> reset =
+                        writer.truncate(0 as int64);
+                    switch (reset) {
+                        case Result.Ok(bool reset_ok): { }
+                        case Result.Err(int code): {
+                            writer.close();
+                            reader.close();
+                            return result.err(ERR_IO);
+                        }
+                    }
                     var bool eof = false;
                     var bool wrote_member = false;
                     var int error_code = 0;
