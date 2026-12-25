@@ -1,0 +1,19 @@
+// Cross-compiling for Linux selects the Linux branch at parse time, so the
+// Windows declaration never appears in the emitted IR.
+import platform;
+
+static_assert(platform.is_cross_target(), "compiling for another target");
+static_assert(target_os() == "linux", "linux target");
+
+@cfg(os("windows"))
+int function windows_branch() { return 1; }
+
+@cfg(os("linux"))
+int function linux_branch() { return 2; }
+
+@cfg(os("linux"))
+int function linux_entry() { return linux_branch(); }
+
+int function main() {
+    return linux_entry();
+}

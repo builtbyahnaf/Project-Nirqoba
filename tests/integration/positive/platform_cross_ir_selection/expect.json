@@ -1,0 +1,11 @@
+{
+  "mode": "build",
+  "args": [
+    "--emit=llvm-raw",
+    "--target-profile=explicit",
+    "--target", "x86_64-unknown-linux-gnu"
+  ],
+  "expect_exit": 0,
+  "expect_ir_contains": ["@linux_branch", "@linux_entry"],
+  "expect_ir_not_contains": ["@windows_branch"]
+}
