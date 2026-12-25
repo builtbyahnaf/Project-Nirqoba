@@ -1,6 +1,7 @@
 #include "test_harness.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -10,6 +11,11 @@
 
 #include "nirqoba/runtime/net.h"
 #include "nirqoba/runtime/socket.h"
+
+#if defined(_WIN32)
+#  define WIN32_LEAN_AND_MEAN
+#  include <winsock2.h>
+#endif
 
 #if defined(__linux__)
 #  include <arpa/inet.h>
@@ -994,29 +1000,62 @@ TEST(NetTest, LinuxTlsCleanupLeavesNoOpenDescriptors) {
   }
   ASSERT_EQ(open_fd_count(), baseline_fds);
 }
+#endif  // defined(__linux__)
 
 #if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
 extern "C" {
 void nrq_debug_set_dns_resolve_hook(void (*hook)(void));
 int64_t nrq_debug_dns_pending_count(void);
+int64_t nrq_debug_dns_queue_capacity(void);
 }
 
 namespace {
 
 struct DnsHookState {
   std::atomic<bool> entered{false};
+  std::atomic<int> entered_count{0};
   std::atomic<bool> release{false};
 };
 
 std::atomic<DnsHookState*> g_dns_hook_state{nullptr};
 
+#if defined(_WIN32)
+constexpr int32_t kDnsTimeoutDetail = WSAETIMEDOUT;
+#else
+constexpr int32_t kDnsTimeoutDetail = ETIMEDOUT;
+#endif
+
 void blocking_dns_hook() {
   auto* state = g_dns_hook_state.load(std::memory_order_acquire);
   if (state == nullptr) return;
   state->entered.store(true, std::memory_order_release);
+  state->entered_count.fetch_add(1, std::memory_order_acq_rel);
   while (!state->release.load(std::memory_order_acquire)) {
     std::this_thread::yield();
   }
+}
+
+bool wait_for_dns_count(int64_t expected, int timeout_ms) {
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(timeout_ms);
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (nrq_debug_dns_pending_count() == expected) return true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return nrq_debug_dns_pending_count() == expected;
+}
+
+bool wait_for_dns_hook_entries(DnsHookState& state, int count,
+                               int timeout_ms) {
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(timeout_ms);
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (state.entered_count.load(std::memory_order_acquire) >= count) {
+      return true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return state.entered_count.load(std::memory_order_acquire) >= count;
 }
 
 struct DnsTimeoutOutcome {
@@ -1051,7 +1090,7 @@ DnsTimeoutOutcome run_blocked_dns_operation(Operation operation) {
 
 }  // namespace
 
-TEST(NetTest, LinuxDeadlinesCoverBlockedDnsResolution) {
+TEST(NetTest, DeadlineLookupsCoverBlockedDnsResolution) {
   int32_t detail = 0;
   void* tcp_handle = reinterpret_cast<void*>(1);
   const DnsTimeoutOutcome tcp = run_blocked_dns_operation([&] {
@@ -1060,7 +1099,7 @@ TEST(NetTest, LinuxDeadlinesCoverBlockedDnsResolution) {
   });
   ASSERT_EQ(tcp.status, NRQ_NET_ERR_TIMEOUT);
   ASSERT_EQ(tcp_handle, nullptr);
-  ASSERT_EQ(detail, ETIMEDOUT);
+  ASSERT_EQ(detail, kDnsTimeoutDetail);
   ASSERT_TRUE(tcp.hook_entered);
   ASSERT_TRUE(tcp.elapsed_ms >= 150);
   ASSERT_TRUE(tcp.elapsed_ms < 2500);
@@ -1076,7 +1115,7 @@ TEST(NetTest, LinuxDeadlinesCoverBlockedDnsResolution) {
   });
   ASSERT_EQ(udp_send.status, NRQ_NET_ERR_TIMEOUT);
   ASSERT_EQ(sent, 0);
-  ASSERT_EQ(detail, ETIMEDOUT);
+  ASSERT_EQ(detail, kDnsTimeoutDetail);
   ASSERT_TRUE(udp_send.hook_entered);
   ASSERT_TRUE(udp_send.elapsed_ms >= 150);
   ASSERT_TRUE(udp_send.elapsed_ms < 2500);
@@ -1092,11 +1131,107 @@ TEST(NetTest, LinuxDeadlinesCoverBlockedDnsResolution) {
   });
   ASSERT_EQ(tls.status, NRQ_NET_ERR_TIMEOUT);
   ASSERT_EQ(tls_handle, nullptr);
-  ASSERT_EQ(detail, ETIMEDOUT);
+  ASSERT_EQ(detail, kDnsTimeoutDetail);
   ASSERT_TRUE(tls.hook_entered);
   ASSERT_TRUE(tls.elapsed_ms >= 150);
   ASSERT_TRUE(tls.elapsed_ms < 2500);
   ASSERT_EQ(tls.pending_after_release, int64_t{0});
 }
-#endif
+
+TEST(NetTest, DnsPoolBoundsQueueAndRecoversAfterSaturation) {
+  const int64_t capacity = nrq_debug_dns_queue_capacity();
+  ASSERT_TRUE(capacity > 0);
+  ASSERT_TRUE(capacity <= 128);
+  ASSERT_EQ(nrq_debug_dns_pending_count(), int64_t{0});
+
+  DnsHookState state;
+  g_dns_hook_state.store(&state, std::memory_order_release);
+  nrq_debug_set_dns_resolve_hook(&blocking_dns_hook);
+
+  // Occupy all four workers with finite deadlines long enough to outlast the
+  // queue checks below.
+  std::vector<std::thread> workers;
+  for (int i = 0; i < 4; ++i) {
+    workers.emplace_back([] {
+      void* handle = reinterpret_cast<void*>(1);
+      int32_t detail = 0;
+      (void)nrq_net_tcp_connect("dns-saturation.invalid", 80, 5000, &handle,
+                                &detail);
+      EXPECT_EQ(handle, nullptr);
+    });
+  }
+  ASSERT_TRUE(wait_for_dns_hook_entries(state, 4, 5000));
+
+  // A request queued behind the blocked workers must time out on its own
+  // deadline and release its pending slot while the workers stay occupied.
+  void* queued_handle = reinterpret_cast<void*>(1);
+  int32_t queued_detail = 0;
+  const auto queued_start = std::chrono::steady_clock::now();
+  const int32_t queued_status = nrq_net_tcp_connect(
+      "dns-queued-timeout.invalid", 80, 120, &queued_handle, &queued_detail);
+  const int64_t queued_elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - queued_start)
+          .count();
+  EXPECT_EQ(queued_status, NRQ_NET_ERR_TIMEOUT);
+  EXPECT_EQ(queued_handle, nullptr);
+  EXPECT_TRUE(queued_elapsed >= 80);
+  EXPECT_TRUE(queued_elapsed < 2500);
+  ASSERT_TRUE(wait_for_dns_count(4, 2000));
+
+  // Fill the wait queue. Since no worker can dequeue, admission must reject
+  // the next request immediately instead of queueing until its deadline.
+  std::vector<std::thread> fillers;
+  fillers.reserve(static_cast<size_t>(capacity));
+  for (int64_t i = 0; i < capacity; ++i) {
+    fillers.emplace_back([] {
+      void* handle = reinterpret_cast<void*>(1);
+      int32_t detail = 0;
+      (void)nrq_net_tcp_connect("dns-queue-fill.invalid", 80, 5000, &handle,
+                                &detail);
+    });
+  }
+  ASSERT_TRUE(wait_for_dns_count(4 + capacity, 5000));
+
+  void* busy_handle = reinterpret_cast<void*>(1);
+  int32_t busy_detail = -1;
+  const auto busy_start = std::chrono::steady_clock::now();
+  const int32_t busy_status = nrq_net_tcp_connect(
+      "dns-busy.invalid", 80, 5000, &busy_handle, &busy_detail);
+  const int64_t busy_elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - busy_start)
+          .count();
+  EXPECT_EQ(busy_status, NRQ_NET_ERR_BUSY);
+  EXPECT_EQ(busy_handle, nullptr);
+  EXPECT_EQ(busy_detail, 0);
+  EXPECT_TRUE(busy_elapsed < 500);
+  EXPECT_EQ(nrq_debug_dns_pending_count(), 4 + capacity);
+
+  // Release every blocked worker. Queued callers then run their lookups and
+  // the pool returns to an empty, usable state.
+  nrq_debug_set_dns_resolve_hook(nullptr);
+  g_dns_hook_state.store(nullptr, std::memory_order_release);
+  state.release.store(true, std::memory_order_release);
+  for (auto& thread : fillers) thread.join();
+  for (auto& thread : workers) thread.join();
+  ASSERT_TRUE(wait_for_dns_count(0, 5000));
+
+  // A later finite-deadline connect is admitted normally and resolves to a
+  // listening local socket, proving the pool drained and recovered.
+  void* listener = nullptr;
+  uint16_t port = 0;
+  int32_t listen_detail = 0;
+  ASSERT_EQ(nrq_net_tcp_listen("127.0.0.1", 0, 4, &listener, &port,
+                               &listen_detail),
+            NRQ_NET_OK);
+  void* recovered_handle = nullptr;
+  int32_t recovered_detail = 0;
+  const int32_t recovered_status = nrq_net_tcp_connect(
+      "127.0.0.1", port, 2000, &recovered_handle, &recovered_detail);
+  EXPECT_EQ(recovered_status, NRQ_NET_OK);
+  if (recovered_handle != nullptr) nrq_net_tcp_close(recovered_handle);
+  if (listener != nullptr) nrq_net_tcp_listener_close(listener);
+  ASSERT_TRUE(wait_for_dns_count(0, 2000));
+}
 #endif
