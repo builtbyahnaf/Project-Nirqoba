@@ -12,6 +12,158 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.129-beta
+
+### Summary of Changes (since `1.125-beta`)
+
+Release label `1.125-beta` -> `1.129-beta`. This pass adds GPU compute
+pipelines with specialization constants, a backend-independent material
+system, advanced rendering (instancing, indirect draw/dispatch, 4-target MRT,
+D24S8 depth/stencil, per-target blending, stencil state, primitive restart,
+subresource/cubemap/array views, mipmap generation, MSAA with resolve,
+capability discovery, timestamps and debug labels), device memory statistics,
+extended transfer commands, pure planning utilities (`gpu_util`,
+`gpu_memory`), and shader/pipeline improvements (compute reflection, interface
+validation, dependency tracking, cache invalidation and a caller-side hot-reload
+tracker). It is additive: no language syntax changed, existing public `gpu`
+APIs remain compatible, CPU-only builds keep working, and the legacy
+`lib/vulkan`/`lib/win32` modules are unchanged.
+
+### Changes in the release
+
+- **Capability and limit discovery (`lib/gpu/gpu_types.nrqba`,
+  `lib/gpu/gpu_vulkan.nrqba`):** new status codes `45..50`
+  (`GPU_ERR_DEVICE_LIMIT`, `GPU_ERR_MATERIAL`, `GPU_ERR_MEMORY_BUDGET`,
+  `GPU_ERR_SPECIALIZATION`, `GPU_ERR_SHADER_INTERFACE`,
+  `GPU_ERR_HOT_RELOAD`); `GpuCapabilities`, `GpuMemoryStats`, `GpuFormatSupport`
+  blit flags (`blit_src`/`blit_dst`), `GPU_VIEW_TYPE_*`, `ImageViewDesc` and
+  `image_view_desc_*` helpers; device-limit and capability queries from real
+  `VkPhysicalDeviceProperties`/limits (`push_constant_limit` from
+  `maxPushConstantsSize`, min-clamped to 128), `format_support` /
+  `format_usage_supported`, image-format-property queries for sample counts
+  (`max_samples`, `max_color_attachments`), and optional
+  `VK_EXT_debug_utils`/`VK_EXT_memory_budget` feature reporting.
+- **Compute pipelines and dispatch (`lib/gpu/gpu_pipeline.nrqba`,
+  `lib/gpu/gpu_shader.nrqba`, `lib/gpu/gpu_vulkan.nrqba`):** compute pipeline
+  descriptors, validation, fingerprint/equality, specialization overrides (up
+  to 16), `ComputePipelineCache` (1..1024, round-robin eviction,
+  `invalidate_shader`), `validate_compute_pipeline_shader` (compute entry,
+  push-constant block vs limit, `LocalSize` workgroup limits, spec constant and
+  override checks), `create_compute_pipeline_with_desc` with cache and native
+  layout-binding checks, legacy `create_compute_pipeline`,
+  `dispatch_compute_async`/`dispatch_compute` with group-count and device
+  dispatch-limit validation, and `dispatch_compute_indirect_async`. Shader
+  reflection now exposes compute workgroup sizes and specialization constants.
+- **Advanced graphics pipelines and rendering (`lib/gpu/gpu_pipeline.nrqba`,
+  `lib/gpu/gpu_vulkan.nrqba`):** per-target blend modes
+  (`pipeline_desc_set_color_blend`), stencil state
+  (`pipeline_desc_set_stencil_state`), primitive restart
+  (`pipeline_desc_set_primitive_restart`), MSAA sample-count helper
+  (`pipeline_desc_set_samples_count`; legacy `pipeline_desc_set_samples` still
+  rejects `samples != 1`). Backend supports up to 4 color targets, D24S8
+  depth/stencil attachments and clears, instanced vertex bindings, direct and
+  indirect draws (single and multi-command), `create_image_ex` with sample
+  counts and `GPU_IMAGE_FLAG_CUBE_COMPATIBLE`, subresource views
+  (`create_image_view_ex`), blit-based `generate_mipmaps`,
+  `readback_image_mip`, and 4×-style MSAA color/depth rendering with resolve
+  (`begin_offscreen_pass_resolve`, single color target only).
+- **Command recording and playback (`lib/gpu/gpu_command.nrqba`,
+  `lib/gpu/gpu_vulkan.nrqba`):** operations expanded to `1..32` (indirect
+  draws, indirect dispatch, fill buffer, clear color/depth image, copy image,
+  blit image, timestamp begin/end, debug label begin/end/insert, barrier, MRT
+  and resolve offscreen passes), `CommandDiagnostic` with operation/state/error
+  op, timestamp capacity/sequence and label depth/byte validation, record-time
+  shape checks, layout-overlay playback with rollback on failure, indirect
+  buffer usage/alignment validation and transfer op playback validation.
+- **Transfers, staging, memory and utilities (`lib/gpu/gpu_util.nrqba`,
+  `lib/gpu/gpu_memory.nrqba`, `lib/gpu/gpu_vulkan.nrqba`):** pure transfer/
+  mip/staging/timestamp/diagnostic planning helpers in `gpu_util`; pure
+  `MemoryBudgetPlan`, `MemoryFragmentation`, first-fit split/coalescing
+  `MemoryPool` and serial-keyed `RetirementQueue` in `gpu_memory`; backend
+  `memory_stats()` tracking live/peak/cumulative allocation bytes, heap sizes
+  and optional `VK_EXT_memory_budget` figures.
+- **Material system (`lib/gpu/gpu_material.nrqba`):** backend-independent
+  `GpuMaterialDesc`, `MaterialParameter`, `MaterialVariantKey`, `MaterialRecord`,
+  parameter/variant validation, variant expansion/fingerprints,
+  `MaterialLibrary` (register/lookup/update/invalidate by name or shader
+  digest, revision and counters; no eviction) and `MaterialVariantCache`
+  (round-robin eviction, pipeline/layout/material invalidation). The material
+  layer is CPU-only policy; no backend material binding API is claimed.
+- **Shader and pipeline tooling (`lib/gpu/gpu_shader.nrqba`,
+  `lib/gpu/gpu_pipeline.nrqba`):** `ShaderDependencySet` (capacity 1..64,
+  dedupe, poll/commit baseline and combined digest, per-file change
+  reporting), `validate_shader_interface(vertex, fragment)`, `ShaderHotReloader`
+  (poll/load/enable with failure fallback), `invalidate_shader` on both
+  pipeline caches and automatic cache invalidation when a shader handle is
+  released, plus timestamps (`read_timestamps` per frame slot) and optional
+  debug labels in the backend.
+- **Fixtures:** 19 new fixtures (6 positive policy fixtures: `gpu_device_limits`,
+  `gpu_util_plans`, `gpu_memory_plans`, `gpu_material_basics`,
+  `gpu_material_library`, `gpu_shader_dependency`; 3 CPU project fixtures:
+  `gpu_pipeline_compute`, `gpu_shader_hot_reload`, `gpu_shader_reflection`;
+  10 hardware `gpu_vulkan_*` fixtures: `gpu_vulkan_capabilities`,
+  `gpu_vulkan_advanced_pipeline`, `gpu_vulkan_command_ops`,
+  `gpu_vulkan_instancing`, `gpu_vulkan_texture_array_cube`,
+  `gpu_vulkan_depth_stencil`, `gpu_vulkan_cubemap_mips`,
+  `gpu_vulkan_msaa_resolve`, `gpu_vulkan_memory_stats`,
+  `gpu_vulkan_timestamps_labels`) plus extended
+  `gpu_vulkan_compute`/`gpu_vulkan_pipeline_cache`/`gpu_vulkan_resources`.
+- **Examples (`examples/gpu_*`):** 9 standalone runnable examples —
+  `gpu_compute_dispatch`, `gpu_material_library`, `gpu_instancing`,
+  `gpu_mrt`, `gpu_depth_stencil`, `gpu_cubemap_mips`, `gpu_msaa_resolve`
+  (hardware-tested on Windows x64), and `gpu_memory_transfer`,
+  `gpu_shader_tools` (CPU-only) — each with a README and expected `*_ok`
+  marker.
+- **Documentation:** new `docs/gpu-compute.md`, `docs/gpu-materials.md`,
+  `docs/gpu-advanced-rendering.md`, `docs/gpu-memory-and-transfers.md`,
+  `docs/gpu-shader-pipelines.md`; updated `docs/gpu-architecture.md`,
+  `docs/gpu-backends.md`, `docs/gpu-diagnostics.md`,
+  `docs/gpu-execution-and-presentation.md`, `docs/gpu-examples.md`,
+  `docs/gpu-limitations.md`, `docs/gpu-resources-and-descriptors.md`,
+  `docs/gpu-synchronization.md`, `docs/gpu-validation-matrix.md`, `TODO.md`
+  and this log.
+
+### Validation and limits
+
+- **Hardware-tested (Windows x64, Intel Iris Xe `0x8086/0x46a8`, Vulkan Loader
+  1.4.313.0, MSVC dev build):** 26 hardware fixtures passed (23
+  `gpu_vulkan_*` + 3 `gpu_win32_*`), including the 10 new `1.129-beta`
+  fixtures. Device features exercised: `VK_EXT_debug_utils`,
+  `VK_EXT_memory_budget`, 4× MSAA (RGBA8 color + D32 depth + resolve),
+  D24S8 depth/stencil, instancing/indirect draws, 4-target MRT, texture
+  arrays, cubemaps, and mipmap generation. `max_samples` reported 8 and
+  `max_color_attachments` 8 on this device.
+- **CPU-only tested:** 17 `positive/gpu_*` fixtures and 6 CPU project fixtures
+  passed (23/23, `Skipped: 0`) covering all backend-independent modules
+  including the new `gpu_util`, `gpu_memory`, `gpu_material` and dependency/
+  hot-reload paths. "CPU-only" means no GPU or Vulkan runtime; it is not a
+  software Vulkan backend.
+- **Combined GPU sweep:** `--filter "gpu"` reported **49 selected, 49 passed,
+  0 failed, 0 skipped**. A skip is never counted as a pass.
+- **Not validated:** no Vulkan SDK or validation layers were installed
+  (`VULKAN_SDK` unset); no GPU-assisted validation or validation-layer run was
+  performed; no software Vulkan ICD was installed or run; device
+  loss/swapchain loss/OOM were not fault-injected on hardware; native Linux
+  x86_64 was not performed; `glslc`/`glslangValidator` were unavailable
+  (fixtures/examples use pure-Python SPIR-V builders or tiny committed `.spv`).
+  None of these is claimed as passing.
+- **Unsupported/deferred:** multi-target MSAA resolve, depth resolve,
+  swapchain/MSAA, sample-position and per-sample shading controls; stencil-only
+  readback/copy helpers; dynamic rendering, secondary command buffers,
+  descriptor set index > 0, more than 4 MRT attachments, per-attachment clear
+  colors, swapchain depth attachments; sub-rect/subresource upload/copy helpers
+  beyond `generate_mipmaps`/`readback_image_mip`; backend transient aliasing
+  and wiring `MemoryPool`/`RetirementQueue`/budget plans into the allocator; a
+  backend material/binding API; non-Windows surface paths and a software
+  backend; device-loss recovery and automatic swapchain recreation;
+  geometry/tessellation/mesh shaders and `LocalSizeId` evaluation; timestamp
+  nanosecond conversion; `GPU_ERR_MEMORY_BUDGET` remains defined but unused by
+  the backend. See `docs/gpu-limitations.md` and the GPU section of `TODO.md`.
+- **Performance:** no formal benchmark suite was run; performance notes are
+  limited to the capacity/eviction behavior documented in the guides.
+
+---
+
 ## Version 1.125-beta
 
 ### Summary of Changes (since `1.117-beta`)
