@@ -318,3 +318,112 @@ TEST(FsStreamRuntimeTest, SameFileComparesPhysicalIdentity) {
             int32_t{0});
   fs::remove_all(root, ec);
 }
+
+TEST(FsStreamRuntimeTest, HandleIdentityDetectsHardLinksAndDistinctFiles) {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::current_path() / "nrq_fs_stream_handle_identity";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  ASSERT_EQ(nrq_fs_create_dir_all(root.string().c_str()), int32_t{0});
+  const string path = (root / "original.txt").string();
+  const string hard_link = (root / "hard-link.txt").string();
+  const string other = (root / "other.txt").string();
+  ASSERT_EQ(nrq_fs_write_bytes(path.c_str(), "identity", 8), int32_t{0});
+  ASSERT_EQ(nrq_fs_write_bytes(other.c_str(), "other", 5), int32_t{0});
+  fs::create_hard_link(path, hard_link, ec);
+  ASSERT_FALSE(ec);
+
+  void* first = nullptr;
+  void* linked = nullptr;
+  void* distinct = nullptr;
+  ASSERT_EQ(nrq_fs_open(path.c_str(), kRead, &first), int32_t{0});
+  ASSERT_EQ(nrq_fs_open(hard_link.c_str(), kRead, &linked), int32_t{0});
+  ASSERT_EQ(nrq_fs_open(other.c_str(), kRead, &distinct), int32_t{0});
+  // Opening the same name twice must also compare equal.
+  void* second = nullptr;
+  ASSERT_EQ(nrq_fs_open(path.c_str(), kRead, &second), int32_t{0});
+
+  int32_t same = -1;
+  ASSERT_EQ(nrq_fs_file_same(first, second, &same), int32_t{0});
+  ASSERT_EQ(same, int32_t{1});
+  same = -1;
+  ASSERT_EQ(nrq_fs_file_same(first, linked, &same), int32_t{0});
+  ASSERT_EQ(same, int32_t{1});
+  same = -1;
+  ASSERT_EQ(nrq_fs_file_same(first, distinct, &same), int32_t{0});
+  ASSERT_EQ(same, int32_t{0});
+
+  same = -1;
+  ASSERT_EQ(nrq_fs_file_same(nullptr, distinct, &same),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(same, int32_t{0});
+  same = -1;
+  ASSERT_EQ(nrq_fs_file_same(first, nullptr, &same),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(same, int32_t{0});
+  ASSERT_EQ(nrq_fs_file_same(first, distinct, nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+
+  ASSERT_EQ(nrq_fs_file_close(second), int32_t{0});
+  ASSERT_EQ(nrq_fs_file_close(linked), int32_t{0});
+  ASSERT_EQ(nrq_fs_file_close(distinct), int32_t{0});
+  ASSERT_EQ(nrq_fs_file_close(first), int32_t{0});
+  fs::remove_all(root, ec);
+}
+
+TEST(FsStreamRuntimeTest, HandleTruncateResizesAndPreservesOffset) {
+  namespace fs = std::filesystem;
+  const fs::path root = fs::current_path() / "nrq_fs_stream_handle_truncate";
+  std::error_code ec;
+  fs::remove_all(root, ec);
+  ASSERT_EQ(nrq_fs_create_dir_all(root.string().c_str()), int32_t{0});
+  const string path = (root / "truncate.txt").string();
+
+  void* file = nullptr;
+  ASSERT_EQ(nrq_fs_open(path.c_str(), kWrite | kCreate | kTruncate, &file),
+            int32_t{0});
+  ASSERT_EQ(nrq_fs_file_write(file, "0123456789", 10), int32_t{0});
+  ASSERT_EQ(nrq_fs_file_seek(file, 4, 0, nullptr), int32_t{0});
+
+  // Shrinking keeps the current offset and reports the new size.
+  ASSERT_EQ(nrq_fs_file_truncate(file, 6), int32_t{0});
+  int64_t size = -1;
+  int64_t pos = -1;
+  ASSERT_EQ(nrq_fs_file_size(file, &size), int32_t{0});
+  ASSERT_EQ(size, int64_t{6});
+  ASSERT_EQ(nrq_fs_file_tell(file, &pos), int32_t{0});
+  ASSERT_EQ(pos, int64_t{4});
+  ASSERT_EQ(nrq_fs_file_truncate(file, -1),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_fs_file_truncate(nullptr, 0),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_fs_file_close(file), int32_t{0});
+  ASSERT_EQ(read_text_file(path.c_str()), string("012345"));
+
+  // Growing extends with zero bytes and leaves the existing prefix intact.
+  file = nullptr;
+  ASSERT_EQ(nrq_fs_open(path.c_str(), kRead | kWrite, &file), int32_t{0});
+  ASSERT_EQ(nrq_fs_file_truncate(file, 8), int32_t{0});
+  ASSERT_EQ(nrq_fs_file_size(file, &size), int32_t{0});
+  ASSERT_EQ(size, int64_t{8});
+  ASSERT_EQ(nrq_fs_file_close(file), int32_t{0});
+  void* raw = nullptr;
+  int64_t length = 0;
+  ASSERT_EQ(nrq_fs_read_bytes(path.c_str(), &raw, &length), int32_t{0});
+  ASSERT_EQ(length, int64_t{8});
+  if (raw != nullptr) {
+    const auto* bytes = static_cast<const unsigned char*>(raw);
+    ASSERT_EQ(string(reinterpret_cast<const char*>(bytes), 6), string("012345"));
+    ASSERT_EQ(bytes[6], static_cast<unsigned char>(0));
+    ASSERT_EQ(bytes[7], static_cast<unsigned char>(0));
+  }
+  nrq_fs_free_bytes(raw);
+
+  // A read-only handle is rejected.
+  file = nullptr;
+  ASSERT_EQ(nrq_fs_open(path.c_str(), kRead, &file), int32_t{0});
+  ASSERT_EQ(nrq_fs_file_truncate(file, 2),
+            static_cast<int32_t>(ERROR_ACCESS_DENIED));
+  ASSERT_EQ(nrq_fs_file_close(file), int32_t{0});
+  fs::remove_all(root, ec);
+}
