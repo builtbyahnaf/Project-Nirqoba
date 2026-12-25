@@ -1,0 +1,68 @@
+import gpu_types;
+
+int function main() {
+    let GpuDeviceLimits limits = device_limits_minimum();
+    print(limits.max_compute_work_group_size_x);
+    print(limits.max_compute_work_group_invocations);
+    print(compute_workgroup_size_fits(limits, 4 as uint32, 4 as uint32, 8 as uint32));
+    print(compute_workgroup_size_fits(limits, 16 as uint32, 16 as uint32, 1 as uint32));
+    print(compute_workgroup_size_fits(limits, 129 as uint32, 1 as uint32, 1 as uint32));
+    print(compute_workgroup_size_fits(limits, 0 as uint32, 1 as uint32, 1 as uint32));
+    print(compute_dispatch_fits(limits, 65535 as uint32, 1 as uint32, 1 as uint32));
+    print(compute_dispatch_fits(limits, 65536 as uint32, 1 as uint32, 1 as uint32));
+    print(compute_shared_memory_fits(limits, 16384 as uint32));
+    print(compute_shared_memory_fits(limits, 16385 as uint32));
+    print(image_mip_count(1024 as uint32, 512 as uint32, 1 as uint32));
+    print(image_mip_count(1 as uint32, 1 as uint32, 1 as uint32));
+    print(image_mip_count(3 as uint32, 3 as uint32, 1 as uint32));
+    let ImageDesc ok = ImageDesc {
+        width: 256 as uint32, height: 256 as uint32, depth: 1 as uint32,
+        mip_levels: 9 as uint32, array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM, usage: GPU_IMAGE_USAGE_SAMPLED,
+        samples: 1 as uint32
+    };
+    print(image_desc_valid_for_limits(ok, limits));
+    let ImageDesc too_many_mips = ImageDesc {
+        width: 256 as uint32, height: 256 as uint32, depth: 1 as uint32,
+        mip_levels: 10 as uint32, array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM, usage: GPU_IMAGE_USAGE_SAMPLED,
+        samples: 1 as uint32
+    };
+    print(image_desc_valid_for_limits(too_many_mips, limits));
+    let ImageDesc too_wide = ImageDesc {
+        width: 4097 as uint32, height: 256 as uint32, depth: 1 as uint32,
+        mip_levels: 1 as uint32, array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM, usage: GPU_IMAGE_USAGE_SAMPLED,
+        samples: 1 as uint32
+    };
+    print(image_desc_valid_for_limits(too_wide, limits));
+    let ImageDesc bad_depth = ImageDesc {
+        width: 64 as uint32, height: 64 as uint32, depth: 1 as uint32,
+        mip_levels: 1 as uint32, array_layers: 1 as uint32,
+        format: GPU_FORMAT_D32_SFLOAT, usage: GPU_IMAGE_USAGE_STORAGE,
+        samples: 1 as uint32
+    };
+    print(image_desc_valid_for_limits(bad_depth, limits));
+    print(format_is_depth(GPU_FORMAT_D24_UNORM_S8_UINT));
+    print(format_has_stencil(GPU_FORMAT_D24_UNORM_S8_UINT));
+    print(format_has_stencil(GPU_FORMAT_D32_SFLOAT));
+    print(format_byte_size(GPU_FORMAT_D24_UNORM_S8_UINT));
+    print(format_byte_size(GPU_FORMAT_RGBA16_SFLOAT));
+    print(format_is_color_target(GPU_FORMAT_RGBA16_SFLOAT));
+    print(format_is_hdr(GPU_FORMAT_RGBA16_SFLOAT));
+    print(format_to_vulkan(GPU_FORMAT_D24_UNORM_S8_UINT));
+    print(format_to_vulkan(GPU_FORMAT_RGBA16_SFLOAT));
+    print(GPU_ERR_DEVICE_LIMIT);
+    print(GPU_ERR_MATERIAL);
+    print(GPU_ERR_MEMORY_BUDGET);
+    print(GPU_ERR_SPECIALIZATION);
+    print(GPU_ERR_SHADER_INTERFACE);
+    print(GPU_ERR_HOT_RELOAD);
+    let GpuCapabilities caps = capabilities_none();
+    print(caps.supports_compute);
+    print(caps.max_samples);
+    let GpuFormatSupport fsup = format_support_empty(GPU_FORMAT_RGBA8_UNORM);
+    print(fsup.format);
+    print(fsup.supported);
+    return 0;
+}

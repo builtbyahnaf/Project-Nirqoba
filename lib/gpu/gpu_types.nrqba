@@ -60,6 +60,12 @@ public const int GPU_ERR_SWAPCHAIN_SUBOPTIMAL = 41;
 public const int GPU_ERR_FRAME_STATE = 42;
 public const int GPU_ERR_FRAME_IN_FLIGHT = 43;
 public const int GPU_ERR_SWAPCHAIN_MINIMIZED = 44;
+public const int GPU_ERR_DEVICE_LIMIT = 45;
+public const int GPU_ERR_MATERIAL = 46;
+public const int GPU_ERR_MEMORY_BUDGET = 47;
+public const int GPU_ERR_SPECIALIZATION = 48;
+public const int GPU_ERR_SHADER_INTERFACE = 49;
+public const int GPU_ERR_HOT_RELOAD = 50;
 
 // Resource kinds tracked by the lifetime registry.
 public const int GPU_KIND_BUFFER = 1;
@@ -121,6 +127,12 @@ public const int GPU_FORMAT_D32_SFLOAT = 7;
 public const int GPU_FORMAT_BGRA8_SRGB = 8;
 public const int GPU_FORMAT_RG32_SFLOAT = 9;
 public const int GPU_FORMAT_RGB32_SFLOAT = 10;
+public const int GPU_FORMAT_D24_UNORM_S8_UINT = 11;
+public const int GPU_FORMAT_RGBA16_SFLOAT = 12;
+
+// Image creation flags (orthogonal to usage bits).
+public const uint32 GPU_IMAGE_FLAG_CUBE_COMPATIBLE = 0x00000001;
+public const uint32 GPU_IMAGE_FLAG_ALL = 0x00000001;
 
 // Image layouts used by barrier planning and backend conversion.
 public const int GPU_LAYOUT_UNDEFINED = 0;
@@ -224,6 +236,235 @@ public struct ViewportDesc {
     public float max_depth;
 }
 
+// Device limits discovered from the physical device. The default value mirrors
+// the minimum guarantees required by the Vulkan specification for a baseline
+// device, so CPU-only policy tests have a realistic reference profile.
+public struct GpuDeviceLimits {
+    public uint32 max_image_dimension_1d;
+    public uint32 max_image_dimension_2d;
+    public uint32 max_image_dimension_3d;
+    public uint32 max_image_dimension_cube;
+    public uint32 max_image_array_layers;
+    public uint32 max_uniform_buffer_range;
+    public uint32 max_storage_buffer_range;
+    public uint32 max_push_constants_size;
+    public uint32 max_memory_allocation_count;
+    public uint32 max_sampler_allocation_count;
+    public uint64 buffer_image_granularity;
+    public uint32 max_bound_descriptor_sets;
+    public uint32 max_per_stage_descriptor_samplers;
+    public uint32 max_per_stage_descriptor_uniform_buffers;
+    public uint32 max_per_stage_descriptor_storage_buffers;
+    public uint32 max_per_stage_descriptor_sampled_images;
+    public uint32 max_per_stage_descriptor_storage_images;
+    public uint32 max_vertex_input_attributes;
+    public uint32 max_vertex_input_bindings;
+    public uint32 max_vertex_output_components;
+    public uint32 max_fragment_input_components;
+    public uint32 max_fragment_output_attachments;
+    public uint32 max_compute_shared_memory_size;
+    public uint32 max_compute_work_group_count_x;
+    public uint32 max_compute_work_group_count_y;
+    public uint32 max_compute_work_group_count_z;
+    public uint32 max_compute_work_group_invocations;
+    public uint32 max_compute_work_group_size_x;
+    public uint32 max_compute_work_group_size_y;
+    public uint32 max_compute_work_group_size_z;
+}
+
+// Backend-independent feature and capability report. Boolean fields are true
+// only when the backend verified support on the active device; `has_*` flags
+// describe the Vulkan device rather than a promised runtime feature.
+public struct GpuCapabilities {
+    public bool has_graphics;
+    public bool has_compute;
+    public bool has_transfer;
+    public bool has_swapchain;
+    public bool has_timeline_semaphores;
+    public bool has_debug_labels;
+    public bool has_memory_budget;
+    public bool has_dynamic_rendering;
+    public bool supports_compute;
+    public bool supports_instancing;
+    public bool supports_indirect_dispatch;
+    public bool supports_indirect_draw;
+    public bool supports_specialization_constants;
+    public bool supports_timestamps;
+    public bool supports_texture_arrays;
+    public bool supports_cubemaps;
+    public bool supports_3d_images;
+    public bool supports_storage_images;
+    public bool supports_multisample;
+    public uint32 max_samples;
+    public uint32 max_color_attachments;
+}
+
+// Format feature report derived from VkFormatProperties.
+public struct GpuFormatSupport {
+    public int format;
+    public bool supported;
+    public bool buffer_vertex;
+    public bool linear_filter;
+    public bool sampled_image;
+    public bool storage_image;
+    public bool color_attachment;
+    public bool depth_attachment;
+    public bool blend;
+    public bool transfer_src;
+    public bool transfer_dst;
+}
+
+public GpuDeviceLimits function device_limits_minimum() {
+    return GpuDeviceLimits {
+        max_image_dimension_1d: 4096 as uint32,
+        max_image_dimension_2d: 4096 as uint32,
+        max_image_dimension_3d: 256 as uint32,
+        max_image_dimension_cube: 4096 as uint32,
+        max_image_array_layers: 256 as uint32,
+        max_uniform_buffer_range: 16384 as uint32,
+        max_storage_buffer_range: 134217728 as uint32,
+        max_push_constants_size: 128 as uint32,
+        max_memory_allocation_count: 4096 as uint32,
+        max_sampler_allocation_count: 4000 as uint32,
+        buffer_image_granularity: 1 as uint64,
+        max_bound_descriptor_sets: 4 as uint32,
+        max_per_stage_descriptor_samplers: 16 as uint32,
+        max_per_stage_descriptor_uniform_buffers: 12 as uint32,
+        max_per_stage_descriptor_storage_buffers: 4 as uint32,
+        max_per_stage_descriptor_sampled_images: 16 as uint32,
+        max_per_stage_descriptor_storage_images: 4 as uint32,
+        max_vertex_input_attributes: 16 as uint32,
+        max_vertex_input_bindings: 16 as uint32,
+        max_vertex_output_components: 64 as uint32,
+        max_fragment_input_components: 64 as uint32,
+        max_fragment_output_attachments: 4 as uint32,
+        max_compute_shared_memory_size: 16384 as uint32,
+        max_compute_work_group_count_x: 65535 as uint32,
+        max_compute_work_group_count_y: 65535 as uint32,
+        max_compute_work_group_count_z: 65535 as uint32,
+        max_compute_work_group_invocations: 128 as uint32,
+        max_compute_work_group_size_x: 128 as uint32,
+        max_compute_work_group_size_y: 128 as uint32,
+        max_compute_work_group_size_z: 64 as uint32
+    };
+}
+
+public GpuCapabilities function capabilities_none() {
+    return GpuCapabilities {
+        has_graphics: false,
+        has_compute: false,
+        has_transfer: false,
+        has_swapchain: false,
+        has_timeline_semaphores: false,
+        has_debug_labels: false,
+        has_memory_budget: false,
+        has_dynamic_rendering: false,
+        supports_compute: false,
+        supports_instancing: false,
+        supports_indirect_dispatch: false,
+        supports_indirect_draw: false,
+        supports_specialization_constants: false,
+        supports_timestamps: false,
+        supports_texture_arrays: false,
+        supports_cubemaps: false,
+        supports_3d_images: false,
+        supports_storage_images: false,
+        supports_multisample: false,
+        max_samples: 1 as uint32,
+        max_color_attachments: 0 as uint32
+    };
+}
+
+public GpuFormatSupport function format_support_empty(int format) {
+    return GpuFormatSupport {
+        format: format,
+        supported: false,
+        buffer_vertex: false,
+        linear_filter: false,
+        sampled_image: false,
+        storage_image: false,
+        color_attachment: false,
+        depth_attachment: false,
+        blend: false,
+        transfer_src: false,
+        transfer_dst: false
+    };
+}
+
+public bool function compute_workgroup_size_fits(
+    GpuDeviceLimits limits,
+    uint32 x,
+    uint32 y,
+    uint32 z
+) {
+    if (x == (0 as uint32) || y == (0 as uint32) || z == (0 as uint32)) {
+        return false;
+    }
+    if (x > limits.max_compute_work_group_size_x
+        || y > limits.max_compute_work_group_size_y
+        || z > limits.max_compute_work_group_size_z) {
+        return false;
+    }
+    let uint64 invocations = (x as uint64) * (y as uint64) * (z as uint64);
+    return invocations <= (limits.max_compute_work_group_invocations as uint64);
+}
+
+public bool function compute_dispatch_fits(
+    GpuDeviceLimits limits,
+    uint32 x,
+    uint32 y,
+    uint32 z
+) {
+    if (x == (0 as uint32) || y == (0 as uint32) || z == (0 as uint32)) {
+        return false;
+    }
+    return x <= limits.max_compute_work_group_count_x
+        && y <= limits.max_compute_work_group_count_y
+        && z <= limits.max_compute_work_group_count_z;
+}
+
+public bool function compute_shared_memory_fits(
+    GpuDeviceLimits limits,
+    uint32 bytes
+) {
+    return bytes <= limits.max_compute_shared_memory_size;
+}
+
+public uint32 function image_mip_count(uint32 width, uint32 height, uint32 depth) {
+    if (width == (0 as uint32) || height == (0 as uint32) || depth == (0 as uint32)) {
+        return 0 as uint32;
+    }
+    var uint32 largest = width;
+    if (height > largest) { largest = height; }
+    if (depth > largest) { largest = depth; }
+    var uint32 levels = 1 as uint32;
+    while (largest > (1 as uint32)) {
+        largest = largest / (2 as uint32);
+        levels = levels + (1 as uint32);
+    }
+    return levels;
+}
+
+public bool function image_desc_valid_for_limits(ImageDesc desc, GpuDeviceLimits limits) {
+    if (!image_desc_valid(desc)) {
+        return false;
+    }
+    if (desc.width > limits.max_image_dimension_2d
+        || desc.height > limits.max_image_dimension_2d) {
+        return false;
+    }
+    if (desc.depth > (1 as uint32) && desc.depth > limits.max_image_dimension_3d) {
+        return false;
+    }
+    if (desc.array_layers > limits.max_image_array_layers) {
+        return false;
+    }
+    if (desc.mip_levels > image_mip_count(desc.width, desc.height, desc.depth)) {
+        return false;
+    }
+    return true;
+}
+
 public GpuHandle function handle_null() {
     return GpuHandle { index: 0 as uint32, generation: 0 as uint32 };
 }
@@ -242,10 +483,11 @@ public int function format_byte_size(int format) {
     if (format == GPU_FORMAT_RGBA8_UNORM || format == GPU_FORMAT_RGBA8_SRGB
         || format == GPU_FORMAT_BGRA8_UNORM || format == GPU_FORMAT_BGRA8_SRGB
         || format == GPU_FORMAT_R32_UINT
-        || format == GPU_FORMAT_R32_SFLOAT || format == GPU_FORMAT_D32_SFLOAT) {
+        || format == GPU_FORMAT_R32_SFLOAT || format == GPU_FORMAT_D32_SFLOAT
+        || format == GPU_FORMAT_D24_UNORM_S8_UINT) {
         return 4;
     }
-    if (format == GPU_FORMAT_RG32_SFLOAT) {
+    if (format == GPU_FORMAT_RG32_SFLOAT || format == GPU_FORMAT_RGBA16_SFLOAT) {
         return 8;
     }
     if (format == GPU_FORMAT_RGB32_SFLOAT) {
@@ -258,12 +500,24 @@ public int function format_byte_size(int format) {
 }
 
 public bool function format_is_depth(int format) {
-    return format == GPU_FORMAT_D32_SFLOAT;
+    return format == GPU_FORMAT_D32_SFLOAT
+        || format == GPU_FORMAT_D24_UNORM_S8_UINT;
+}
+
+public bool function format_has_stencil(int format) {
+    return format == GPU_FORMAT_D24_UNORM_S8_UINT;
 }
 
 public bool function format_is_color_target(int format) {
     return format == GPU_FORMAT_RGBA8_UNORM || format == GPU_FORMAT_RGBA8_SRGB
-        || format == GPU_FORMAT_BGRA8_UNORM || format == GPU_FORMAT_BGRA8_SRGB;
+        || format == GPU_FORMAT_BGRA8_UNORM || format == GPU_FORMAT_BGRA8_SRGB
+        || format == GPU_FORMAT_RGBA16_SFLOAT;
+}
+
+public bool function format_is_hdr(int format) {
+    return format == GPU_FORMAT_RGBA16_SFLOAT
+        || format == GPU_FORMAT_RGBA32_SFLOAT
+        || format == GPU_FORMAT_RGB32_SFLOAT;
 }
 
 public bool function format_is_storage_capable(int format) {
@@ -339,6 +593,8 @@ public uint32 function format_to_vulkan(int format) {
     if (format == GPU_FORMAT_R32_SFLOAT) { return 100 as uint32; }
     if (format == GPU_FORMAT_RGBA32_SFLOAT) { return 109 as uint32; }
     if (format == GPU_FORMAT_D32_SFLOAT) { return 126 as uint32; }
+    if (format == GPU_FORMAT_D24_UNORM_S8_UINT) { return 129 as uint32; }
+    if (format == GPU_FORMAT_RGBA16_SFLOAT) { return 97 as uint32; }
     return 0 as uint32;
 }
 

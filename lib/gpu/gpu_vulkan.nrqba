@@ -654,6 +654,69 @@ type GpuPFN_vkCmdBindIndexBuffer = ptr fn(
     int32
 ) -> void;
 
+// Prefix of `VkPhysicalDeviceLimits` up through the compute work-group fields.
+// Declaring the members in header order under `@repr(C)` lets the compiler
+// reproduce the Vulkan ABI offsets (including the 8-byte alignment of
+// `VkDeviceSize` fields) without a hand-maintained offset table.
+@repr(C)
+struct GpuVkPhysicalDeviceLimitsPrefix {
+    uint32 maxImageDimension1D;
+    uint32 maxImageDimension2D;
+    uint32 maxImageDimension3D;
+    uint32 maxImageDimensionCube;
+    uint32 maxImageArrayLayers;
+    uint32 maxTexelBufferElements;
+    uint32 maxUniformBufferRange;
+    uint32 maxStorageBufferRange;
+    uint32 maxPushConstantsSize;
+    uint32 maxMemoryAllocationCount;
+    uint32 maxSamplerAllocationCount;
+    uint64 bufferImageGranularity;
+    uint64 sparseAddressSpaceSize;
+    uint32 maxBoundDescriptorSets;
+    uint32 maxPerStageDescriptorSamplers;
+    uint32 maxPerStageDescriptorUniformBuffers;
+    uint32 maxPerStageDescriptorStorageBuffers;
+    uint32 maxPerStageDescriptorSampledImages;
+    uint32 maxPerStageDescriptorStorageImages;
+    uint32 maxPerStageDescriptorInputAttachments;
+    uint32 maxPerStageResources;
+    uint32 maxDescriptorSetSamplers;
+    uint32 maxDescriptorSetUniformBuffers;
+    uint32 maxDescriptorSetUniformBuffersDynamic;
+    uint32 maxDescriptorSetStorageBuffers;
+    uint32 maxDescriptorSetStorageBuffersDynamic;
+    uint32 maxDescriptorSetSampledImages;
+    uint32 maxDescriptorSetStorageImages;
+    uint32 maxDescriptorSetInputAttachments;
+    uint32 maxVertexInputAttributes;
+    uint32 maxVertexInputBindings;
+    uint32 maxVertexInputAttributeOffset;
+    uint32 maxVertexInputBindingStride;
+    uint32 maxVertexOutputComponents;
+    uint32 maxTessellationGenerationLevel;
+    uint32 maxTessellationPatchSize;
+    uint32 maxTessellationControlPerVertexInputComponents;
+    uint32 maxTessellationControlPerVertexOutputComponents;
+    uint32 maxTessellationControlPerPatchOutputComponents;
+    uint32 maxTessellationControlTotalOutputComponents;
+    uint32 maxTessellationEvaluationInputComponents;
+    uint32 maxTessellationEvaluationOutputComponents;
+    uint32 maxGeometryShaderInvocations;
+    uint32 maxGeometryInputComponents;
+    uint32 maxGeometryOutputComponents;
+    uint32 maxGeometryOutputVertices;
+    uint32 maxGeometryTotalOutputComponents;
+    uint32 maxFragmentInputComponents;
+    uint32 maxFragmentOutputAttachments;
+    uint32 maxFragmentDualSrcAttachments;
+    uint32 maxFragmentCombinedOutputResources;
+    uint32 maxComputeSharedMemorySize;
+    uint32[3] maxComputeWorkGroupCount;
+    uint32 maxComputeWorkGroupInvocations;
+    uint32[3] maxComputeWorkGroupSize;
+}
+
 @repr(C)
 struct GpuPhysicalDevicePropertiesPrefix {
     uint32 apiVersion;
@@ -662,6 +725,8 @@ struct GpuPhysicalDevicePropertiesPrefix {
     uint32 deviceID;
     int32 deviceType;
     byte[256] deviceName;
+    byte[16] pipelineCacheUUID;
+    GpuVkPhysicalDeviceLimitsPrefix limits;
 }
 
 public class GpuVkInstance {
@@ -1805,6 +1870,7 @@ struct NativeSlot {
     int[4] color_formats;
     int32 depth_format;
     int32 samples;
+    uint32 image_flags;
 }
 
 NativeSlot function zero_native_slot() {
@@ -1865,7 +1931,8 @@ NativeSlot function zero_native_slot() {
         color_count: 0 as int32,
         color_formats: [z, z, z, z],
         depth_format: 0 as int32,
-        samples: 0 as int32
+        samples: 0 as int32,
+        image_flags: 0 as uint32
     };
 }
 
@@ -2053,7 +2120,59 @@ int32 function vk_aspect_for_format(int format) {
     if (format == GPU_FORMAT_D32_SFLOAT) {
         return vulkan_types.VK_IMAGE_ASPECT_DEPTH_BIT as int32;
     }
+    if (format == GPU_FORMAT_D24_UNORM_S8_UINT) {
+        return (vulkan_types.VK_IMAGE_ASPECT_DEPTH_BIT
+            | vulkan_types.VK_IMAGE_ASPECT_STENCIL_BIT) as int32;
+    }
     return vulkan_types.VK_IMAGE_ASPECT_COLOR_BIT as int32;
+}
+
+uint32 function vk_samples_for_count(uint32 samples) {
+    if (samples == (1 as uint32)) { return vulkan_types.VK_SAMPLE_COUNT_1_BIT; }
+    if (samples == (2 as uint32)) { return vulkan_types.VK_SAMPLE_COUNT_2_BIT; }
+    if (samples == (4 as uint32)) { return vulkan_types.VK_SAMPLE_COUNT_4_BIT; }
+    if (samples == (8 as uint32)) { return vulkan_types.VK_SAMPLE_COUNT_8_BIT; }
+    if (samples == (16 as uint32)) { return vulkan_types.VK_SAMPLE_COUNT_16_BIT; }
+    if (samples == (32 as uint32)) { return vulkan_types.VK_SAMPLE_COUNT_32_BIT; }
+    if (samples == (64 as uint32)) { return vulkan_types.VK_SAMPLE_COUNT_64_BIT; }
+    return 0 as uint32;
+}
+
+GpuDeviceLimits function device_limits_from_prefix(
+    GpuVkPhysicalDeviceLimitsPrefix raw
+) {
+    return GpuDeviceLimits {
+        max_image_dimension_1d: raw.maxImageDimension1D,
+        max_image_dimension_2d: raw.maxImageDimension2D,
+        max_image_dimension_3d: raw.maxImageDimension3D,
+        max_image_dimension_cube: raw.maxImageDimensionCube,
+        max_image_array_layers: raw.maxImageArrayLayers,
+        max_uniform_buffer_range: raw.maxUniformBufferRange,
+        max_storage_buffer_range: raw.maxStorageBufferRange,
+        max_push_constants_size: raw.maxPushConstantsSize,
+        max_memory_allocation_count: raw.maxMemoryAllocationCount,
+        max_sampler_allocation_count: raw.maxSamplerAllocationCount,
+        buffer_image_granularity: raw.bufferImageGranularity,
+        max_bound_descriptor_sets: raw.maxBoundDescriptorSets,
+        max_per_stage_descriptor_samplers: raw.maxPerStageDescriptorSamplers,
+        max_per_stage_descriptor_uniform_buffers: raw.maxPerStageDescriptorUniformBuffers,
+        max_per_stage_descriptor_storage_buffers: raw.maxPerStageDescriptorStorageBuffers,
+        max_per_stage_descriptor_sampled_images: raw.maxPerStageDescriptorSampledImages,
+        max_per_stage_descriptor_storage_images: raw.maxPerStageDescriptorStorageImages,
+        max_vertex_input_attributes: raw.maxVertexInputAttributes,
+        max_vertex_input_bindings: raw.maxVertexInputBindings,
+        max_vertex_output_components: raw.maxVertexOutputComponents,
+        max_fragment_input_components: raw.maxFragmentInputComponents,
+        max_fragment_output_attachments: raw.maxFragmentOutputAttachments,
+        max_compute_shared_memory_size: raw.maxComputeSharedMemorySize,
+        max_compute_work_group_count_x: raw.maxComputeWorkGroupCount[0],
+        max_compute_work_group_count_y: raw.maxComputeWorkGroupCount[1],
+        max_compute_work_group_count_z: raw.maxComputeWorkGroupCount[2],
+        max_compute_work_group_invocations: raw.maxComputeWorkGroupInvocations,
+        max_compute_work_group_size_x: raw.maxComputeWorkGroupSize[0],
+        max_compute_work_group_size_y: raw.maxComputeWorkGroupSize[1],
+        max_compute_work_group_size_z: raw.maxComputeWorkGroupSize[2]
+    };
 }
 
 bool function render_target_layouts_equal(RenderTargetLayout a, RenderTargetLayout b) {
@@ -2194,6 +2313,7 @@ public class VulkanGpu {
     private uint32 device_id;
     private int32 device_type;
     private uint32 push_constant_limit;
+    private GpuDeviceLimits device_limits_cache;
     private bool device_lost;
     private bool shut_down;
     private bool has_surface_ext;
@@ -2597,6 +2717,8 @@ public class VulkanGpu {
             name_bytes[name_len] = prop_prefix[0].deviceName[name_len];
             name_len = name_len + 1;
         }
+        let GpuVkPhysicalDeviceLimitsPrefix raw_limits = prop_prefix[0].limits;
+        let GpuDeviceLimits discovered_limits = device_limits_from_prefix(raw_limits);
         memory.deallocate(prop_raw);
 
         var ptr vulkan_types.VkPhysicalDeviceMemoryProperties mem_props =
@@ -2747,8 +2869,12 @@ public class VulkanGpu {
             si = si + 1;
         }
 
-        // Vulkan's minPushConstantRange is not exposed without a struct cast;
-        // 128 bytes is the required minimum guaranteed by the specification.
+        // The specification guarantees at least 128 bytes of push constants; a
+        // device that reports less (or zero) is clamped to that minimum.
+        var uint32 discovered_push_limit = discovered_limits.max_push_constants_size;
+        if (discovered_push_limit < (128 as uint32)) {
+            discovered_push_limit = 128 as uint32;
+        }
         var VulkanGpu gpu = VulkanGpu {
             vk_instance: vk_inst,
             vk_device: vk_dev,
@@ -2783,7 +2909,8 @@ public class VulkanGpu {
             vendor_id: vendor_id,
             device_id: device_id,
             device_type: device_type,
-            push_constant_limit: 128 as uint32,
+            push_constant_limit: discovered_push_limit,
+            device_limits_cache: discovered_limits,
             device_lost: false,
             shut_down: false,
             has_surface_ext: has_surface_ext,
@@ -5245,6 +5372,94 @@ public class VulkanGpu {
     public function device_id() -> uint32 { return self.device_id; }
     public function gpu_device_type() -> int32 { return self.device_type; }
     public function push_constant_limit() -> uint32 { return self.push_constant_limit; }
+
+    public function device_limits() -> GpuDeviceLimits {
+        return self.device_limits_cache;
+    }
+
+    public function format_support(int format) -> GpuFormatSupport {
+        var GpuFormatSupport out = format_support_empty(format);
+        let uint32 vk_format = format_to_vulkan(format);
+        if (vk_format == (0 as uint32) || self.shut_down) {
+            return out;
+        }
+        var vulkan_types.VkFormatProperties props = vulkan_types.VkFormatProperties {
+            linearTilingFeatures: 0 as uint32,
+            optimalTilingFeatures: 0 as uint32,
+            bufferFeatures: 0 as uint32
+        };
+        self.vk_instance.get_format_properties(
+            self.physical_device, vk_format, &props);
+        let uint32 opt = props.optimalTilingFeatures;
+        let uint32 buf = props.bufferFeatures;
+        out.buffer_vertex = (buf & vulkan_types.VK_FORMAT_FEATURE_VERTEX_BUFFER_BIT) != (0 as uint32);
+        out.linear_filter = (opt & vulkan_types.VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != (0 as uint32);
+        out.sampled_image = (opt & vulkan_types.VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != (0 as uint32);
+        out.storage_image = (opt & vulkan_types.VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != (0 as uint32);
+        out.color_attachment = (opt & vulkan_types.VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != (0 as uint32);
+        out.depth_attachment = (opt & vulkan_types.VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != (0 as uint32);
+        out.blend = (opt & vulkan_types.VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != (0 as uint32);
+        out.transfer_src = (opt & vulkan_types.VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) != (0 as uint32);
+        out.transfer_dst = (opt & vulkan_types.VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != (0 as uint32);
+        out.supported = (opt != (0 as uint32)) || (buf != (0 as uint32));
+        return out;
+    }
+
+    public function format_usage_supported(int format, uint32 usage) -> bool {
+        let GpuFormatSupport fs = self.format_support(format);
+        if (!fs.supported) {
+            return false;
+        }
+        if ((usage & GPU_IMAGE_USAGE_SAMPLED) != (0 as uint32) && !fs.sampled_image) {
+            return false;
+        }
+        if ((usage & GPU_IMAGE_USAGE_STORAGE) != (0 as uint32) && !fs.storage_image) {
+            return false;
+        }
+        if ((usage & GPU_IMAGE_USAGE_COLOR_ATTACHMENT) != (0 as uint32) && !fs.color_attachment) {
+            return false;
+        }
+        if ((usage & GPU_IMAGE_USAGE_DEPTH_ATTACHMENT) != (0 as uint32) && !fs.depth_attachment) {
+            return false;
+        }
+        if ((usage & GPU_IMAGE_USAGE_TRANSFER_SRC) != (0 as uint32) && !fs.transfer_src) {
+            return false;
+        }
+        if ((usage & GPU_IMAGE_USAGE_TRANSFER_DST) != (0 as uint32) && !fs.transfer_dst) {
+            return false;
+        }
+        return true;
+    }
+
+    public function capabilities() -> GpuCapabilities {
+        let bool has_g = self.qfam_graphics >= (0 as int32);
+        let bool has_c = self.qfam_compute >= (0 as int32);
+        let bool has_t = self.qfam_transfer >= (0 as int32);
+        let GpuFormatSupport rgba32 = self.format_support(GPU_FORMAT_RGBA32_SFLOAT);
+        return GpuCapabilities {
+            has_graphics: has_g,
+            has_compute: has_c,
+            has_transfer: has_t,
+            has_swapchain: self.has_swapchain_ext,
+            has_timeline_semaphores: true,
+            has_debug_labels: false,
+            has_memory_budget: false,
+            has_dynamic_rendering: false,
+            supports_compute: has_c,
+            supports_instancing: has_g,
+            supports_indirect_dispatch: false,
+            supports_indirect_draw: false,
+            supports_specialization_constants: false,
+            supports_timestamps: false,
+            supports_texture_arrays: false,
+            supports_cubemaps: false,
+            supports_3d_images: has_g || has_c,
+            supports_storage_images: rgba32.storage_image,
+            supports_multisample: false,
+            max_samples: 1 as uint32,
+            max_color_attachments: self.device_limits_cache.max_fragment_output_attachments
+        };
+    }
 
     public function has_queue(int queue_class) -> bool {
         return self.queue_family(queue_class) >= (0 as int32);
@@ -8232,11 +8447,23 @@ public class VulkanGpu {
         int gpu_format,
         uint32 mip_levels,
         uint32 array_layers,
+        uint32 image_flags,
         borrow mut ptr vulkan_types.VkImageView out_view
     ) -> vulkan_types.VkResult {
         var view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_2D;
-        if (image_type == vulkan_types.VK_IMAGE_TYPE_1D) { view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_1D; }
-        if (image_type == vulkan_types.VK_IMAGE_TYPE_3D) { view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_3D; }
+        if (image_type == vulkan_types.VK_IMAGE_TYPE_1D) {
+            view_type = array_layers > (1 as uint32)
+                ? vulkan_types.VK_IMAGE_VIEW_TYPE_1D_ARRAY
+                : vulkan_types.VK_IMAGE_VIEW_TYPE_1D;
+        } else if (image_type == vulkan_types.VK_IMAGE_TYPE_3D) {
+            view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_3D;
+        } else if ((image_flags & GPU_IMAGE_FLAG_CUBE_COMPATIBLE) != (0 as uint32)) {
+            view_type = array_layers > (6 as uint32)
+                ? vulkan_types.VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
+                : vulkan_types.VK_IMAGE_VIEW_TYPE_CUBE;
+        } else if (array_layers > (1 as uint32)) {
+            view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        }
         let int32 vk_format = format_to_vulkan(gpu_format) as int32;
         var vulkan_types.VkImageViewCreateInfo view_info = vulkan_types.VkImageViewCreateInfo {
             sType: vulkan_types.VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -8263,6 +8490,23 @@ public class VulkanGpu {
     }
 
     public function create_image(ImageDesc desc) -> result.Result<GpuHandle, int> {
+        // Pre-1.129 contract: the baseline entry point accepts single-sample
+        // images only. Structural validation still runs first so malformed
+        // descriptors keep reporting `GPU_ERR_INVALID_ARGUMENT`. Multisampled
+        // images and image-creation flags go through `create_image_ex`.
+        if (!image_desc_valid(desc)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (desc.samples != (1 as uint32)) {
+            return result.err(GPU_ERR_UNSUPPORTED);
+        }
+        return self.create_image_ex(desc, 0 as uint32);
+    }
+
+    public function create_image_ex(
+        ImageDesc desc,
+        uint32 image_flags
+    ) -> result.Result<GpuHandle, int> {
         if (self.shut_down) {
             return result.err(GPU_ERR_INVALID_HANDLE);
         }
@@ -8272,15 +8516,31 @@ public class VulkanGpu {
         if (!image_desc_valid(desc)) {
             return result.err(GPU_ERR_INVALID_ARGUMENT);
         }
-        if (desc.samples != (1 as uint32)) {
-            return result.err(GPU_ERR_UNSUPPORTED);
+        if ((image_flags & (~GPU_IMAGE_FLAG_ALL)) != (0 as uint32)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (!image_desc_valid_for_limits(desc, self.device_limits_cache)) {
+            return result.err(GPU_ERR_DEVICE_LIMIT);
+        }
+        let uint32 vk_samples = vk_samples_for_count(desc.samples);
+        if (vk_samples == (0 as uint32)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
         }
         let int32 vk_format = format_to_vulkan(desc.format) as int32;
         if (vk_format == (0 as int32)) {
             return result.err(GPU_ERR_UNSUPPORTED);
         }
+        if (!self.format_usage_supported(desc.format, desc.usage)) {
+            return result.err(GPU_ERR_UNSUPPORTED);
+        }
         if (desc.depth > (1 as uint32) && desc.array_layers != (1 as uint32)) {
             return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if ((image_flags & GPU_IMAGE_FLAG_CUBE_COMPATIBLE) != (0 as uint32)) {
+            if (desc.depth != (1 as uint32) || desc.width != desc.height
+                || (desc.array_layers % (6 as uint32)) != (0 as uint32)) {
+                return result.err(GPU_ERR_INVALID_ARGUMENT);
+            }
         }
         var GpuHandle handle = handle_null();
         switch (self.registry.create_image(desc)) {
@@ -8303,10 +8563,15 @@ public class VulkanGpu {
         if (desc.depth > (1 as uint32)) {
             image_type = vulkan_types.VK_IMAGE_TYPE_3D;
         }
+        var uint32 vk_image_flags = 0 as uint32;
+        if ((image_flags & GPU_IMAGE_FLAG_CUBE_COMPATIBLE) != (0 as uint32)) {
+            vk_image_flags = vk_image_flags
+                | vulkan_types.VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+        }
         var vulkan_types.VkImageCreateInfo info = vulkan_types.VkImageCreateInfo {
             sType: vulkan_types.VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
             pNext: nullptr,
-            flags: 0 as uint32,
+            flags: vk_image_flags,
             imageType: image_type,
             format: vk_format as uint32,
             extent: vulkan_types.VkExtent3D {
@@ -8316,7 +8581,7 @@ public class VulkanGpu {
             },
             mipLevels: desc.mip_levels,
             arrayLayers: desc.array_layers,
-            samples: vulkan_types.VK_SAMPLE_COUNT_1_BIT,
+            samples: vk_samples,
             tiling: vulkan_types.VK_IMAGE_TILING_OPTIMAL,
             usage: image_usage_to_vulkan(desc.usage),
             sharingMode: sharing,
@@ -8382,7 +8647,7 @@ public class VulkanGpu {
         @Nullable var vulkan_types.VkImageView default_view = nullptr;
         let vulkan_types.VkResult made_view = self.create_view_native(
             raw_image, image_type, desc.format, desc.mip_levels, desc.array_layers,
-            &default_view);
+            image_flags, &default_view);
         if (made_view != vulkan_types.VK_SUCCESS || default_view == nullptr) {
             self.vk_device.free_memory(memory);
             self.vk_device.destroy_image(raw_image);
@@ -8410,6 +8675,8 @@ public class VulkanGpu {
         ns.array_layers = desc.array_layers;
         ns.format = desc.format as int32;
         ns.current_layout = GPU_LAYOUT_UNDEFINED as int32;
+        ns.samples = desc.samples as int32;
+        ns.image_flags = image_flags;
         ns.image_handle = GpuHandle { index: handle.index, generation: handle.generation };
         ns.self_handle = GpuHandle { index: handle.index, generation: handle.generation };
         self.slots[handle.index as int] = ns;
@@ -8437,7 +8704,8 @@ public class VulkanGpu {
         }
         let vulkan_types.VkResult made_view = self.create_view_native(
             image_slot.image, image_type, image_slot.format as int,
-            image_slot.mip_levels, image_slot.array_layers, &view);
+            image_slot.mip_levels, image_slot.array_layers,
+            image_slot.image_flags, &view);
         if (made_view != vulkan_types.VK_SUCCESS || view == nullptr) {
             let bool ignored = match self.registry.release(handle) {
                 Result.Ok(bool ok) => ok,

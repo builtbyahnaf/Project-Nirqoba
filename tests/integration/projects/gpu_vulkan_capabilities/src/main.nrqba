@@ -1,0 +1,141 @@
+import result;
+import gpu_types;
+import gpu_vulkan;
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): {
+            return ok ? 0 : -1;
+        }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function main() {
+    let result.Result<VulkanGpu, int> made = VulkanGpu.create(64);
+    switch (made) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            print(gpu.is_valid() ? 1 : 0);
+            let GpuDeviceLimits limits = gpu.device_limits();
+            print(limits.max_image_dimension_2d >= (4096 as uint32) ? 1 : 0);
+            print(limits.max_image_dimension_3d >= (256 as uint32) ? 1 : 0);
+            print(limits.max_image_array_layers >= (64 as uint32) ? 1 : 0);
+            print(limits.max_push_constants_size >= (128 as uint32) ? 1 : 0);
+            print(gpu.push_constant_limit() == limits.max_push_constants_size ? 1 : 0);
+            print(limits.buffer_image_granularity >= (1 as uint64) ? 1 : 0);
+            print(limits.max_memory_allocation_count >= (4096 as uint32) ? 1 : 0);
+            print(limits.max_compute_work_group_invocations >= (128 as uint32) ? 1 : 0);
+            print(limits.max_compute_shared_memory_size >= (16384 as uint32) ? 1 : 0);
+            print(limits.max_compute_work_group_count_x >= (65535 as uint32) ? 1 : 0);
+            print(limits.max_fragment_output_attachments >= (4 as uint32) ? 1 : 0);
+            print(limits.max_vertex_input_attributes >= (16 as uint32) ? 1 : 0);
+            print(limits.max_vertex_input_bindings >= (16 as uint32) ? 1 : 0);
+            print(limits.max_uniform_buffer_range >= (16384 as uint32) ? 1 : 0);
+            print(limits.max_storage_buffer_range >= (134217728 as uint32) ? 1 : 0);
+            let GpuCapabilities caps = gpu.capabilities();
+            print(caps.has_graphics ? 1 : 0);
+            print(caps.has_compute ? 1 : 0);
+            print(caps.has_transfer ? 1 : 0);
+            print(caps.has_timeline_semaphores ? 1 : 0);
+            print(caps.supports_compute ? 1 : 0);
+            print(caps.supports_3d_images ? 1 : 0);
+            print(caps.max_color_attachments >= (4 as uint32) ? 1 : 0);
+            print("formats");
+            let GpuFormatSupport f1 = gpu.format_support(GPU_FORMAT_RGBA8_UNORM);
+            print(f1.supported ? 1 : 0);
+            print(f1.sampled_image ? 1 : 0);
+            print(f1.color_attachment ? 1 : 0);
+            print(f1.blend ? 1 : 0);
+            print(f1.transfer_src ? 1 : 0);
+            print(f1.transfer_dst ? 1 : 0);
+            let GpuFormatSupport f2 = gpu.format_support(GPU_FORMAT_RGBA8_SRGB);
+            print(f2.supported ? 1 : 0);
+            print(f2.color_attachment ? 1 : 0);
+            print(f2.sampled_image ? 1 : 0);
+            let GpuFormatSupport fd = gpu.format_support(GPU_FORMAT_D24_UNORM_S8_UINT);
+            print(fd.depth_attachment ? 1 : 0);
+            let GpuFormatSupport fu = gpu.format_support(GPU_FORMAT_UNKNOWN);
+            print(fu.supported ? 1 : 0);
+            print(gpu.format_usage_supported(
+                GPU_FORMAT_RGBA8_UNORM,
+                GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_COLOR_ATTACHMENT) ? 1 : 0);
+            print(gpu.format_usage_supported(
+                GPU_FORMAT_UNKNOWN, GPU_IMAGE_USAGE_SAMPLED) ? 1 : 0);
+            print("limits_enforced");
+            let ImageDesc too_big = ImageDesc {
+                width: limits.max_image_dimension_2d + (1 as uint32),
+                height: 16 as uint32, depth: 1 as uint32,
+                mip_levels: 1 as uint32, array_layers: 1 as uint32,
+                format: GPU_FORMAT_RGBA8_UNORM, usage: GPU_IMAGE_USAGE_SAMPLED,
+                samples: 1 as uint32
+            };
+            switch (gpu.create_image(too_big)) {
+                case Result.Ok(GpuHandle h): { print("unexpected"); }
+                case Result.Err(int err): { print(err); }
+            }
+            print("flags");
+            let ImageDesc cube = ImageDesc {
+                width: 64 as uint32, height: 64 as uint32, depth: 1 as uint32,
+                mip_levels: 1 as uint32, array_layers: 6 as uint32,
+                format: GPU_FORMAT_RGBA8_UNORM,
+                usage: GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_DST,
+                samples: 1 as uint32
+            };
+            switch (gpu.create_image_ex(cube, GPU_IMAGE_FLAG_CUBE_COMPATIBLE)) {
+                case Result.Ok(GpuHandle image): {
+                    print(1);
+                    switch (gpu.create_image_view(image)) {
+                        case Result.Ok(GpuHandle view): {
+                            print(1);
+                            print(bool_status(gpu.release_resource(view)));
+                        }
+                        case Result.Err(int err): { print(err); }
+                    }
+                    print(bool_status(gpu.release_resource(image)));
+                }
+                case Result.Err(int err): { print(err); }
+            }
+            let ImageDesc bad_cube = ImageDesc {
+                width: 64 as uint32, height: 64 as uint32, depth: 1 as uint32,
+                mip_levels: 1 as uint32, array_layers: 5 as uint32,
+                format: GPU_FORMAT_RGBA8_UNORM, usage: GPU_IMAGE_USAGE_SAMPLED,
+                samples: 1 as uint32
+            };
+            switch (gpu.create_image_ex(bad_cube, GPU_IMAGE_FLAG_CUBE_COMPATIBLE)) {
+                case Result.Ok(GpuHandle h): { print("unexpected"); }
+                case Result.Err(int err): { print(err); }
+            }
+            let ImageDesc array_img = ImageDesc {
+                width: 32 as uint32, height: 32 as uint32, depth: 1 as uint32,
+                mip_levels: 1 as uint32, array_layers: 4 as uint32,
+                format: GPU_FORMAT_RGBA8_UNORM, usage: GPU_IMAGE_USAGE_SAMPLED,
+                samples: 1 as uint32
+            };
+            switch (gpu.create_image(array_img)) {
+                case Result.Ok(GpuHandle image): {
+                    print(1);
+                    switch (gpu.create_image_view(image)) {
+                        case Result.Ok(GpuHandle view): {
+                            print(1);
+                            print(bool_status(gpu.release_resource(view)));
+                        }
+                        case Result.Err(int err): { print(err); }
+                    }
+                    print(bool_status(gpu.release_resource(image)));
+                }
+                case Result.Err(int err): { print(err); }
+            }
+            print("shutdown");
+            print(gpu.shutdown());
+            print("capabilities_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_create_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}
