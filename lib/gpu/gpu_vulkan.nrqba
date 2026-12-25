@@ -33,6 +33,8 @@ public const int VULKAN_GPU_PIPELINE_CACHE_CAPACITY = 128;
 public const int VULKAN_GPU_MAX_TOUCHED = 128;
 public const int VULKAN_GPU_MAX_TEMP_FBS = 16;
 public const int VULKAN_GPU_MAX_SWAPCHAIN_IMAGES = 16;
+public const int VULKAN_GPU_TIMESTAMPS_PER_FRAME = 8;
+public const int VULKAN_GPU_TIMESTAMP_PAIRS_PER_FRAME = 4;
 
 public struct GpuAdapterInfo {
     public uint32 api_version;
@@ -723,6 +725,53 @@ type GpuPFN_vkCmdBlitImage = ptr fn(
     int32
 ) -> void;
 
+type GpuPFN_vkCreateQueryPool = ptr fn(
+    vulkan_types.VkDevice,
+    ptr vulkan_types.VkQueryPoolCreateInfo,
+    ptr void,
+    ptr vulkan_types.VkQueryPool
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkDestroyQueryPool = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkQueryPool,
+    ptr void
+) -> void;
+
+type GpuPFN_vkCmdResetQueryPool = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    vulkan_types.VkQueryPool,
+    uint32,
+    uint32
+) -> void;
+
+type GpuPFN_vkCmdWriteTimestamp = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    uint32,
+    vulkan_types.VkQueryPool,
+    uint32
+) -> void;
+
+type GpuPFN_vkGetQueryPoolResults = ptr fn(
+    vulkan_types.VkDevice,
+    vulkan_types.VkQueryPool,
+    uint32,
+    uint32,
+    uint64,
+    ptr void,
+    uint64,
+    uint32
+) -> vulkan_types.VkResult;
+
+type GpuPFN_vkCmdBeginDebugUtilsLabelEXT = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    ptr vulkan_types.VkDebugUtilsLabelEXT
+) -> void;
+
+type GpuPFN_vkCmdEndDebugUtilsLabelEXT = ptr fn(
+    vulkan_types.VkCommandBuffer
+) -> void;
+
 // Prefix of `VkPhysicalDeviceLimits` up through the compute work-group fields.
 // Declaring the members in header order under `@repr(C)` lets the compiler
 // reproduce the Vulkan ABI offsets (including the 8-byte alignment of
@@ -1058,6 +1107,13 @@ public class GpuVkDevice {
     public GpuPFN_vkCmdClearDepthStencilImage pfn_cmd_clear_depth_stencil_image;
     public GpuPFN_vkCmdCopyImage pfn_cmd_copy_image;
     public GpuPFN_vkCmdBlitImage pfn_cmd_blit_image;
+    public GpuPFN_vkCreateQueryPool pfn_create_query_pool;
+    public GpuPFN_vkDestroyQueryPool pfn_destroy_query_pool;
+    public GpuPFN_vkCmdResetQueryPool pfn_cmd_reset_query_pool;
+    public GpuPFN_vkCmdWriteTimestamp pfn_cmd_write_timestamp;
+    public GpuPFN_vkGetQueryPoolResults pfn_get_query_pool_results;
+    public GpuPFN_vkCmdBeginDebugUtilsLabelEXT pfn_cmd_begin_debug_label;
+    public GpuPFN_vkCmdEndDebugUtilsLabelEXT pfn_cmd_end_debug_label;
 
     public static function load(
         vulkan_types.VkInstance inst,
@@ -1147,7 +1203,14 @@ public class GpuVkDevice {
             pfn_cmd_clear_color_image: vulkan.vkGetDeviceProcAddr(dev, "vkCmdClearColorImage") as GpuPFN_vkCmdClearColorImage,
             pfn_cmd_clear_depth_stencil_image: vulkan.vkGetDeviceProcAddr(dev, "vkCmdClearDepthStencilImage") as GpuPFN_vkCmdClearDepthStencilImage,
             pfn_cmd_copy_image: vulkan.vkGetDeviceProcAddr(dev, "vkCmdCopyImage") as GpuPFN_vkCmdCopyImage,
-            pfn_cmd_blit_image: vulkan.vkGetDeviceProcAddr(dev, "vkCmdBlitImage") as GpuPFN_vkCmdBlitImage
+            pfn_cmd_blit_image: vulkan.vkGetDeviceProcAddr(dev, "vkCmdBlitImage") as GpuPFN_vkCmdBlitImage,
+            pfn_create_query_pool: vulkan.vkGetDeviceProcAddr(dev, "vkCreateQueryPool") as GpuPFN_vkCreateQueryPool,
+            pfn_destroy_query_pool: vulkan.vkGetDeviceProcAddr(dev, "vkDestroyQueryPool") as GpuPFN_vkDestroyQueryPool,
+            pfn_cmd_reset_query_pool: vulkan.vkGetDeviceProcAddr(dev, "vkCmdResetQueryPool") as GpuPFN_vkCmdResetQueryPool,
+            pfn_cmd_write_timestamp: vulkan.vkGetDeviceProcAddr(dev, "vkCmdWriteTimestamp") as GpuPFN_vkCmdWriteTimestamp,
+            pfn_get_query_pool_results: vulkan.vkGetDeviceProcAddr(dev, "vkGetQueryPoolResults") as GpuPFN_vkGetQueryPoolResults,
+            pfn_cmd_begin_debug_label: vulkan.vkGetDeviceProcAddr(dev, "vkCmdBeginDebugUtilsLabelEXT") as GpuPFN_vkCmdBeginDebugUtilsLabelEXT,
+            pfn_cmd_end_debug_label: vulkan.vkGetDeviceProcAddr(dev, "vkCmdEndDebugUtilsLabelEXT") as GpuPFN_vkCmdEndDebugUtilsLabelEXT
         };
     }
 
@@ -1952,6 +2015,90 @@ public class GpuVkDevice {
             regions, filter);
     }
 
+    public function create_query_pool(
+        borrow ptr vulkan_types.VkQueryPoolCreateInfo info,
+        borrow mut ptr vulkan_types.VkQueryPool out_pool
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_create_query_pool == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkCreateQueryPool fp = self.pfn_create_query_pool;
+        return fp(self.handle, info, nullptr, out_pool);
+    }
+
+    public function destroy_query_pool(vulkan_types.VkQueryPool pool) -> void {
+        if (pool == nullptr || self.pfn_destroy_query_pool == nullptr) {
+            return;
+        }
+        let GpuPFN_vkDestroyQueryPool fp = self.pfn_destroy_query_pool;
+        fp(self.handle, pool, nullptr);
+    }
+
+    public function cmd_reset_query_pool(
+        vulkan_types.VkCommandBuffer cmd,
+        vulkan_types.VkQueryPool pool,
+        uint32 first_query,
+        uint32 query_count
+    ) -> void {
+        if (self.pfn_cmd_reset_query_pool == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdResetQueryPool fp = self.pfn_cmd_reset_query_pool;
+        fp(cmd, pool, first_query, query_count);
+    }
+
+    public function cmd_write_timestamp(
+        vulkan_types.VkCommandBuffer cmd,
+        uint32 stage,
+        vulkan_types.VkQueryPool pool,
+        uint32 query
+    ) -> void {
+        if (self.pfn_cmd_write_timestamp == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdWriteTimestamp fp = self.pfn_cmd_write_timestamp;
+        fp(cmd, stage, pool, query);
+    }
+
+    public function get_query_pool_results(
+        vulkan_types.VkQueryPool pool,
+        uint32 first_query,
+        uint32 query_count,
+        uint64 data_size,
+        ptr void data,
+        uint64 stride,
+        uint32 flags
+    ) -> vulkan_types.VkResult {
+        if (self.pfn_get_query_pool_results == nullptr) {
+            return vulkan_types.VK_ERROR_EXTENSION_NOT_PRESENT as vulkan_types.VkResult;
+        }
+        let GpuPFN_vkGetQueryPoolResults fp = self.pfn_get_query_pool_results;
+        return fp(self.handle, pool, first_query, query_count,
+            data_size, data, stride, flags);
+    }
+
+    public function cmd_begin_debug_label(
+        vulkan_types.VkCommandBuffer cmd,
+        borrow ptr vulkan_types.VkDebugUtilsLabelEXT info
+    ) -> void {
+        if (self.pfn_cmd_begin_debug_label == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdBeginDebugUtilsLabelEXT fp =
+            self.pfn_cmd_begin_debug_label;
+        fp(cmd, info);
+    }
+
+    public function cmd_end_debug_label(
+        vulkan_types.VkCommandBuffer cmd
+    ) -> void {
+        if (self.pfn_cmd_end_debug_label == nullptr) {
+            return;
+        }
+        let GpuPFN_vkCmdEndDebugUtilsLabelEXT fp = self.pfn_cmd_end_debug_label;
+        fp(cmd);
+    }
+
     public function is_complete() -> bool {
         return self.handle != nullptr
             && self.pfn_destroy_device != nullptr
@@ -2522,6 +2669,7 @@ struct PlaybackState {
     vulkan_types.VkPipelineLayout bound_layout;
     GpuHandle bound_layout_handle;
     uint32 bound_push_bytes;
+    int timestamp_next;
 }
 
 PlaybackState function zero_playback_state() {
@@ -2543,7 +2691,8 @@ PlaybackState function zero_playback_state() {
         bound_pipeline: handle_null(),
         bound_layout: nullptr,
         bound_layout_handle: handle_null(),
-        bound_push_bytes: 0 as uint32
+        bound_push_bytes: 0 as uint32,
+        timestamp_next: 0
     };
 }
 
@@ -2616,6 +2765,7 @@ public class VulkanGpu {
     private bool shut_down;
     private bool has_surface_ext;
     private bool has_win32_surface_ext;
+    private bool has_debug_utils_ext;
     private bool has_swapchain_ext;
     private FrameScheduler scheduler;
     private FrameResources frame_resources;
@@ -2654,6 +2804,9 @@ public class VulkanGpu {
     private owned ptr int32 swap_layouts;
     private vulkan_types.VkRenderPass swap_rp_clear;
     private vulkan_types.VkRenderPass swap_rp_load;
+    private owned ptr vulkan_types.VkQueryPool timestamp_pools;
+    private owned ptr int timestamp_query_counts;
+    private owned ptr byte debug_label_buf;
 
     public static function create(int capacity) -> result.Result<VulkanGpu, int> {
         if (capacity < 32 || capacity > 4096) {
@@ -2750,9 +2903,13 @@ public class VulkanGpu {
         // Surface presentation is opportunistic. Request the surface extensions
         // at instance creation and fall back to a zero-extension headless
         // instance when the platform or loader cannot provide them.
-        var vulkan_types.CStr[2] inst_ext_names = [
+        // Debug labels are opportunistic too: request VK_EXT_debug_utils
+        // alongside the surface extensions, then drop to surface-only and
+        // finally zero extensions when the loader rejects a set.
+        var vulkan_types.CStr[3] inst_ext_names = [
             "VK_KHR_surface" as vulkan_types.CStr,
-            "VK_KHR_win32_surface" as vulkan_types.CStr
+            "VK_KHR_win32_surface" as vulkan_types.CStr,
+            "VK_EXT_debug_utils" as vulkan_types.CStr
         ];
         var vulkan_types.VkInstanceCreateInfo inst_info = vulkan_types.VkInstanceCreateInfo {
             sType: vulkan_types.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
@@ -2761,21 +2918,32 @@ public class VulkanGpu {
             pApplicationInfo: &app_info,
             enabledLayerCount: 0 as uint32,
             ppEnabledLayerNames: nullptr,
-            enabledExtensionCount: 2 as uint32,
+            enabledExtensionCount: 3 as uint32,
             ppEnabledExtensionNames: &inst_ext_names[0]
         };
         @Nullable var vulkan_types.VkInstance raw_instance = nullptr;
         var vulkan_types.VkResult inst_res = fn_create_instance(&inst_info, nullptr, &raw_instance);
         var bool has_surface_ext = false;
         var bool has_win32_surface_ext = false;
+        var bool has_debug_utils_ext = false;
         if (inst_res == vulkan_types.VK_SUCCESS && raw_instance != nullptr) {
             has_surface_ext = true;
             has_win32_surface_ext = true;
+            has_debug_utils_ext = true;
         } else {
             raw_instance = nullptr;
-            inst_info.enabledExtensionCount = 0 as uint32;
-            inst_info.ppEnabledExtensionNames = nullptr;
+            inst_info.enabledExtensionCount = 2 as uint32;
+            inst_info.ppEnabledExtensionNames = &inst_ext_names[0];
             inst_res = fn_create_instance(&inst_info, nullptr, &raw_instance);
+            if (inst_res == vulkan_types.VK_SUCCESS && raw_instance != nullptr) {
+                has_surface_ext = true;
+                has_win32_surface_ext = true;
+            } else {
+                raw_instance = nullptr;
+                inst_info.enabledExtensionCount = 0 as uint32;
+                inst_info.ppEnabledExtensionNames = nullptr;
+                inst_res = fn_create_instance(&inst_info, nullptr, &raw_instance);
+            }
         }
         if (inst_res != vulkan_types.VK_SUCCESS || raw_instance == nullptr) {
             return result.err(GPU_ERR_BACKEND);
@@ -2996,6 +3164,11 @@ public class VulkanGpu {
                 || vk_dev.pfn_acquire_next_image == nullptr
                 || vk_dev.pfn_queue_present == nullptr)) {
             has_swapchain_ext = false;
+        }
+        if (has_debug_utils_ext
+            && (vk_dev.pfn_cmd_begin_debug_label == nullptr
+                || vk_dev.pfn_cmd_end_debug_label == nullptr)) {
+            has_debug_utils_ext = false;
         }
 
         // Read physical device metadata.
@@ -3223,6 +3396,7 @@ public class VulkanGpu {
             shut_down: false,
             has_surface_ext: has_surface_ext,
             has_win32_surface_ext: has_win32_surface_ext,
+            has_debug_utils_ext: has_debug_utils_ext,
             has_swapchain_ext: has_swapchain_ext,
             scheduler: scheduler,
             frame_resources: frame_resources,
@@ -3258,7 +3432,10 @@ public class VulkanGpu {
             swap_render_sems: nullptr,
             swap_layouts: nullptr,
             swap_rp_clear: nullptr,
-            swap_rp_load: nullptr
+            swap_rp_load: nullptr,
+            timestamp_pools: nullptr,
+            timestamp_query_counts: nullptr,
+            debug_label_buf: nullptr
         };
         let int init_status = gpu.initialize_graphics_state();
         if (init_status != GPU_OK) {
@@ -3318,6 +3495,13 @@ public class VulkanGpu {
             sizeof(vulkan_types.VkSemaphore) * VULKAN_GPU_MAX_SWAPCHAIN_IMAGES);
         self.swap_layouts = memory.allocate<int32>(
             sizeof(int32) * VULKAN_GPU_MAX_SWAPCHAIN_IMAGES);
+        self.timestamp_pools = memory.allocate<vulkan_types.VkQueryPool>(
+            sizeof(vulkan_types.VkQueryPool) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.timestamp_query_counts = memory.allocate<int>(
+            sizeof(int) * GPU_FRAME_MAX_IN_FLIGHT);
+        self.debug_label_buf = memory.allocate<byte>(
+            sizeof(byte) * GPU_FRAME_MAX_IN_FLIGHT
+                * (CMD_MAX_DEBUG_LABEL_BYTES + 1));
         if (self.renderpass_cache == nullptr || self.frame_cmds == nullptr
             || self.frame_fences == nullptr || self.frame_acquire_sems == nullptr
             || self.frame_submitted == nullptr || self.frame_has_image == nullptr
@@ -3334,7 +3518,10 @@ public class VulkanGpu {
             || self.frame_swap_tracked == nullptr
             || self.swap_images == nullptr || self.swap_views == nullptr
             || self.swap_fb_clear == nullptr || self.swap_fb_load == nullptr
-            || self.swap_render_sems == nullptr || self.swap_layouts == nullptr) {
+            || self.swap_render_sems == nullptr || self.swap_layouts == nullptr
+            || self.timestamp_pools == nullptr
+            || self.timestamp_query_counts == nullptr
+            || self.debug_label_buf == nullptr) {
             return GPU_ERR_OUT_OF_MEMORY;
         }
         let RenderTargetLayout empty_layout = render_target_layout_default();
@@ -3371,6 +3558,8 @@ public class VulkanGpu {
             self.frame_touched_counts[i] = 0;
             self.frame_error[i] = GPU_OK;
             self.temp_fb_counts[i] = 0;
+            self.timestamp_pools[i] = nullptr;
+            self.timestamp_query_counts[i] = 0;
             self.frame_swap_pre_layout[i] = 0 as int32;
             self.frame_swap_tracked[i] = 0 as uint8;
             var int t = 0;
@@ -3445,6 +3634,48 @@ public class VulkanGpu {
             }
             self.frame_acquire_sems[i] = sem;
             i = i + 1;
+        }
+        // Timestamp query pools are optional: create one pool per frame slot
+        // when the device exposes the core query functions and disable
+        // timestamps cleanly if any pool cannot be created.
+        let bool can_timestamps = vk.pfn_create_query_pool != nullptr
+            && vk.pfn_destroy_query_pool != nullptr
+            && vk.pfn_cmd_reset_query_pool != nullptr
+            && vk.pfn_cmd_write_timestamp != nullptr
+            && vk.pfn_get_query_pool_results != nullptr;
+        if (can_timestamps) {
+            var vulkan_types.VkQueryPoolCreateInfo pool_info =
+                vulkan_types.VkQueryPoolCreateInfo {
+                    sType: vulkan_types.VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
+                    pNext: nullptr,
+                    flags: 0 as uint32,
+                    queryType: vulkan_types.VK_QUERY_TYPE_TIMESTAMP,
+                    queryCount: VULKAN_GPU_TIMESTAMPS_PER_FRAME as uint32,
+                    pipelineStatistics: 0 as uint32
+                };
+            var bool all_created = true;
+            i = 0;
+            while (i < GPU_FRAME_MAX_IN_FLIGHT) {
+                @Nullable var vulkan_types.VkQueryPool query_pool = nullptr;
+                let vulkan_types.VkResult pool_res =
+                    vk.create_query_pool(&pool_info, &query_pool);
+                if (pool_res != vulkan_types.VK_SUCCESS || query_pool == nullptr) {
+                    all_created = false;
+                    break;
+                }
+                self.timestamp_pools[i] = query_pool;
+                i = i + 1;
+            }
+            if (!all_created) {
+                var int cleanup_i = 0;
+                while (cleanup_i < GPU_FRAME_MAX_IN_FLIGHT) {
+                    if (self.timestamp_pools[cleanup_i] != nullptr) {
+                        vk.destroy_query_pool(self.timestamp_pools[cleanup_i]);
+                        self.timestamp_pools[cleanup_i] = nullptr;
+                    }
+                    cleanup_i = cleanup_i + 1;
+                }
+            }
         }
         return GPU_OK;
     }
@@ -4163,6 +4394,9 @@ public class VulkanGpu {
         }
         self.frame_error[slot] = GPU_OK;
         self.frame_touched_counts[slot] = 0;
+        if (self.timestamp_query_counts != nullptr) {
+            self.timestamp_query_counts[slot] = 0;
+        }
         let GpuVkDevice vk = self.vk_device;
         let vulkan_types.VkCommandBuffer cmd = self.frame_cmds[slot];
         if (cmd == nullptr || self.frame_fences[slot] == nullptr) {
@@ -4197,6 +4431,12 @@ public class VulkanGpu {
             let int code = self.note_device_result(begin_res);
             self.fail_frame_slot(slot, code);
             return result.err(code);
+        }
+        if (self.timestamp_pools != nullptr
+            && self.timestamp_pools[slot] != nullptr
+            && vk.pfn_cmd_reset_query_pool != nullptr) {
+            vk.cmd_reset_query_pool(cmd, self.timestamp_pools[slot],
+                0 as uint32, VULKAN_GPU_TIMESTAMPS_PER_FRAME as uint32);
         }
         if (!has_swapchain) {
             return result.ok(slot);
@@ -4582,6 +4822,9 @@ public class VulkanGpu {
         self.frame_error[slot] = GPU_OK;
         self.frame_has_image[slot] = 0 as uint8;
         self.frame_image_index[slot] = 0;
+        if (self.timestamp_query_counts != nullptr) {
+            self.timestamp_query_counts[slot] = 0;
+        }
         self.destroy_slot_temp_framebuffers(slot);
         let int released = self.frame_resources.release_slot(slot);
         let bool released_ok = released >= 0;
@@ -5777,15 +6020,19 @@ public class VulkanGpu {
             has_transfer: has_t,
             has_swapchain: self.has_swapchain_ext,
             has_timeline_semaphores: true,
-            has_debug_labels: false,
+            has_debug_labels: self.has_debug_utils_ext
+                && self.vk_device.pfn_cmd_begin_debug_label != nullptr
+                && self.vk_device.pfn_cmd_end_debug_label != nullptr,
             has_memory_budget: false,
             has_dynamic_rendering: false,
             supports_compute: has_c,
             supports_instancing: has_g,
             supports_indirect_dispatch: self.vk_device.pfn_cmd_dispatch_indirect != nullptr,
-            supports_indirect_draw: false,
-            supports_specialization_constants: false,
-            supports_timestamps: false,
+            supports_indirect_draw: self.vk_device.pfn_cmd_draw_indirect != nullptr
+                && self.vk_device.pfn_cmd_draw_indexed_indirect != nullptr,
+            supports_specialization_constants: true,
+            supports_timestamps: self.timestamp_pools != nullptr
+                && self.timestamp_pools[0] != nullptr,
             supports_texture_arrays: false,
             supports_cubemaps: false,
             supports_3d_images: has_g || has_c,
@@ -5794,6 +6041,93 @@ public class VulkanGpu {
             max_samples: 1 as uint32,
             max_color_attachments: self.device_limits_cache.max_fragment_output_attachments
         };
+    }
+
+    // True when per-frame timestamp query pools were created on the device.
+    public function timestamp_enabled() -> bool {
+        return self.timestamp_pools != nullptr
+            && self.timestamp_pools[0] != nullptr;
+    }
+
+    // Number of completed timestamp pairs recorded in the given frame slot by
+    // the most recent successfully executed command list(s) of that slot.
+    public function timestamp_pairs(int slot) -> int {
+        if (slot < 0 || slot >= GPU_FRAME_MAX_IN_FLIGHT) {
+            return 0;
+        }
+        if (self.timestamp_query_counts == nullptr) {
+            return 0;
+        }
+        return self.timestamp_query_counts[slot];
+    }
+
+    // Reads up to `max_pairs` (begin, end) timestamp pairs from the given
+    // frame slot as raw device ticks. Returns the number of pairs copied, 0
+    // when the slot recorded none, or a negative GPU error code.
+    //
+    // Reading waits for the GPU to finish writing the queries, so the slot
+    // must have been submitted with `end_frame` and must not currently be
+    // recording. Results stay readable until the slot's next `begin_frame`.
+    public function read_timestamps(
+        int slot,
+        borrow mut ptr uint64 out,
+        int max_pairs
+    ) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        if (slot < 0 || slot >= GPU_FRAME_MAX_IN_FLIGHT) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (self.timestamp_pools == nullptr
+            || self.timestamp_query_counts == nullptr) {
+            return GPU_ERR_UNSUPPORTED;
+        }
+        let vulkan_types.VkQueryPool pool = self.timestamp_pools[slot];
+        if (pool == nullptr
+            || self.vk_device.pfn_get_query_pool_results == nullptr) {
+            return GPU_ERR_UNSUPPORTED;
+        }
+        if (self.scheduler.in_frame()
+            && self.scheduler.current_slot() == slot) {
+            return GPU_ERR_FRAME_STATE;
+        }
+        let int pairs = self.timestamp_query_counts[slot];
+        if (pairs <= 0) {
+            return 0;
+        }
+        if (pairs > VULKAN_GPU_TIMESTAMP_PAIRS_PER_FRAME) {
+            return GPU_ERR_BACKEND;
+        }
+        if (out == nullptr) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (max_pairs < pairs) {
+            return GPU_ERR_CAPACITY;
+        }
+        var uint64[8] local_results = [
+            0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+            0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64
+        ];
+        let uint32 flags = vulkan_types.VK_QUERY_RESULT_64_BIT
+            | vulkan_types.VK_QUERY_RESULT_WAIT_BIT;
+        var ptr void results_raw = &local_results[0] as ptr void;
+        let vulkan_types.VkResult res = self.vk_device.get_query_pool_results(
+            pool, 0 as uint32, (pairs * 2) as uint32,
+            (pairs * 16) as uint64, results_raw,
+            sizeof(uint64) as uint64, flags);
+        if (res != vulkan_types.VK_SUCCESS) {
+            return self.note_device_result(res);
+        }
+        var int i = 0;
+        while (i < pairs * 2) {
+            out[i] = local_results[i];
+            i = i + 1;
+        }
+        return pairs;
     }
 
     public function has_queue(int queue_class) -> bool {
@@ -10978,6 +11312,89 @@ public class VulkanGpu {
         return GPU_ERR_COMMAND_STATE;
     }
 
+    // Plays back timestamp markers (one query pair per begin/end) and
+    // debug util labels. Timestamps require the per-slot query pool and
+    // fail with GPU_ERR_UNSUPPORTED when pools are unavailable; labels are
+    // a recording no-op when VK_EXT_debug_utils is not active.
+    private function playback_debug_op(
+        int slot,
+        vulkan_types.VkCommandBuffer cmd,
+        CommandOp op,
+        borrow ptr CommandList list,
+        borrow mut ptr PlaybackState ps
+    ) -> int {
+        let GpuVkDevice vk = self.vk_device;
+        if (op.op == CMD_OP_TIMESTAMP_BEGIN || op.op == CMD_OP_TIMESTAMP_END) {
+            if (self.timestamp_pools == nullptr
+                || self.timestamp_query_counts == nullptr) {
+                return GPU_ERR_UNSUPPORTED;
+            }
+            let vulkan_types.VkQueryPool pool = self.timestamp_pools[slot];
+            if (pool == nullptr
+                || vk.pfn_cmd_write_timestamp == nullptr
+                || vk.pfn_cmd_reset_query_pool == nullptr) {
+                return GPU_ERR_UNSUPPORTED;
+            }
+            if ((*ps).timestamp_next >= VULKAN_GPU_TIMESTAMP_PAIRS_PER_FRAME) {
+                return GPU_ERR_CAPACITY;
+            }
+            if (op.op == CMD_OP_TIMESTAMP_BEGIN) {
+                let uint32 begin_index = ((*ps).timestamp_next * 2) as uint32;
+                vk.cmd_write_timestamp(cmd,
+                    vulkan_types.VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                    pool, begin_index);
+                return GPU_OK;
+            }
+            let uint32 end_index =
+                ((*ps).timestamp_next * 2 + 1) as uint32;
+            vk.cmd_write_timestamp(cmd,
+                vulkan_types.VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                pool, end_index);
+            (*ps).timestamp_next = (*ps).timestamp_next + 1;
+            return GPU_OK;
+        }
+        if (op.op == CMD_OP_DEBUG_LABEL_BEGIN) {
+            if (op.i0 <= 0 || op.i0 > CMD_MAX_DEBUG_LABEL_BYTES
+                || op.i1 < 0 || op.i1 + op.i0 > (*list).payload_size()) {
+                return GPU_ERR_INVALID_ARGUMENT;
+            }
+            if (self.debug_label_buf == nullptr) {
+                return GPU_ERR_OUT_OF_MEMORY;
+            }
+            let int base = slot * (CMD_MAX_DEBUG_LABEL_BYTES + 1);
+            var int li = 0;
+            while (li < op.i0) {
+                self.debug_label_buf[base + li] =
+                    (*list).payload_byte(op.i1 + li) as byte;
+                li = li + 1;
+            }
+            self.debug_label_buf[base + op.i0] = 0 as byte;
+            if (self.has_debug_utils_ext
+                && vk.pfn_cmd_begin_debug_label != nullptr) {
+                var vulkan_types.VkDebugUtilsLabelEXT label =
+                    vulkan_types.VkDebugUtilsLabelEXT {
+                        sType: vulkan_types.VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
+                        pNext: nullptr,
+                        pLabelName: &self.debug_label_buf[base],
+                        color0: 1.0 as float,
+                        color1: 1.0 as float,
+                        color2: 1.0 as float,
+                        color3: 1.0 as float
+                    };
+                vk.cmd_begin_debug_label(cmd, &label);
+            }
+            return GPU_OK;
+        }
+        if (op.op == CMD_OP_DEBUG_LABEL_END) {
+            if (self.has_debug_utils_ext
+                && vk.pfn_cmd_end_debug_label != nullptr) {
+                vk.cmd_end_debug_label(cmd);
+            }
+            return GPU_OK;
+        }
+        return GPU_ERR_COMMAND_STATE;
+    }
+
     private function playback_barrier_op(
         int slot,
         vulkan_types.VkCommandBuffer cmd,
@@ -11074,6 +11491,7 @@ public class VulkanGpu {
         let int pre_touched = self.frame_touched_counts[slot];
         self.playback_layout_discard();
         var PlaybackState ps = zero_playback_state();
+        ps.timestamp_next = self.timestamp_query_counts[slot];
         let int count = (*list).op_count();
         var int i = 0;
         var int status = GPU_OK;
@@ -11135,6 +11553,11 @@ public class VulkanGpu {
                 || current.op == CMD_OP_DRAW_INDIRECT
                 || current.op == CMD_OP_DRAW_INDEXED_INDIRECT) {
                 step = self.playback_draw_op(slot, cmd, current, list, &ps);
+            } else if (current.op == CMD_OP_TIMESTAMP_BEGIN
+                || current.op == CMD_OP_TIMESTAMP_END
+                || current.op == CMD_OP_DEBUG_LABEL_BEGIN
+                || current.op == CMD_OP_DEBUG_LABEL_END) {
+                step = self.playback_debug_op(slot, cmd, current, list, &ps);
             } else {
                 step = GPU_ERR_COMMAND_STATE;
             }
@@ -11168,6 +11591,7 @@ public class VulkanGpu {
             return status;
         }
         self.playback_layout_commit();
+        self.timestamp_query_counts[slot] = ps.timestamp_next;
         return (*list).mark_submitted();
     }
 
@@ -11246,6 +11670,16 @@ public class VulkanGpu {
         if (self.pool_graphics != nullptr) {
             self.vk_device.destroy_command_pool(self.pool_graphics);
             self.pool_graphics = nullptr;
+        }
+        if (self.timestamp_pools != nullptr) {
+            var int tq = 0;
+            while (tq < GPU_FRAME_MAX_IN_FLIGHT) {
+                if (self.timestamp_pools[tq] != nullptr) {
+                    self.vk_device.destroy_query_pool(self.timestamp_pools[tq]);
+                    self.timestamp_pools[tq] = nullptr;
+                }
+                tq = tq + 1;
+            }
         }
         if (self.timeline != nullptr) {
             self.vk_device.destroy_semaphore(self.timeline);

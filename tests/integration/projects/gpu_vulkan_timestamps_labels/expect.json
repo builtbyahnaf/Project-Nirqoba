@@ -1,0 +1,15 @@
+{
+  "mode": "project_run",
+  "module_paths": [
+    "../../../../lib/gpu"
+  ],
+  "pre_run": [
+    [
+      "{python}",
+      "make_spirv.py"
+    ]
+  ],
+  "requires_vulkan": true,
+  "expect_exit": 0,
+  "expect_stdout": "gpu_ready\n1\ncapabilities\n1\n1\n1\n1\n1\ncompute_pipeline\n0\nset_update\n0\nrecord_validation\nrec_diag\n34\n1\n30\nrec_capacity_diag\n24\n29\nrecord_begin\n0\nrecord_checks\n15\ncapacity_record\n0\ncapacity_execute\n24\ncapacity_diag\n24\n5\n27\ncapacity_end\n24\ncapacity_pairs_after_fail\n0\ncapacity_abort\n0\nframe1_record\n0\nframe1\n0\nframe1_slot\n1\nframe1_pairs\n1\nframe1_read\n1\nframe1_ordered\n1\nframe1_read_capacity\n24\nframe1_read_bad_slot\n1\nframe2_a\n0\nframe2_read_while_recording\n42\nframe2_pairs_mid\n1\nframe2_b\n0\nframe2\n0\nframe2_slot\n0\nframe2_pairs\n3\nframe2_read\n3\nframe2_ordered\n1\n1\n1\nreadback\n0\n40\n41\n42\n43\n44\n45\n46\n47\nfree_set\n0\nrelease_order\n0\n0\n0\n0\n0\nlive\n0\nshutdown\n0\ntimestamps_ok\n"
+}

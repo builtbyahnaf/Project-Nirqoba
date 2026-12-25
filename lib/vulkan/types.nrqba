@@ -1217,3 +1217,34 @@ public struct VkImageBlit {
     public VkOffset3D dstOffsets0;
     public VkOffset3D dstOffsets1;
 }
+
+// Query pools for GPU timestamps and debug utils labels. 32-byte
+// `VkQueryPoolCreateInfo` and 40-byte `VkDebugUtilsLabelEXT`.
+public type VkQueryPool = ptr void;
+
+public const int32 VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO = 18;
+public const int32 VK_QUERY_TYPE_TIMESTAMP = 2;
+public const uint32 VK_QUERY_RESULT_64_BIT = 0x00000001;
+public const uint32 VK_QUERY_RESULT_WAIT_BIT = 0x00000001;
+public const int32 VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT = 1000128004;
+
+@repr(C)
+public struct VkQueryPoolCreateInfo {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public VkFlags flags;
+    public int32 queryType;
+    public uint32 queryCount;
+    public uint32 pipelineStatistics;
+}
+
+@repr(C)
+public struct VkDebugUtilsLabelEXT {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public CStr pLabelName;
+    public float color0;
+    public float color1;
+    public float color2;
+    public float color3;
+}

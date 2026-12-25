@@ -1,0 +1,459 @@
+import result;
+import list;
+import fs;
+import gpu_types;
+import gpu_descriptor;
+import gpu_shader;
+import gpu_pipeline;
+import gpu_command;
+import gpu_vulkan;
+
+// Hardware integration fixture for the 1.129-beta timestamp and debug label
+// command ops. It checks capability reporting, record-time validation of
+// timestamp pairs and nested debug labels, playback-time capacity rejection
+// with frame rollback, per-slot timestamp pairs across multiple command lists
+// in one frame, read_timestamps argument/state guards, debug labels on the
+// live path (a recording no-op when VK_EXT_debug_utils is unavailable), and
+// that the timed compute dispatch still produced the expected buffer values.
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function build_compute(
+    borrow ptr VulkanGpu gpu,
+    GpuHandle layout,
+    borrow mut ptr GpuHandle out_shader,
+    borrow mut ptr GpuHandle out_pipe
+) {
+    let result.Result<ShaderModule, ShaderDiagnostic> parsed =
+        load_shader_module_file("assets/spv/compute.spv");
+    switch (parsed) {
+        case Result.Ok(ShaderModule meta): {
+            let result.Result<list.List<uint8>, int> raw =
+                read_bytes("assets/spv/compute.spv");
+            switch (raw) {
+                case Result.Ok(list.List<uint8> raw_bytes): {
+                    var list.List<uint8> shader_bytes = raw_bytes;
+                    switch ((*gpu).create_shader_module(&meta, &shader_bytes)) {
+                        case Result.Ok(GpuHandle sh): {
+                            (*out_shader) = sh;
+                            switch ((*gpu).create_compute_pipeline(
+                                sh, &meta, layout, "main", 4
+                            )) {
+                                case Result.Ok(GpuHandle ph): {
+                                    (*out_pipe) = ph;
+                                    return GPU_OK;
+                                }
+                                case Result.Err(int err): { return err; }
+                            }
+                        }
+                        case Result.Err(int err): { return err; }
+                    }
+                }
+                case Result.Err(int err): { return err; }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): { return diag.code; }
+    }
+    return GPU_ERR_BACKEND;
+}
+
+int function run(borrow ptr VulkanGpu gpu) {
+    let GpuCapabilities caps = (*gpu).capabilities();
+    print("capabilities");
+    print(caps.supports_timestamps ? 1 : 0);
+    print((*gpu).timestamp_enabled() ? 1 : 0);
+    print(caps.has_debug_labels ? 1 : 0);
+    print(caps.supports_indirect_draw ? 1 : 0);
+    print(caps.supports_specialization_constants ? 1 : 0);
+
+    // --- Descriptor layout, buffer, shader/pipeline, pool and set ------
+    var GpuHandle set_layout = handle_null();
+    let result.Result<DescriptorLayout, int> layout_made =
+        DescriptorLayout.create(4);
+    switch (layout_made) {
+        case Result.Ok(DescriptorLayout layout): {
+            if (bool_status(layout.add_binding(DescriptorBinding {
+                binding: 0 as uint32,
+                kind: GPU_DESCRIPTOR_STORAGE_BUFFER,
+                count: 1 as uint32,
+                stages: GPU_SHADER_COMPUTE
+            })) != 0) { return 1; }
+            switch ((*gpu).create_descriptor_layout(&layout)) {
+                case Result.Ok(GpuHandle h): { set_layout = h; }
+                case Result.Err(int err): { print("layout_err"); print(err); return 1; }
+            }
+        }
+        case Result.Err(int err): { print("layout_make_err"); print(err); return 1; }
+    }
+
+    var GpuHandle ssbo = handle_null();
+    let uint32 ssbo_usage = GPU_BUFFER_USAGE_STORAGE
+        | GPU_BUFFER_USAGE_TRANSFER_SRC | GPU_BUFFER_USAGE_TRANSFER_DST;
+    switch ((*gpu).create_buffer(BufferDesc {
+        size: 32 as uint64,
+        usage: ssbo_usage,
+        memory_hint: GPU_MEMORY_DEVICE
+    })) {
+        case Result.Ok(GpuHandle h): { ssbo = h; }
+        case Result.Err(int err): { print("buffer_err"); print(err); return 1; }
+    }
+
+    var GpuHandle shader = handle_null();
+    var GpuHandle pipeline = handle_null();
+    let int pipe_rc = build_compute(gpu, set_layout, &shader, &pipeline);
+    print("compute_pipeline");
+    print(pipe_rc);
+    if (pipe_rc != 0) { return 1; }
+
+    var GpuHandle pool = handle_null();
+    switch ((*gpu).create_descriptor_pool(set_layout, 4)) {
+        case Result.Ok(GpuHandle h): { pool = h; }
+        case Result.Err(int err): { print("pool_err"); print(err); return 1; }
+    }
+    var GpuHandle set = handle_null();
+    switch ((*gpu).allocate_descriptor_set(pool)) {
+        case Result.Ok(GpuHandle h): { set = h; }
+        case Result.Err(int err): { print("set_err"); print(err); return 1; }
+    }
+    let int update_code = (*gpu).update_descriptor_set(
+        set,
+        DescriptorWrite {
+            binding: 0 as uint32,
+            kind: GPU_DESCRIPTOR_STORAGE_BUFFER,
+            resource: ssbo,
+            sampler: handle_null(),
+            offset: 0 as uint64,
+            range: 0 as uint64
+        }
+    );
+    print("set_update");
+    print(update_code);
+    if (update_code != 0) { return 1; }
+
+    // --- Record-time validation ----------------------------------------
+    print("record_validation");
+    var int rec_checks = 0;
+    var int rec_begin = -1;
+    let result.Result<CommandList, int> rec_made = CommandList.create(64);
+    switch (rec_made) {
+        case Result.Ok(CommandList list): {
+            rec_begin = list.begin();
+            if (list.end_timestamp() == GPU_ERR_COMMAND_SEQUENCE) { rec_checks = rec_checks + 1; }
+            if (list.begin_timestamp() == GPU_OK) { rec_checks = rec_checks + 1; }
+            if (list.timestamp_open()) { rec_checks = rec_checks + 1; }
+            if (list.begin_timestamp() == GPU_ERR_COMMAND_SEQUENCE) { rec_checks = rec_checks + 1; }
+            if (list.end_timestamp() == GPU_OK) { rec_checks = rec_checks + 1; }
+            if (!list.timestamp_open()) { rec_checks = rec_checks + 1; }
+            if (list.end_timestamp() == GPU_ERR_COMMAND_SEQUENCE) { rec_checks = rec_checks + 1; }
+            if (list.end_debug_label() == GPU_ERR_COMMAND_SEQUENCE) { rec_checks = rec_checks + 1; }
+            let CommandDiagnostic d0 = list.diagnostic();
+            print("rec_diag");
+            print(d0.code);
+            print(d0.state);
+            print(d0.operation);
+
+            var ptr uint8 tag = memory.allocate<uint8>(66);
+            if (tag == nullptr) { return 1; }
+            tag[0] = 111 as uint8;
+            tag[1] = 117 as uint8;
+            tag[2] = 116 as uint8;
+            tag[3] = 101 as uint8;
+            tag[4] = 114 as uint8;
+            if (list.begin_debug_label(tag, 0) == GPU_ERR_INVALID_ARGUMENT) { rec_checks = rec_checks + 1; }
+            if (list.begin_debug_label(tag, 65) == GPU_ERR_INVALID_ARGUMENT) { rec_checks = rec_checks + 1; }
+
+            var int nested = 0;
+            var int li = 0;
+            while (li < 8) {
+                if (list.begin_debug_label(tag, 5) == GPU_OK) { nested = nested + 1; }
+                li = li + 1;
+            }
+            if (nested == 8) { rec_checks = rec_checks + 1; }
+            if (list.debug_label_depth() == 8) { rec_checks = rec_checks + 1; }
+            if (list.begin_debug_label(tag, 5) == GPU_ERR_CAPACITY) { rec_checks = rec_checks + 1; }
+            let CommandDiagnostic d1 = list.diagnostic();
+            print("rec_capacity_diag");
+            print(d1.code);
+            print(d1.operation);
+
+            var int closed = 0;
+            var int ei = 0;
+            while (ei < 8) {
+                if (list.end_debug_label() == GPU_OK) { closed = closed + 1; }
+                ei = ei + 1;
+            }
+            if (closed == 8) { rec_checks = rec_checks + 1; }
+            if (list.debug_label_depth() == 0) { rec_checks = rec_checks + 1; }
+            memory.deallocate(tag);
+        }
+        case Result.Err(int err): { rec_begin = err; }
+    }
+    print("record_begin");
+    print(rec_begin);
+    print("record_checks");
+    print(rec_checks);
+    if (rec_begin != 0 || rec_checks != 15) { return 1; }
+
+    // --- Playback capacity rejection with frame rollback ---------------
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int slot): {
+            let result.Result<CommandList, int> made = CommandList.create(64);
+            switch (made) {
+                case Result.Ok(CommandList list): {
+                    var int rc = 0;
+                    rc = rc + list.begin();
+                    rc = rc + list.bind_compute_pipeline(pipeline);
+                    rc = rc + list.bind_descriptor_set(set, 0 as uint32);
+                    var ptr uint8 push = memory.allocate<uint8>(4);
+                    if (push == nullptr) { return 1; }
+                    push[0] = 30 as uint8;
+                    push[1] = 0 as uint8;
+                    push[2] = 0 as uint8;
+                    push[3] = 0 as uint8;
+                    rc = rc + list.push_constants(push, 4);
+                    memory.deallocate(push);
+                    var int pj = 0;
+                    while (pj < 5) {
+                        rc = rc + list.begin_timestamp();
+                        rc = rc + list.dispatch(1 as uint32, 1 as uint32, 1 as uint32);
+                        rc = rc + list.end_timestamp();
+                        pj = pj + 1;
+                    }
+                    rc = rc + list.end();
+                    print("capacity_record");
+                    print(rc);
+                    if (rc != 0) { return 1; }
+                    let int exec_rc = (*gpu).execute_command_list(&list);
+                    print("capacity_execute");
+                    print(exec_rc);
+                    let CommandDiagnostic cdiag = list.diagnostic();
+                    print("capacity_diag");
+                    print(cdiag.code);
+                    print(cdiag.state);
+                    print(cdiag.operation);
+                    let int end_rc = (*gpu).end_frame();
+                    print("capacity_end");
+                    print(end_rc);
+                    print("capacity_pairs_after_fail");
+                    print((*gpu).timestamp_pairs(slot));
+                    print("capacity_abort");
+                    print((*gpu).abort_frame());
+                }
+                case Result.Err(int err): { print("capacity_list_err"); print(err); return 1; }
+            }
+        }
+        case Result.Err(int err): { print("capacity_begin_err"); print(err); return 1; }
+    }
+
+    // --- Frame 1: timed, labelled compute dispatch ---------------------
+    var int slot1 = -1;
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int slot): {
+            slot1 = slot;
+            let result.Result<CommandList, int> made = CommandList.create(64);
+            switch (made) {
+                case Result.Ok(CommandList list): {
+                    var ptr uint8 push = memory.allocate<uint8>(4);
+                    if (push == nullptr) { return 1; }
+                    push[0] = 40 as uint8;
+                    push[1] = 0 as uint8;
+                    push[2] = 0 as uint8;
+                    push[3] = 0 as uint8;
+                    var ptr uint8 tag = memory.allocate<uint8>(8);
+                    if (tag == nullptr) { return 1; }
+                    tag[0] = 111 as uint8;
+                    tag[1] = 117 as uint8;
+                    tag[2] = 116 as uint8;
+                    tag[3] = 101 as uint8;
+                    tag[4] = 114 as uint8;
+                    tag[5] = 0 as uint8;
+                    tag[6] = 0 as uint8;
+                    tag[7] = 0 as uint8;
+                    var int rc = 0;
+                    rc = rc + list.begin();
+                    rc = rc + list.bind_compute_pipeline(pipeline);
+                    rc = rc + list.bind_descriptor_set(set, 0 as uint32);
+                    rc = rc + list.push_constants(push, 4);
+                    memory.deallocate(push);
+                    rc = rc + list.begin_timestamp();
+                    rc = rc + list.begin_debug_label(tag, 5);
+                    rc = rc + list.begin_debug_label(tag, 5);
+                    rc = rc + list.dispatch(8 as uint32, 1 as uint32, 1 as uint32);
+                    rc = rc + list.end_debug_label();
+                    rc = rc + list.end_debug_label();
+                    rc = rc + list.end_timestamp();
+                    rc = rc + list.end();
+                    memory.deallocate(tag);
+                    print("frame1_record");
+                    print(rc);
+                    if (rc != 0) { return 1; }
+                    var int frc = 0;
+                    frc = frc + (*gpu).execute_command_list(&list);
+                    frc = frc + (*gpu).end_frame();
+                    frc = frc + (*gpu).wait_slot(slot);
+                    frc = frc + list.mark_complete();
+                    print("frame1");
+                    print(frc);
+                    if (frc != 0) { return 1; }
+                }
+                case Result.Err(int err): { print("frame1_list_err"); print(err); return 1; }
+            }
+        }
+        case Result.Err(int err): { print("frame1_begin_err"); print(err); return 1; }
+    }
+    print("frame1_slot");
+    print(slot1);
+    print("frame1_pairs");
+    print((*gpu).timestamp_pairs(slot1));
+    var uint64[8] ts = [
+        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64
+    ];
+    let int read_rc = (*gpu).read_timestamps(slot1, &ts[0], 4);
+    print("frame1_read");
+    print(read_rc);
+    if (read_rc != 1) { return 1; }
+    print("frame1_ordered");
+    print(ts[0] <= ts[1] ? 1 : 0);
+    if (ts[0] > ts[1]) { return 1; }
+    print("frame1_read_capacity");
+    print((*gpu).read_timestamps(slot1, &ts[0], 0));
+    print("frame1_read_bad_slot");
+    print((*gpu).read_timestamps(9, &ts[0], 4));
+
+    // --- Frame 2: two command lists accumulate pairs in one slot -------
+    var int slot2 = -1;
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int slot): {
+            slot2 = slot;
+            let result.Result<CommandList, int> made_a = CommandList.create(16);
+            switch (made_a) {
+                case Result.Ok(CommandList la): {
+                    var int arc = 0;
+                    arc = arc + la.begin();
+                    arc = arc + la.begin_timestamp();
+                    arc = arc + la.end_timestamp();
+                    arc = arc + la.end();
+                    arc = arc + (*gpu).execute_command_list(&la);
+                    print("frame2_a");
+                    print(arc);
+                    if (arc != 0) { return 1; }
+                }
+                case Result.Err(int err): { print("frame2_a_err"); print(err); return 1; }
+            }
+            var uint64[8] ts_mid = [
+                0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+                0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64
+            ];
+            print("frame2_read_while_recording");
+            print((*gpu).read_timestamps(slot, &ts_mid[0], 4));
+            print("frame2_pairs_mid");
+            print((*gpu).timestamp_pairs(slot));
+
+            let result.Result<CommandList, int> made_b = CommandList.create(16);
+            switch (made_b) {
+                case Result.Ok(CommandList lb): {
+                    var int brc = 0;
+                    brc = brc + lb.begin();
+                    brc = brc + lb.begin_timestamp();
+                    brc = brc + lb.end_timestamp();
+                    brc = brc + lb.begin_timestamp();
+                    brc = brc + lb.end_timestamp();
+                    brc = brc + lb.end();
+                    brc = brc + (*gpu).execute_command_list(&lb);
+                    print("frame2_b");
+                    print(brc);
+                    if (brc != 0) { return 1; }
+                    var int frc = 0;
+                    frc = frc + (*gpu).end_frame();
+                    frc = frc + (*gpu).wait_slot(slot);
+                    print("frame2");
+                    print(frc);
+                    if (frc != 0) { return 1; }
+                }
+                case Result.Err(int err): { print("frame2_b_err"); print(err); return 1; }
+            }
+        }
+        case Result.Err(int err): { print("frame2_begin_err"); print(err); return 1; }
+    }
+    print("frame2_slot");
+    print(slot2);
+    print("frame2_pairs");
+    print((*gpu).timestamp_pairs(slot2));
+    var uint64[8] ts_final = [
+        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64
+    ];
+    let int read_final = (*gpu).read_timestamps(slot2, &ts_final[0], 4);
+    print("frame2_read");
+    print(read_final);
+    if (read_final != 3) { return 1; }
+    print("frame2_ordered");
+    print(ts_final[0] <= ts_final[1] ? 1 : 0);
+    print(ts_final[2] <= ts_final[3] ? 1 : 0);
+    print(ts_final[4] <= ts_final[5] ? 1 : 0);
+
+    // --- Compute result readback ---------------------------------------
+    var ptr uint8 out = memory.allocate<uint8>(32);
+    if (out == nullptr) { return 1; }
+    let int rb_code = (*gpu).readback_buffer(ssbo, out, 32);
+    print("readback");
+    print(rb_code);
+    if (rb_code == 0) {
+        var int j = 0;
+        while (j < 8) {
+            let int base = j * 4;
+            let uint32 value = (out[base] as uint32)
+                | ((out[base + 1] as uint32) << (8 as uint32))
+                | ((out[base + 2] as uint32) << (16 as uint32))
+                | ((out[base + 3] as uint32) << (24 as uint32));
+            print(value);
+            j = j + 1;
+        }
+    }
+    memory.deallocate(out);
+    if (rb_code != 0) { return 1; }
+
+    // --- Cleanup --------------------------------------------------------
+    print("free_set");
+    print((*gpu).free_descriptor_set(set));
+    print("release_order");
+    print(bool_status((*gpu).release_resource(pipeline)));
+    print(bool_status((*gpu).release_resource(shader)));
+    print(bool_status((*gpu).release_resource(ssbo)));
+    print(bool_status((*gpu).release_resource(pool)));
+    print(bool_status((*gpu).release_resource(set_layout)));
+    print("live");
+    print((*gpu).live_resource_count());
+    if ((*gpu).live_resource_count() != 0) { return 1; }
+    return 0;
+}
+
+int function main() {
+    let result.Result<VulkanGpu, int> made = VulkanGpu.create(64);
+    switch (made) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            print(gpu.is_valid() ? 1 : 0);
+            let int status = run(&gpu);
+            print("shutdown");
+            print(gpu.shutdown());
+            if (status != 0) {
+                return 1;
+            }
+            print("timestamps_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_create_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}
