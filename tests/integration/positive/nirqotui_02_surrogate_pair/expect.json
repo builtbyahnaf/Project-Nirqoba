@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/nirqotui/02_surrogate_pair/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "0\n128512\n2\n2\n0\n20013\n1\n-2\n-1\n2\n55357\n56832\n-1\n",
+  "platforms": ["win32"]
+}

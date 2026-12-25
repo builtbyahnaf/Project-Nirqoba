@@ -1,0 +1,32 @@
+import unicode;
+
+// Probe 02: UTF-16 surrogate-pair decoding and malformed surrogate errors.
+int function main() {
+    var uint16[3] units = [55357 as uint16, 56832 as uint16, 20013 as uint16];
+    let unicode.Utf16Decode pair = decode_utf16_at(&units[0], 3, 0);
+    print(pair.status);
+    print(pair.codepoint);
+    print(pair.unit_length);
+    print(pair.next_index);
+
+    let unicode.Utf16Decode bmp = decode_utf16_at(&units[0], 3, 2);
+    print(bmp.status);
+    print(bmp.codepoint);
+    print(bmp.unit_length);
+
+    var uint16[1] lone_high = [55357 as uint16];
+    let unicode.Utf16Decode truncated = decode_utf16_at(&lone_high[0], 1, 0);
+    print(truncated.status);
+
+    var uint16[1] lone_low = [56832 as uint16];
+    let unicode.Utf16Decode malformed = decode_utf16_at(&lone_low[0], 1, 0);
+    print(malformed.status);
+
+    var uint16[2] encoded = [0 as uint16, 0 as uint16];
+    let int encoded_units = encode_utf16_into(128512, &encoded[0], 2);
+    print(encoded_units);
+    print(encoded[0] as int);
+    print(encoded[1] as int);
+    print(encode_utf16_into(55296, &encoded[0], 2));
+    return 0;
+}
