@@ -47,6 +47,12 @@ using nirq::win32::win32_error_text;
 constexpr size_t kMaxCapturedStreamBytes = 16u * 1024u * 1024u;
 constexpr uint64_t kMaxSpoolBacklogBytes = 16u * 1024u * 1024u;
 
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+// Test-only fault injection for mode-3 spool failures: bit 1 fails spool
+// creation at spawn, bit 2 fails spool writes on the reader thread.
+std::atomic<int32_t> debug_fail_spool{0};
+#endif
+
 int32_t status_from(DWORD error) {
     const DWORD normalized = error != ERROR_SUCCESS ? error : ERROR_GEN_FAILURE;
     return static_cast<int32_t>(normalized);
@@ -246,6 +252,12 @@ void cleanup_stream(StreamHandle& stream) {
 bool create_spool_file(HANDLE& out, DWORD& error) {
     out = nullptr;
     error = ERROR_SUCCESS;
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+    if ((debug_fail_spool.load(std::memory_order_acquire) & 1) != 0) {
+        error = ERROR_DISK_FULL;
+        return false;
+    }
+#endif
     wchar_t temp_path[MAX_PATH + 1];
     const DWORD path_length = GetTempPathW(MAX_PATH, temp_path);
     if (path_length == 0 || path_length > MAX_PATH) {
@@ -275,6 +287,12 @@ bool create_spool_file(HANDLE& out, DWORD& error) {
 
 bool append_spool_locked(SpoolFile& spool, uint64_t& produced,
                          const char* data, size_t length, int32_t& error) {
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+    if ((debug_fail_spool.load(std::memory_order_acquire) & 2) != 0) {
+        error = ERROR_DISK_FULL;
+        return false;
+    }
+#endif
     if (spool.handle == nullptr || spool.handle == INVALID_HANDLE_VALUE) {
         error = ERROR_INVALID_HANDLE;
         return false;
@@ -1598,3 +1616,9 @@ int32_t nrq_process_error_message(int32_t code, void** out_str) {
 }
 
 }  // extern "C"
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+extern "C" void nrq_debug_process_set_fail_spool(int32_t mode) {
+    debug_fail_spool.store(mode, std::memory_order_release);
+}
+#endif
