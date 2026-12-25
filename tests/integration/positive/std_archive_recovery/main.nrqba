@@ -91,6 +91,7 @@ void function cleanup() {
     fs.remove_dir_all("recover_traversal");
     fs.remove_dir_all("recover_malformed");
     fs.remove_dir_all("recover_missing_backup");
+    fs.remove_dir_all("recover_retry_cleanup");
     fs.remove_dir_all("recover_clean_run");
 }
 
@@ -279,6 +280,24 @@ void function check_missing_confirmed_backup_preserves_target() {
     print(fs.exists(dest + "/nrqba_archive_backup/journal.txt"));
 }
 
+void function check_retry_after_backup_cleanup_interrupted() {
+    let string dest = "recover_retry_cleanup";
+    fs.create_dir_all(dest + "/nrqba_archive_backup");
+    fs.write_text(dest + "/keep.txt", "original");
+    let string_owned journal =
+        "nrqba-extract-journal-v1\n" +
+        "R\t1\n" +
+        "F\t1\tkeep.txt\tbackup_0.tmp\n" +
+        "K\tbackup_0.tmp\t8\t" + string.from_int(crc_of("original")) + "\n";
+    fs.write_text(dest + "/nrqba_archive_backup/journal.txt", journal);
+    // The backup was already discarded after the target was restored.
+    let result.Result<archive.RecoveryReport, int> outcome =
+        archive.recover_extraction(dest);
+    print(report_matches(outcome, 0, 0, 0, 0, false, true));
+    print(text_equals(dest + "/keep.txt", "original"));
+    print(!fs.exists(dest + "/nrqba_archive_backup"));
+}
+
 int function main() {
     cleanup();
     check_clean_extraction_leaves_no_journal();
@@ -289,6 +308,7 @@ int function main() {
     check_malformed_journal_is_rejected();
     check_malformed_journal_variants();
     check_missing_confirmed_backup_preserves_target();
+    check_retry_after_backup_cleanup_interrupted();
     cleanup();
     print("archive_recovery_ok");
     return 0;
