@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "begin\n0\n34\n34\n12\n0\n1\n0\npass_errors\n1\n1\n0\n1\n0\n34\n1\n34\n2\n0\n0\n34\n1\n0\n34\n0\n0\n34\n0\n0\n34\n34\n3\n8\n0\n0\n2\nop_at\n2\n1\ncompute\n0\n0\n0\n34\n2\n0\n1\n0\n0\n1\n4\n1\n4\n0\n0\n3\n6\n0\n4\n0\n0\n33\ninvalidate\n0\n5\n99\n3\n7\n33\n0\n0\n33\ncapacity\n2\n0\n0\n0\n24\n24\n1\n2\n2\n1\n"
+}

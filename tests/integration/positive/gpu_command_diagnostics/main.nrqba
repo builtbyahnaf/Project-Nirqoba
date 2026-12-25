@@ -1,0 +1,168 @@
+import result;
+import gpu_types;
+import gpu_command;
+
+// CPU diagnostics test for command-list recording: invalid sequence reporting
+// with operation and index tracking, state machine transitions, payload
+// access, capacity exhaustion, and explicit invalidation.
+
+int function main() {
+    let GpuHandle image = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+    let GpuHandle vbuf = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+    let GpuHandle ibuf = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+    let GpuHandle gpipeline = GpuHandle { index: 4 as uint32, generation: 1 as uint32 };
+    let GpuHandle cpipeline = GpuHandle { index: 5 as uint32, generation: 1 as uint32 };
+    let ViewportDesc vp = ViewportDesc {
+        x: 0.0 as float, y: 0.0 as float,
+        width: 64.0 as float, height: 64.0 as float,
+        min_depth: 0.0 as float, max_depth: 1.0 as float
+    };
+    let ViewportDesc vp_bad = ViewportDesc {
+        x: 0.0 as float, y: 0.0 as float,
+        width: 0.0 as float, height: 64.0 as float,
+        min_depth: 0.0 as float, max_depth: 1.0 as float
+    };
+    let result.Result<CommandList, int> made = CommandList.create(16);
+    switch (made) {
+        case Result.Ok(CommandList list): {
+            print("begin");
+            print(list.begin());
+            print(list.draw(3 as uint32, 1 as uint32, 0 as uint32, 0 as uint32));
+            let CommandDiagnostic d0 = list.diagnostic();
+            print(d0.code);
+            print(d0.operation);
+            print(d0.error_op);
+            print(d0.state);
+            print(list.op_count());
+
+            print("pass_errors");
+            print(list.begin_offscreen_pass(
+                handle_null(), handle_null(), handle_null(),
+                0.0 as float, 0.0 as float, 0.0 as float, 1.0 as float,
+                1.0 as float, CMD_CLEAR_COLOR));
+            print(list.begin_offscreen_pass(
+                image, handle_null(), handle_null(),
+                0.0 as float, 0.0 as float, 0.0 as float, 1.0 as float,
+                1.0 as float, 4));
+            print(list.begin_offscreen_pass(
+                image, handle_null(), handle_null(),
+                0.0 as float, 0.0 as float, 0.0 as float, 1.0 as float,
+                1.0 as float, CMD_CLEAR_COLOR));
+            print(list.pass_active() ? 1 : 0);
+            print(list.pass_is_swapchain() ? 1 : 0);
+            print(list.begin_swapchain_pass(
+                0.0 as float, 0.0 as float, 0.0 as float, 1.0 as float,
+                1.0 as float, CMD_CLEAR_COLOR));
+            print(list.set_viewport(vp_bad));
+            print(list.draw(3 as uint32, 1 as uint32, 0 as uint32, 0 as uint32));
+            print(list.bind_graphics_pipeline(handle_null()));
+            print(list.bind_graphics_pipeline(gpipeline));
+            print(list.set_viewport(vp));
+            print(list.draw(3 as uint32, 1 as uint32, 0 as uint32, 0 as uint32));
+            print(list.set_scissor(-1, 0, 4, 4));
+            print(list.set_scissor(0, 0, 64, 64));
+            print(list.draw(3 as uint32, 1 as uint32, 0 as uint32, 0 as uint32));
+            print(list.bind_vertex_buffer(vbuf, 0 as uint32));
+            print(list.draw(3 as uint32, 1 as uint32, 0 as uint32, 0 as uint32));
+            print(list.draw_indexed(
+                3 as uint32, 1 as uint32, 0 as uint32, 0, 0 as uint32));
+            print(list.bind_index_buffer(ibuf, CMD_INDEX_UINT16));
+            print(list.draw_indexed(
+                3 as uint32, 1 as uint32, 0 as uint32, 0, 0 as uint32));
+            print(list.end());
+            let CommandDiagnostic d1 = list.diagnostic();
+            print(d1.code);
+            print(d1.operation);
+            print(list.op_count());
+            print(list.end_pass());
+            print(list.end());
+            print(list.state());
+            print("op_at");
+            switch (list.op_at(0)) {
+                case Result.Ok(CommandOp op): { print(op.op); }
+                case Result.Err(int err): { print("op_at_err"); }
+            }
+            switch (list.op_at(99)) {
+                case Result.Ok(CommandOp op): { print("unexpected"); }
+                case Result.Err(int err): { print(err); }
+            }
+
+            print("compute");
+            print(list.reset());
+            print(list.state());
+            print(list.begin());
+            print(list.dispatch(1 as uint32, 1 as uint32, 1 as uint32));
+            print(list.bind_compute_pipeline(handle_null()));
+            print(list.bind_compute_pipeline(cpipeline));
+            print(list.dispatch(0 as uint32, 1 as uint32, 1 as uint32));
+            print(list.dispatch(1 as uint32, 1 as uint32, 1 as uint32));
+            var ptr uint8 push = memory.allocate<uint8>(4);
+            if (push == nullptr) { return 1; }
+            push[0] = 1 as uint8;
+            push[1] = 2 as uint8;
+            push[2] = 3 as uint8;
+            push[3] = 4 as uint8;
+            print(list.push_constants(push, 4));
+            print(list.push_constants(push, 5));
+            print(list.payload_size());
+            print(list.payload_byte(0) as int);
+            print(list.payload_byte(3) as int);
+            memory.deallocate(push);
+            print(list.end());
+            print(list.mark_submitted());
+            print(list.state());
+            print(list.reset());
+            print(list.mark_complete());
+            print(list.state());
+            print(list.reset());
+            print(list.state());
+            print(list.mark_submitted());
+
+            print("invalidate");
+            print(list.begin());
+            list.invalidate_at(99, 3, 7);
+            let CommandDiagnostic d2 = list.diagnostic();
+            print(d2.state);
+            print(d2.code);
+            print(d2.error_op);
+            print(d2.operation);
+            print(list.end());
+            print(list.reset());
+            print(list.state());
+            print(list.mark_complete());
+        }
+        case Result.Err(int err): {
+            print("list_err");
+            print(err);
+            return 1;
+        }
+    }
+
+    let result.Result<CommandList, int> small = CommandList.create(2);
+    switch (small) {
+        case Result.Ok(CommandList list): {
+            print("capacity");
+            print(list.capacity());
+            print(list.begin());
+            print(list.begin_swapchain_pass(
+                0.0 as float, 0.0 as float, 0.0 as float, 1.0 as float,
+                1.0 as float, CMD_CLEAR_COLOR));
+            print(list.end_pass());
+            print(list.begin_swapchain_pass(
+                0.0 as float, 0.0 as float, 0.0 as float, 1.0 as float,
+                1.0 as float, CMD_CLEAR_COLOR));
+            let CommandDiagnostic d3 = list.diagnostic();
+            print(d3.code);
+            print(d3.operation);
+            print(d3.error_op);
+            print(list.op_count());
+            print(list.full() ? 1 : 0);
+        }
+        case Result.Err(int err): {
+            print("small_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}
