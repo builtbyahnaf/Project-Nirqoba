@@ -660,7 +660,8 @@ public class GraphicsPipelineCache {
     }
 
     // Inserts or replaces the entry for `desc`. When the cache is full the
-    // least recently used entry is evicted and reported by `eviction_count`.
+    // next entry in round-robin eviction order is replaced and reported by
+    // `eviction_count`.
     public function insert(
         GraphicsPipelineDesc desc, GpuHandle pipeline, GpuHandle layout
     ) -> int {
