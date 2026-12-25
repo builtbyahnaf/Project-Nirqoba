@@ -60,6 +60,7 @@ std::string_view op_name(OpKind kind) {
     case OpKind::AdtConstruct: return "adt_construct";
     case OpKind::AdtTag: return "adt_tag";
     case OpKind::AdtProject: return "adt_project";
+    case OpKind::VerifyObligation: return "verify_obligation";
   }
   return "unknown";
 }

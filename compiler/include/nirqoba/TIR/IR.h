@@ -12,6 +12,7 @@
 #include "nirqoba/Common/CallingConvention.h"
 #include "nirqoba/Common/Type.h"
 #include "nirqoba/Diagnostics/SourceLocation.h"
+#include "nirqoba/NVE/VerificationIR.h"
 
 namespace nirq::tir {
 
@@ -138,6 +139,9 @@ enum class OpKind {
   AdtConstruct,      // result = variant tag (integer_value) with aggregate_elements
   AdtTag,            // result = discriminator tag (i32) of operand
   AdtProject,        // result = field_index payload of variant integer_value from operand
+  // NVE static verification obligation marker. It carries no operands, produces
+  // no runtime code, and is validated against Function::verification().
+  VerifyObligation,
 };
 
 enum class UnaryOp {
@@ -305,6 +309,14 @@ struct Op {
   // struct/tuple/array leaves must skip shared releases; separately allocated
   // payload teardowns still release their own.
   bool skip_shared_releases = false;
+
+  // VerifyObligation: durable NVE obligation identity and summary. The full
+  // record lives in Function::verification(); this marker names it at the point
+  // in the operation stream where the source obligation occurred.
+  int verification_id = -1;
+  std::string verification_kind;
+  std::string verification_state;
+  std::string verification_source;
 };
 
 class Function {
@@ -370,6 +382,16 @@ class Function {
   }
   void set_return_borrow_parameter(std::string parameter) {
     return_borrow_parameter_ = std::move(parameter);
+  }
+
+  // NVE verification table for this function. Null when the function has no
+  // verify scopes; never synthesized from runtime behavior.
+  const nve::FunctionVerification* verification() const {
+    return has_verification_ ? &verification_ : nullptr;
+  }
+  void set_verification(nve::FunctionVerification verification) {
+    verification_ = std::move(verification);
+    has_verification_ = true;
   }
 
   // Lifetime relationships discovered while lowering. A borrow is always
@@ -576,6 +598,8 @@ class Function {
   std::vector<int> arena_kinds_;
   std::vector<LifetimeRecord> lifetimes_;
   std::vector<DestructionObligation> obligations_;
+  nve::FunctionVerification verification_;
+  bool has_verification_ = false;
   int next_label_id_ = 0;
   int next_obligation_id_ = 0;
 };

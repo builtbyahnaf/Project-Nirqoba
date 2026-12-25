@@ -466,8 +466,12 @@ void TirBuilder::lower_module(const string& symbol_prefix, const Program& progra
             : symbol_prefix.empty() || function->name() == "main"
                   ? function->name()
                   : symbol_prefix + "." + function->name();
+    current_verification_ = program.verification_for(symbol);
+    current_verification_clause_ = 0;
     lower_function(*function, symbol, module);
   }
+  current_verification_ = nullptr;
+  current_verification_clause_ = 0;
 }
 
 void TirBuilder::lower_function(const FunctionDecl& function, const string& symbol,
@@ -501,6 +505,10 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
     lifetime.mutable_access = function.returns_mutable_borrow();
     lifetime.location = function.location();
     body->add_lifetime(std::move(lifetime));
+  }
+  if (current_verification_ != nullptr &&
+      current_verification_->function_symbol == symbol) {
+    body->set_verification(*current_verification_);
   }
   tir::Function* function_ir = module.add_function(move(body));
   current_function_ = function_ir;
@@ -5370,6 +5378,41 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       function.add_operation(std::move(branch));
       return;
     }
+    case Stmt::Kind::Verify: {
+      // Verification clauses are static specifications. Lowering emits one
+      // durable marker per obligation and never evaluates the condition at
+      // run time, so verification introduces no side effects or UB.
+      const auto& verify = static_cast<const VerifyStmt&>(statement);
+      for (const VerifyClause& clause : verify.clauses()) {
+        tir::Op marker;
+        marker.kind = tir::OpKind::VerifyObligation;
+        marker.location = clause.condition_location.is_valid()
+                              ? clause.condition_location
+                              : clause.location;
+        marker.verification_kind = clause.kind == VerifyClauseKind::Require
+                                       ? "require"
+                                       : "assert";
+        marker.verification_source = clause.source_text;
+        if (current_verification_ == nullptr ||
+            current_verification_clause_ >=
+                current_verification_->obligations.size()) {
+          diagnostics_.error(
+              diag::kVerifyPipelineIntegrity, statement.location(),
+              "internal: verify clause has no matching NVE obligation record "
+              "in function '" + function.name() + "'");
+          return;
+        }
+        const nve::Obligation& obligation =
+            current_verification_->obligations[current_verification_clause_++];
+        marker.verification_id = static_cast<int>(obligation.id);
+        marker.verification_kind = nve::obligation_kind_name(obligation.kind);
+        marker.verification_state = nve::proof_state_name(obligation.state);
+        if (marker.verification_source.empty())
+          marker.verification_source = obligation.source_text;
+        function.add_operation(std::move(marker));
+      }
+      return;
+    }
     case Stmt::Kind::Expression: {
       const auto& expression_statement = static_cast<const ExprStmt&>(statement);
       const tir::Value value = lower_expression(expression_statement.expr(), function);
@@ -5383,6 +5426,9 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
 void TirBuilder::collect_function_labels(const Stmt& statement,
                                         tir::Function& function) {
   switch (statement.kind()) {
+    case Stmt::Kind::Verify:
+      // Verification clauses never introduce labels or evaluate conditions.
+      return;
     case Stmt::Kind::Label: {
       const auto& label = static_cast<const LabelStmt&>(statement);
       function_labels_.emplace(label.name(), function.allocate_label());

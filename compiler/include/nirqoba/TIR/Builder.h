@@ -80,6 +80,10 @@ class TirBuilder {
 
   void lower_function(const FunctionDecl& function, const std::string& symbol,
                       tir::Module& module);
+  // NVE verification record of the function currently being lowered, and the
+  // next obligation index to pair with the next verify clause marker.
+  const nve::FunctionVerification* current_verification_ = nullptr;
+  std::size_t current_verification_clause_ = 0;
   // Recursion bounds for nested statements and expressions. The parser keeps
   // source under its own lower limit, so this is a backstop against generated
   // trees exhausting the builder's stack. Expression lowering has much larger

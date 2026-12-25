@@ -259,6 +259,11 @@ string print_tir(const tir::Module& module, bool include_locations) {
           out << " " << value_name(op.operand) << " tag=" << op.integer_value
               << " field=" << op.field_index << " : " << op.result.type.mangle();
           break;
+        case tir::OpKind::VerifyObligation:
+          out << " #" << op.verification_id << " kind=" << op.verification_kind
+              << " state=" << op.verification_state << " \""
+              << escape(op.verification_source) << "\"";
+          break;
       }
       if (op.result.is_valid() && op.result.arena_id != 0)
         out << " arena=" << op.result.arena_id;
@@ -295,6 +300,20 @@ string print_tir(const tir::Module& module, bool include_locations) {
                   ? "discharged"
                   : obligation.transferred ? "transferred" : "pending")
           << "\n";
+    }
+    if (const nve::FunctionVerification* verification =
+            function->verification()) {
+      for (const nve::Obligation& obligation : verification->obligations) {
+        out << "    // nve #" << obligation.id << " "
+            << nve::obligation_kind_name(obligation.kind)
+            << " state=" << nve::proof_state_name(obligation.state)
+            << " rule=" << obligation.rule
+            << " category=" << obligation.failure_category
+            << " expr=\"" << escape(obligation.source_text) << "\""
+            << " location=" << obligation.location.file << ":"
+            << obligation.location.line << ":" << obligation.location.column
+            << "\n";
+      }
     }
     out << "  }\n";
   }
