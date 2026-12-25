@@ -182,3 +182,75 @@ Interpretation:
   `benchmarks/phase5_arena/` and `benchmarks/aor/phase7/` baselines. Native
   Linux validation is deferred in `TODO_FOR_LINUX.md`; no Linux benchmark claim
   is made here.
+
+## Recorded paired results: `1.155-beta` vs `1.151-beta` (Windows x64)
+
+`results-1.155-beta-windows-x64.json` records six timed sessions after one
+warmup, alternating baseline and candidate, with every checksum matched. The
+baseline is commit `fae67d81` (`1.151-beta`) and its `lib/std` tree; the
+candidate is this worktree. Both benchmark binaries were built by the same
+candidate compiler (`-O2`, `--warnings=none`) with only the standard-library
+module path differing. At benchmark time the candidate's `lib/std/json.nrqba`
+matched the tree committed as `941649db`; later commits in this pass are tests
+and documentation only. The host is shared and timings are wall-clock
+microseconds.
+
+The table shows the paired median in microseconds, the candidate median's
+improvement over the baseline median (negative means slower), and how many of
+the six sessions the candidate won. The acceptance thresholds documented in
+`docs/memory-model/hmmm-performance.md` are: a confirmed win is at least a 5%
+median improvement with at least 4/6 session wins; a confirmed regression is at
+least a 5% median worsening with at most 2/6 session wins.
+
+| Metric | Baseline (us) | Candidate (us) | Improvement | Candidate wins |
+| --- | ---: | ---: | ---: | ---: |
+| `hash_digest_hex_us` | 1740.5 | 1739.0 | 0.1% | 4/6 |
+| `json_array_at_us` | 68.0 | 68.0 | 0.0% | 2/6 |
+| `json_at_us` | 75.5 | 75.5 | 0.0% | 2/6 |
+| `json_escaped_stringify_us` | 217586.5 | 213897.0 | 1.7% | 5/6 |
+| `json_key_at_us` | 331.5 | 333.5 | -0.6% | 2/6 |
+| `json_mutation_us` | 20134.5 | 20779.0 | -3.2% | 3/6 |
+| `json_numeric_stringify_us` | 77217.5 | 75262.5 | 2.5% | 4/6 |
+| `json_small_array_parse_us` | 31665.0 | 31836.0 | -0.5% | 4/6 |
+| `json_small_object_parse_us` | 40886.0 | 41126.5 | -0.6% | 2/6 |
+| `json_try_stringify_invalid_us` | 738.0 | 741.5 | -0.5% | 2/6 |
+| `json_try_stringify_valid_us` | 53382.0 | 52711.5 | 1.3% | 3/6 |
+| `json_value_at_us` | 60.0 | 59.0 | 1.7% | 4/6 |
+| `json_wide_parse_us` | 64061.0 | 61924.5 | 3.3% | 4/6 |
+| `sha256_blocks_us` | 20542.5 | 20207.5 | 1.6% | 3/6 |
+| `sha256_incremental_us` | 13253.0 | 13607.0 | -2.7% | 3/6 |
+| `sha512_blocks_us` | 12966.5 | 12956.0 | 0.1% | 3/6 |
+| `sha512_incremental_us` | 8433.0 | 8396.0 | 0.4% | 3/6 |
+
+The raw JSON retains per-session timings, medians, min/max/mean/stdev, paired
+deltas, speedups and checksums.
+
+Interpretation:
+
+- **No confirmed win or regression.** Every metric's median delta is within
+  `-3.2%` to `+3.3%`, and no metric combines a 5% delta with the required win
+  count. No speedup is claimed for this milestone; the JSON changes are
+  correctness-neutral hot-path maintenance.
+- **Targeted regressions from `1.151-beta` cleared:** `json_at_us` is flat
+  (`0.0%`, `2/6`) instead of the previous confirmed `-13.6%` / `0/6`
+  regression, and `json_mutation_us` is `-3.2%` with `3/6` wins instead of the
+  previous `-5.8%` / `1/6` regression, so neither crosses the confirmed
+  regression threshold. `json_array_at_us` is also flat (`0.0%`, `2/6`).
+- **What changed in `lib/std/json.nrqba`:** only the removal hot path inlines
+  the shrink precondition before calling `index_shrink(capacity)`; the
+  `INDEX_SHRINK_MIN_CAPACITY = 1024` floor is unchanged, and `at`/`as_int`
+  keep their original bodies. An exploratory variant that also inlined the
+  `at`/`as_int` bounds and kind checks was rejected before this record because
+  a six-session run showed `json_array_at_us` worsening to `-15.4%` with `0/6`
+  wins; isolation runs pointed at the inlined `at` body, and reverting the
+  accessor changes restored array access to flat. The mutation delta is within
+  noise, so the inline precondition is not claimed as a speedup.
+- **SHA and other JSON paths:** unchanged code; all SHA block/incremental and
+  parse/serialize metrics are flat or split-win within noise. In particular,
+  the earlier `hash_digest_hex_us` and `json_escaped_stringify_us` wins seen at
+  `1.151-beta` are not reproduced against this baseline because both sides now
+  contain that code.
+- **Scope limits:** shared-host Windows x64 observations, not universal
+  performance claims. No synthetic allocation-throughput, fragmentation,
+  peak-memory or multithread-allocator harness was added. Native Linux
+  validation and any Linux benchmark remain deferred in `TODO_FOR_LINUX.md`.
