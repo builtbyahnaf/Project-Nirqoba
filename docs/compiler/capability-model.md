@@ -1,9 +1,11 @@
 # Compile-Time Capability Model
 
-**Status:** implemented in `1.134-beta` and validated on Windows x64.
-Capability answers for Linux targets are derived from the shared hosted set
-plus overrides; native Linux runtime validation of each capability is deferred
-(`TODO_FOR_LINUX.md`).
+**Status:** implemented in `1.134-beta`, extended in `1.138-beta` with richer
+`@cfg` combinations (`all`/`any`/`not` over capabilities, OS/arch/ABI/vendor/
+environment/pointer width) and portable platform overlays. Validated on
+Windows x64. Capability answers for Linux targets are derived from the shared
+hosted set plus overrides; native Linux runtime validation of each capability
+is deferred (`TODO_FOR_LINUX.md`).
 
 A capability answers "can the program rely on this facility on the target?"
 independently of which operating system the target runs. Capabilities are a
@@ -70,7 +72,25 @@ int function terminal_specific() { return 2; }
 
 `os(...)` answers where the code will run; `capability(...)` answers what it
 may rely on. Code gated on `capability("terminal")` later works on any target
-that opts into the capability without editing the source.
+that opts into the capability without editing the source. Capability
+predicates compose with `all(...)`, `any(...)` and `not(...)` and can be
+combined with target identity predicates (`arch`, `abi`, `pointer_bits`,
+`vendor`, `environment`, `triple`) or with `config("...")` configuration
+symbols when choosing between implementations:
+
+```nirqoba
+@cfg(all(os("windows"), abi("msvc"), pointer_bits(64), environment("msvc")))
+public int function native_handle_width() { return 8; }
+
+@cfg(any(capability("terminal"), config("force_terminal")))
+public int function diagnostic_mode() { return 1; }
+```
+
+Capability predicates describe the target's compile-time contract; they do
+not select a different triple or alter the default capability set unless an
+override is given. `config("...")` is a separate compile-time switch set by
+`--cfg-symbol=<name>` and never changes the capability set, target identity,
+linker or runtime availability.
 
 ## Overrides
 
@@ -116,6 +136,12 @@ Compiling the program above with `--capability=-terminal` selects
 `surface_name` returning `"portable"`; a conditional
 `@cfg(capability("terminal")) import terminal;` is dropped with it.
 
+Capability gating also works on members inside declarations, not just
+top-level items: conditional class/interface/impl methods, struct fields and
+enum variants are removed before layout, overload resolution and conformance
+checks, so a capability override cannot leave a dangling member in the active
+type. See [conditional-compilation.md](conditional-compilation.md).
+
 ## Validation and Folding
 
 - `has_capability("name")` is folded at compile time to a `bool` in `const`
@@ -147,4 +173,14 @@ Compiling the program above with `--capability=-terminal` selects
   compile-time contract only.
 - Capability-gated stdlib coverage is currently limited to `terminal`; other
   OS-specific modules (Win32, Vulkan) still rely on explicit imports and OS
-  documentation.
+  documentation. Portable OS implementations are selected with the
+  `lib/platform/<selector>/` overlay convention described in
+  [platform-abstraction.md](platform-abstraction.md), not by new capabilities.
+- Capability overrides do not change capability defaults for other targets,
+  do not create linker inputs and do not probe runtime hardware. A conditional
+  implementation selected only by a capability override is the author's
+  compile-time contract; missing runtime support is not detected by the
+  compiler.
+- `@cfg` capability predicates read the compile-time capability set only;
+  there are no user-declared capabilities or project manifest capability
+  requirements.
