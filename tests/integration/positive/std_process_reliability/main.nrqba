@@ -1,0 +1,158 @@
+import env;
+import list;
+import process;
+import result;
+import string;
+import time;
+
+int function main() {
+    let list.List<string_owned> arguments = env.args();
+    if (list.list_len<string_owned>(&arguments) > 0) {
+        let string mode = string.at(&arguments, 0);
+        if (mode == "child-sleep") {
+            time.sleep_ms(30000 as int32);
+            return 0;
+        }
+        return 2;
+    }
+
+    var string_owned exe = "" + "";
+    let result.Result<string_owned, int> exe_result = process.current_executable();
+    switch (exe_result) {
+        case Result.Ok(string_owned path_value): { exe = "" + path_value; }
+        case Result.Err(int code): { print("exe_err"); return 1; }
+    }
+
+    // Bounded wait does not block, then tree termination makes the wait
+    // complete and reports truncation state without fabricating output.
+    let result.Result<process.Command, int> made = process.Command.new(exe);
+    switch (made) {
+        case Result.Ok(process.Command command): {
+            command.arg("child-sleep");
+            command.set_stdio(process.stream_stdin(), process.stdio_pipe());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_pipe());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    var bool polled_running = false;
+                    let result.Result<bool, int> immediate = child.wait_timeout(0);
+                    switch (immediate) {
+                        case Result.Ok(bool exited): { polled_running = !exited; }
+                        case Result.Err(int code): { print("wait0_err"); }
+                    }
+                    print(polled_running);
+                    var bool timed_out_running = false;
+                    let result.Result<bool, int> bounded = child.wait_timeout(80);
+                    switch (bounded) {
+                        case Result.Ok(bool exited): { timed_out_running = !exited; }
+                        case Result.Err(int code): { print("wait80_err"); }
+                    }
+                    print(timed_out_running);
+
+                    // The child never reads stdin, so a 16 KiB push fills the
+                    // 4 KiB pipe and times out with an honest lower bound.
+                    var list.List<uint8> payload = list.list_new<uint8>(16384);
+                    var int i = 0;
+                    while (i < 16384) {
+                        list.list_push<uint8>(&payload, 120 as uint8);
+                        i = i + 1;
+                    }
+                    let result.Result<process.StdinWrite, int> bounded_write =
+                        child.write_stdin_timeout(&payload, 80);
+                    switch (bounded_write) {
+                        case Result.Ok(process.StdinWrite outcome): {
+                            print(outcome.timed_out);
+                            print(outcome.written >= 0);
+                            print(outcome.written < 16384);
+                        }
+                        case Result.Err(int code): { print("bounded_write_err"); }
+                    }
+                    var bool zero_ok = false;
+                    var list.List<uint8> empty = list.list_new<uint8>(1);
+                    let result.Result<process.StdinWrite, int> empty_write =
+                        child.write_stdin_timeout(&empty, 50);
+                    switch (empty_write) {
+                        case Result.Ok(process.StdinWrite outcome): {
+                            zero_ok = !outcome.timed_out && outcome.written == 0;
+                        }
+                        case Result.Err(int code): { zero_ok = false; }
+                    }
+                    print(zero_ok);
+                    print(child.close_stdin().is_ok());
+                    print(child.write_stdin_text("x").is_err());
+
+                    let result.Result<bool, int> tree = child.terminate_tree();
+                    switch (tree) {
+                        case Result.Ok(bool requested): { print(requested); }
+                        case Result.Err(int code): { print("tree_err"); }
+                    }
+                    let result.Result<bool, int> finished = child.wait_timeout(5000);
+                    switch (finished) {
+                        case Result.Ok(bool exited): { print(exited); }
+                        case Result.Err(int code): { print("wait5000_err"); }
+                    }
+                    var bool truncated_false = false;
+                    let result.Result<bool, int> out_trunc = child.stdout_truncated();
+                    let result.Result<bool, int> err_trunc = child.stderr_truncated();
+                    switch (out_trunc) {
+                        case Result.Ok(bool value): {
+                            switch (err_trunc) {
+                                case Result.Ok(bool other): {
+                                    truncated_false = !value && !other;
+                                }
+                                case Result.Err(int code): { truncated_false = false; }
+                            }
+                        }
+                        case Result.Err(int code): { truncated_false = false; }
+                    }
+                    print(truncated_false);
+                }
+                case Result.Err(int code): { print("reliability_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("reliability_cmd_err"); }
+    }
+
+    // A bounded write that completes normally reports written bytes and no
+    // timeout, and the downstream child still receives the whole payload.
+    let result.Result<process.Command, int> filter_made =
+        process.Command.new("findstr.exe");
+    switch (filter_made) {
+        case Result.Ok(process.Command command): {
+            command.arg("/n");
+            command.arg(".*");
+            command.set_stdio(process.stream_stdin(), process.stdio_pipe());
+            command.set_stdio(process.stream_stdout(), process.stdio_pipe());
+            command.set_stdio(process.stream_stderr(), process.stdio_null());
+            let result.Result<process.Process, int> spawned = command.spawn();
+            switch (spawned) {
+                case Result.Ok(process.Process child): {
+                    let result.Result<process.StdinWrite, int> wrote =
+                        child.write_stdin_text_timeout("alpha\nbeta\n", 5000);
+                    switch (wrote) {
+                        case Result.Ok(process.StdinWrite outcome): {
+                            print(!outcome.timed_out && outcome.written == 11);
+                        }
+                        case Result.Err(int code): { print("timed_write_err"); }
+                    }
+                    print(child.close_stdin().is_ok());
+                    print(child.wait().is_ok());
+                    let string_owned out = child.stdout_text();
+                    print(string.contains(out, "1:alpha"));
+                    print(string.contains(out, "2:beta"));
+                    let result.Result<bool, int> truncated = child.stdout_truncated();
+                    switch (truncated) {
+                        case Result.Ok(bool value): { print(!value); }
+                        case Result.Err(int code): { print("trunc_err"); }
+                    }
+                }
+                case Result.Err(int code): { print("filter_spawn_err"); }
+            }
+        }
+        case Result.Err(int code): { print("filter_cmd_err"); }
+    }
+
+    print("process_reliability_ok");
+    return 0;
+}
