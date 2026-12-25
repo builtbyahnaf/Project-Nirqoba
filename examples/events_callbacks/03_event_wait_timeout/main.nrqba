@@ -1,0 +1,35 @@
+// Portable event handles: manual/auto reset, timeouts, wait-any and wait-all.
+type EventHandle = ptr byte;
+
+int function main() {
+    let int baseline = event.live_count();
+    let ptr byte manual = event.create(1, 0);
+    let ptr byte auto_reset = event.create(0, 1);
+
+    print(event.is_set(manual));
+    print(event.wait(manual, 0));
+    event.set(manual);
+    print(event.is_set(manual));
+    print(event.wait(manual, 0));
+    print(event.wait(manual, 15));
+    event.reset(manual);
+    print(event.wait(manual, 10));
+
+    print(event.is_set(auto_reset));
+    print(event.wait(auto_reset, 0));
+    print(event.wait(auto_reset, 0));
+
+    var EventHandle[2] handles = [manual, auto_reset];
+    event.set(auto_reset);
+    print(event.wait_any(&handles[0], 2, 100));
+    print(event.wait_all(&handles[0], 2, 0));
+    event.set(manual);
+    event.set(auto_reset);
+    print(event.wait_all(&handles[0], 2, 100));
+
+    event.destroy(manual);
+    event.destroy(auto_reset);
+    print(event.live_count() == baseline);
+    print("event_wait_timeout_ok");
+    return 0;
+}
