@@ -30,11 +30,24 @@ import string;
 // the `Process` value itself is dropped. Errors are Win32 error codes, or 259
 // (still active) when `exit_status` is called on a running process.
 //
+// On Windows every child is placed in its own Job Object, so descendants it
+// creates stay in the same tree; reaping or closing the Process terminates any
+// remaining descendants before capture readers are joined, and `terminate_tree`
+// requests termination of the whole tree. Captured streams are bounded to
+// 16 MiB each; `stdout_truncated` / `stderr_truncated` report when excess bytes
+// were discarded rather than silently returning a partial stream. Stdin writes
+// use cancelable overlapped I/O: `write_stdin_timeout` bounds a blocked write,
+// and `close_stdin` / `terminate` / `close` from another thread stop an
+// in-flight write with `Err(109)` (broken pipe). Mode-3 spool creation or write
+// failures are returned as explicit errors instead of a silent empty stream.
+//
 // Platform contract: future non-Windows backends must preserve direct
 // execution without a shell, argv quoting, independent stream capture, a
 // case-insensitive environment contract where the platform uses one, explicit
 // working-directory and stdin redirection, wait/status/terminate, and cleanup
-// on drop. Error codes are platform codes documented per backend.
+// on drop. Error codes are platform codes documented per backend. Linux
+// sources mirror the ABI for build viability but the Windows validation does
+// not cover them (see TODO_FOR_LINUX.md).
 
 extern "C" __cdecl int32 function nrq_process_command_create(ptr byte program, ptr ptr void out_command);
 extern "C" __cdecl int32 function nrq_process_command_add_arg(ptr void command, ptr byte arg);
@@ -68,6 +81,11 @@ extern "C" __cdecl int32 function nrq_process_command_set_output_file(
 extern "C" __cdecl void function nrq_process_command_free(ptr void command);
 extern "C" __cdecl int32 function nrq_process_spawn(ptr void command, ptr ptr void out_process);
 extern "C" __cdecl int32 function nrq_process_wait(ptr void process);
+extern "C" __cdecl int32 function nrq_process_wait_timeout(
+    ptr void process,
+    int64 timeout_ms,
+    ptr int32 out_timed_out
+);
 extern "C" __cdecl int32 function nrq_process_status(
     ptr void process,
     ptr int32 out_running,
@@ -79,10 +97,22 @@ extern "C" __cdecl int32 function nrq_process_terminate(
     ptr void process,
     ptr int32 out_requested
 );
+extern "C" __cdecl int32 function nrq_process_terminate_tree(
+    ptr void process,
+    ptr int32 out_requested
+);
 extern "C" __cdecl int32 function nrq_process_write_stdin(
     ptr void process,
     ptr byte data,
     int64 len
+);
+extern "C" __cdecl int32 function nrq_process_write_stdin_timeout(
+    ptr void process,
+    ptr byte data,
+    int64 len,
+    int64 timeout_ms,
+    ptr int64 out_written,
+    ptr int32 out_timed_out
 );
 extern "C" __cdecl int32 function nrq_process_close_stdin(ptr void process);
 extern "C" __cdecl int32 function nrq_process_read_stream(
@@ -111,6 +141,11 @@ extern "C" __cdecl int32 function nrq_process_stdout_text(
 extern "C" __cdecl int32 function nrq_process_stderr_text(
     ptr void process,
     ptr ptr void out_str
+);
+extern "C" __cdecl int32 function nrq_process_stream_truncated(
+    ptr void process,
+    int32 stream,
+    ptr int32 out_truncated
 );
 extern "C" __cdecl uint8 function nrq_process_byte_at(ptr void data, int64 index);
 extern "C" __cdecl string function nrq_process_cstr_view(ptr void buf);
@@ -162,6 +197,15 @@ public class StreamChunk {
         }
         return list_get<uint8>(&self.bytes, index);
     }
+}
+
+// Result of a bounded stdin write. `written` is the number of bytes observed
+// as accepted by the pipe; on timeout the runtime cancels the in-flight write
+// and awaits it before returning, so `written` is a lower bound when
+// `timed_out` is true (the cancelled write may have delivered more).
+public struct StdinWrite {
+    public int written;
+    public bool timed_out;
 }
 
 // One-shot captured result from `Command.run` / `process.run`. `stdout` and
@@ -448,6 +492,26 @@ public class Process {
         return result.ok(true);
     }
 
+    // Bounded wait. `timeout_ms` < 0 waits like `wait()`; 0 polls. Returns
+    // `Ok(true)` once the child exited and was reaped (including on later
+    // calls), or `Ok(false)` when the timeout elapsed while it was still
+    // running. A timeout does not reap or terminate the child and does not
+    // hold the internal state lock, so `exit_status`, `terminate` and `close`
+    // may run concurrently from another thread; `Err(code)` reports invalid
+    // arguments or a wait failure.
+    public result.Result<bool, int> function wait_timeout(int timeout_ms) {
+        var int32 timed_out = 0 as int32;
+        let int32 status = nrq_process_wait_timeout(
+            self.handle,
+            timeout_ms as int64,
+            &timed_out
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(timed_out == (0 as int32));
+    }
+
     // Returns true while the child is still running, without blocking. A
     // finished or closed process answers false.
     public bool function is_running() {
@@ -488,13 +552,27 @@ public class Process {
         return result.ok(requested != (0 as int32));
     }
 
+    // Requests termination of the whole process tree (on Windows, by
+    // terminating the child's Job Object with exit code 1). Returns `Ok(true)`
+    // when the request was issued and `Ok(false)` when the process was already
+    // reaped. Descendants are terminated immediately; use `wait` to reap the
+    // direct child.
+    public result.Result<bool, int> function terminate_tree() {
+        var int32 requested = 0 as int32;
+        let int32 status = nrq_process_terminate_tree(self.handle, &requested);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(requested != (0 as int32));
+    }
+
     // Sends all bytes of `data` to the child's stdin pipe. Returns the number
     // written, or `Err(code)`; an unconfigured stdin answers `Err(6)`. A child
-    // that never reads can fill the pipe and block this call: from another
-    // thread, terminate/wait/status can still reap the child and close the pipe
-    // to unblock the writer; close stdin or terminate the child when that can
-    // happen. A write to a pipe whose child already closed its read end fails
-    // with `Err(109)` (broken pipe).
+    // that never reads can fill the pipe and block this call; use
+    // `write_stdin_timeout` when that can happen. From another thread,
+    // `close_stdin`, `terminate`, `close` or reaping `wait` stop an in-flight
+    // write and it fails with `Err(109)` (broken pipe). A write to a pipe
+    // whose child already closed its read end fails with `Err(109)`.
     public result.Result<int, int> function write_stdin(borrow ptr list.List<uint8> data) {
         let int count = (*data).len;
         var int32 status = 0 as int32;
@@ -520,14 +598,109 @@ public class Process {
         return result.ok(count);
     }
 
-    // Closes the child's stdin pipe so a reader reaches end of file. Calling
-    // it when stdin is not piped or already closed succeeds.
+    // Bounded stdin write. Sends all bytes unless `timeout_ms` elapses first;
+    // < 0 waits without a bound and 0 polls. On timeout returns `Ok` with
+    // `timed_out = true` and a lower bound on accepted bytes; the in-flight
+    // write is cancelled and awaited before returning. `Err(6)` means stdin
+    // was not piped, `Err(87)` invalid arguments, and `Err(109)` broken pipe.
+    public result.Result<StdinWrite, int> function write_stdin_timeout(
+        borrow ptr list.List<uint8> data,
+        int timeout_ms
+    ) {
+        let int count = (*data).len;
+        var int64 written = 0 as int64;
+        var int32 timed_out = 0 as int32;
+        var int32 status = 0 as int32;
+        if (count <= 0) {
+            status = nrq_process_write_stdin_timeout(
+                self.handle,
+                nullptr,
+                0 as int64,
+                timeout_ms as int64,
+                &written,
+                &timed_out
+            );
+        } else {
+            status = nrq_process_write_stdin_timeout(
+                self.handle,
+                &(*data).items[0],
+                count as int64,
+                timeout_ms as int64,
+                &written,
+                &timed_out
+            );
+        }
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(StdinWrite {
+            written: written as int,
+            timed_out: timed_out != (0 as int32)
+        });
+    }
+
+    // Bounded UTF-8 text variant of `write_stdin_timeout`; `written` counts
+    // bytes, which equals `text.length` unless `timed_out` is true.
+    public result.Result<StdinWrite, int> function write_stdin_text_timeout(
+        string text,
+        int timeout_ms
+    ) {
+        let int count = text.length;
+        var int64 written = 0 as int64;
+        var int32 timed_out = 0 as int32;
+        let int32 status = nrq_process_write_stdin_timeout(
+            self.handle,
+            text,
+            count as int64,
+            timeout_ms as int64,
+            &written,
+            &timed_out
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(StdinWrite {
+            written: written as int,
+            timed_out: timed_out != (0 as int32)
+        });
+    }
+
+    // Closes the child's stdin pipe so a reader reaches end of file. Any
+    // concurrent blocked write is stopped first and fails with `Err(109)`.
+    // Calling it when stdin is not piped or already closed succeeds.
     public result.Result<bool, int> function close_stdin() {
         let int32 status = nrq_process_close_stdin(self.handle);
         if (status != (0 as int32)) {
             return result.err(status as int);
         }
         return result.ok(true);
+    }
+
+    // Reports whether captured output on `stream` (`stream_stdout()` or
+    // `stream_stderr()`, piped modes only) exceeded the 16 MiB per-stream
+    // capture limit and excess bytes were discarded. Mode-3 spool write
+    // failures surface as errors from `read_stream_bytes`, not truncation.
+    public result.Result<bool, int> function stream_truncated(int stream) {
+        var int32 truncated = 0 as int32;
+        let int32 status = nrq_process_stream_truncated(
+            self.handle,
+            stream as int32,
+            &truncated
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(truncated != (0 as int32));
+    }
+
+    // Convenience wrapper for `stream_truncated(stream_stdout())`.
+    public result.Result<bool, int> function stdout_truncated() {
+        return self.stream_truncated(stream_stdout());
+    }
+
+    // Convenience wrapper for `stream_truncated(stream_stderr())`.
+    public result.Result<bool, int> function stderr_truncated() {
+        return self.stream_truncated(stream_stderr());
     }
 
     // Captured stdout as an owned UTF-8 string, including all bytes read so
