@@ -1,9 +1,11 @@
 # NirqoTUI Integration Guidance
 
-**Status:** `1.143-beta` foundations validated on Windows x64. NirqoTUI is a
-separate repository/framework; no widgets, cell buffers, layout engine,
-rendering diff, style engine, event loop, or framework APIs were added to
-Nirqoba. No Nirqoba-Graphics functionality was duplicated.
+**Status:** `1.143-beta` foundations validated on Windows x64, with
+`1.147-beta` runtime callback contexts, events and monotonic timers added as
+general-purpose primitives. NirqoTUI is a separate repository/framework; no
+widgets, cell buffers, layout engine, rendering diff, style engine, event loop,
+or framework APIs were added to Nirqoba. No Nirqoba-Graphics functionality was
+duplicated.
 
 ## 1. Boundary
 
@@ -106,6 +108,13 @@ Windows-only fixtures (`platforms: ["win32"]`).
   native input handle and signal/cancel event; on timeout, render the next
   frame as scheduled. Use `time.sleep_us` for short frame pacing and keep the
   final compensation policy in the framework.
+- `1.147-beta` adds runtime `event.*` and `timer.*` builtins (Windows x64
+  validated) plus cancellation-aware waits. A framework may use these as
+  primitives, but they do not implement an application/TUI event loop, input
+  queue or frame scheduler; `event.wait_all` has no cancel parameter, so use a
+  cancel-aware wait-any or bounded slices where cancellation is required.
+  Monitor waits are blocking OS-thread waits, not coroutine suspension points;
+  keep framework-owned loops and dispatch policy in NirqoTUI.
 - Never use wall-clock `now_unix_*` for elapsed time or deadlines.
 
 ### Cleanup and session guard
@@ -120,6 +129,11 @@ Windows-only fixtures (`platforms: ["win32"]`).
   and unregister it before releasing session state. Because Nirqoba currently
   has no mutable module-level callback context, store state in OS-provided
   slots or plan a small runtime/FFI helper in a future milestone.
+  `1.147-beta`'s explicit `ptr void` contexts (`future.then_ctx`/`then_owned`,
+  `cancel.on_cancel_ctx`/`on_cancel_owned`) apply to those runtime
+  registrations, not to arbitrary raw Win32 callbacks such as
+  `SetConsoleCtrlHandler`; owned contexts are released exactly once by the
+  runtime, borrowed contexts must outlive the registration or clear call.
 - Cleanup is guaranteed on normal scope exit, early return and propagated
   error/Result return. It is not guaranteed after panic/abort, `system.exit`,
   forced process termination or OS crash; document and minimize that risk in
