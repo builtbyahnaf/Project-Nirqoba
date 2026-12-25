@@ -5,10 +5,14 @@ completed and validated on Linux x86_64 in `1.071-beta`. Phase 17 adds runtime
 edge-case fixes plus Linux filtered/timeout and stress test tooling; the
 Linux validation record is in `docs/VERSION_LOG_v2.md`. Windows x64 was not
 revalidated for the `1.071-beta` label on this Linux host, so Windows-specific
-pass claims remain at the prior Windows validation. macOS has no native
-backend and is not claimed. This document describes the runtime APIs, the
-language-level builtins, the guarantees the implementations actually provide,
-and the remaining limits.
+pass claims remain at the prior Windows validation. `1.147-beta` extends this
+surface with `event.*`/`timer.*` builtins and explicit callback contexts and
+release callbacks; it is validated on Windows x64 only, the Linux event backend
+is an explicit unsupported stub, and Linux native validation is deferred in
+`TODO_FOR_LINUX.md`. macOS has no native backend and is not claimed. This
+document describes the runtime APIs, the language-level builtins, the
+guarantees the implementations actually provide, and the remaining limits. See
+[event-driven.md](event-driven.md) for the full event/callback/timer guide.
 
 ## Overview
 
@@ -20,9 +24,10 @@ Nirqoba has two cooperating layers of concurrency:
    groups.
 2. **Native concurrency primitives** exposed as `thread.*`, `mutex.*`,
    `rwlock.*`, `condvar.*`, `sem.*`, `barrier.*`, `once.*`, `atomic.*`,
-   `future.*`, `cancel.*` and `group.*` builtins. These are ordinary runtime
-   calls over C++20 `std::thread`, `std::mutex`, `std::condition_variable` and
-   C++20 atomics; they do not depend on language-only wrappers.
+   `future.*`, `cancel.*`, `event.*`, `timer.*` and `group.*` builtins. These
+   are ordinary runtime calls over C++20 `std::thread`, `std::mutex`,
+   `std::condition_variable`, C++20 atomics, and (for events on Windows) Win32
+   kernel events; they do not depend on language-only wrappers.
 
 All handles are opaque values (`ptr byte` in the type checker, or inferred
 with `let h = ...;`). Native sync, future, cancel and thread handles are
@@ -185,6 +190,19 @@ future or one with blocked waiters is a fatal error; settle or cancel it first.
 Destroy waits for a continuation already running on another thread to finish
 before returning.
 
+`1.147-beta` adds explicit-context variants of the same continuation slot:
+`future.then_ctx(f, callback(int, ptr void), context)` borrows the context
+until the continuation runs or `future.clear_then(f)` returns;
+`future.then_owned(f, callback(int, ptr void), context, release(ptr void))`
+transfers the context to the future and releases it exactly once after the
+callback, on clear, or immediately when registering on an already-settled
+future. `future.clear_then(f)` returns `true` when a pending continuation was
+removed and `false` otherwise, waits for a continuation already running on
+another thread, and returns `false` without deadlocking from inside its own
+continuation. A replaced owned context is released before the replacement is
+installed; the runtime re-checks the future state afterwards because the
+release callback may settle it or install another registration.
+
 ### Cooperative cancellation tokens (`cancel.*`)
 
 A token carries one monotonic bit. `cancel.create`, `cancel.cancel` (idempotent;
@@ -203,9 +221,50 @@ finish; a callback may still destroy its own token without deadlocking. Token
 waiters are woken on a condition variable, never by polling, and runtime
 shutdown wakes them to report the destroyed token.
 
+`1.147-beta` adds the explicit-context callback/release pair
+`cancel.on_cancel_ctx(token, callback(ptr void), context)` and
+`cancel.on_cancel_owned(token, callback(ptr void), context, release(ptr void))`
+plus `cancel.clear_on_cancel(token)`. The borrowed form keeps the context alive
+until the callback runs or clear returns; the owned form releases it exactly
+once after the callback, on clear, on destroy while pending, or immediately
+when registering on an already-cancelled token. `clear_on_cancel` removes a
+pending callback (returning `true`/`false`), waits for the callback to finish
+before returning when it is already executing on another thread, and returns
+`false` without deadlocking from inside the callback itself. A replaced owned
+context is released before the replacement is installed; release may cancel
+the token or install another callback and the runtime re-checks state
+afterwards. Cancellation tokens also expose an internal native manual-reset
+wait signal used by cancellation-aware event waits; the token keeps a waiter
+lease for the duration of that wait, and destroying a token with a blocked
+waiter is fatal.
+
 Cancellation tokens are independent of coroutine task cancellation
 (`task.cancel`, task scopes, `task.is_cancelled`); a program can use either or
-both.
+both. `1.147-beta` adds no second scheduler or ownership model: event/timer
+waits are blocking OS-thread waits that observe cancellation through their
+`*_cancel` forms, while task cancellation remains the structured-coroutine
+mechanism.
+
+### Events (`event.*`) and monotonic timers (`timer.*`)
+
+`event.*` provides manual-reset and auto-reset handles with create/set/reset,
+tri-state `is_set`, timed and monotonic-deadline waits, wait-any (zero-based
+signaled index) and wait-all, cancellation-aware variants, borrowed
+`native_handle`, destroy and live count. On Windows the waits map to Win32
+kernel events and `WaitForMultipleObjects`; at most 64 events are accepted by
+wait-any and at most 63 by cancel-aware wait-any (the token's native signal
+uses one slot). Cancellation has priority over a signaled event and does not
+consume an auto-reset signal. Destroy with a blocked waiter is fatal.
+
+`timer.*` provides lazily started one-shot and repeating timers serviced by one
+portable C++20 service thread on the monotonic clock. Repeating timers advance
+from the previous deadline in whole intervals (drift-aware), skip missed
+periods to the next future deadline and coalesce missed notifications into one
+pending signal. Cancel-aware timer waits poll cancellation in slices of at most
+10 ms. Destroy with an active or blocked waiter is fatal. Result codes, API
+tables and deadline rules are in [event-driven.md](event-driven.md). The Linux
+event backend returns `UNSUPPORTED`; timers are portable source but were not
+validated natively on Linux for `1.147-beta`.
 
 ## Worker Pools, Priorities and Task Groups
 
@@ -326,43 +385,63 @@ handle instead of registering a thread the drain already passed.
 
 At normal program return, `nrq_runtime_shutdown` runs these steps in order:
 
-1. `release_cancel_resources(true)` - drops unreleased cancellation tokens,
+1. `release_timer_resources(true)` - marks timers closing and drains timer
+   waiters before the cancellation tokens they poll are retired; the timer
+   service thread is stopped/joined (and a process-exit guard joins it if a
+   host exits without calling runtime shutdown).
+2. `release_event_resources(true)` - marks every event closing, signals events
+   with waiters until all waiter counts reach zero (so wait-all drain cannot
+   deadlock), then closes the native handles and releases token wait-signal
+   leases.
+3. `release_cancel_resources(true)` - drops unreleased cancellation tokens,
    pending callbacks, waits for callbacks already running on other threads,
-   and wakes threads blocked in `cancel.wait`.
-2. `release_future_resources(true)` - wakes threads blocked in
+   and wakes threads blocked in `cancel.wait`; token destroy with a blocked
+   wait signal is fatal, which is why timer/event waiters are drained first.
+4. `release_future_resources(true)` - wakes threads blocked in
    `future.wait`/`future.get`, waits for continuations already running on
    other threads, and leaves a woken waiter on a destroyed future fatal.
-3. `release_mutex_resources(true)` - retires sync handles and wakes threads
+5. `release_mutex_resources(true)` - retires sync handles and wakes threads
    parked in sync waits.
-4. `shutdown_scheduler(true)` - rejects new spawns, cancels unresolved pending
+6. `shutdown_scheduler(true)` - rejects new spawns, cancels unresolved pending
    tokens, tells the timer reactor to cancel existing timers promptly while
    keeping the reactor alive, stops and joins both worker pools (so a draining
    step that synchronously awaits an already-armed deadline has it cancelled
    instead of waiting it out), then retires the timer reactor, cancels/drains
    any unexecuted queued tasks so frames leak nothing, retires the scheduler
    generation, and resets scheduler state.
-5. `release_thread_resources(true)` - retires remaining thread handles and
+7. `release_thread_resources(true)` - retires remaining thread handles and
    joins still-joinable threads so no user thread outlives the runtime it may
    allocate from. A thread that is itself shutting the runtime down is detached
    instead of joined, and handles already detached earlier are no longer in the
    registry. Spawns that race the drain fail with a null handle instead of
    registering a thread the drain already passed.
-6. `drain_gc_finalizers(true)`.
-7. `release_file_resources(true)` and `release_mapping_resources(true)`.
+8. `drain_gc_finalizers(true)`.
+9. `release_file_resources(true)` and `release_mapping_resources(true)`.
 
-Waking parked cancel/future/sync waiters happens before thread join so a live
-waiter produces a deterministic destroyed-resource fatal error instead of
-hanging the join forever. Only one thread performs shutdown at a time; a second
-caller returns without walking the registries (a worker that calls shutdown
-while the shutdown thread is joining it must not deadlock).
+Waking and draining parked timer/event/cancel/future/sync waiters happens
+before thread join so a live waiter produces a deterministic
+destroyed-resource fatal error instead of hanging the join forever. Only one
+thread performs shutdown at a time; a second caller returns without walking the
+registries (a worker that calls shutdown while the shutdown thread is joining
+it must not deadlock).
 
-The `system.exit` path uses the same order with `wait = false`: each registry
+The `system.exit` path uses the non-blocking `wait = false` form: each registry
 uses `try_lock` and is skipped if another thread holds it, because process
-termination must not block on a thread parked in a blocking operation. The OS
-reclaims skipped handles.
+termination must not block on a thread parked in a blocking operation. On
+Windows it retires scheduler, thread, timer, event, cancel, future, file,
+mapping and mutex resources in that order; the OS reclaims skipped handles.
 
 ## Platform Status and Limitations
 
+- **`1.147-beta` event/callback/timer scope:** Windows x64 is the only
+  validated target for the new `event.*`/`timer.*` builtins and explicit
+  callback contexts. `runtime/src/event_linux.cpp` is an explicit unsupported
+  backend (`create` returns null, waits return `NRQ_EVENT_UNSUPPORTED`);
+  `runtime/src/cancel_signal_linux.cpp` has no native wait signal;
+  `runtime/src/timer.cpp` is portable C++20 source compiled on both targets but
+  was not validated natively on Linux in this milestone. Linux validation is
+  deferred in `TODO_FOR_LINUX.md`. Linux native validation recorded below for
+  earlier milestones remains history and does not validate these additions.
 - **Windows x64 and Linux x86_64 validated (different releases):** the
   portable C++20 implementations compile and link on both platforms. `1.095-psi`
   was built, unit-tested (`1008/1008`), integration/memory-model-tested
@@ -450,17 +529,22 @@ reclaims skipped handles.
 ## Tests
 
 - Unit suites: `ThreadTest`, `AtomicTest`, `FutureTest`, `CancelTest`,
-  `SyncTest` (including `AsyncSyncTest`) and `SchedulerTest` in
-  `tests/unit/`. They cover handle lifecycle, stale/double-retire fatal paths,
-  widths and memory orderings, concurrent fetch/CAS contention, first-settle
-  semantics, continuation replacement, cancellation callback once-only and
-  replacement, cross-thread timeouts and wakeups, barrier generations, work
+  `EventTest`, `TimerTest`, `SyncTest` (including `AsyncSyncTest`) and
+  `SchedulerTest` in `tests/unit/`. They cover handle lifecycle, stale/double-
+  retire fatal paths, widths and memory orderings, concurrent fetch/CAS
+  contention, first-settle semantics, continuation/callback replacement,
+  explicit context ownership/release ordering, clear/destroy reentrancy and
+  cross-thread waits, cancellation callback once-only and replacement,
+  cross-thread timeouts and wakeups, event manual/auto-reset/wait-any/wait-all
+  and cancellation priority, one-shot/repeating drift-aware timers, timer
+  waiter drain and static-destruction shutdown, barrier generations, work
   stealing across 600 yielding tasks, priority queries/moves/per-task
   priorities, dynamic group membership, group cancellation/destroy, worker
   helping while a group wait blocks, and scheduler shutdown/reinitialization.
 - Integration fixtures: `tests/integration/positive/std_thread_api`,
   `std_sync_api`, `std_atomic_api`, `std_future_api`, `std_cancel_api` and
-  `task_group_api`.
+  `task_group_api`, plus the `1.147-beta` `callback_*`, `event_*`, `timer_*`
+  and `task_*` fixtures listed in [event-driven.md](event-driven.md).
 - Memory model: `tests/memory_model/concurrency_cleanup` leaves live thread,
   future, cancellation, sync and group handles for runtime shutdown.
 
