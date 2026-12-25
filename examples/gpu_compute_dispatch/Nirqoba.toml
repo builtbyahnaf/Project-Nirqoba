@@ -1,0 +1,11 @@
+[package]
+name = "gpu_compute_dispatch"
+version = "1.129.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "gpu_compute_dispatch"
+path = "src/main.nrqba"
+
+[dependencies]
+gpu = { path = "../../lib/gpu" }
