@@ -2340,6 +2340,7 @@ public class VulkanGpu {
     private FrameScheduler scheduler;
     private FrameResources frame_resources;
     private GraphicsPipelineCache pipeline_cache;
+    private ComputePipelineCache compute_pipeline_cache;
     private PresentationState presentation;
     private owned ptr RenderPassCacheEntry renderpass_cache;
     private int renderpass_cache_count;
@@ -2404,14 +2405,22 @@ public class VulkanGpu {
                         switch (GraphicsPipelineCache.create(
                             VULKAN_GPU_PIPELINE_CACHE_CAPACITY)) {
                             case Result.Ok(GraphicsPipelineCache pipeline_cache): {
-                                switch (PresentationState.create(
-                                    1, 1, GPU_FORMAT_BGRA8_UNORM,
-                                    GPU_PRESENT_MODE_FIFO, 1)) {
-                                    case Result.Ok(PresentationState presentation): {
-                                        return VulkanGpu.create_native(
-                                            capacity, registry, scheduler,
-                                            frame_resources, pipeline_cache,
-                                            presentation);
+                                switch (ComputePipelineCache.create(
+                                    VULKAN_GPU_PIPELINE_CACHE_CAPACITY)) {
+                                    case Result.Ok(ComputePipelineCache compute_pipeline_cache): {
+                                        switch (PresentationState.create(
+                                            1, 1, GPU_FORMAT_BGRA8_UNORM,
+                                            GPU_PRESENT_MODE_FIFO, 1)) {
+                                            case Result.Ok(PresentationState presentation): {
+                                                return VulkanGpu.create_native(
+                                                    capacity, registry, scheduler,
+                                                    frame_resources, pipeline_cache,
+                                                    compute_pipeline_cache, presentation);
+                                            }
+                                            case Result.Err(int err): {
+                                                return result.err(err);
+                                            }
+                                        }
                                     }
                                     case Result.Err(int err): {
                                         return result.err(err);
@@ -2441,6 +2450,7 @@ public class VulkanGpu {
         FrameScheduler scheduler,
         FrameResources frame_resources,
         GraphicsPipelineCache pipeline_cache,
+        ComputePipelineCache compute_pipeline_cache,
         PresentationState presentation
     ) -> result.Result<VulkanGpu, int> {
         let GpuPFN_vkCreateInstance fn_create_instance =
@@ -2937,6 +2947,7 @@ public class VulkanGpu {
             scheduler: scheduler,
             frame_resources: frame_resources,
             pipeline_cache: pipeline_cache,
+            compute_pipeline_cache: compute_pipeline_cache,
             presentation: presentation,
             renderpass_cache: nullptr,
             renderpass_cache_count: 0,
@@ -4645,6 +4656,22 @@ public class VulkanGpu {
 
     public function pipeline_cache_entries() -> int {
         return self.pipeline_cache.entry_count();
+    }
+
+    public function compute_pipeline_cache_entries() -> int {
+        return self.compute_pipeline_cache.entry_count();
+    }
+
+    public function compute_pipeline_cache_hit_count() -> uint64 {
+        return self.compute_pipeline_cache.hit_count();
+    }
+
+    public function compute_pipeline_cache_miss_count() -> uint64 {
+        return self.compute_pipeline_cache.miss_count();
+    }
+
+    public function compute_pipeline_cache_insert_count() -> uint64 {
+        return self.compute_pipeline_cache.insert_count();
     }
 
     public function pipeline_cache_hit_count() -> uint64 {
@@ -7519,6 +7546,72 @@ public class VulkanGpu {
         string entry_name,
         int push_constant_bytes
     ) -> result.Result<GpuHandle, int> {
+        var list.List<ShaderSpecOverride> no_overrides = list_new<ShaderSpecOverride>(1);
+        return self.create_compute_pipeline_native(
+            shader_handle, meta, layout_handle, entry_name,
+            push_constant_bytes, &no_overrides);
+    }
+
+    // Creates (or reuses from the compute pipeline cache) a compute pipeline
+    // from a full ComputePipelineDesc, applying specialization constant
+    // overrides through VkSpecializationInfo. Validation covers the descriptor
+    // itself, shader entry, push constant range, reflected workgroup size,
+    // specialization constants, layout bindings and device limits.
+    public function create_compute_pipeline_with_desc(
+        borrow ptr gpu_shader.ShaderModule meta,
+        string entry_name,
+        ComputePipelineDesc desc
+    ) -> result.Result<GpuHandle, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (self.device_lost) {
+            return result.err(GPU_ERR_BACKEND);
+        }
+        let int desc_code = validate_compute_pipeline_desc(desc);
+        if (desc_code != GPU_OK) {
+            return result.err(desc_code);
+        }
+        let GpuHandle cached = self.compute_pipeline_cache.lookup(desc);
+        if (!handle_is_null(cached)) {
+            let int cached_status = self.registry.handle_status(cached);
+            if (cached_status == GPU_OK
+                && (cached.index as int) > 0
+                && (cached.index as int) < self.capacity
+                && self.slots[cached.index as int].kind == GPU_KIND_PIPELINE) {
+                return result.ok(GpuHandle {
+                    index: cached.index, generation: cached.generation
+                });
+            }
+        }
+        var list.List<ShaderSpecOverride> overrides = list_new<ShaderSpecOverride>(8);
+        var int oi = 0;
+        while (oi < (desc.spec_override_count as int)) {
+            list_push<ShaderSpecOverride>(&overrides, desc.spec_overrides[oi]);
+            oi = oi + 1;
+        }
+        switch (self.create_compute_pipeline_native(
+            desc.shader, meta, desc.pipeline_layout, entry_name,
+            desc.push_constant_bytes, &overrides)) {
+            case Result.Ok(GpuHandle made): {
+                let int inserted = self.compute_pipeline_cache.insert(
+                    desc, GpuHandle { index: made.index, generation: made.generation },
+                    desc.pipeline_layout);
+                return result.ok(GpuHandle { index: made.index, generation: made.generation });
+            }
+            case Result.Err(int err): { return result.err(err); }
+        }
+        return result.err(GPU_ERR_BACKEND);
+    }
+
+    private function create_compute_pipeline_native(
+        GpuHandle shader_handle,
+        borrow ptr gpu_shader.ShaderModule meta,
+        GpuHandle layout_handle,
+        string entry_name,
+        int push_constant_bytes,
+        borrow ptr list.List<ShaderSpecOverride> spec_overrides
+    ) -> result.Result<GpuHandle, int> {
         if (self.shut_down) {
             return result.err(GPU_ERR_INVALID_HANDLE);
         }
@@ -7565,6 +7658,18 @@ public class VulkanGpu {
         }
         let GpuDeviceLimits workgroup_limits = self.device_limits_cache;
         switch ((*meta).validate_workgroup(&workgroup_limits)) {
+            case Result.Ok(bool ok): { }
+            case Result.Err(gpu_shader.ShaderDiagnostic diag): {
+                return result.err(diag.code);
+            }
+        }
+        switch ((*meta).validate_spec_constants()) {
+            case Result.Ok(bool ok): { }
+            case Result.Err(gpu_shader.ShaderDiagnostic diag): {
+                return result.err(diag.code);
+            }
+        }
+        switch ((*meta).validate_spec_overrides(spec_overrides)) {
             case Result.Ok(bool ok): { }
             case Result.Err(gpu_shader.ShaderDiagnostic diag): {
                 return result.err(diag.code);
@@ -7640,6 +7745,56 @@ public class VulkanGpu {
             self.drop_registry_handle(handle);
             return result.err(self.note_device_result(made_layout));
         }
+        let int override_count = list_len<ShaderSpecOverride>(spec_overrides);
+        if (override_count > GPU_PIPELINE_MAX_SPEC_OVERRIDES) {
+            self.vk_device.destroy_pipeline_layout(native_layout);
+            self.drop_registry_handle(handle);
+            return result.err(GPU_ERR_SPECIALIZATION);
+        }
+        let vulkan_types.VkSpecializationMapEntry zero_spec_entry =
+            vulkan_types.VkSpecializationMapEntry {
+                constantID: 0 as uint32,
+                offset: 0 as uint32,
+                size: 0 as uint64
+            };
+        var vulkan_types.VkSpecializationMapEntry[16] spec_map = [
+            zero_spec_entry, zero_spec_entry, zero_spec_entry, zero_spec_entry,
+            zero_spec_entry, zero_spec_entry, zero_spec_entry, zero_spec_entry,
+            zero_spec_entry, zero_spec_entry, zero_spec_entry, zero_spec_entry,
+            zero_spec_entry, zero_spec_entry, zero_spec_entry, zero_spec_entry
+        ];
+        var uint32[16] spec_values = [
+            0 as uint32, 0 as uint32, 0 as uint32, 0 as uint32,
+            0 as uint32, 0 as uint32, 0 as uint32, 0 as uint32,
+            0 as uint32, 0 as uint32, 0 as uint32, 0 as uint32,
+            0 as uint32, 0 as uint32, 0 as uint32, 0 as uint32
+        ];
+        var vulkan_types.VkSpecializationInfo spec_info =
+            vulkan_types.VkSpecializationInfo {
+                mapEntryCount: 0 as uint32,
+                pMapEntries: nullptr,
+                dataSize: 0 as uint64,
+                pData: nullptr
+            };
+        if (override_count > 0) {
+            var int si = 0;
+            while (si < override_count) {
+                let ShaderSpecOverride ov = list_get<ShaderSpecOverride>(spec_overrides, si);
+                spec_map[si] = vulkan_types.VkSpecializationMapEntry {
+                    constantID: ov.spec_id,
+                    offset: (si * 4) as uint32,
+                    size: 4 as uint64
+                };
+                spec_values[si] = ov.value;
+                si = si + 1;
+            }
+            spec_info = vulkan_types.VkSpecializationInfo {
+                mapEntryCount: override_count as uint32,
+                pMapEntries: &spec_map[0],
+                dataSize: (override_count * 4) as uint64,
+                pData: (&spec_values[0]) as ptr void
+            };
+        }
         var vulkan_types.VkPipelineShaderStageCreateInfo stage_info =
             vulkan_types.VkPipelineShaderStageCreateInfo {
                 sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -7648,7 +7803,7 @@ public class VulkanGpu {
                 stage: vulkan_types.VK_SHADER_STAGE_COMPUTE_BIT,
                 shader_module: shader_slot.shader_module,
                 pName: entry_name as vulkan_types.CStr,
-                pSpecializationInfo: nullptr
+                pSpecializationInfo: (&spec_info) as ptr void
             };
         var vulkan_types.VkComputePipelineCreateInfo pipeline_info =
             vulkan_types.VkComputePipelineCreateInfo {
@@ -10412,6 +10567,8 @@ public class VulkanGpu {
         } else if (slot.kind == GPU_KIND_PIPELINE) {
             let int invalidated = self.pipeline_cache.invalidate_pipeline(
                 slot.self_handle);
+            let int compute_invalidated = self.compute_pipeline_cache.invalidate_pipeline(
+                slot.self_handle);
             if (slot.pipeline != nullptr) {
                 self.vk_device.destroy_pipeline(slot.pipeline);
             }
@@ -10458,6 +10615,8 @@ public class VulkanGpu {
             self.vk_device.destroy_descriptor_pool(slot.descriptor_pool);
         } else if (slot.kind == GPU_KIND_DESCRIPTOR_LAYOUT && slot.descriptor_layout != nullptr) {
             let int invalidated = self.pipeline_cache.invalidate_layout(
+                slot.self_handle);
+            let int compute_invalidated = self.compute_pipeline_cache.invalidate_layout(
                 slot.self_handle);
             self.vk_device.destroy_descriptor_set_layout(slot.descriptor_layout);
         } else if (slot.kind == GPU_KIND_SURFACE && slot.surface != nullptr) {

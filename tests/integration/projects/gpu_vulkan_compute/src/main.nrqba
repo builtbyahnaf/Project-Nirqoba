@@ -4,6 +4,7 @@ import fs;
 import gpu_types;
 import gpu_descriptor;
 import gpu_shader;
+import gpu_pipeline;
 import gpu_vulkan;
 
 int function bool_status(result.Result<bool, int> value) {
@@ -14,6 +15,173 @@ int function bool_status(result.Result<bool, int> value) {
         case Result.Err(int err): { return err; }
     }
     return -1;
+}
+
+int function run_spec_section(
+    borrow ptr VulkanGpu gpu,
+    GpuHandle layout,
+    GpuHandle set,
+    GpuHandle buffer
+) {
+    print("spec_cache_initial");
+    print((*gpu).compute_pipeline_cache_entries());
+    print((*gpu).compute_pipeline_cache_hit_count() as int);
+    print((*gpu).compute_pipeline_cache_miss_count() as int);
+    print((*gpu).compute_pipeline_cache_insert_count() as int);
+    let result.Result<ShaderModule, ShaderDiagnostic> parsed =
+        load_shader_module_file("assets/spv/compute_spec.spv");
+    switch (parsed) {
+        case Result.Ok(ShaderModule spec_meta): {
+            let result.Result<list.List<uint8>, int> raw =
+                read_bytes("assets/spv/compute_spec.spv");
+            switch (raw) {
+                case Result.Ok(list.List<uint8> raw_bytes): {
+                    var list.List<uint8> spec_bytes = raw_bytes;
+                    var GpuHandle spec_shader = handle_null();
+                    switch ((*gpu).create_shader_module(&spec_meta, &spec_bytes)) {
+                        case Result.Ok(GpuHandle h): { spec_shader = h; }
+                        case Result.Err(int err): {
+                            print("spec_shader_err");
+                            print(err);
+                            return 1;
+                        }
+                    }
+                    print("spec_reflect");
+                    print(spec_meta.spec_constant_count());
+                    var ComputePipelineDesc desc = compute_pipeline_desc_default(
+                        spec_shader, layout);
+                    desc.push_constant_bytes = 4;
+                    print("spec_add_override");
+                    print(compute_pipeline_add_spec_override(
+                        &desc, 7 as uint32, 50 as uint32));
+                    var ComputePipelineDesc bad_desc = compute_pipeline_desc_default(
+                        spec_shader, layout);
+                    bad_desc.push_constant_bytes = 4;
+                    print(compute_pipeline_add_spec_override(
+                        &bad_desc, 99 as uint32, 1 as uint32));
+                    print("spec_bad_override");
+                    switch ((*gpu).create_compute_pipeline_with_desc(
+                        &spec_meta, "main", bad_desc)) {
+                        case Result.Ok(GpuHandle h): { print("unexpected"); return 1; }
+                        case Result.Err(int err): { print(err); }
+                    }
+                    var GpuHandle spec_pipeline = handle_null();
+                    switch ((*gpu).create_compute_pipeline_with_desc(
+                        &spec_meta, "main", desc)) {
+                        case Result.Ok(GpuHandle h): { spec_pipeline = h; }
+                        case Result.Err(int err): {
+                            print("spec_pipeline_err");
+                            print(err);
+                            return 1;
+                        }
+                    }
+                    print("spec_cache_after_create");
+                    print((*gpu).compute_pipeline_cache_entries());
+                    print((*gpu).compute_pipeline_cache_hit_count() as int);
+                    print((*gpu).compute_pipeline_cache_miss_count() as int);
+                    print((*gpu).compute_pipeline_cache_insert_count() as int);
+                    var GpuHandle spec_pipeline2 = handle_null();
+                    switch ((*gpu).create_compute_pipeline_with_desc(
+                        &spec_meta, "main", desc)) {
+                        case Result.Ok(GpuHandle h): { spec_pipeline2 = h; }
+                        case Result.Err(int err): {
+                            print("spec_pipeline2_err");
+                            print(err);
+                            return 1;
+                        }
+                    }
+                    print("spec_cache_reuse");
+                    print(handle_equal(spec_pipeline, spec_pipeline2) ? 1 : 0);
+                    print((*gpu).compute_pipeline_cache_entries());
+                    print((*gpu).compute_pipeline_cache_hit_count() as int);
+                    print((*gpu).compute_pipeline_cache_miss_count() as int);
+                    print((*gpu).compute_pipeline_cache_insert_count() as int);
+                    var ptr uint8 spec_push = memory.allocate<uint8>(4);
+                    if (spec_push == nullptr) {
+                        return 1;
+                    }
+                    spec_push[0] = 100 as uint8;
+                    spec_push[1] = 0 as uint8;
+                    spec_push[2] = 0 as uint8;
+                    spec_push[3] = 0 as uint8;
+                    let int spec_dispatch = (*gpu).dispatch_compute(
+                        spec_pipeline, set, 8 as uint32, 1 as uint32,
+                        1 as uint32, spec_push, 4 as uint32);
+                    memory.deallocate(spec_push);
+                    print("spec_dispatch");
+                    print(spec_dispatch);
+                    if (spec_dispatch != 0) {
+                        return 1;
+                    }
+                    var ptr uint8 spec_data = memory.allocate<uint8>(32);
+                    if (spec_data == nullptr) {
+                        return 1;
+                    }
+                    let int spec_read = (*gpu).readback_buffer(
+                        buffer, spec_data, 32);
+                    print("spec_readback");
+                    print(spec_read);
+                    if (spec_read == 0) {
+                        var int sj = 0;
+                        while (sj < 8) {
+                            let int base = sj * 4;
+                            let uint32 value = (spec_data[base] as uint32)
+                                | ((spec_data[base + 1] as uint32) << (8 as uint32))
+                                | ((spec_data[base + 2] as uint32) << (16 as uint32))
+                                | ((spec_data[base + 3] as uint32) << (24 as uint32));
+                            print(value);
+                            sj = sj + 1;
+                        }
+                    }
+                    memory.deallocate(spec_data);
+                    if (spec_read != 0) {
+                        return 1;
+                    }
+                    var ComputePipelineDesc desc2 = compute_pipeline_desc_default(
+                        spec_shader, layout);
+                    desc2.push_constant_bytes = 4;
+                    print("spec_add_override2");
+                    print(compute_pipeline_add_spec_override(
+                        &desc2, 7 as uint32, 200 as uint32));
+                    var GpuHandle spec_pipeline3 = handle_null();
+                    switch ((*gpu).create_compute_pipeline_with_desc(
+                        &spec_meta, "main", desc2)) {
+                        case Result.Ok(GpuHandle h): { spec_pipeline3 = h; }
+                        case Result.Err(int err): {
+                            print("spec_pipeline3_err");
+                            print(err);
+                            return 1;
+                        }
+                    }
+                    print("spec_cache_second_value");
+                    print((*gpu).compute_pipeline_cache_entries());
+                    print((*gpu).compute_pipeline_cache_hit_count() as int);
+                    print((*gpu).compute_pipeline_cache_miss_count() as int);
+                    print((*gpu).compute_pipeline_cache_insert_count() as int);
+                    print("spec_release_single");
+                    print(bool_status((*gpu).release_resource(spec_pipeline3)));
+                    print((*gpu).compute_pipeline_cache_entries());
+                    print("spec_release_cached");
+                    print(bool_status((*gpu).release_resource(spec_pipeline)));
+                    print((*gpu).compute_pipeline_cache_entries());
+                    print("spec_release_shader");
+                    print(bool_status((*gpu).release_resource(spec_shader)));
+                    return 0;
+                }
+                case Result.Err(int err): {
+                    print("spec_read_err");
+                    print(err);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): {
+            print("spec_parse_err");
+            print(diag.code);
+            return 1;
+        }
+    }
+    return 1;
 }
 
 int function run_pipeline(
@@ -375,6 +543,12 @@ int function run_pipeline(
     }
     print("indirect_release");
     print(bool_status((*gpu).release_resource(indirect_buf)));
+
+    let int spec_status = run_spec_section(gpu, set_layout, set, buffer);
+    if (spec_status != 0) {
+        print("spec_section_failed");
+        return spec_status;
+    }
 
     print("release_guards");
     print(bool_status((*gpu).release_resource(buffer)));

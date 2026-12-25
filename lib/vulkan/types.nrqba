@@ -491,6 +491,21 @@ public struct VkPipelineShaderStageCreateInfo {
     public CStr pName;
     public ptr void pSpecializationInfo;
 }
+
+@repr(C)
+public struct VkSpecializationMapEntry {
+    public uint32 constantID;
+    public uint32 offset;
+    public uint64 size;
+}
+
+@repr(C)
+public struct VkSpecializationInfo {
+    public uint32 mapEntryCount;
+    public ptr VkSpecializationMapEntry pMapEntries;
+    public uint64 dataSize;
+    public ptr void pData;
+}
 // Exact 12-byte `VkVertexInputBindingDescription`, 16-byte
 // `VkVertexInputAttributeDescription`, and 48-byte
 // `VkPipelineVertexInputStateCreateInfo`.

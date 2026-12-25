@@ -124,7 +124,7 @@ class Builder:
         return header + body
 
 
-def build_compute_module(local_x=1):
+def build_compute_module(local_x=1, spec_bonus=False):
     b = Builder()
 
     # Types and constants.
@@ -141,6 +141,14 @@ def build_compute_module(local_x=1):
     ptr_pc_uint = b.add_type(OP_TYPE_POINTER, 9, uint_t)
     fn_type = b.add_type(OP_TYPE_FUNCTION, void_t)
     zero_u32 = b.add_const(uint_t, 0)
+
+    # Optional specialization constant (SpecId 7, default 0) added to each
+    # output value so an override can be observed through the readback.
+    var_spec_bonus = None
+    if spec_bonus:
+        var_spec_bonus = b.new_id()
+        b.types_and_consts.append(inst(50, uint_t, var_spec_bonus, 0))  # OpSpecConstant
+        b.decorate(var_spec_bonus, 1, 7)  # SpecId 7
 
     # Storage buffer, push constant, and built-in input variables.
     out_buf = b.add_variable(ptr_out_struct, 12)
@@ -174,9 +182,14 @@ def build_compute_module(local_x=1):
     words += inst(OP_LOAD, uint_t, seed_id, seed_ptr)
     sum_id = b.new_id()
     words += inst(OP_IADD, uint_t, sum_id, seed_id, index_id)
+    value_id = sum_id
+    if spec_bonus:
+        total_id = b.new_id()
+        words += inst(OP_IADD, uint_t, total_id, sum_id, var_spec_bonus)
+        value_id = total_id
     elem_ptr = b.new_id()
     words += inst(OP_ACCESS_CHAIN, ptr_out_uint, elem_ptr, out_buf, zero_u32, index_id)
-    words += inst(OP_STORE, elem_ptr, sum_id)
+    words += inst(OP_STORE, elem_ptr, value_id)
     words += inst(OP_RETURN)
     words += inst(OP_FUNCTION_END)
 
@@ -192,6 +205,7 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     (out / "compute.spv").write_bytes(to_bytes(build_compute_module(1)))
     (out / "compute_overflow.spv").write_bytes(to_bytes(build_compute_module(65535)))
+    (out / "compute_spec.spv").write_bytes(to_bytes(build_compute_module(1, True)))
 
 
 if __name__ == "__main__":
