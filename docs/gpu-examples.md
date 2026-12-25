@@ -2,15 +2,22 @@
 
 **Author:** Muhammad Tahmid Ahnaf (@builtbyahnaf)
 
-**Status:** the `lib/gpu` examples live in `tests/integration/projects` as
-runnable fixture projects and are validated in `1.125-beta` as described in
-[gpu-validation-matrix.md](gpu-validation-matrix.md). There is no separate
-`examples/` directory and no scene engine/editor framework; each example is a
-small self-contained project usable as a starting point.
+**Status:** reflects `1.129-beta`. `lib/gpu` has two example locations:
+
+- `tests/integration/projects/gpu_*` and `tests/integration/positive/gpu_*`:
+  small fixture projects validated by the test runner, as described in
+  [gpu-validation-matrix.md](gpu-validation-matrix.md).
+- `examples/gpu_*`: standalone runnable examples added in `1.129-beta` that
+  cover compute dispatch, material libraries, instancing, 4-target MRT, depth/
+  stencil, cubemaps/mipmaps, MSAA resolve, memory/transfer planning, and shader
+  tooling. Run each from its own directory with `nirqoba run`.
+
+There is no scene engine/editor framework; every example is a small
+self-contained project usable as a starting point.
 
 ## How examples are organized and run
 
-Every GPU example fixture has the same layout:
+Every GPU fixture has the same layout:
 
 ```
 tests/integration/projects/<name>/
@@ -21,28 +28,65 @@ tests/integration/projects/<name>/
   expect.json       # mode project_run, requires_vulkan/platforms, pre_run, exact expect_stdout
 ```
 
-Run an individual example from the repository root with the test runner:
+Run an individual fixture from the repository root with the test runner:
 
 ```
 python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe --skip-memory-model --filter "projects/gpu_vulkan_offscreen"
 ```
 
-The runner executes `pre_run` commands (for example
-`python make_spirv.py`) with `{python}` substituted, builds the project with the
-compiler, runs the binary, and compares stdout exactly against `expect_stdout`.
-Hardware examples carry `"requires_vulkan": true`; the Win32 presentation
-examples also carry `"platforms": ["win32"]`. On a machine without a Vulkan ICD
-(or off Windows for Win32 fixtures) the runner skips these cases; a skip is
-never reported as a pass.
+The full `1.129-beta` GPU sweep is:
 
-SPIR-V is generated locally by each fixture's own pure-Python builder, so no
+```
+python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe --skip-memory-model --filter "gpu" --timeout 300
+```
+
+On Windows x64 with an Intel Iris Xe this reported **49 selected, 49 passed,
+0 failed, 0 skipped** (17 `positive/gpu_*`, 26 hardware `projects/gpu_*` and 6
+CPU-only `projects/gpu_*`). A skip is never reported as a pass.
+
+Standalone examples have this layout:
+
+```
+examples/<name>/
+  Nirqoba.toml      # package + bin; depends on ../../lib/gpu
+  src/main.nrqba    # the program
+  README.md         # purpose, expected output, run instructions
+  make_spirv.py     # optional pure-Python SPIR-V builder
+  assets/...        # small committed SPIR-V inputs (checked in; regenerate with make_spirv.py)
+```
+
+Run one from inside its directory so the manifest is found:
+
+```
+cd examples/gpu_compute_dispatch
+nirqoba run
+```
+
+Hardware examples exit cleanly with `gpu_unavailable` and a status code when
+the machine has no Vulkan device, so they still compile and run on CPU-only
+hosts. CPU-only examples (no device created) end with their `*_ok` marker even
+without Vulkan.
+
+The runner executes `pre_run` commands (for example `python make_spirv.py`)
+with `{python}` substituted, builds the project with the compiler, runs the
+binary, and compares stdout exactly against `expect_stdout`. Hardware examples
+carry `"requires_vulkan": true`; the Win32 presentation examples also carry
+`"platforms": ["win32"]`. On a machine without a Vulkan ICD (or off Windows for
+Win32 fixtures) the runner skips these cases.
+
+Most fixtures generate SPIR-V locally with their own pure-Python builder, so no
 `glslc`/`glslangValidator` installation is needed and no generated `.spv` files
-are committed. The generated shaders can be inspected/validated with
-`spirv-val`/`spirv-dis` from a local SPIR-V toolchain (the validation
-environment did this manually; the fixtures do not depend on it).
+are committed. New `1.129-beta` fixtures `gpu_material_basics` and
+`gpu_shader_dependency` ship tiny committed 180-byte `.spv` inputs instead of a
+generator, and the `examples/gpu_*` projects commit their small `.spv` assets
+(also reproducible with their `make_spirv.py` where present). Generated shaders
+can be inspected/validated with `spirv-val`/`spirv-dis` from a local SPIR-V
+toolchain (the validation environment did this manually; fixtures and examples
+do not depend on it).
 
 CPU-only examples (policy tests under `tests/integration/positive/gpu_*` and
 the CPU project fixtures `gpu_asset_mesh_material`, `gpu_asset_pipeline`,
+`gpu_pipeline_compute`, `gpu_shader_hot_reload`, `gpu_shader_reflection`, and
 `gpu_shader_tooling`) use `mode: build_and_run` or a project without
 `requires_vulkan` and need neither a GPU nor Vulkan.
 
@@ -117,9 +161,23 @@ list; `end_frame` submits; `wait_slot` waits and releases slot resources; then
 
 ## Example catalogue
 
-### Hardware execution examples (`gpu_vulkan_*`)
+### Standalone examples added in `1.129-beta` (`examples/gpu_*`)
 
-| Example | Demonstrates | Key APIs |
+| Example | Validation | Demonstrates | Output marker |
+|---|---|---|---|
+| `examples/gpu_compute_dispatch` | Hardware | Reflect a compute shader, storage buffer + descriptor set, 8 invocations with a push-constant seed, readback and CPU verification; exits `gpu_unavailable` without a GPU | `compute_example_ok` |
+| `examples/gpu_material_library` | CPU-only | `GpuMaterialDesc` registration, parameters, `MaterialLibrary` lookup/revision/invalidation, `MaterialVariantCache` variant lookup/eviction/invalidation | `material_example_ok` |
+| `examples/gpu_instancing` | Hardware | Instanced vertex buffer, instanced draw with non-zero `first_instance`, indirect draw, readback checks | `instancing_example_ok` |
+| `examples/gpu_mrt` | Hardware | 4-target offscreen MRT pass with distinct fragment outputs, shared clear, `pipeline_desc 4`, discovery (`max_color_attachments`, `has_dynamic_rendering`), 8 checks | `mrt_example_ok` |
+| `examples/gpu_depth_stencil` | Hardware | D24S8 depth-stencil attachment, depth test/write, depth readback, `clear_depth_image` frame (7 + 4 checks) | `depth_stencil_example_ok` |
+| `examples/gpu_cubemap_mips` | Hardware | Cubemap-compatible image, `CUBE` view, blit-based mip generation, per-mip/per-layer readback (6 + 7 checks) | `cubemap_mips_example_ok` |
+| `examples/gpu_msaa_resolve` | Hardware | Capability queries, legacy `samples != 1` rejection (`10`), 4× MSAA color+depth with resolve and a cleared resolve pass (4 + 2 checks) | `msaa_resolve_example_ok` |
+| `examples/gpu_memory_transfer` | CPU-only | `gpu_util`/`gpu_memory` planning: transfer validation, mip chain, staging chunks, budget plan from `GpuMemoryStats`, `MemoryPool`, `RetirementQueue` | `memory_transfer_example_ok` |
+| `examples/gpu_shader_tools` | CPU-only | `ShaderDependencySet` dedupe/capacity/poll/commit/missing-file failure, `GraphicsPipelineCache`/`ComputePipelineCache` `invalidate_shader(handle)` (null → 1) and reinsert | `shader_tools_example_ok` |
+
+### Hardware execution fixtures (`projects/gpu_vulkan_*`)
+
+| Fixture | Demonstrates | Key APIs |
 |---|---|---|
 | `gpu_vulkan_offscreen` | Minimal offscreen triangle, cached graphics pipeline, pixel verification | `CommandList` (7 ops), `create_graphics_pipeline`, `begin_offscreen_pass` + `CMD_CLEAR_COLOR`, `draw`, `readback_image` |
 | `gpu_vulkan_indexed` | Indexed quad from 4 vertices / 6 uint16 indices | `bind_index_buffer`, `draw_indexed`, `CMD_INDEX_UINT16` |
@@ -128,7 +186,19 @@ list; `end_frame` submits; `wait_slot` waits and releases slot resources; then
 | `gpu_vulkan_multipass` | Two dependent passes with a `COLOR_ATTACHMENT -> SHADER_READ_ONLY` barrier; second pass samples the first target | two pipelines, barrier op, combined image sampler, intermediate + final readback |
 | `gpu_vulkan_mrt` | Two color attachments with distinct fragment outputs; shared clear color; both read back | `begin_offscreen_pass(image0, image1, ...)`, dual-output fragment SPIR-V (`OP_VECTOR_SHUFFLE`), `readback_image` on both |
 | `gpu_vulkan_command_validation` | Record-time diagnostics, invalidation, invalid playback, pipeline target mismatch, `abort_frame`, retry render | `CommandDiagnostic`, `invalidate`, `execute_command_list` failure path, `frame_slot_error`, `abort_frame` |
-| `gpu_vulkan_pipeline_cache` | Cache hit/miss/insert/invalidation counters tied to real pipeline lifetime | `create_graphics_pipeline` twice, release + recreate, `pipeline_cache_*` accessors |
+| `gpu_vulkan_pipeline_cache` | Cache hit/miss/insert/invalidation counters tied to real pipeline lifetime; `shader_invalidation` section | `create_graphics_pipeline` twice, release + recreate, `pipeline_cache_*` accessors |
+| `gpu_vulkan_capabilities` (1.129) | Device limits and `capabilities()` discovery, format support incl. blit bits, `create_image_ex` rejection paths | `capabilities`, `device_limits`, `format_support`, `create_image_ex` |
+| `gpu_vulkan_advanced_pipeline` (1.129) | Per-target blend, stencil state shaping, primitive restart, MSAA pipeline gate, cached handles, two-target blending by readback | `pipeline_desc_set_color_blend`, `pipeline_desc_set_stencil_state`, `pipeline_desc_set_primitive_restart`, `pipeline_desc_set_samples` gate |
+| `gpu_vulkan_command_ops` (1.129) | 4-target MRT, transfer pass (fill/copy/blit), direct indirect draw, indexed indirect draw, compute dispatch, error cases | `begin_offscreen_pass_mrt`, `fill_buffer`, `copy_image`, `blit_image`, indirect draw ops, `dispatch_compute_async` |
+| `gpu_vulkan_instancing` (1.129) | Instanced draw, non-zero `first_instance`, single and multi-command indirect draws (offset 8, stride 24) | instanced vertex binding, `draw_indirect`, `draw_indexed_indirect` |
+| `gpu_vulkan_texture_array_cube` (1.129) | 2-layer array view sampled on 64×64 halves; 6-face `CUBE` view sampled in 3×2 cells | `create_image_view_ex`, array/cube sampling |
+| `gpu_vulkan_depth_stencil` (1.129) | D24S8 attachment, depth test/write, depth readback, `clear_depth_image` on a transfer-capable depth image | D24S8 image, depth/stencil attachment, `clear_depth_image` |
+| `gpu_vulkan_cubemap_mips` (1.129) | Cubemap-compatible images, mip generation for array/cube, per-mip/per-layer readback, subresource view validation | `GPU_IMAGE_FLAG_CUBE_COMPATIBLE`, `generate_mipmaps`, `readback_image_mip`, `ImageViewDesc` |
+| `gpu_vulkan_msaa_resolve` (1.129) | Capability queries, legacy `samples != 1` rejection (`10`), 4× MSAA color/depth/resolve, second cleared resolve pass | `create_image_ex`, `pipeline_desc_set_samples_count`, `begin_offscreen_pass_resolve` |
+| `gpu_vulkan_memory_stats` (1.129) | `GpuMemoryStats` before/after allocations, staging upload, release/shutdown; `VK_EXT_memory_budget` reporting and balance invariants | `memory_stats`, `has_memory_budget` |
+| `gpu_vulkan_timestamps_labels` (1.129) | Per-slot timestamp pools and `read_timestamps` (ordered pairs, invalid slot/capacity, mid-recording rejection), debug label capability, command diagnostics | `begin_timestamp`/`end_timestamp`, `read_timestamps`, `timestamp_enabled`, debug label ops |
+| `gpu_vulkan_compute` (extended, 1.129) | Compute pipeline creation with specialization overrides and `ComputePipelineCache` counters in addition to dispatch/readback | `create_compute_pipeline_with_desc`, spec overrides, cache counters |
+| `gpu_vulkan_resources` (updated, 1.129) | `create_image_ex` and image-view validation expectations | `create_image_ex`, `ImageViewDesc` validation |
 
 ### Hardware presentation examples (`gpu_win32_*`, Windows only)
 
@@ -149,8 +219,6 @@ the slot before reusing its list, call `mark_complete`, and handle resize via
 
 | Example | Demonstrates |
 |---|---|
-| `gpu_vulkan_compute` | Compute pipeline from reflected SPIR-V, storage-buffer descriptor, dispatch, readback |
-| `gpu_vulkan_resources` | Buffer memory hints, invalid descriptions, image views, dependency ordering, capacity boundaries |
 | `gpu_vulkan_sync_graph` | Render-graph compilation/determinism, invalid barrier shapes, atomic batch rejection, cross-queue batches, plan application |
 | `gpu_vulkan_lifetime_stress` | Churn of 1350 resources across all kinds, deferred retirement/reclamation, in-flight guards, shutdown counts |
 | `gpu_vulkan_example` | End-to-end compute example: graph-synced compute shader writes `seed + index`, readback, CPU verification, release diagnostics |
@@ -160,11 +228,17 @@ the slot before reusing its list, call `mark_complete`, and handle resize via
 | Example | Demonstrates |
 |---|---|
 | `positive/gpu_command_recording`, `positive/gpu_command_diagnostics` | `CommandList` op/payload storage, all operations, state transitions, record-time diagnostics, invalidation |
-| `positive/gpu_pipeline_basics`, `positive/gpu_pipeline_cache` | `GraphicsPipelineDesc` helpers/validation and cache policy (round-robin eviction, invalidation) |
+| `positive/gpu_pipeline_basics`, `positive/gpu_pipeline_cache` | `GraphicsPipelineDesc` helpers/validation, compute pipeline desc/specialization validation, both caches (round-robin eviction, invalidation, `invalidate_shader`) |
 | `positive/gpu_presentation_policy` | `SurfaceCaps` selection helpers, swapchain config resolution, `PresentationState` transitions/counters |
 | `positive/gpu_frame_scheduler` | `FrameScheduler`/`FrameResources` transitions, counters, resize, diagnostics |
 | `positive/gpu_types_basics`, `gpu_resource_lifetime`, `gpu_descriptor_validation`, `gpu_sync_planning`, `gpu_render_graph` | Type vocabulary, lifetime/retirement, descriptor validation, sync planning, render-graph compilation |
+| `positive/gpu_device_limits` (1.129) | `GpuDeviceLimits` defaults/clamping and `GpuCapabilities`/format-support vocabulary (36 expected lines) |
+| `positive/gpu_util_plans` (1.129) | Transfer range/region validation, mip-chain, staging, timestamp and diagnostic planning helpers (425-line `gpu_util`) |
+| `positive/gpu_memory_plans` (1.129) | `MemoryBudgetPlan`, `MemoryFragmentation`, first-fit `MemoryPool` split/coalesce, `RetirementQueue` reclamation (691-line `gpu_memory`) |
+| `positive/gpu_material_basics`, `gpu_material_library` (1.129) | `GpuMaterialDesc`, parameter validation, variant key/fingerprint/expansion, `MaterialLibrary` and `MaterialVariantCache` policy (1195-line `gpu_material`; ships committed 180-byte `.spv`) |
+| `positive/gpu_shader_dependency` (1.129) | `ShaderDependencySet` registration/poll/commit, changed-index reporting, `validate_shader_interface`, `ShaderHotReloader` status paths (ships committed 180-byte `.spv`) |
 | `projects/gpu_asset_mesh_material`, `gpu_asset_pipeline`, `gpu_shader_tooling` | Asset parsing/registry/upload job state and SPIR-V validation/reflection/cache tooling without a GPU |
+| `projects/gpu_pipeline_compute`, `gpu_shader_hot_reload`, `gpu_shader_reflection` (1.129) | Pure compute pipeline policy, dependency/hot-reload status paths, and shader reflection/interface checks without a GPU |
 
 ## Failure and recovery examples
 
@@ -179,8 +253,13 @@ the slot before reusing its list, call `mark_complete`, and handle resize via
   flight, then succeeds after `wait_all_frames`; `gpu_win32_clear_present`
   exercises resizing and re-presenting.
 - **Pipeline cache invalidation:** `gpu_vulkan_pipeline_cache` confirms that
-  releasing a pipeline invalidates its cache entry and that recreating the same
-  description takes a miss and returns a new handle.
+  releasing a pipeline invalidates its cache entry, releasing a shader drops
+  entries through `invalidate_shader`, and recreating the same description
+  takes a miss and returns a new handle. `examples/gpu_shader_tools` shows the
+  same invalidation on both graphics and compute caches.
+- **Shader dependency polling:** `examples/gpu_shader_tools` and
+  `positive/gpu_shader_dependency` show a missing file reporting `io_ok` false
+  with a failed index while the committed baseline stays intact.
 
 See [gpu-diagnostics.md](gpu-diagnostics.md) for the codes and
 [gpu-limitations.md](gpu-limitations.md) for what the examples intentionally do
