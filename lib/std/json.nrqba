@@ -446,7 +446,13 @@ public class JsonDocument {
             scanned = scanned + 1;
         }
         self.index_used = self.index_used - 1;
-        self.index_shrink();
+        // Keep the common removal path cheap: most removals leave the table
+        // above the shrink trigger, and tables at or below the floor never
+        // shrink. Only call the rebuild helper when both preconditions hold.
+        if (capacity > INDEX_SHRINK_MIN_CAPACITY &&
+            self.index_used <= capacity / 64) {
+            self.index_shrink(capacity);
+        }
     }
 
     // Shrinks the slot table once removals leave less than a sixty-fourth of
@@ -456,14 +462,7 @@ public class JsonDocument {
     // a 512-entry document that clears and repopulates its object does not
     // bounce between a tiny table and repeated rehashes. The low trigger means
     // one bulk removal normally causes a single rebuild, not a cascade.
-    void function index_shrink() {
-        let int capacity = list_len<int32>(&self.index_slots);
-        if (capacity <= INDEX_SHRINK_MIN_CAPACITY) {
-            return;
-        }
-        if (self.index_used > capacity / 64) {
-            return;
-        }
+    void function index_shrink(int capacity) {
         var int target = INDEX_SHRINK_MIN_CAPACITY;
         while (target < self.index_used * 2) {
             target = target * 2;
@@ -629,7 +628,13 @@ public class JsonDocument {
     // value; fractional numbers truncate toward zero and fall outside the
     // range become 0 on overflow (use `as_number` for floating-point values).
     public int64 function as_int(int32 id) {
-        if (!self.is_number(id)) {
+        // Direct bounds and kind checks keep the common numeric extraction path
+        // free of layered helper calls; this is a benchmarked hot accessor.
+        let int count = self.kinds.len;
+        if (id < (0 as int32) || (id as int) >= count) {
+            return 0 as int64;
+        }
+        if (self.kinds.items[id as int] != JSON_NUMBER) {
             return 0 as int64;
         }
         if (self.num_is_int.items[id as int]) {
@@ -736,7 +741,11 @@ public class JsonDocument {
     }
 
     public int32 function at(int32 container_id, int32 index) {
-        if (!self.valid_id(container_id) || index < (0 as int32)) {
+        // Positional access is a hot path: validate the handle locally and
+        // read the flat child slice without an extra valid_id call.
+        let int total = self.kinds.len;
+        if (container_id < (0 as int32) || (container_id as int) >= total ||
+            index < (0 as int32)) {
             return JSON_NONE;
         }
         let int32 k = self.kinds.items[container_id as int];
