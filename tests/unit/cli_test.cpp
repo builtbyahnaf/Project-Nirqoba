@@ -689,3 +689,40 @@ TEST(CliTest, ParseTargetCommand) {
     ASSERT_EQ(opts.help_topic, string("target"));
   }
 }
+
+TEST(CliTest, ParseCfgSymbols) {
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--cfg-symbol=use_alt",
+                          "--cfg-symbol", "use_simd"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(6, argv, opts, err));
+    ASSERT_EQ(opts.cfg_symbols.size(), 2u);
+    ASSERT_EQ(opts.cfg_symbols[0], string("use_alt"));
+    ASSERT_EQ(opts.cfg_symbols[1], string("use_simd"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "target", "--cfg-symbol=use_alt"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(3, argv, opts, err));
+    ASSERT_EQ(opts.command, CommandKind::Target);
+    ASSERT_EQ(opts.cfg_symbols.size(), 1u);
+    ASSERT_EQ(opts.cfg_symbols[0], string("use_alt"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "check", "main.nrqba", "--cfg-symbol"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("missing configuration symbol") != string::npos);
+  }
+  {
+    const char* argv[] = {"nirqoba", "check", "main.nrqba", "--cfg-symbol=1bad"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(err.find("invalid configuration symbol") != string::npos);
+  }
+}
