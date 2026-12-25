@@ -1,0 +1,15 @@
+{
+  "mode": "check",
+  "platforms": ["win32"],
+  "args": [
+    "--target-profile=explicit",
+    "--target", "x86_64-unknown-linux-gnu"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2017",
+  "expect_stderr_contains": [
+    "enum variant",
+    "PlatformMode.WindowsOnly",
+    "excluded by @cfg(os(\"windows\"))"
+  ]
+}

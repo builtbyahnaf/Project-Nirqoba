@@ -1,0 +1,17 @@
+// Conditional enum variants are filtered before type registration: the
+// runtime representation of PlatformMode on Windows contains Common and
+// WindowsOnly only.
+public enum PlatformMode {
+    Common,
+    @cfg(os("windows"))
+    WindowsOnly,
+    @cfg(os("linux"))
+    LinuxOnly,
+}
+
+int function main() {
+    let PlatformMode mode = PlatformMode.WindowsOnly;
+    print(mode == PlatformMode.WindowsOnly);
+    print(mode == PlatformMode.Common);
+    return 0;
+}

@@ -1,0 +1,9 @@
+@cfg(os("linux"))
+public struct PlatformFile {
+    public int fd;
+}
+
+int function main() {
+    let PlatformFile f = PlatformFile { fd: 1 };
+    return 0;
+}

@@ -1,0 +1,12 @@
+class PlatformFile {
+    public int fd;
+
+    @cfg(os("linux"))
+    public int function poll() { return 20; }
+}
+
+int function main() {
+    let PlatformFile f = PlatformFile { fd: 4 };
+    print(f.poll());
+    return 0;
+}

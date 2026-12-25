@@ -1,0 +1,24 @@
+// Conditional fields and methods on a class. The Windows build sees only
+// handle and lock; poll is excluded and never enters method resolution.
+class PlatformFile {
+    public int fd;
+    @cfg(os("windows"))
+    public ptr byte handle;
+    @cfg(os("linux"))
+    public int linux_fd;
+
+    public int function open() { return self.fd; }
+
+    @cfg(os("windows"))
+    public int function lock() { return 10; }
+
+    @cfg(os("linux"))
+    public int function poll() { return 20; }
+}
+
+int function main() {
+    let PlatformFile f = PlatformFile { fd: 4, handle: NULL };
+    print(f.open());
+    print(f.lock());
+    return 0;
+}

@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "platforms": ["win32"],
+  "expect_exit": 0,
+  "expect_stdout": "true\nfalse\n"
+}

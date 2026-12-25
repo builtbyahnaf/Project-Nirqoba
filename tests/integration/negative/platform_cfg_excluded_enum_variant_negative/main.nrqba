@@ -1,0 +1,12 @@
+public enum PlatformMode {
+    Common,
+    @cfg(os("windows"))
+    WindowsOnly,
+    @cfg(os("linux"))
+    LinuxOnly,
+}
+
+int function main() {
+    let PlatformMode mode = PlatformMode.WindowsOnly;
+    return 0;
+}

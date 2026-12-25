@@ -1,0 +1,24 @@
+// A portable type whose fields are selected per target. On Windows the
+// structure carries both the common tag and the Win32 handle plus a pointer;
+// the Linux-only field never enters layout, size or alignment.
+@repr(C)
+public struct PlatformHandle {
+    public int tag;
+    @cfg(os("windows"))
+    public int handle;
+    @cfg(os("linux"))
+    public int fd;
+    @cfg(os("windows"))
+    public ptr byte reserved;
+}
+
+static_assert(sizeof(PlatformHandle) == 24, "windows layout is 24 bytes");
+static_assert(alignof(PlatformHandle) == 8, "windows alignment is 8 bytes");
+
+int function main() {
+    let PlatformHandle h = PlatformHandle { tag: 3, handle: 4, reserved: NULL };
+    print(sizeof(PlatformHandle));
+    print(alignof(PlatformHandle));
+    print(h.tag + h.handle);
+    return 0;
+}

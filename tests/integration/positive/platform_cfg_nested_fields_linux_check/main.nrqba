@@ -1,0 +1,23 @@
+// Cross-target check for the Linux arm of the same conditional layout: the
+// Windows handle and reserved pointer are excluded, leaving tag and fd.
+@repr(C)
+public struct PlatformHandle {
+    public int tag;
+    @cfg(os("windows"))
+    public int handle;
+    @cfg(os("linux"))
+    public int fd;
+    @cfg(os("windows"))
+    public ptr byte reserved;
+}
+
+static_assert(sizeof(PlatformHandle) == 16, "linux layout is 16 bytes");
+static_assert(alignof(PlatformHandle) == 8, "linux alignment is 8 bytes");
+
+int function main() {
+    let PlatformHandle h = PlatformHandle { tag: 3, fd: 4 };
+    print(sizeof(PlatformHandle));
+    print(alignof(PlatformHandle));
+    print(h.tag + h.fd);
+    return 0;
+}
