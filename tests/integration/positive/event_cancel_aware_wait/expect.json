@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/events_callbacks/04_cancel_aware_wait/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "-2\n0\n2\n1\n1\ncancel_aware_wait_ok\n",
+  "platforms": ["win32"]
+}
