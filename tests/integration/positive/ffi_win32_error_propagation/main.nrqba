@@ -1,0 +1,23 @@
+extern "C" __stdcall void function SetLastError(uint32 code);
+extern "C" __stdcall uint32 function GetLastError();
+extern "C" __stdcall uint32 function GetFileAttributesW(ptr uint16 path);
+extern "C" __stdcall int32 function CloseHandle(ptr void handle);
+
+// Direct Win32 error retrieval after failed native calls.
+int function main() {
+    SetLastError(0 as uint32);
+    @Nullable var ptr uint16 no_path = nullptr;
+    let uint32 attributes = GetFileAttributesW(no_path);
+    let uint32 attribute_error = GetLastError();
+    print(attributes == (4294967295 as uint32));
+    print(attribute_error > (0 as uint32));
+
+    SetLastError(0 as uint32);
+    @Nullable var ptr void no_handle = nullptr;
+    let int32 closed = CloseHandle(no_handle);
+    let uint32 close_error = GetLastError();
+    print(closed == (0 as int32));
+    print(close_error == (6 as uint32));
+    print("errors_ok");
+    return 0;
+}
