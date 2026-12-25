@@ -369,3 +369,278 @@ Linux VM, with exact results committed to this file and
 `docs/VERSION_LOG_v2.md`; skipped platform fixtures are reported as skips,
 not passes; any failure is diagnosed and either fixed with tests or recorded
 as a known defect. Until then `1.134-beta` Linux support remains deferred.
+
+## Deferred for `1.138-beta` (fine-grained conditional compilation & portable module architecture)
+
+**Status: deferred, not started, not claimed.** No Linux host build, unit run,
+integration run, benchmark, ELF executable run or runtime validation was
+performed for `1.138-beta`. All prior native Linux results in this file belong
+to `1.1-stable` and its predecessors; the `1.134-beta` section above remains
+deferred as written, and neither validates this milestone. Windows x64
+validation for `1.138-beta` is recorded in `docs/VERSION_LOG_v2.md`; it uses
+Windows-hosted cross-target checks for Linux and does not substitute for the
+native checks below. Nothing in this section is complete until a native Linux
+run is executed and its exact results and commit are recorded here. Until
+then `1.138-beta` Linux support is not claimed.
+
+### Scope of the `1.138-beta` changes that need Linux validation
+
+- **Parser nested `@cfg` filtering** (`compiler/lib/Frontend/Parser.cpp`):
+  conditional struct fields, class fields/methods, enum variants, interface
+  methods and associated types, impl methods/associated declarations, trait
+  members, nested declarations where the grammar permits, member annotation
+  ordering, active conflict detection (`NRQ2018`) and `Program::ExcludedDecl`
+  recording.
+- **New `@cfg` predicates**: `vendor`, `environment`, `pointer_bits(32|64)`,
+  `host_abi`, `config`; target-vs-host-vs-configuration separation. `config`
+  is driven by repeatable CLI `--cfg-symbol=<name>` / `--cfg-symbol <name>`
+  and shown as `cfg-symbols: ...` in `nirqoba target` when present.
+- **Semantic excluded-member handling** (`compiler/lib/Sema/TypeChecker.cpp`):
+  `NRQ2017` for uses of excluded declarations/members across struct init,
+  calls, fields, enum variants, methods, name uses and annotations, with
+  dedupe; excluded fields out of layout, excluded enum variants out of
+  representation, excluded methods out of overloads and conformance.
+- **Conditional layout/ABI**: target-specific `@repr(C)` struct layouts,
+  alignment/padding/offsets, deterministic conditional enum representation,
+  Linux SysV x86_64 layout for conditional arms, and object emission for the
+  Linux target (`platform_cfg_conditional_abi_layout_cross_obj` fixture).
+- **Portable module overlays** (`compiler/lib/Driver/ModuleResolver.cpp`,
+  `CompilationPipeline.cpp`): `lib/platform/<selector>/<module>.nrqba`
+  discovery and specificity selection (OS/arch/ABI/environment components,
+  `common` fallback), no wrong-platform loading, missing implementation
+  `NRQ2020`, ambiguous selector `NRQ2019`, overlay import cycles.
+- **Stdlib and CLI**: `lib/std/platform.nrqba` new wrappers `current_abi()`,
+  `current_vendor()`, `current_environment()`, `current_endian()`; `nirqoba
+  target --cfg-symbol` output; `--cfg-symbol` validation (`NRQ5002` exit 2).
+
+### 1. Native Linux parser and semantic validation
+
+- Build the compiler and unit tests natively and run the parser/CLI tests:
+  `nirqoba_unit_tests CfgTest` (36 tests on Windows x64), `CfgTest` covers
+  nested fields/class/enum/interface/impl, active conflicts, invalid
+  predicates, excluded records, new predicates and `pointer_bits`; run it and
+  record the exact native count.
+- Run `nirqoba_unit_tests CfgSemanticsTest` (4 TypeChecker tests on Windows
+  x64) and `CliTest` (includes `--cfg-symbol` parsing, `target` with symbols,
+  missing/invalid symbol diagnostics). Record exact native counts and any
+  Linux-only failures.
+- Verify nested `@cfg` syntax/diagnostics natively: `NRQ2015` invalid
+  predicate/value/argument, `NRQ2016` unknown capability, `NRQ2017` excluded
+  declaration/member use message and dedupe, `NRQ2018` conflicting active
+  arms, `NRQ2001` import ordering.
+- Confirm declaration ordering and visibility of surviving members are
+  preserved and that excluded members are syntax-checked but not registered.
+- Confirm `@cfg` remains rejected on statements/expressions, and that
+  `@repr(C)` remains top-level-only with conditional fields.
+
+### 2. Nested conditional declaration tests
+
+- Run the new positive fixtures natively on Linux where they are not
+  Windows-platform-gated, and add Linux-specific arms or dedicated fixtures
+  where expectations embed Windows outputs:
+  `platform_cfg_nested_fields`, `platform_cfg_nested_fields_linux_check`,
+  `platform_cfg_conditional_enum`, `platform_cfg_conditional_class_members`,
+  `platform_cfg_conditional_interface_impl`,
+  `platform_cfg_default_predicates`, `platform_cfg_configured_predicates`,
+  `platform_cfg_cross_host_target_predicates`,
+  `platform_cfg_conditional_generic_overloads`,
+  `platform_cfg_windows_isolation`,
+  `platform_cfg_windows_isolation_linux_check`,
+  `platform_cfg_conditional_abi_layout_cross_obj`.
+- Run the negative fixtures natively and verify exact codes/exit status:
+  `platform_cfg_excluded_struct_use_negative`,
+  `platform_cfg_conflict_struct_negative`,
+  `platform_cfg_conflict_member_negative`,
+  `platform_cfg_invalid_pointer_bits_negative`,
+  `platform_cfg_unknown_nested_predicate_negative`,
+  `platform_cfg_symbol_invalid_negative`,
+  `platform_cfg_excluded_enum_variant_negative`,
+  `platform_cfg_excluded_class_method_negative`,
+  `platform_cfg_interface_missing_impl_negative`,
+  `platform_cfg_excluded_generic_overload_negative`,
+  `platform_cfg_pointer_bits_range_negative`,
+  `platform_cfg_conflict_method_negative`.
+- Confirm `platform_cfg_unknown_predicate` reports the expanded predicate
+  list including `config`, `vendor`, `environment`, `pointer_bits` and
+  `host_abi`.
+- Re-verify Windows-gated fixtures skip rather than fail on Linux and record
+  skips as skips, never as passes.
+
+### 3. POSIX-specific implementation selection
+
+- Verify `lib/platform/common`, `linux`, `x86_64`, `linux-x86_64` (and
+  order-insensitive `x86_64-linux`) overlays resolve deterministically on a
+  Linux host, with specificity based on distinct matched categories (OS,
+  arch, ABI, environment) and `common` at specificity 0.
+- Run overlay fixtures natively: `platform_portable_overlay_windows`,
+  `platform_portable_overlay_linux_cross`,
+  `platform_overlay_common_fallback`, `platform_overlay_specificity_wins`,
+  `platform_overlay_missing_negative`, `platform_overlay_ambiguous_negative`,
+  `platform_overlay_cycle_negative`.
+- Verify a Linux-native import of a portable overlay loads only the Linux
+  arm, never `lib/platform/windows/*` or `lib/win32`, and that Windows-only
+  modules remain unloadable on Linux unless imported under a true `@cfg`.
+- Add or run a Linux-native POSIX backend fixture if the overlay selection
+  is to be demonstrated beyond `check`/IR/object emission. No POSIX terminal
+  backend exists yet; do not add `terminal` to the Linux default capability
+  set as part of this milestone.
+- Confirm missing applicable implementation reports `NRQ2020` and
+  equal-specificity ties report `NRQ2019` with selector/path details on Linux,
+  and that ordinary missing modules still report `NRQ2028` when no overlay
+  candidate exists.
+
+### 4. Linux type-layout and ABI verification
+
+- Validate target-specific `@repr(C)` layouts natively: conditional fields
+  produce the Linux SysV x86_64 size/alignment/offsets, excluded Windows
+  pointer fields do not contribute padding or size, and conditional enum
+  variants produce deterministic Linux representation.
+- Check `--emit=layout` on the nested-field and ABI fixtures natively and
+  record exact sizes/alignments/offsets for `x86_64-unknown-linux-gnu`; the
+  Windows-hosted cross checks are not a native execution check.
+- Confirm LLVM lowering and object emission for conditional layouts use the
+  Linux triple/data layout and produce ELF64 x86-64 objects
+  (`file format elf64-x86-64`) when built natively and cross-targeted.
+- Verify conditional interface/impl conformance and generic overload
+  resolution on Linux: excluded members do not enter conformance or overload
+  sets; using an excluded member reports `NRQ2017` with the Linux triple.
+
+### 5. Linux module resolution and standard-library gaps
+
+- Verify module overlay discovery works when the project root and
+  `--module-path`/search roots differ on Linux, including the case where a
+  `lib/platform` candidate exists but no selector matches. Document the
+  discovery roots in the native run log.
+- Confirm `lib/std/platform.nrqba` new wrappers on Linux: `current_abi()`
+  returns `gnu`, `current_vendor()` returns `unknown` on
+  `x86_64-unknown-linux-gnu`, `current_environment()` returns `gnu` (or the
+  actual distro/triple environment), `current_endian()` returns `little`;
+  `pointer_bits()` is 64.
+- Standard-library gaps unchanged from `1.134-beta`: no POSIX terminal
+  backend (`terminal` absent by default, module empty unless overridden);
+  other OS-specific modules (Win32, Vulkan) still rely on explicit imports
+  and OS docs. There is no capability-gated replacement for `terminal` yet,
+  and no project manifest integration for capabilities or config symbols.
+- Verify `terminal` remains an empty module on Linux and conditional imports
+  under `@cfg(capability("terminal"))` are dropped by default, including
+  when combined with `@cfg(config("..."))` and target predicates.
+
+### 6. Linux cross-compilation regression coverage
+
+- From a Linux host, cross-target Windows x64 (`x86_64-pc-windows-msvc`)
+  with the new predicates and overlays: verify `nirqoba target` reports
+  `os: windows`, `abi: msvc`, `vendor: pc`, `environment: msvc`,
+  `pointer-bits: 64`, 14 capabilities including `terminal`, `cross-compiling:
+  yes`, `executable-linking: unsupported`; `nirqoba check`, `--emit=llvm`,
+  `--emit=llvm-raw` and `--emit=obj` select only Windows arms, resolve
+  `lib/platform/windows/*` (never `linux/*`), and emit a COFF object.
+- Verify `@cfg(host_os("linux"))`/`@cfg(host_abi("gnu"))` stay true for the
+  Linux host while target predicates see Windows, including
+  `platform_cfg_cross_host_target_predicates`; verify `config(...)` and
+  `--cfg-symbol` do not alter the cross target.
+- Confirm cross-target executable linking from Linux to Windows is still
+  rejected with `NRQ5015` exit 2, and that missing/ambiguous overlay
+  diagnostics (`NRQ2020`/`NRQ2019`) behave identically in cross mode.
+- Do not claim cross-linking or execution support unless a runtime
+  archive/linker design is implemented and validated separately.
+
+### 7. Required toolchains and dependencies for the future Linux VM
+
+- Same prerequisites as the historical native run: Linux x86_64 host,
+  GCC/G++ 13+ (or compatible C++20 compiler), CMake 3.31+, Ninja 1.12+,
+  Python 3.12+, OpenSSL 3.0 dev libraries, and the in-repo
+  `toolchain/llvm-23.1.4-linux` LLVM/MLIR 23.1.4 build. A matching
+  compiler-rt profile runtime (`build/.../lib/libclang_rt.profile-x86_64.a`)
+  is needed only for PGO fixtures, which are outside the `1.138-beta` scope.
+- A Windows-target cross object check needs only LLVM's target backend (COFF
+  emission); it does not need a Windows linker, sysroot or runtime archive.
+- Keep builds serial (`--parallel 1`) on the shared VM so results match
+  earlier records; note the actual distro, kernel, CPU, compiler, Ninja,
+  Python and LLVM versions in the run log.
+- Do not modify or absorb the separate `Nirqoba-Graphics` repository during
+  Linux validation; its graphics sources/docs remain out of scope for this
+  milestone.
+
+### 8. Exact future VM commands (to run and record; not yet run for `1.138-beta`)
+
+```sh
+# Environment from the historical native run; adjust paths to the VM.
+export PATH=/tmp/opencode/tools:$PATH
+export LIBRARY_PATH=/tmp/opencode/sysroot/usr/lib/x86_64-linux-gnu:/tmp/opencode/sysroot/usr/lib
+export LD_LIBRARY_PATH=/tmp/opencode/sysroot/usr/lib/x86_64-linux-gnu:/tmp/opencode/sysroot/usr/lib
+
+cmake -S . -B build/linux-1138 -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_PREFIX_PATH=/tmp/opencode/sysroot/usr \
+  -DLLVM_DIR="$PWD/toolchain/llvm-23.1.4-linux/lib/cmake/llvm" \
+  -DMLIR_DIR="$PWD/toolchain/llvm-23.1.4-linux/lib/cmake/mlir" \
+  -DNIRQOBA_WERROR=OFF -DNIRQOBA_ENABLE_ASSERTS=ON
+cmake --build build/linux-1138 --parallel 1
+
+./build/linux-1138/tests/nirqoba_unit_tests CfgTest
+./build/linux-1138/tests/nirqoba_unit_tests CfgSemanticsTest
+./build/linux-1138/tests/nirqoba_unit_tests PlatformTest
+./build/linux-1138/tests/nirqoba_unit_tests PlatformBuiltinTest
+./build/linux-1138/tests/nirqoba_unit_tests CliTest
+
+./build/linux-1138/bin/nirqoba target
+./build/linux-1138/bin/nirqoba target --cfg-symbol=use_alt
+./build/linux-1138/bin/nirqoba target \
+  --target-profile=explicit --target x86_64-pc-windows-msvc \
+  --capability=+terminal
+
+# Native platform/cfg/overlay fixtures.
+python3 tests/run_tests.py --compiler build/linux-1138/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 180 \
+  --filter 'platform_|target_profile|target_triple|cfg_'
+
+# Examples: native Linux run/check and Windows cross check.
+./build/linux-1138/bin/nirqoba run examples/portable/main.nrqba
+./build/linux-1138/bin/nirqoba check examples/portable/main.nrqba
+./build/linux-1138/bin/nirqoba check examples/portable/diagnostics/conflicting_arms.nrqba
+./build/linux-1138/bin/nirqoba check \
+  examples/portable/diagnostics/missing_implementation/main.nrqba  # NRQ2020 on Linux
+./build/linux-1138/bin/nirqoba build --emit=obj examples/portable/main.nrqba
+./build/linux-1138/bin/nirqoba check --target-profile=explicit \
+  --target x86_64-pc-windows-msvc examples/portable/main.nrqba
+./build/linux-1138/bin/nirqoba check --target-profile=explicit \
+  --target x86_64-pc-windows-msvc \
+  examples/portable/diagnostics/missing_implementation/main.nrqba
+
+# Cross-target checks from Linux to Windows x64 (check/IR/obj only; exe must fail NRQ5015).
+PROBE=tests/integration/positive/platform_cfg_cross_host_target_predicates/main.nrqba
+./build/linux-1138/bin/nirqoba check --target-profile=explicit \
+  --target x86_64-pc-windows-msvc "$PROBE"
+./build/linux-1138/bin/nirqoba build --emit=llvm --target-profile=explicit \
+  --target x86_64-pc-windows-msvc "$PROBE"
+./build/linux-1138/bin/nirqoba build --emit=obj --target-profile=explicit \
+  --target x86_64-pc-windows-msvc "$PROBE"
+./build/linux-1138/bin/nirqoba build --target-profile=explicit \
+  --target x86_64-pc-windows-msvc "$PROBE"   # must exit 2 with NRQ5015
+python3 tests/run_tests.py --compiler build/linux-1138/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 180
+```
+
+### 9. Implementation changes required before Linux can be considered supported
+
+- Complete and record every native check above with exact counts, skips,
+  command output, commit hash and VM environment details in this file and
+  `docs/VERSION_LOG_v2.md`; fix any Linux-only failure in source/tests rather
+  than weakening expectations.
+- Resolve any Linux-specific mismatch in overlay discovery roots, selector
+  matching, parser diagnostics, layout lowering or ELF object emission found
+  by the native run, and add regression fixtures for each fix.
+- Add a validated POSIX terminal backend before adding `terminal` to the
+  Linux default capability set; until then Linux default stays at 13
+  capabilities and `lib/std/terminal.nrqba` stays an empty module there.
+- Keep cross-target executable linking rejected until a Linux runtime archive,
+  cross-linker and sysroot design are implemented and validated.
+- Provide native Linux validation results for the existing compiler, stdlib
+  and runtime regression suites in addition to the new `1.138-beta`
+  platform/cfg fixtures before claiming Linux support for this milestone.
+
+Exit criteria for closing this section: all of the above run on the recorded
+Linux VM, with exact results committed to this file and
+`docs/VERSION_LOG_v2.md`; skipped platform fixtures are reported as skips,
+not passes; any failure is diagnosed and either fixed with tests or recorded
+as a known defect. Until then `1.138-beta` Linux support remains deferred.
