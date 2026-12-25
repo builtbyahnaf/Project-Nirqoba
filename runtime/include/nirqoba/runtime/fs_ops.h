@@ -31,6 +31,12 @@ int32_t nrq_fs_exists(const char* path);
 int32_t nrq_fs_same_file(const char* first, const char* second,
                          int32_t* out_same);
 
+// Queries the number of hard links naming the existing file at `path` (a
+// regular file with no other links answers 1). Sets `*out_links` to 0 on
+// failure. Returns 0 or a non-zero Win32 error code. Callers can use this
+// before replacing a file in place to avoid mutating another hard-link name.
+int32_t nrq_fs_link_count(const char* path, int64_t* out_links);
+
 // Queries the byte length of `path` in binary mode. Returns 0 on success.
 int32_t nrq_fs_byte_size(const char* path, int64_t* out_size);
 

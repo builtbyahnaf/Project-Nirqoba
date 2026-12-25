@@ -299,6 +299,14 @@ TEST(FsStreamRuntimeTest, SameFileComparesPhysicalIdentity) {
             int32_t{0});
   ASSERT_EQ(same, int32_t{1});
 
+  // Hard-link count exposes aliases so callers can refuse in-place overwrite.
+  int64_t links = -1;
+  ASSERT_EQ(nrq_fs_link_count(path.c_str(), &links), int32_t{0});
+  ASSERT_EQ(links, int64_t{2});
+  links = -1;
+  ASSERT_EQ(nrq_fs_link_count(hard_link.c_str(), &links), int32_t{0});
+  ASSERT_EQ(links, int64_t{2});
+
   const string other = (root / "other.txt").string();
   file = nullptr;
   ASSERT_EQ(nrq_fs_open(other.c_str(), kWrite | kCreate | kTruncate, &file),
@@ -308,6 +316,9 @@ TEST(FsStreamRuntimeTest, SameFileComparesPhysicalIdentity) {
   same = -1;
   ASSERT_EQ(nrq_fs_same_file(path.c_str(), other.c_str(), &same), int32_t{0});
   ASSERT_EQ(same, int32_t{0});
+  links = -1;
+  ASSERT_EQ(nrq_fs_link_count(other.c_str(), &links), int32_t{0});
+  ASSERT_EQ(links, int64_t{1});
 
   const string missing = (root / "missing.txt").string();
   same = -1;
@@ -316,6 +327,13 @@ TEST(FsStreamRuntimeTest, SameFileComparesPhysicalIdentity) {
   ASSERT_EQ(same, int32_t{0});
   ASSERT_NE(nrq_fs_same_file(path.c_str(), path.c_str(), nullptr),
             int32_t{0});
+  links = -1;
+  ASSERT_NE(nrq_fs_link_count(missing.c_str(), &links), int32_t{0});
+  ASSERT_EQ(links, int64_t{0});
+  ASSERT_EQ(nrq_fs_link_count(path.c_str(), nullptr),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(nrq_fs_link_count(nullptr, &links),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
   fs::remove_all(root, ec);
 }
 

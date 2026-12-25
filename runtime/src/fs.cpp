@@ -855,6 +855,30 @@ int32_t nrq_fs_same_file(const char* first, const char* second,
     return 0;
 }
 
+int32_t nrq_fs_link_count(const char* path, int64_t* out_links) {
+    if (out_links != nullptr) *out_links = 0;
+    if (path == nullptr || path[0] == '\0' || out_links == nullptr) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    const std::wstring wide = utf8_path_to_wide(path);
+    if (wide.empty()) return ERROR_INVALID_PARAMETER;
+    HANDLE handle = CreateFileW(
+        wide.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS,
+        nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return status_from(GetLastError());
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    const BOOL ok = GetFileInformationByHandle(handle, &info);
+    const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(handle);
+    if (!ok) return status_from(error);
+    *out_links = static_cast<int64_t>(info.nNumberOfLinks);
+    return 0;
+}
+
 int32_t nrq_fs_byte_size(const char* path, int64_t* out_size) {
     if (path == nullptr || out_size == nullptr) return ERROR_INVALID_PARAMETER;
     *out_size = 0;

@@ -539,6 +539,17 @@ int32_t nrq_fs_same_file(const char* first, const char* second,
     return 0;
 }
 
+int32_t nrq_fs_link_count(const char* path, int64_t* out_links) {
+    if (out_links != nullptr) *out_links = 0;
+    if (path == nullptr || path[0] == '\0' || out_links == nullptr) {
+        return ERROR_INVALID_PARAMETER;
+    }
+    struct stat info {};
+    if (::stat(path, &info) != 0) return status_from_last_errno();
+    *out_links = static_cast<int64_t>(info.st_nlink);
+    return 0;
+}
+
 int32_t nrq_fs_byte_size(const char* path, int64_t* out_size) {
     if (path == nullptr || out_size == nullptr) return ERROR_INVALID_PARAMETER;
     *out_size = 0;
