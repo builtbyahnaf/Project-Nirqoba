@@ -1154,3 +1154,66 @@ public struct VkFormatProperties {
     public uint32 optimalTilingFeatures;
     public uint32 bufferFeatures;
 }
+
+// Exact 12-byte \VkDispatchIndirectCommand\, 16-byte \VkDrawIndirectCommand\,
+// and 20-byte \VkDrawIndexedIndirectCommand\.
+@repr(C)
+public struct VkDispatchIndirectCommand {
+    public uint32 x;
+    public uint32 y;
+    public uint32 z;
+}
+
+@repr(C)
+public struct VkDrawIndirectCommand {
+    public uint32 vertexCount;
+    public uint32 instanceCount;
+    public uint32 firstVertex;
+    public uint32 firstInstance;
+}
+
+@repr(C)
+public struct VkDrawIndexedIndirectCommand {
+    public uint32 indexCount;
+    public uint32 instanceCount;
+    public uint32 firstIndex;
+    public int32 vertexOffset;
+    public uint32 firstInstance;
+}
+
+// Exact 16-byte \VkClearColorValue\ (union viewed as float components) and
+// 8-byte \VkClearDepthStencilValue\.
+@repr(C)
+public struct VkClearColorValue {
+    public float r;
+    public float g;
+    public float b;
+    public float a;
+}
+
+@repr(C)
+public struct VkClearDepthStencilValue {
+    public float depth;
+    public uint32 stencil;
+}
+
+// Exact 76-byte `VkImageCopy` and 88-byte `VkImageBlit` (the two-element
+// offset arrays are split into consecutive fields with identical ABI).
+@repr(C)
+public struct VkImageCopy {
+    public VkImageSubresourceLayers srcSubresource;
+    public VkOffset3D srcOffset;
+    public VkImageSubresourceLayers dstSubresource;
+    public VkOffset3D dstOffset;
+    public VkExtent3D extent;
+}
+
+@repr(C)
+public struct VkImageBlit {
+    public VkImageSubresourceLayers srcSubresource;
+    public VkOffset3D srcOffsets0;
+    public VkOffset3D srcOffsets1;
+    public VkImageSubresourceLayers dstSubresource;
+    public VkOffset3D dstOffsets0;
+    public VkOffset3D dstOffsets1;
+}
