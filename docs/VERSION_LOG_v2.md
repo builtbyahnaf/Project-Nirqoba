@@ -101,6 +101,148 @@ Nirqoba-Graphics change was made.
   `CMakeLists.txt` (version label `1.155-beta`), `README.md`, and this log.
   Historical entries were preserved rather than deleted.
 
+### TODO classification summary
+
+Every relevant TODO entry is classified in the `1.155-beta` section of
+`docs/TODO.md` as **Fixed/mitigated**, **Accepted**, **Deferred** or
+**Unresolved** with evidence. Closure is claimed only where implementation and
+Windows x64 verification exist:
+
+- **Fixed / mitigated:** Windows process containment, descendant termination
+  before reader joins, bounded reader joins, non-locking waits, interruptible
+  overlapped stdin, explicit 16 MiB stream caps/truncation and spool failure
+  reporting, and new timeout/tree/truncation APIs; `fs.link_count` and archive
+  hard-link overwrite refusal; archive extraction journal, backup size/CRC
+  confirmation, `ERR_RECOVERY_REQUIRED` and retry-safe
+  `archive.recover_extraction`; bounded DNS admission queue with explicit
+  `Busy` errors and debug hooks. The `1.151-beta` `json_at_us` and
+  `json_mutation_us` confirmed regressions are closed as confirmed regressions
+  (both are within threshold in the paired run); no JSON speedup is claimed.
+- **Accepted:** archive cooperative-recovery limits (callers quiesce writers;
+  no process-kill/power-loss guarantee, no atomic journal rename/directory
+  fsync, CRCs do not defend against a writer that tampers journal and backups
+  consistently, cleanup failures after the journal commit report
+  `complete=false` without a retry journal, success-cleanup backup failure may
+  leave orphan backups); post-preflight hard-link race; non-ASCII duplicate
+  detection at the exclusive-create recheck; concurrent destination writers;
+  secure-open extraction cost; mode-1 cap and no `run()` truncation flag;
+  embedded-NUL process output text truncation; stuck in-flight DNS lookups
+  occupying a worker; async-sync indirect-acquisition rollback scope;
+  TIR cleanup limits; QA2-03 dynamic/owned array teardown and `owned_array`
+  overwrite behavior; SHA partial-block/incremental cost; 1024-slot JSON
+  floor.
+- **Deferred:** SHA-NI/hardware-accelerated hashing; multi-thread allocator,
+  fragmentation and peak-memory harness dimensions; native Linux validation
+  for `1.155-beta`; macOS backend and validation (unsupported).
+- **Unresolved:** QA2-03 dynamic-index fixed-array element moves and closure
+  environment nested moves; SC-02/SC-03 source-only borrow-flow candidates
+  without a concrete failing repro; stale Windows installer payload.
+
+No newly confirmed critical correctness blocker remains in the audited scope;
+the accepted/deferred/unresolved items remain explicitly open rather than
+claimed fixed.
+
+### Paired benchmark methodology and results
+
+`benchmarks/stdlib_perf/results-1.155-beta-windows-x64.json` records six timed
+sessions after one warmup, alternating baseline and candidate, with every
+checksum matched. Baseline is commit `fae67d81` (`1.151-beta`) and its `lib/std`
+tree; candidate is this worktree, whose `lib/std/json.nrqba` matches the tree
+committed as `941649db`. Both benchmark binaries were built by the same
+candidate compiler (`-O2`, `--warnings=none`) with only the module path
+differing. Shared-host Windows x64 wall-clock timings are observations, not
+universal claims. Acceptance thresholds in
+`docs/memory-model/hmmm-performance.md`: confirmed win = at least 5% median
+improvement and at least 4/6 session wins; confirmed regression = at least 5%
+median worsening and at most 2/6 wins; checksum mismatch rejects the run.
+
+| Metric | Baseline (us) | Candidate (us) | Change | Candidate wins |
+|---|---:|---:|---:|---:|
+| `hash_digest_hex_us` | 1740.5 | 1739.0 | +0.1% | 4/6 |
+| `json_array_at_us` | 68.0 | 68.0 | 0.0% | 2/6 |
+| `json_at_us` | 75.5 | 75.5 | 0.0% | 2/6 |
+| `json_escaped_stringify_us` | 217586.5 | 213897.0 | +1.7% | 5/6 |
+| `json_key_at_us` | 331.5 | 333.5 | -0.6% | 2/6 |
+| `json_mutation_us` | 20134.5 | 20779.0 | -3.2% | 3/6 |
+| `json_numeric_stringify_us` | 77217.5 | 75262.5 | +2.5% | 4/6 |
+| `json_small_array_parse_us` | 31665.0 | 31836.0 | -0.5% | 4/6 |
+| `json_small_object_parse_us` | 40886.0 | 41126.5 | -0.6% | 2/6 |
+| `json_try_stringify_invalid_us` | 738.0 | 741.5 | -0.5% | 2/6 |
+| `json_try_stringify_valid_us` | 53382.0 | 52711.5 | +1.3% | 3/6 |
+| `json_value_at_us` | 60.0 | 59.0 | +1.7% | 4/6 |
+| `json_wide_parse_us` | 64061.0 | 61924.5 | +3.3% | 4/6 |
+| `sha256_blocks_us` | 20542.5 | 20207.5 | +1.6% | 3/6 |
+| `sha256_incremental_us` | 13253.0 | 13607.0 | -2.7% | 3/6 |
+| `sha512_blocks_us` | 12966.5 | 12956.0 | +0.1% | 3/6 |
+| `sha512_incremental_us` | 8433.0 | 8396.0 | +0.4% | 3/6 |
+
+Every median delta is between `-3.2%` and `+3.3%` and no metric combines a 5%
+delta with the required win count, so no confirmed win or regression was
+observed and no speedup is claimed. The targeted `1.151-beta` regressions are
+cleared: `json_at_us` is flat (`0.0%`, `2/6`) instead of `-13.6%` / `0/6`, and
+`json_mutation_us` is `-3.2%` (`3/6`) instead of `-5.8%` / `1/6`; both are
+within the regression threshold. `json_array_at_us` is flat (`0.0%`, `2/6`);
+the rejected exploratory accessor-inline variant had worsened it to `-15.4%`
+(`0/6`), which is why the final change keeps only the inline shrink
+precondition. SHA and the other JSON paths are unchanged, so their previous
+wins are not expected against this baseline and their timings are within
+noise. No new allocation-throughput, fragmentation, peak-memory or
+multithread-allocator harness was added.
+
+### Validation and limits
+
+- **Windows x64 build/version (final `1.155-beta` tree):** native MSVC/Ninja
+  build of `nirqoba,nirqoba_unit_tests` succeeded; `nirqoba --version` prints
+  `Nirqoba version 1.155-beta`, LLVM/MLIR `23.1.4` and variant target
+  `x86_64-pc-windows-msvc`.
+- **Windows x64 targeted unit filters:** **172/172** passed, `0` failed:
+  `ProcessRuntimeTest` `17/17`, `FsStreamRuntimeTest` `8/8`, `BorrowFlowTest`
+  `14/14`, `OwnershipTest` `46/46`, `NetTest` `12/12` (including
+  `DeadlineLookupsCoverBlockedDnsResolution` and
+  `DnsPoolBoundsQueueAndRecoversAfterSaturation`), `SyncTest` `59/59` and
+  `AsyncSyncTest` `16/16`.
+- **Windows x64 targeted integration run:** filter
+  `std_process_reliability|std_process_api|std_process_io|std_process_run|std_process_errors|std_archive_|std_url_api|std_net_api|std_tls_api|std_http_api|std_http_security|std_http_streaming|std_http_https|std_networking_cleanup|std_json_|async_sync_cancel_`
+  selected **33**, passed **33**, failed **0**, skipped **0**, exit 0,
+  including `std_process_reliability`, `std_process_api`, `std_process_io`,
+  `std_process_run`, `std_process_errors`, all archive fixtures (including
+  `std_archive_recovery`, `std_archive_hardlink_overwrite`,
+  `std_archive_negative` and `std_archive_overwrite_rollback`), the JSON
+  fixtures, the URL/net/TLS/HTTP/cleanup fixtures and all three
+  `async_sync_cancel_*` fixtures.
+- **Windows x64 cleanup/archive/process/networking memory-model selection:**
+  28 fixtures covering arena payload cleanup, closure captured/cell drops,
+  owning collection drop walk, concurrency cleanup, discarded temporaries,
+  field-move early return/error propagation/conditional overwrite/loop
+  transfer/nested and fixed-array overwrite/generic and large-aggregate
+  guards, propagated result/option/consumed binding, uninitialized
+  partial/nested/user-drop guards, generic owned text/drop order,
+  manual/automatic cleanup, hash context cleanup, and
+  archive/compression/io-process/process-stream cleanup:
+  **28 selected, 28 passed, 0 failed, 0 skipped**, exit 0.
+- **Not run / not claimed:** full Windows unit suite (1,118 registered tests),
+  full integration/memory-model suite, repeated stress, PGO, examples,
+  installer rebuild, new synthetic allocation/fragmentation/peak-memory or
+  multithread-allocator benchmarks, native Linux build/unit/integration/stress/
+  benchmarks, macOS/FreeBSD/32-bit/non-x64 validation. Historical `1.1-stable`
+  Linux results are not reused as validation for this milestone.
+- **Known limits:** archive recovery is cooperative and requires quiescing
+  concurrent destination writers; the journal is flushed but not atomically
+  renamed and no directory fsync is performed; journal and backups tampered
+  together by the same writer can pass the CRC consistency check; leftover
+  reserved-directory files can prevent directory removal; cleanup failure
+  after the journal commit reports `complete=false` without a retry journal;
+  success-cleanup backup removal failure can leave orphan backups without a
+  journal. A hard link created after archive preflight remains a race.
+  Process-level cancellation tokens are not integrated (timeouts plus
+  `terminate_tree` are caller-driven), the POSIX mirror for tree termination
+  is direct-child only and unvalidated, and `run()` has no truncation flag.
+  A permanently stuck DNS lookup can still occupy one of four workers after
+  caller timeout. Async-sync rollback remains limited to direct awaited
+  `mutex.lock`/`semaphore.acquire`; TIR cleanup, QA2-03 and SC-02/SC-03 remain
+  as classified. Native Linux validation commands and exit criteria are in the
+  `1.155-beta` section of `TODO_FOR_LINUX.md`.
+
 ---
 
 ## Version 1.151-beta
