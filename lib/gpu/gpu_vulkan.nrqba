@@ -9127,7 +9127,11 @@ public class VulkanGpu {
         let vulkan_types.VkClearValue zero_cv = zero_clear_value();
         var vulkan_types.VkClearValue[3] clears =
             [zero_cv, zero_cv, zero_cv];
-        clears[0] = clear_c;
+        var int clear_i = 0;
+        while (clear_i < color_count) {
+            clears[clear_i] = clear_c;
+            clear_i = clear_i + 1;
+        }
         if (has_depth) {
             clears[color_count] = clear_d;
         }
