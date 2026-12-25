@@ -4789,6 +4789,10 @@ int function main() {
 
 ---
 
+#### Conditional fields and target-specific layout (`1.138-beta`)
+
+`@cfg(...)` may precede struct fields, class fields and methods, enum variants, and interface/impl/trait members (see `docs/compiler/conditional-compilation.md`). Excluded fields are removed before layout, so a `@repr(C)` struct size, alignment, padding and field offsets contain only the fields active for the selected target; excluded enum variants do not affect discriminants or representation, and excluded methods do not affect overload resolution or interface conformance. `@repr(C)` remains a top-level declaration annotation and combines with `@cfg` on the declaration in either order; there is no per-field conditional `@repr(C)`. Layout and ABI lowering use the resolved target pointer width and ABI, not the host. `@cfg` is valid on imports, top-level declarations and the member kinds above, but not on statements or expressions.
+
 <a id="part-19"></a>
 ## Part 19: Complete Standard Library (`lib/std/`) & Built-In Intrinsics Reference
 
