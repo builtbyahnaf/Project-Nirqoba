@@ -343,5 +343,30 @@ at parse time against the resolved target platform:
   `@cfg(capability("terminal"))`, so its conditional import yields an empty
   module where the capability is absent.
 
+### Portable platform overlays (`1.138-beta`)
+
+A module can keep one unqualified import name while its file differs by target.
+Place overlay files under `lib/platform/<selector>/<module>.nrqba` in the
+project root/module search roots:
+
+```text
+lib/platform/common/backend.nrqba
+lib/platform/windows/backend.nrqba
+lib/platform/linux/backend.nrqba
+lib/platform/windows-x86_64/backend.nrqba
+```
+
+A selector is a `-`-separated, order-free list of target components matched
+against OS, arch, ABI and environment (case-insensitive); `common` matches
+everything at specificity 0. The highest specificity applicable file wins and
+is the only file opened. Platform overlay lookup takes precedence over the
+referencing-directory and search-path lookup for that module name; named
+project-module mappings take precedence over overlays. Equal top specificity
+across distinct files reports `NRQ2019` at the import; if overlay candidates
+exist for the module but none applies to the target, the resolver reports
+`NRQ2020`. Ordinary missing modules without overlay candidates still report
+`NRQ2028`. Visibility, ordinary import diagnostics and dependency-cycle
+detection are unchanged.
+
 See [compiler/conditional-compilation.md](compiler/conditional-compilation.md)
 for the predicate grammar and diagnostics (`NRQ2015`, `NRQ2016`).
