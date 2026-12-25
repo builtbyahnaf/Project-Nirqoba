@@ -1,0 +1,11 @@
+[package]
+name = "gpu_vulkan_texture_array_cube"
+version = "1.129.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "gpu_vulkan_texture_array_cube"
+path = "src/main.nrqba"
+
+[dependencies]
+gpu = { path = "../../../../lib/gpu" }

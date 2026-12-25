@@ -1,0 +1,653 @@
+import result;
+import list;
+import fs;
+import gpu_types;
+import gpu_descriptor;
+import gpu_shader;
+import gpu_pipeline;
+import gpu_command;
+import gpu_sync;
+import gpu_vulkan;
+
+// Hardware integration fixture for sampling texture arrays and cubemaps
+// through descriptor views. An explicit 2D_ARRAY view over a 2-layer 4x4
+// image is sampled with sampler2DArray: the layer selector comes from the
+// third UVW component so the left half of a 64x64 target samples layer 0
+// (red) and the right half samples layer 1 (blue). An explicit CUBE view over
+// a 6-face 4x4 cube-compatible image is sampled with samplerCube: six quads
+// cover the target and each passes an axis direction so every face colour is
+// verified by readback.
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+void function put_u32_le(borrow mut ptr uint8 dst, int offset, uint32 value) {
+    dst[offset] = (value & (0xFF as uint32)) as uint8;
+    dst[offset + 1] = ((value >> (8 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 2] = ((value >> (16 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 3] = ((value >> (24 as uint32)) & (0xFF as uint32)) as uint8;
+}
+
+void function put_vertex(
+    borrow mut ptr uint8 dst, int base,
+    uint32 px, uint32 py, uint32 pu, uint32 pv, uint32 pw
+) {
+    put_u32_le(dst, base, px);
+    put_u32_le(dst, base + 4, py);
+    put_u32_le(dst, base + 8, 0x00000000 as uint32);
+    put_u32_le(dst, base + 12, 0x3F800000 as uint32);
+    put_u32_le(dst, base + 16, pu);
+    put_u32_le(dst, base + 20, pv);
+    put_u32_le(dst, base + 24, pw);
+    put_u32_le(dst, base + 28, 0x3F800000 as uint32);
+}
+
+void function put_cube_cell(
+    borrow mut ptr uint8 dst, int cell,
+    uint32 x0, uint32 y0, uint32 x1, uint32 y1,
+    uint32 dx, uint32 dy, uint32 dz
+) {
+    let int base = cell * 192;
+    put_vertex(dst, base, x0, y0, dx, dy, dz);
+    put_vertex(dst, base + 32, x1, y0, dx, dy, dz);
+    put_vertex(dst, base + 64, x0, y1, dx, dy, dz);
+    put_vertex(dst, base + 96, x0, y1, dx, dy, dz);
+    put_vertex(dst, base + 128, x1, y0, dx, dy, dz);
+    put_vertex(dst, base + 160, x1, y1, dx, dy, dz);
+}
+
+void function fill_solid(
+    borrow mut ptr uint8 dst, int base, int pixel_count,
+    uint8 r, uint8 g, uint8 b
+) {
+    var int i = 0;
+    while (i < pixel_count) {
+        let int off = base + i * 4;
+        dst[off] = r;
+        dst[off + 1] = g;
+        dst[off + 2] = b;
+        dst[off + 3] = 255 as uint8;
+        i = i + 1;
+    }
+}
+
+int function is_color(
+    borrow ptr uint8 px, int offset, int r0, int g0, int b0
+) {
+    let int r = px[offset] as int;
+    let int g = px[offset + 1] as int;
+    let int b = px[offset + 2] as int;
+    let int a = px[offset + 3] as int;
+    if (r >= r0 - 8 && r <= r0 + 8
+        && g >= g0 - 8 && g <= g0 + 8
+        && b >= b0 - 8 && b <= b0 + 8
+        && a >= 240) {
+        return 1;
+    }
+    return 0;
+}
+
+int function load_shader(
+    borrow ptr VulkanGpu gpu,
+    string path,
+    borrow mut ptr GpuHandle out
+) {
+    let result.Result<ShaderModule, ShaderDiagnostic> parsed =
+        load_shader_module_file(path);
+    switch (parsed) {
+        case Result.Ok(ShaderModule meta): {
+            let result.Result<list.List<uint8>, int> raw = read_bytes(path);
+            switch (raw) {
+                case Result.Ok(list.List<uint8> bytes): {
+                    var list.List<uint8> shader_bytes = bytes;
+                    switch ((*gpu).create_shader_module(&meta, &shader_bytes)) {
+                        case Result.Ok(GpuHandle h): {
+                            (*out) = h;
+                            return 0;
+                        }
+                        case Result.Err(int err): { return err; }
+                    }
+                }
+                case Result.Err(int err): { return err; }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): { return diag.code; }
+    }
+    return 1;
+}
+
+int function make_image(
+    borrow ptr VulkanGpu gpu,
+    uint32 w, uint32 h,
+    int format, uint32 usage,
+    borrow mut ptr GpuHandle out
+) {
+    switch ((*gpu).create_image(ImageDesc {
+        width: w,
+        height: h,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 1 as uint32,
+        format: format,
+        usage: usage,
+        samples: 1 as uint32
+    })) {
+        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function make_image_ex(
+    borrow ptr VulkanGpu gpu,
+    ImageDesc desc,
+    uint32 flags,
+    borrow mut ptr GpuHandle out
+) {
+    switch ((*gpu).create_image_ex(desc, flags)) {
+        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function make_view(
+    borrow ptr VulkanGpu gpu,
+    ImageViewDesc desc,
+    borrow mut ptr GpuHandle out
+) {
+    switch ((*gpu).create_image_view_ex(desc)) {
+        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function make_buffer(
+    borrow ptr VulkanGpu gpu,
+    uint64 size,
+    uint32 usage,
+    int hint,
+    borrow mut ptr GpuHandle out
+) {
+    switch ((*gpu).create_buffer(BufferDesc {
+        size: size,
+        usage: usage,
+        memory_hint: hint
+    })) {
+        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function build_pipeline(
+    borrow ptr VulkanGpu gpu,
+    GpuHandle vert_shader,
+    GpuHandle frag_shader,
+    GpuHandle layout,
+    borrow mut ptr GpuHandle out
+) {
+    var GraphicsPipelineDesc pipe =
+        pipeline_desc_default(vert_shader, frag_shader, layout);
+    var int rc = 0;
+    rc = rc + pipeline_desc_add_binding(&pipe, VertexBindingDesc {
+        binding: 0 as uint32,
+        stride: 32 as uint32,
+        input_rate: GPU_VERTEX_RATE_VERTEX
+    });
+    rc = rc + pipeline_desc_add_attribute(&pipe, VertexAttributeDesc {
+        location: 0 as uint32,
+        binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT,
+        offset: 0 as uint32
+    });
+    rc = rc + pipeline_desc_add_attribute(&pipe, VertexAttributeDesc {
+        location: 1 as uint32,
+        binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT,
+        offset: 16 as uint32
+    });
+    rc = rc + pipeline_desc_add_color_target(&pipe, GPU_FORMAT_RGBA8_UNORM);
+    if (rc != 0) { return rc; }
+    switch ((*gpu).create_graphics_pipeline(pipe)) {
+        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function render_sampled_frame(
+    borrow ptr VulkanGpu gpu,
+    string label,
+    GpuHandle img,
+    GpuHandle tex,
+    GpuHandle pipe,
+    GpuHandle vbuf,
+    GpuHandle desc_set,
+    uint32 vertex_count
+) {
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int slot): {
+            let result.Result<CommandList, int> made = CommandList.create(16);
+            switch (made) {
+                case Result.Ok(CommandList list): {
+                    var int rc = 0;
+                    rc = rc + list.begin();
+                    var SyncBarrier to_shader = zero_barrier();
+                    to_shader.resource = tex;
+                    to_shader.image = true;
+                    to_shader.src_stage = GPU_STAGE_TRANSFER;
+                    to_shader.dst_stage = GPU_STAGE_FRAGMENT;
+                    to_shader.src_access = GPU_ACCESS_TRANSFER_WRITE;
+                    to_shader.dst_access = GPU_ACCESS_SHADER_READ;
+                    to_shader.old_layout = GPU_LAYOUT_TRANSFER_DST;
+                    to_shader.new_layout = GPU_LAYOUT_SHADER_READ_ONLY;
+                    to_shader.src_queue = GPU_QUEUE_GRAPHICS;
+                    to_shader.dst_queue = GPU_QUEUE_GRAPHICS;
+                    rc = rc + list.barrier(to_shader);
+                    rc = rc + list.begin_offscreen_pass(
+                        img, handle_null(), handle_null(),
+                        0.1 as float, 0.2 as float, 0.3 as float, 1.0 as float,
+                        1.0 as float, CMD_CLEAR_COLOR);
+                    rc = rc + list.bind_graphics_pipeline(pipe);
+                    rc = rc + list.set_viewport(ViewportDesc {
+                        x: 0.0 as float,
+                        y: 0.0 as float,
+                        width: 64.0 as float,
+                        height: 64.0 as float,
+                        min_depth: 0.0 as float,
+                        max_depth: 1.0 as float
+                    });
+                    rc = rc + list.set_scissor(0, 0, 64, 64);
+                    rc = rc + list.bind_vertex_buffer(vbuf, 0 as uint32);
+                    rc = rc + list.bind_descriptor_set(desc_set, 0 as uint32);
+                    rc = rc + list.draw(
+                        vertex_count, 1 as uint32, 0 as uint32, 0 as uint32);
+                    rc = rc + list.end_pass();
+                    rc = rc + list.end();
+                    rc = rc + (*gpu).execute_command_list(&list);
+                    rc = rc + (*gpu).end_frame();
+                    rc = rc + (*gpu).wait_slot(slot);
+                    rc = rc + list.mark_complete();
+                    print(label);
+                    print(rc);
+                    return rc;
+                }
+                case Result.Err(int err): {
+                    print(label);
+                    print(err);
+                    return err;
+                }
+            }
+        }
+        case Result.Err(int err): {
+            print(label);
+            print(err);
+            return err;
+        }
+    }
+    return 1;
+}
+
+int function release_status(borrow ptr VulkanGpu gpu, GpuHandle h) {
+    switch ((*gpu).release_resource(h)) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function run_sampling(borrow ptr VulkanGpu gpu) {
+    // --- Shaders -----------------------------------------------------
+    var GpuHandle vert_shader = handle_null();
+    var GpuHandle array_frag = handle_null();
+    var GpuHandle cube_frag = handle_null();
+    let int s0 = load_shader(gpu, "assets/spv/sample.vert.spv", &vert_shader);
+    let int s1 = load_shader(gpu, "assets/spv/array.frag.spv", &array_frag);
+    let int s2 = load_shader(gpu, "assets/spv/cube.frag.spv", &cube_frag);
+    print("shaders");
+    print(s0 + s1 + s2);
+    if (s0 + s1 + s2 != 0) { return 1; }
+
+    // --- Layout ------------------------------------------------------
+    var GpuHandle set_layout = handle_null();
+    var int layout_rc = 0;
+    let result.Result<DescriptorLayout, int> made =
+        DescriptorLayout.create(4);
+    switch (made) {
+        case Result.Ok(DescriptorLayout layout): {
+            if (bool_status(layout.add_binding(DescriptorBinding {
+                binding: 0 as uint32,
+                kind: GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+                count: 1 as uint32,
+                stages: GPU_SHADER_FRAGMENT
+            })) != 0) { return 1; }
+            switch ((*gpu).create_descriptor_layout(&layout)) {
+                case Result.Ok(GpuHandle h): { set_layout = h; }
+                case Result.Err(int err): { layout_rc = layout_rc + err; }
+            }
+        }
+        case Result.Err(int err): { layout_rc = layout_rc + err; }
+    }
+    print("layout");
+    print(layout_rc);
+    if (layout_rc != 0) { return 1; }
+
+    // --- Sampler -----------------------------------------------------
+    var GpuHandle sampler = handle_null();
+    var int sampler_rc = 0;
+    switch ((*gpu).create_sampler(SamplerDesc {
+        min_filter: GPU_FILTER_NEAREST,
+        mag_filter: GPU_FILTER_NEAREST,
+        address_u: GPU_ADDRESS_CLAMP_TO_EDGE,
+        address_v: GPU_ADDRESS_CLAMP_TO_EDGE,
+        address_w: GPU_ADDRESS_CLAMP_TO_EDGE,
+        max_lod: 1.0 as float
+    })) {
+        case Result.Ok(GpuHandle h): { sampler = h; }
+        case Result.Err(int err): { sampler_rc = sampler_rc + err; }
+    }
+    print("sampler");
+    print(sampler_rc);
+
+    // --- Descriptor pool and sets ------------------------------------
+    var GpuHandle pool = handle_null();
+    var int pool_rc = 0;
+    switch ((*gpu).create_descriptor_pool(set_layout, 2)) {
+        case Result.Ok(GpuHandle h): { pool = h; }
+        case Result.Err(int err): { pool_rc = pool_rc + err; }
+    }
+    print("pool");
+    print(pool_rc);
+
+    var GpuHandle set_array = handle_null();
+    var GpuHandle set_cube = handle_null();
+    var int sets_rc = 0;
+    switch ((*gpu).allocate_descriptor_set(pool)) {
+        case Result.Ok(GpuHandle h): { set_array = h; }
+        case Result.Err(int err): { sets_rc = sets_rc + err; }
+    }
+    switch ((*gpu).allocate_descriptor_set(pool)) {
+        case Result.Ok(GpuHandle h): { set_cube = h; }
+        case Result.Err(int err): { sets_rc = sets_rc + err; }
+    }
+    print("sets");
+    print(sets_rc);
+
+    // --- Images ------------------------------------------------------
+    var GpuHandle out_image = handle_null();
+    let int i0 = make_image(
+        gpu, 64 as uint32, 64 as uint32, GPU_FORMAT_RGBA8_UNORM,
+        GPU_IMAGE_USAGE_COLOR_ATTACHMENT | GPU_IMAGE_USAGE_TRANSFER_SRC,
+        &out_image);
+
+    var GpuHandle array_image = handle_null();
+    let uint32 tex_usage = GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_DST;
+    let int i1 = make_image_ex(gpu, ImageDesc {
+        width: 4 as uint32,
+        height: 4 as uint32,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 2 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM,
+        usage: tex_usage,
+        samples: 1 as uint32
+    }, 0 as uint32, &array_image);
+
+    var GpuHandle cube_image = handle_null();
+    let int i2 = make_image_ex(gpu, ImageDesc {
+        width: 4 as uint32,
+        height: 4 as uint32,
+        depth: 1 as uint32,
+        mip_levels: 1 as uint32,
+        array_layers: 6 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM,
+        usage: tex_usage,
+        samples: 1 as uint32
+    }, GPU_IMAGE_FLAG_CUBE_COMPATIBLE, &cube_image);
+    print("images");
+    print(i0 + i1 + i2);
+
+    // --- Views -------------------------------------------------------
+    var GpuHandle array_view = handle_null();
+    var ImageViewDesc vd_array = image_view_desc_default(array_image);
+    image_view_desc_set_type(&vd_array, GPU_VIEW_TYPE_2D_ARRAY);
+    image_view_desc_set_mips(&vd_array, 0 as uint32, 1 as uint32);
+    image_view_desc_set_layers(&vd_array, 0 as uint32, 2 as uint32);
+    let int v0 = make_view(gpu, vd_array, &array_view);
+
+    var GpuHandle cube_view = handle_null();
+    var ImageViewDesc vd_cube = image_view_desc_default(cube_image);
+    image_view_desc_set_type(&vd_cube, GPU_VIEW_TYPE_CUBE);
+    image_view_desc_set_mips(&vd_cube, 0 as uint32, 1 as uint32);
+    image_view_desc_set_layers(&vd_cube, 0 as uint32, 6 as uint32);
+    let int v1 = make_view(gpu, vd_cube, &cube_view);
+    print("views");
+    print(v0 + v1);
+    if (v0 + v1 != 0) { return 1; }
+
+    // --- Texture uploads --------------------------------------------
+    var ptr uint8 texels = memory.allocate<uint8>(384);
+    if (texels == nullptr) { return 1; }
+    // Array layers: layer 0 solid red, layer 1 solid blue (4x4 each).
+    fill_solid(texels, 0, 16, 255 as uint8, 0 as uint8, 0 as uint8);
+    fill_solid(texels, 64, 16, 0 as uint8, 0 as uint8, 255 as uint8);
+    let int u0 = (*gpu).upload_image(array_image, texels, 128);
+    // Cube faces: +X red, -X green, +Y blue, -Y yellow, +Z cyan, -Z magenta.
+    fill_solid(texels, 0, 16, 255 as uint8, 0 as uint8, 0 as uint8);
+    fill_solid(texels, 64, 16, 0 as uint8, 255 as uint8, 0 as uint8);
+    fill_solid(texels, 128, 16, 0 as uint8, 0 as uint8, 255 as uint8);
+    fill_solid(texels, 192, 16, 255 as uint8, 255 as uint8, 0 as uint8);
+    fill_solid(texels, 256, 16, 0 as uint8, 255 as uint8, 255 as uint8);
+    fill_solid(texels, 320, 16, 255 as uint8, 0 as uint8, 255 as uint8);
+    let int u1 = (*gpu).upload_image(cube_image, texels, 384);
+    memory.deallocate(texels);
+    print("uploads");
+    print(u0 + u1);
+    if (u0 + u1 != 0) { return 1; }
+
+    // --- Descriptor writes ------------------------------------------
+    let int w0 = (*gpu).update_descriptor_set(
+        set_array,
+        DescriptorWrite {
+            binding: 0 as uint32,
+            kind: GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+            resource: array_view,
+            sampler: sampler,
+            offset: 0 as uint64,
+            range: 0 as uint64
+        });
+    let int w1 = (*gpu).update_descriptor_set(
+        set_cube,
+        DescriptorWrite {
+            binding: 0 as uint32,
+            kind: GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+            resource: cube_view,
+            sampler: sampler,
+            offset: 0 as uint64,
+            range: 0 as uint64
+        });
+    print("updates");
+    print(w0 + w1);
+    if (w0 + w1 != 0) { return 1; }
+
+    // --- Vertex buffers ---------------------------------------------
+    var GpuHandle array_vb = handle_null();
+    let uint32 vb_usage = GPU_BUFFER_USAGE_VERTEX | GPU_BUFFER_USAGE_TRANSFER_DST;
+    let int b0 = make_buffer(
+        gpu, 384 as uint64, vb_usage, GPU_MEMORY_DEVICE, &array_vb);
+    var GpuHandle cube_vb = handle_null();
+    let int b1 = make_buffer(
+        gpu, 1152 as uint64, vb_usage, GPU_MEMORY_DEVICE, &cube_vb);
+    print("buffers");
+    print(b0 + b1);
+
+    let uint32 m_one = 0xBF800000 as uint32;
+    let uint32 zero = 0x00000000 as uint32;
+    let uint32 one = 0x3F800000 as uint32;
+    let uint32 quarter = 0x3E800000 as uint32;
+    let uint32 third = 0x3EAAAAAB as uint32;
+    let uint32 neg_third = 0xBEAAAAAB as uint32;
+
+    // Array vertices: left half samples layer 0, right half layer 1.
+    var ptr uint8 av = memory.allocate<uint8>(384);
+    if (av == nullptr) { return 1; }
+    put_vertex(av, 0, m_one, m_one, quarter, quarter, zero);
+    put_vertex(av, 32, zero, m_one, quarter, quarter, zero);
+    put_vertex(av, 64, m_one, one, quarter, quarter, zero);
+    put_vertex(av, 96, m_one, one, quarter, quarter, zero);
+    put_vertex(av, 128, zero, m_one, quarter, quarter, zero);
+    put_vertex(av, 160, zero, one, quarter, quarter, zero);
+    put_vertex(av, 192, zero, m_one, quarter, quarter, one);
+    put_vertex(av, 224, one, m_one, quarter, quarter, one);
+    put_vertex(av, 256, zero, one, quarter, quarter, one);
+    put_vertex(av, 288, zero, one, quarter, quarter, one);
+    put_vertex(av, 320, one, m_one, quarter, quarter, one);
+    put_vertex(av, 352, one, one, quarter, quarter, one);
+    let int va = (*gpu).upload_buffer(array_vb, av, 384);
+    memory.deallocate(av);
+
+    // Cube vertices: 3x2 grid of quads, one axis direction per cell. Clip
+    // space y points down, so the y in [0,1] row lands at the image bottom.
+    var ptr uint8 cv = memory.allocate<uint8>(1152);
+    if (cv == nullptr) { return 1; }
+    put_cube_cell(cv, 0, m_one, zero, neg_third, one, zero, m_one, zero);
+    put_cube_cell(cv, 1, neg_third, zero, third, one, zero, zero, one);
+    put_cube_cell(cv, 2, third, zero, one, one, zero, zero, m_one);
+    put_cube_cell(cv, 3, m_one, m_one, neg_third, zero, one, zero, zero);
+    put_cube_cell(cv, 4, neg_third, m_one, third, zero, m_one, zero, zero);
+    put_cube_cell(cv, 5, third, m_one, one, zero, zero, one, zero);
+    let int vc = (*gpu).upload_buffer(cube_vb, cv, 1152);
+    memory.deallocate(cv);
+    print("vb_uploads");
+    print(va + vc);
+    if (va + vc != 0) { return 1; }
+
+    // --- Pipelines ---------------------------------------------------
+    var GpuHandle pipe_array = handle_null();
+    var GpuHandle pipe_cube = handle_null();
+    let int p0 = build_pipeline(
+        gpu, vert_shader, array_frag, set_layout, &pipe_array);
+    let int p1 = build_pipeline(
+        gpu, vert_shader, cube_frag, set_layout, &pipe_cube);
+    print("pipelines");
+    print(p0 + p1);
+    if (p0 + p1 != 0) { return 1; }
+
+    // --- Array frame -------------------------------------------------
+    let int array_frame = render_sampled_frame(
+        gpu, "array_frame", out_image, array_image,
+        pipe_array, array_vb, set_array, 12 as uint32);
+    if (array_frame != 0) { return 1; }
+
+    var ptr uint8 pixels = memory.allocate<uint8>(16384);
+    if (pixels == nullptr) { return 1; }
+    let int array_read = (*gpu).readback_image(out_image, pixels, 16384);
+    print("array_readback");
+    print(array_read);
+    var int array_checks = 0;
+    if (array_read == 0) {
+        array_checks = array_checks + is_color(
+            pixels, (32 * 64 + 16) * 4, 255, 0, 0);
+        array_checks = array_checks + is_color(
+            pixels, (32 * 64 + 48) * 4, 0, 0, 255);
+        array_checks = array_checks + is_color(
+            pixels, (8 * 64 + 16) * 4, 255, 0, 0);
+        array_checks = array_checks + is_color(
+            pixels, (56 * 64 + 48) * 4, 0, 0, 255);
+    }
+    print("array_checks");
+    print(array_checks);
+
+    // --- Cube frame --------------------------------------------------
+    let int cube_frame = render_sampled_frame(
+        gpu, "cube_frame", out_image, cube_image,
+        pipe_cube, cube_vb, set_cube, 36 as uint32);
+    if (cube_frame != 0) { return 1; }
+
+    let int cube_read = (*gpu).readback_image(out_image, pixels, 16384);
+    print("cube_readback");
+    print(cube_read);
+    var int cube_checks = 0;
+    if (cube_read == 0) {
+        cube_checks = cube_checks + is_color(
+            pixels, (16 * 64 + 10) * 4, 255, 0, 0);
+        cube_checks = cube_checks + is_color(
+            pixels, (16 * 64 + 32) * 4, 0, 255, 0);
+        cube_checks = cube_checks + is_color(
+            pixels, (16 * 64 + 54) * 4, 0, 0, 255);
+        cube_checks = cube_checks + is_color(
+            pixels, (48 * 64 + 10) * 4, 255, 255, 0);
+        cube_checks = cube_checks + is_color(
+            pixels, (48 * 64 + 32) * 4, 0, 255, 255);
+        cube_checks = cube_checks + is_color(
+            pixels, (48 * 64 + 54) * 4, 255, 0, 255);
+    }
+    print("cube_checks");
+    print(cube_checks);
+    memory.deallocate(pixels);
+    if (array_checks != 4 || cube_checks != 6) { return 1; }
+
+    // --- Cleanup -----------------------------------------------------
+    let int c_pipe = release_status(gpu, pipe_array)
+        + release_status(gpu, pipe_cube);
+    print("cleanup_pipelines");
+    print(c_pipe);
+    let int c_shader = release_status(gpu, vert_shader)
+        + release_status(gpu, array_frag) + release_status(gpu, cube_frag);
+    print("cleanup_shaders");
+    print(c_shader);
+    let int c_buf = release_status(gpu, array_vb) + release_status(gpu, cube_vb);
+    print("cleanup_buffers");
+    print(c_buf);
+    let int c_set = release_status(gpu, set_array)
+        + release_status(gpu, set_cube) + release_status(gpu, pool);
+    print("cleanup_sets");
+    print(c_set);
+    let int c_img = release_status(gpu, out_image)
+        + release_status(gpu, array_view) + release_status(gpu, cube_view)
+        + release_status(gpu, array_image) + release_status(gpu, cube_image);
+    print("cleanup_images");
+    print(c_img);
+    let int c_sampler = release_status(gpu, sampler);
+    print("cleanup_sampler");
+    print(c_sampler);
+    let int c_layout = release_status(gpu, set_layout);
+    print("cleanup_layout");
+    print(c_layout);
+    print("live");
+    print((*gpu).live_resource_count());
+    if (c_pipe + c_shader + c_buf + c_set + c_img + c_sampler
+        + c_layout != 0) { return 1; }
+    if ((*gpu).live_resource_count() != 0) { return 1; }
+    return 0;
+}
+
+int function main() {
+    let result.Result<VulkanGpu, int> made = VulkanGpu.create(64);
+    switch (made) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            print(gpu.is_valid() ? 1 : 0);
+            let int status = run_sampling(&gpu);
+            print("shutdown");
+            print(gpu.shutdown());
+            if (status != 0) {
+                return status;
+            }
+            print("sampling_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}
