@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3050",
+  "expect_stderr_contains": [
+    "failure category: division_by_zero"
+  ]
+}

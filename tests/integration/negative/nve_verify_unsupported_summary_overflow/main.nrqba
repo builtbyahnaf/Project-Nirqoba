@@ -1,0 +1,9 @@
+int function inc(int v) {
+    return v + 1;
+}
+
+int function main() {
+    int x = 9223372036854775807;
+    verify { assert inc(x) <= 0; }
+    return 0;
+}

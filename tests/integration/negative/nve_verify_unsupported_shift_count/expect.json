@@ -1,0 +1,9 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3052",
+  "expect_stderr_contains": [
+    "assert obligation '(x << 64) == 0' is unsupported",
+    "shift count is not less than the operand bit width"
+  ]
+}

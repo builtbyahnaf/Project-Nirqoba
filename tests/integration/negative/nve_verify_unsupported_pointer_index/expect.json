@@ -1,0 +1,10 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3052",
+  "expect_stderr_contains": [
+    "assert obligation 'p[0] == 5' is unsupported",
+    "failure category: unsupported_expression",
+    "index expressions read memory and are not supported in verification obligations"
+  ]
+}

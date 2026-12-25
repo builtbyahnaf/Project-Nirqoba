@@ -1,0 +1,10 @@
+int function noisy(int v) {
+    print(v);
+    return v * 2;
+}
+
+int function main() {
+    int x = 5;
+    verify { assert noisy(x) == 10; }
+    return 0;
+}

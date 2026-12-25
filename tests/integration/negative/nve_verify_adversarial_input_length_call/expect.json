@@ -1,0 +1,9 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3052",
+  "expect_stderr_contains": [
+    "failure category: unverified_call",
+    "call to 'length' is not a verified user function"
+  ]
+}

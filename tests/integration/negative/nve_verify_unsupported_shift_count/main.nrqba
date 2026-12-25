@@ -1,0 +1,5 @@
+int function main() {
+    int x = 1;
+    verify { assert (x << 64) == 0; }
+    return 0;
+}

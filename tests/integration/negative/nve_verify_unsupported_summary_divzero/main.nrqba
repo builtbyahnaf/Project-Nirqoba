@@ -1,0 +1,9 @@
+int function divv(int a, int b) {
+    return a / b;
+}
+
+int function main() {
+    int x = divv(10, 0);
+    verify { assert x == 0; }
+    return 0;
+}

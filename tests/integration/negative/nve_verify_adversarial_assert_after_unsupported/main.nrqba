@@ -1,0 +1,14 @@
+extern "C" __cdecl int function ext_a(int v);
+extern "C" __cdecl int function ext_b(int v);
+
+int function main() {
+    int n = 5;
+    var int y = 0;
+    if (n > 0) {
+        y = ext_a(n);
+    } else {
+        y = ext_b(n);
+    }
+    verify { assert y == 0; }
+    return 0;
+}

@@ -1,0 +1,6 @@
+int function main() {
+    int x = 5;
+    ptr int p = &x;
+    verify { assert p[0] == 5; }
+    return 0;
+}

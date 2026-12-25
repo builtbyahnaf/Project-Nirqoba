@@ -1,0 +1,11 @@
+extern "C" __cdecl int function ext_add(int v);
+
+int function main() {
+    int n = 5;
+    var int y = 0;
+    if (n > 0) {
+        y = ext_add(n);
+    }
+    verify { assert y == 0; }
+    return 0;
+}

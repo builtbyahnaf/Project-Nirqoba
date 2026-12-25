@@ -1,0 +1,7 @@
+extern "C" __cdecl int function ext_add(int v);
+
+int function main() {
+    int x = ext_add(5);
+    verify { assert x == 5; }
+    return 0;
+}

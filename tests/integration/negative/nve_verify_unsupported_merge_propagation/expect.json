@@ -1,0 +1,9 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3052",
+  "expect_stderr_contains": [
+    "assert obligation 'y == 0' is unsupported",
+    "failure category: unverified_call"
+  ]
+}
