@@ -215,6 +215,27 @@ resolve`), including inside type constructors such as `int[N]`. `sizeof` and
 as `void` or `array_view<T>` with a focused diagnostic. Predicate builtins
 inspect the resolved type without executing anything.
 
+### Platform Introspection (1.134-beta)
+
+The compiler also folds platform builtins that query the resolved target:
+`target_os()`, `target_arch()`, `target_abi()`, `target_triple()`,
+`target_vendor()`, `target_environment()`, `target_endian()`,
+`target_pointer_bits()`, `target_is_host()`, `target_is_cross()`, `host_os()`,
+`host_arch()`, `host_triple()`, and `has_capability("name")` (a string literal
+naming a catalog capability). They work in `const` initializers,
+`static_assert`, `comptime` function bodies and ordinary runtime expressions,
+where they fold to constants during lowering. `import platform;` wraps the
+common queries as `comptime` functions (`current_os()`, `is_windows()`,
+`supports_terminal()`, `pointer_bits()`, ...); like other comptime functions
+they cannot be called at run time (`NRQ3015`). An unknown capability in
+`has_capability` is `NRQ3047` (or `NRQ3015` inside `static_assert`, which is
+not a compile-time boolean). For conditional declarations and imports, use
+`@cfg(...)` rather than runtime branches. See
+[compiler/target-model.md](compiler/target-model.md),
+[compiler/capability-model.md](compiler/capability-model.md),
+[platform.md](platform.md) and
+[compiler/conditional-compilation.md](compiler/conditional-compilation.md).
+
 ## Compile-Time vs Runtime Separation
 
 The boundary is enforced in both directions:
