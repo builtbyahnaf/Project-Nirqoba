@@ -500,6 +500,29 @@ Notes:
   state words directly for 32- and 64-byte digests.
 - No SHA-NI or other hardware acceleration is used in these numbers.
 
+### `1.151-beta` paired check
+
+The `1.151-beta` runtime-hardening pass re-ran the standard-library paired
+harness against `1.147-beta` (`81e6c3b2`), six alternating sessions after one
+warmup, with matched checksums. Raw sessions and dispersion are in
+`benchmarks/stdlib_perf/results-1.151-beta-windows-x64.json`.
+
+- `hash_digest_hex_us` (same digest-to-hex path, candidate compiler/runtime):
+  baseline median `2094.0` us, candidate `1746.0` us, **16.6% improvement,
+  6/6 wins**. This reproduces the earlier `digest_hex` gain.
+- One-shot SHA-256 `20248.0` -> `20914.0` us (`-3.3%`, `2/6`), SHA-512
+  `12787.0` -> `13341.0` us (`-4.3%`, `0/6`); incremental SHA-256
+  `13532.0` -> `13801.5` us (`-2.0%`, `3/6`), SHA-512 `8470.0` -> `8424.5` us
+  (`+0.5%`, `3/6`). These are mixed/shared-host observations and are **not**
+  claimed as SHA speedups; the SHA implementation itself was not changed in
+  this milestone.
+
+Accepted SHA limits remain: partial-block and `update_string`/`update_byte`
+paths still copy byte-by-byte; incremental timings remain mixed; there is no
+SHA-NI or other hardware-accelerated path in this release. The audit did not
+find a verifiable basis for a hardware path in the current runtime/compiler
+surface, so none was added or claimed.
+
 ---
 
 ## 11. Tests and Verification
