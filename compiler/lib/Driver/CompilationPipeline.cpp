@@ -18,10 +18,12 @@
 #include <unistd.h>
 #endif
 
+#include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/DialectRegistry.h"
 #include "mlir/IR/MLIRContext.h"
 #include "mlir/Pass/PassManager.h"
 #include "llvm/IR/LLVMContext.h"
+#include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Support/raw_ostream.h"
 #include "llvm/Target/TargetMachine.h"
@@ -31,6 +33,7 @@
 #include "nirqoba/Backend/TargetInfo.h"
 #include "nirqoba/Diagnostics/Diagnostic.h"
 #include "nirqoba/Lowering/DataLayout.h"
+#include "nirqoba/NVE/VerificationIR.h"
 #include "nirqoba/Diagnostics/DiagnosticRenderer.h"
 #include "nirqoba/Driver/LinkerEnvironment.h"
 #include "nirqoba/Driver/ModuleResolver.h"
@@ -346,6 +349,42 @@ bool write_dep_info(const PipelineOptions& options,
   return true;
 }
 
+std::vector<nve::FunctionVerification> collect_nve_verifications(
+    const std::vector<std::unique_ptr<ModuleUnit>>& units) {
+  std::vector<nve::FunctionVerification> verifications;
+  for (const auto& unit : units) {
+    if (!unit || !unit->ast) continue;
+    for (const nve::FunctionVerification& entry : unit->ast->verifications())
+      verifications.push_back(entry);
+  }
+  return verifications;
+}
+
+std::vector<nve::FunctionVerification> collect_tir_nve_verifications(
+    const tir::Module& module) {
+  std::vector<nve::FunctionVerification> verifications;
+  for (const auto& function : module.functions()) {
+    if (function && function->verification() != nullptr)
+      verifications.push_back(*function->verification());
+  }
+  return verifications;
+}
+
+bool check_nve_manifest(const std::string& stage,
+                        const std::string& expected,
+                        const std::string& actual,
+                        DiagnosticEngine& diagnostics) {
+  if (expected == actual) return true;
+  std::string difference;
+  nve::compare_manifests(expected, actual, difference);
+  diagnostics.error(diag::kVerifyPipelineIntegrity, SourceLocation{},
+                    "NVE verification integrity failure at " + stage + ": " +
+                        (difference.empty() ? "verification manifest does not "
+                                              "match the static engine result"
+                                            : difference));
+  return false;
+}
+
 int fail_with(const DiagnosticEngine& diagnostics,
               const vector<const SourceFile*>& sources,
               const PipelineOptions& options) {
@@ -640,6 +679,22 @@ int run_pipeline(const PipelineOptions& options,
     }
   }
 
+  const std::vector<nve::FunctionVerification> expected_nve_verifications =
+      collect_nve_verifications(units);
+  const std::string expected_nve_manifest =
+      nve::encode_manifest(expected_nve_verifications);
+  if (options.verbose) {
+    const nve::VerificationSummary nve_summary =
+        nve::summarize_verifications(expected_nve_verifications);
+    cerr << "nve: obligations=" << nve_summary.total
+         << " proven=" << nve_summary.proven
+         << " contradicted=" << nve_summary.contradicted
+         << " unproven=" << nve_summary.unproven
+         << " unsupported=" << nve_summary.unsupported
+         << " verified_functions=" << expected_nve_verifications.size()
+         << "\n";
+  }
+
   // Step 4: lower each module into one TIR module. Non-root modules qualify
   // their symbols so two modules may define the same private helper name.
   TirBuilder tir_builder(diagnostics);
@@ -661,6 +716,12 @@ int run_pipeline(const PipelineOptions& options,
                              *unit->ast, *tir_module);
   }
   if (!verify_tir_module(*tir_module, diagnostics) || diagnostics.has_errors()) {
+    return fail_with(diagnostics, sources, options);
+  }
+  if (!check_nve_manifest(
+          "TIR lowering", expected_nve_manifest,
+          nve::encode_manifest(collect_tir_nve_verifications(*tir_module)),
+          diagnostics)) {
     return fail_with(diagnostics, sources, options);
   }
 
@@ -697,6 +758,17 @@ int run_pipeline(const PipelineOptions& options,
   if (!mlir_module || diagnostics.has_errors()) {
     return fail_with(diagnostics, sources, options);
   }
+  const auto mlir_nve_manifest = [&]() -> std::string {
+    if (auto attribute =
+            mlir_module->getOperation()->getAttrOfType<mlir::StringAttr>(
+                "nirqoba.nve_manifest"))
+      return attribute.getValue().str();
+    return {};
+  };
+  if (!check_nve_manifest("MLIR translation", expected_nve_manifest,
+                          mlir_nve_manifest(), diagnostics)) {
+    return fail_with(diagnostics, sources, options);
+  }
 
   if (options.verbose) {
     const GcRootAnalysisStats stats = gc_root_analysis_stats();
@@ -723,6 +795,11 @@ int run_pipeline(const PipelineOptions& options,
       diagnostics.error(diag::kInternalError, SourceLocation{}, "MLIR pass pipeline failed");
       return fail_with(diagnostics, sources, options);
     }
+    if (!check_nve_manifest("MLIR optimization pipeline",
+                            expected_nve_manifest, mlir_nve_manifest(),
+                            diagnostics)) {
+      return fail_with(diagnostics, sources, options);
+    }
 
     llvm::outs() << "// === Lowered MLIR (LLVM dialect) ===\n";
     mlir_module->print(llvm::outs(), print_flags);
@@ -738,6 +815,11 @@ int run_pipeline(const PipelineOptions& options,
     diagnostics.error(diag::kInternalError, SourceLocation{}, "MLIR lowering failed");
     return fail_with(diagnostics, sources, options);
   }
+  if (!check_nve_manifest("MLIR lowering pipeline",
+                          expected_nve_manifest, mlir_nve_manifest(),
+                          diagnostics)) {
+    return fail_with(diagnostics, sources, options);
+  }
 
   // Step 7: MLIR to LLVM IR (with DIBuilder metadata only when --debug is set).
   llvm::LLVMContext llvm_context;
@@ -751,6 +833,27 @@ int run_pipeline(const PipelineOptions& options,
   unique_ptr<llvm::Module> llvm_module = translate_mlir_to_llvm_ir(
       *mlir_module, llvm_context, llvm_emit_options, diagnostics);
   if (!llvm_module) {
+    return fail_with(diagnostics, sources, options);
+  }
+  const auto llvm_nve_manifest = [&]() -> std::string {
+    std::string actual;
+    if (const llvm::NamedMDNode* metadata =
+            llvm_module->getNamedMetadata("nirqoba.nve")) {
+      for (unsigned i = 0; i < metadata->getNumOperands(); ++i) {
+        const llvm::MDNode* node = metadata->getOperand(i);
+        if (node == nullptr) continue;
+        for (unsigned j = 0; j < node->getNumOperands(); ++j) {
+          if (const auto* text =
+                  llvm::dyn_cast<llvm::MDString>(node->getOperand(j))) {
+            actual += text->getString().str();
+          }
+        }
+      }
+    }
+    return actual;
+  };
+  if (!check_nve_manifest("LLVM translation", expected_nve_manifest,
+                          llvm_nve_manifest(), diagnostics)) {
     return fail_with(diagnostics, sources, options);
   }
 
@@ -783,6 +886,11 @@ int run_pipeline(const PipelineOptions& options,
 
   if (!optimize_llvm_module(*llvm_module, *target_machine, backend_options,
                             diagnostics)) {
+    return fail_with(diagnostics, sources, options);
+  }
+  if (!check_nve_manifest("LLVM optimization and whole-program LTO",
+                          expected_nve_manifest, llvm_nve_manifest(),
+                          diagnostics)) {
     return fail_with(diagnostics, sources, options);
   }
 
