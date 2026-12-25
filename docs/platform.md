@@ -122,3 +122,14 @@ fold to constants during lowering.
 - [Portable programming guide](portable-programming.md)
 - [`terminal` module capability gating](compiler/capability-model.md#default-capability-sets)
 - `lib/std/platform.nrqba` source
+
+
+## `1.143-beta` terminal and portability note
+
+`supports_terminal()` remains a compile-time capability query, not proof of a
+runtime console. Windows defaults to `terminal`; Linux defaults without it, and
+`--capability=+terminal` on Linux only opts into explicit compile-time
+declarations. No POSIX terminal backend is implemented in `1.143-beta`; use
+`Terminal.is_tty()` at runtime on Windows to distinguish a live console from
+redirected/piped handles. See [terminal-contracts.md](terminal-contracts.md)
+and [nirqotui-integration.md](nirqotui-integration.md).
