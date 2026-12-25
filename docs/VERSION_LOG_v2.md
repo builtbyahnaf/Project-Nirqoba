@@ -12,6 +12,158 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.143-beta
+
+### Summary of Changes (since `1.138-beta`)
+
+Release label `1.138-beta` -> `1.143-beta`. This enablement milestone adds
+reusable foundations for a separate terminal UI framework, **NirqoTUI**, without
+implementing any TUI framework, renderer, widget system, event loop or POSIX
+terminal backend inside Nirqoba and without duplicating Nirqoba-Graphics. It
+adds a Unicode 15.1.0 text runtime and `unicode` standard module (strict
+UTF-8/UTF-16, surrogate pairs, UAX #29 extended grapheme clusters including
+GB9c, terminal display width and safe slicing), extends monotonic timing with
+nanosecond precision, high-resolution sleep and timeout-aware native handle
+waiting, fixes output ordering in the legacy Windows terminal helpers, hardens
+raw-mode rollback/`Drop`, validates real Windows x64 FFI/ABI calls, callbacks
+and native error retrieval, and adds ten minimal NirqoTUI interoperability
+probes with documentation. Windows x64 is the validated target; Linux
+implementation and validation are deferred to `TODO_FOR_LINUX.md` and no
+Linux terminal support is claimed. No compiler language syntax was added in
+this milestone.
+
+### Changes in the release
+
+- **Unicode runtime and data (`scripts/generate_unicode_tables.py`,
+  `runtime/src/unicode_tables.inc`, `runtime/include/nirqoba/runtime/unicode.h`,
+  `runtime/src/unicode.cpp`, `runtime/CMakeLists.txt`):** reproducible UCD
+  15.1.0 table generator for Grapheme_Cluster_Break, Extended_Pictographic,
+  Emoji_Presentation, Indic_Conjunct_Break and East_Asian_Width Wide/Fullwidth
+  properties; portable C++ runtime with strict UTF-8 validation/decode/encode,
+  UTF-16 surrogate-pair decode/encode and conversion, UAX #29 extended grapheme
+  cluster rules GB3-GB13/GB999 including GB9c, display-column width for
+  controls/marks/CJK/emoji/VS16/ZWJ/regional-indicator pairs/modifiers, and
+  code-point/grapheme-safe slicing helpers. Sources registered for both Windows
+  and Linux runtime builds.
+- **Unicode standard module (`lib/std/unicode.nrqba`):** `UNICODE_VERSION`,
+  `byte_length`, `utf8_valid`, `codepoint_count`, `decode_utf8_at`,
+  `encode_utf8_into`, `utf16_length`, `encode_utf16_into`, `decode_utf16_at`,
+  `utf8_to_utf16`, `utf16_to_utf8`, `grapheme_count`, `grapheme_boundary`,
+  `grapheme_next`, `grapheme_width_at`, `grapheme_info`, `codepoint_boundary`,
+  `display_width`, `codepoint_width`, `slice_codepoints`, `slice_graphemes`
+  (Result-based safe slicing), and `Utf8Decode`/`Utf16Decode`/`GraphemeInfo`
+  records; byte length, code-point count, grapheme count and display width are
+  distinct APIs.
+- **Unicode tests and fixture (`tests/unit/unicode_test.cpp`,
+  `tests/CMakeLists.txt`,
+  `tests/unicode/GraphemeBreakTest-15.1.0.txt`):** official Unicode 15.1.0
+  `GraphemeBreakTest.txt` fixture (1187 test lines) plus round-trip, invalid
+  UTF-8/UTF-16, malformed surrogate, combining, CJK, emoji modifier/VS16/ZWJ,
+  regional-indicator pair and slicing coverage. `UnicodeTest` passes 4/4.
+- **Timing runtime and stdlib (`runtime/include/nirqoba/runtime/time_ops.h`,
+  `runtime/src/time.cpp`, `runtime/src/time_linux.cpp`, `lib/std/time.nrqba`):**
+  `monotonic_ns`, thread-local high-resolution waitable-timer `sleep_us` with
+  fallback, overflow-saturating duration/deadline helpers (`MAX_DURATION_NS`,
+  `MAX_FINITE_WAIT_MS`, `deadline_after_us`/`ms`, `deadline_expired`,
+  `remaining_us`/`ms`, `elapsed_us`/`ms`, `sleep_until`), `WAIT_*` constants,
+  and timeout-aware `wait_handle_ms`/`us`/`until` accepting opaque `ptr void`
+  handles backed by `WaitForSingleObject`. Linux `time_linux.cpp` received
+  compile-parity implementations and documented handle-wait stubs only; not
+  validated natively.
+- **Timing tests (`tests/unit/time_wallclock_test.cpp`):**
+  `NanosecondClockAndMicrosecondSleep` and
+  `WaitHandleTimeoutSignalAndArguments` cover monotonicity, sleep/elapsed,
+  deadline/remaining math and wait timeout/signal/argument validation;
+  `TimeWallClockTest` passes 4/4.
+- **Terminal output ordering and cleanup (`lib/std/terminal.nrqba`):** all
+  ANSI helpers now build strings and call `io.write_stdout` instead of CRT
+  `printf`/`fflush`, removing reordering between direct writes and terminal
+  helpers; `flush()` is a compatibility no-op; raw mode is idempotent, rolls
+  back an output-mode change when setting input mode fails, and `Drop for
+  Terminal` restores state; module documentation records Windows-only legacy
+  limits and NirqoTUI boundaries. No complete ANSI/style serializer was added.
+- **Terminal/IO/FFI regression fixtures
+  (`tests/integration/positive/std_terminal_output_ordering/`,
+  `tests/integration/positive/ffi_win32_error_propagation/`):** exact ANSI
+  byte ordering across helpers, direct writes and `print`; native
+  `GetLastError`/error retrieval propagation.
+- **NirqoTUI integration probes (`examples/nirqotui/01_utf_roundtrip` through
+  `10_resource_cleanup`, `examples/nirqotui/README.md`,
+  `tests/integration/positive/nirqotui_*`):** ten minimal independent
+  Nirqoba probes covering UTF-8/UTF-16 round trips, surrogate pairs, grapheme
+  segmentation, wide/emoji display width, `ReadConsoleInputW`,
+  `WriteConsoleW`, native callback registration/lifetime, monotonic deadline
+  calculations, timeout-aware native waiting and safe native-resource cleanup
+  (including handle-leak checks and repeated cleanup). Fixtures reuse the
+  example sources via `expect.json` `source_file` entries.
+- **Audit and documentation (`docs/unicode.md`, `docs/ffi-abi.md`,
+  `docs/timing.md`, `docs/cleanup.md`, `docs/terminal-contracts.md`,
+  `docs/nirqotui-integration.md`, `docs/io.md`, `docs/platform.md`,
+  `docs/system-programming.md`):** Unicode version/API/limits, UTF-8/UTF-16
+  interoperability, Windows FFI/ABI layout/callback/error rules and recorded
+  missing language capabilities (C unions, bitfields, pointer casts, mutable
+  callback context), timing/waiting guarantee and no-exact-sleep note, cleanup
+  guarantees vs panic/abort/termination limits, terminal capability/runtime
+  distinction and NirqoTUI ownership boundaries, I/O buffering/ordering and
+  single-batched-frame guidance, and links from existing platform/system
+  docs.
+- **Deferred Linux and TODO records (`TODO_FOR_LINUX.md`, `docs/TODO.md`):**
+  dedicated `1.143-beta` Linux section recording POSIX terminal backend,
+  `termios`/`ioctl`/input, POSIX timing/wait, UTF-8 terminal I/O, ABI/FFI,
+  Unicode/width, cleanup/signal, stdlib portability gaps, dependencies and
+  exact future VM commands; `docs/TODO.md` records implemented foundations,
+  missing Nirqoba capabilities and remaining NirqoTUI responsibilities.
+- **Release metadata (`CMakeLists.txt`, `README.md`):** version label bumped to
+  `1.143-beta`; README release row and documentation links updated.
+
+### Validation and limits
+
+- **Windows x64 build/version:** `scripts/build.ps1 -Configuration
+  RelWithDebInfo -Target nirqoba` and `nirqoba_unit_tests` built successfully;
+  `nirqoba version` prints `Nirqoba version 1.143-beta`.
+- **Windows x64 unit tests:** `UnicodeTest` **4/4** passed (including all
+  1187 official grapheme break test lines), `TimeWallClockTest` **4/4**
+  passed, `IoTest` **7/7** passed; all exited 0.
+- **Windows x64 focused integration fixtures:** filter
+  `nirqotui_|std_terminal_|std_time_|std_io_|ffi_|platform_`: **103/103
+  passed, 0 failed, 0 skipped**. This includes all ten `nirqotui_*` probes,
+  `std_terminal_output_ordering`, `ffi_win32_error_propagation` and existing
+  terminal/time/IO/FFI/platform regression fixtures.
+- **Windows x64 cleanup memory-model fixtures:** filter covering drop,
+  Result error propagation, partial initialization, early-return field move,
+  error-propagation field move, discarded temporary drop, closure capture
+  transfer, manual/automatic cleanup, concurrency cleanup, process stream
+  cleanup, generic owned text cleanup and reordered layout teardown:
+  **10/10 passed**.
+- **Native FFI proof:** the console probes execute real Windows x64 calls
+  (`AllocConsole`/`FreeConsole`, `ReadConsoleInputW`, `WriteConsoleInputW`,
+  `WriteConsoleW`, `GetConsoleScreenBufferInfo`, `WaitForSingleObject`,
+  `CreateEventW`, `CloseHandle`, `SetConsoleCtrlHandler`,
+  `GenerateConsoleCtrlEvent`, `GetProcessHandleCount`, `GetLastError`) with
+  compiled Nirqoba code; no mocked FFI was used as ABI proof. Probes isolate
+  the console via `FreeConsole`/`AllocConsole` and saved/restored handles so
+  redirected test runners are not affected.
+- **Not run / not claimed:** no full Windows test suite rerun, no stress,
+  PGO or benchmark run, no 60 FPS console-loop claim (NirqoTUI integration
+  concern), no Linux native build/unit/integration/ELF/POSIX validation, no
+  macOS/FreeBSD/32-bit/non-x64 validation. Linux work is recorded in the
+  dedicated `1.143-beta` section of `TODO_FOR_LINUX.md`.
+- **Known limits:** Unicode support is fixed to 15.1.0 and covers UTF-8,
+  UTF-16, extended grapheme clusters and display width only; no
+  normalization, case folding, bidi, line/word segmentation, locale tailoring
+  or per-terminal ambiguous-width/font configuration. Missing language
+  capabilities recorded in `docs/TODO.md`: C `union` declarations (used a
+  layout-compatible `@repr(C)` struct for the `KEY_EVENT` arm only), C
+  bitfields, pointer-to-integer/integer-to-pointer casts (opaque `ptr void`
+  handles used instead), and mutable module-level callback context/global
+  state (capture-free callbacks only). Legacy `Terminal.poll_key` retains
+  `ReadConsoleInputA`/single-`char` compatibility and does not set CP65001;
+  NirqoTUI must use its own Unicode input/output/session handling. Linux
+  terminal capability remains unavailable by default; Linux handle-wait stubs
+  return failure. Pre-existing uncommitted GPU documentation changes and
+  untracked directories were preserved; no Nirqoba-Graphics code was
+  duplicated.
+
 ## Version 1.138-beta
 
 ### Summary of Changes (since `1.134-beta`)
