@@ -12,6 +12,182 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.147-beta
+
+### Summary of Changes (since `1.143-beta`)
+
+Release label `1.143-beta` -> `1.147-beta`. This milestone improves
+event-driven programming, explicit callback context/lifetime safety,
+cancellation-aware waits and monotonic timers in the language, runtime and
+stdlib themselves. It adds capture-free callback contexts and owned-release
+registrations for futures and cancellation tokens, portable `event.*` and
+`timer.*` builtins, a native cancellation wait signal for event waits,
+drift-aware one-shot/repeating/deadline timers, deterministic shutdown drains
+and a compiler-exposed API with local-name shadow guards. Windows x64 is the
+only validated target; Linux native validation is deferred in
+`TODO_FOR_LINUX.md` and the Linux event backend is an explicit unsupported
+stub. No TUI framework, application event loop, renderer, second scheduler or
+competing concurrency/ownership model was added, and Nirqoba-Graphics was not
+duplicated.
+
+### Changes in the release
+
+- **Explicit callback contexts and lifetime control
+  (`runtime/include/nirqoba/runtime/future.h`, `cancel.h`,
+  `runtime/src/future.cpp`, `cancel.cpp`):** added
+  `future.then_ctx(fut, callback(int, ptr void), context)` and
+  `cancel.on_cancel_ctx(token, callback(ptr void), context)` for borrowed
+  contexts, plus `future.then_owned`/`cancel.on_cancel_owned` with a
+  capture-free `release(ptr void)` callback that runs exactly once on callback
+  return, pending-registration replacement, clear, destroy or immediate
+  execution on an already-settled future/cancelled token. Added
+  `future.clear_then`/`cancel.clear_on_cancel` returning `true`/`false`,
+  waiting for callbacks already running on other threads and returning `false`
+  without deadlocking from inside their own callback. Replaced owned contexts
+  are released before the replacement is installed; install loops re-check
+  future/token state after every release for reentrancy.
+- **Events (`runtime/include/nirqoba/runtime/event.h`,
+  `runtime/src/event_windows.cpp`, `runtime/src/event_linux.cpp`,
+  `runtime/CMakeLists.txt`):** builtin `event.*` handles with manual/auto-reset
+  create, set/reset, tri-state `is_set`, timed and monotonic-deadline waits,
+  wait-any (zero-based signaled index) and wait-all, cancellation-aware
+  variants, borrowed `native_handle`, destroy and `live_count`. Windows maps
+  waits to Win32 kernel events and `WaitForMultipleObjects`; wait-any accepts
+  up to 64 events and cancel-aware wait-any up to 63 (one slot for the token's
+  native signal). Result codes are `SIGNALED 0`, `TIMEOUT -1`, `CANCELLED -2`,
+  `ERROR -3`, `INVALID -4`, `UNSUPPORTED -5`, `TOO_MANY -6`; malformed
+  timeouts, duplicate/null array cases and invalid/destroyed handles report
+  explicit errors. The Linux backend is an explicit unsupported stub returning
+  null/false/`UNSUPPORTED`.
+- **Cancellation wait signal and priority
+  (`runtime/src/cancel_signal.h`, `cancel_signal_windows.cpp`,
+  `cancel_signal_linux.cpp`, `cancel.h`, `cancel.cpp`):** cancellation tokens
+  provide an internal manual-reset native wait signal leased for the duration
+  of cancellation-aware event waits; destroying a token with a blocked wait
+  signal is fatal. Cancel-aware event waits report `CANCELLED` before consuming
+  an auto-reset signal when already cancelled, and a closing token reports
+  `INVALID`.
+- **Monotonic timers (`runtime/include/nirqoba/runtime/timer.h`,
+  `runtime/src/timer.cpp`, `runtime/CMakeLists.txt`):** lazily started single
+  portable C++20 service thread using the monotonic clock and condition
+  variables; `timer.create`, `create_at`, `arm`, `cancel`, `is_active`,
+  `deadline`, `wait`, `wait_cancel`, `wait_until`, `wait_cancel_until`,
+  `destroy`, `live_count`. One-shot, repeating and absolute-deadline modes;
+  drift-aware next-deadline computation, missed-period coalescing into one
+  pending notification, overflow-safe saturated deadline arithmetic and
+  cancellation polling in slices of at most 10 ms. Result codes are
+  `SIGNALED 0`, `TIMEOUT 1`, `CANCELLED 2`, `ERROR -1`, `INVALID -2`,
+  `UNSUPPORTED -3`. Waiter tracking uses an RAII active-waiter guard so
+  destroy with any active/blocked waiter is fatal; a function-local exit guard
+  joins the service thread at static destruction if the host skips runtime
+  shutdown.
+- **Shutdown ordering and drain
+  (`runtime/src/runtime_shutdown.h`, `io_windows.cpp`, `io_linux.cpp`,
+  `event_windows.cpp`, `timer.cpp`):** normal shutdown retires timer resources
+  and drains timer waiters, then marks events closing and repeatedly signals
+  events with waiters until all waiter counts drain (so a wait-all drain
+  cannot deadlock), closes event handles and releases token wait-signal
+  leases, then retires cancel, future, mutex, scheduler, thread, GC finalizer,
+  file and mapping resources. The forced-exit path uses the non-blocking
+  `try_lock` order scheduler, thread, timer, event, cancel, future, file,
+  mapping, mutex.
+- **Compiler exposure and shadowing
+  (`compiler/lib/Sema/TypeChecker.cpp`, `compiler/lib/Lowering/TirToMlir.cpp`,
+  `compiler/include/nirqoba/Lowering/RuntimeAttributes.h`):** added type
+  checking, lowering maps and runtime attribute policies for `event.*`,
+  `timer.*`, `future.then_ctx`/`then_owned`/`clear_then` and
+  `cancel.on_cancel_ctx`/`on_cancel_owned`/`clear_on_cancel`. Local variables
+  named `event` or `timer` retain method-call precedence over the builtin
+  namespaces so legacy `event.signal()`/`timer.tick_seconds()` code keeps
+  working.
+- **Examples and example documentation (`examples/events_callbacks/`):** nine
+  independently compilable Nirqoba-only programs covering callback
+  register/deregister, callback context ownership, event wait/timeout,
+  cancellation-aware wait, one-shot/periodic timers, task cancel/join, async
+  error propagation, outstanding-registration cleanup and portable event
+  coordination, plus `examples/events_callbacks/README.md`.
+- **Unit tests (`tests/unit/event_test.cpp`, `timer_test.cpp`,
+  `cancel_test.cpp`, `future_test.cpp`, `tests/CMakeLists.txt`):** new
+  `EventTest` (14 tests) and `TimerTest` (11 tests) plus 8 callback-context
+  tests in `CancelTest` (23 total) and 10 callback-context tests in
+  `FutureTest` (24 total), covering handle lifecycle, wait-any/wait-all,
+  cancellation priority, deadline/timeout waits, drift-aware repeating timers,
+  waiter-drain shutdown, static-destruction exit guard, borrowed/owned context
+  release ordering, replacement/reentrancy and cross-thread clear waits.
+- **Integration fixtures (`tests/integration/positive/` and `negative/`):**
+  positive fixtures `callback_register_deregister`,
+  `callback_context_ownership`, `callback_cleanup_outstanding`,
+  `event_api_basic`, `event_cancel_aware_wait`, `event_coordination_worker`,
+  `timer_api_basic`, `task_cancel_join_basic`,
+  `task_async_error_propagation`, the 100-round
+  `event_callback_timer_stress` and shadowing regression
+  `event_timer_shadowed_locals`; negative compile fixtures
+  `event_create_bad_flag`, `event_wait_bad_timeout`,
+  `timer_create_bad_interval`, `callback_then_ctx_bad_context` and
+  `callback_then_owned_missing_release` with exact diagnostics. Event and
+  unvalidated timer runtime fixtures carry `"platforms": ["win32"]`.
+- **Documentation (`docs/event-driven.md`, `docs/closure.md`,
+  `docs/ffi-abi.md`, `docs/concurrency.md`, `docs/timing.md`,
+  `docs/cleanup.md`, `docs/platform.md`, `docs/portable-programming.md`,
+  `docs/nirqotui-integration.md`, `docs/TODO.md`, `TODO_FOR_LINUX.md`):** new
+  comprehensive event/callback/cancellation/timer guide; updated capture and
+  native-callback context semantics, FFI/ABI limits, concurrency shutdown
+  order and platform scope, monotonic event/timer deadline rules, cleanup
+  guarantees and validation, WORA/backend differences and NirqoTUI boundaries;
+  recorded missing capabilities, limits and the deferred Linux validation
+  checklist.
+- **Release metadata (`CMakeLists.txt`, `README.md`):** version label bumped to
+  `1.147-beta`; README release table row and documentation links updated.
+
+### Validation and limits
+
+- **Windows x64 build/version (final `1.147-beta` tree):** native MSVC dev
+  build `ninja -C build\msvc-dev nirqoba nirqoba_unit_tests` succeeded;
+  `nirqoba version` prints `Nirqoba version 1.147-beta` with LLVM/MLIR
+  `23.1.4` and variant target `x86_64-pc-windows-msvc`.
+- **Windows x64 full unit suite:** `nirqoba_unit_tests.exe` **1,108/1,108**
+  passed, exit 0. Targeted suites on the final build: `EventTest` **14/14**,
+  `TimerTest` **11/11**, `CancelTest` **23/23**, `FutureTest` **24/24**, all
+  exit 0.
+- **Windows x64 targeted integration fixture run:** filter covering the 16 new
+  fixtures plus existing `std_cancel_api`, `std_future_api`,
+  `task_cancellation_basic` and `task_scope_failure_cancels_siblings`:
+  **20 selected, 20 passed, 0 failed, 0 skipped**, exit 0. This includes all
+  five negative compile diagnostics (exact expected messages), shadowing
+  regression `event_timer_shadowed_locals`, `event_callback_timer_stress`,
+  runtime event/timer/coordination fixtures and portable callback/task
+  fixtures.
+- **Stress:** `event_callback_timer_stress` runs 100 rounds mixing owned
+  future/cancel callbacks, manual-reset and auto-reset events and one-shot
+  timers, checking `fired == 100`, `future_sum == 4950`,
+  `cancel_calls == 100`, `releases == 200` and all event/timer/future/cancel
+  live-count baselines restored. It passed inside the 20-case integration run
+  and **3/3** repeated standalone runs (exit 0, marker
+  `event_callback_timer_stress_ok`).
+- **Examples:** all nine `examples/events_callbacks/01`-`09` programs ran
+  independently after the final build, **9/9** exit 0.
+- **Not run / not claimed:** full Windows integration/memory-model suite (not
+  rerun for this milestone; only the targeted fixture set above was rerun),
+  PGO, benchmarks, no exact timer/real-time guarantee, no Linux native
+  build/unit/integration/event/timer/ELF/POSIX validation, no
+  macOS/FreeBSD/32-bit/non-x64 validation. Linux work is deferred in the
+  dedicated `1.147-beta` section of `TODO_FOR_LINUX.md`.
+- **Known limits:** Linux `event_linux.cpp` is an explicit unsupported stub and
+  the Linux cancellation wait signal is absent; `timer.cpp` is portable source
+  but unvalidated natively on Linux. `event.wait_all` has no cancellation
+  parameter (use cancel-aware wait-any or bounded slices); wait arrays are
+  capped at 64 events (63 cancel-aware) and must stay valid for the call.
+  Cancel-aware timer waits poll at up to 10 ms slices; repeating timers coalesce
+  missed periods and make no exact-interval guarantee. Event/timer waits block
+  the calling OS thread and are not coroutine suspension points or tied to
+  `task.cancel` automatically. Callback contexts are untyped `ptr void` with
+  caller-managed borrowed lifetime; explicit contexts apply to runtime
+  `future.*`/`cancel.*` registrations only, not arbitrary Win32/FFI callbacks
+  or mutable module-level callback state. Callback/release failures have no
+  error channel. Earlier `1.143-beta` language gaps (C unions, bitfields,
+  pointer-to-integer casts, POSIX terminal backend/Unicode scope limits) remain
+  open and are recorded in `docs/TODO.md`.
+
 ## Version 1.143-beta
 
 ### Summary of Changes (since `1.138-beta`)
