@@ -114,6 +114,20 @@ public ExtractOptions function default_extract_options() {
     };
 }
 
+// Outcome of `recover_extraction`. `complete` is true only when every planned
+// created target and directory was removed, every confirmed overwrite was
+// restored and verified, and the journal, backups and (when extraction created
+// it) the destination root were removed. A false value leaves the journal in
+// place for a later retry and identifies what could not be finished.
+public struct RecoveryReport {
+    public int removed_files;
+    public int restored_files;
+    public int removed_dirs;
+    public int removed_backups;
+    public bool root_removed;
+    public bool complete;
+}
+
 // ---------------------------------------------------------------------------
 // Byte, integer and text helpers
 // ---------------------------------------------------------------------------
@@ -2698,6 +2712,523 @@ public result.Result<bool, int> function extract_archive_file(
         case Result.Err(int code): { return result.err(code); }
     }
     return result.err(ERR_MALFORMED);
+}
+
+// ---------------------------------------------------------------------------
+// Interrupted-extraction recovery
+// ---------------------------------------------------------------------------
+
+int function find_byte_from(string text, int start, int wanted) {
+    var int i = start;
+    while (i < text.length) {
+        if (((text[i] as int) & 255) == wanted) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0 - 1;
+}
+
+bool function valid_backup_leaf(string leaf) {
+    if (!string.starts_with(leaf, "backup_") || !string.ends_with(leaf, ".tmp")) {
+        return false;
+    }
+    let int end = leaf.length - 4;
+    if (end <= 7) {
+        return false;
+    }
+    var int i = 7;
+    while (i < end) {
+        let int code = (leaf[i] as int) & 255;
+        if (code < 48 || code > 57) {
+            return false;
+        }
+        i = i + 1;
+    }
+    let string_owned digits = string.slice(leaf, 7, end);
+    let result.Result<int64, int> parsed = string.parse_int(digits);
+    switch (parsed) {
+        case Result.Ok(int64 value): { return value >= 0 && value < 1024; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function parse_journal_uint(string text, int64 max_value, borrow mut ptr int64 out_value) {
+    *out_value = 0;
+    let result.Result<int64, int> parsed = string.parse_int(text);
+    switch (parsed) {
+        case Result.Ok(int64 value): {
+            if (value < 0 || value > max_value) { return false; }
+            *out_value = value;
+            return true;
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function verify_backup_file(string path, int64 expected_size, uint32 expected_crc) {
+    let result.Result<fs.File, int> opened =
+        fs.File.open(path, fs.open_read() | fs.open_secure());
+    switch (opened) {
+        case Result.Ok(fs.File file): {
+            var compression.Crc32 crc_ctx = Crc32.create();
+            var bool ok = true;
+            var bool at_end = false;
+            var int64 total = 0;
+            while (ok && !at_end) {
+                let result.Result<list.List<uint8>, int> read = file.read_chunk(65536);
+                switch (read) {
+                    case Result.Ok(list.List<uint8> data): {
+                        var list.List<uint8> chunk = data;
+                        let int count = list_len<uint8>(&chunk);
+                        if (count == 0) {
+                            at_end = true;
+                        } else {
+                            total = total + (count as int64);
+                            if (total > expected_size) { ok = false; }
+                            crc_ctx.update(&chunk);
+                        }
+                    }
+                    case Result.Err(int code): { ok = false; }
+                }
+            }
+            let result.Result<bool, int> closed = file.close();
+            switch (closed) {
+                case Result.Ok(bool value): { if (!value) { ok = false; } }
+                case Result.Err(int code): { ok = false; }
+            }
+            return ok && total == expected_size && crc_ctx.finalize() == expected_crc;
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+// Parses and validates `<destination>/nrqba_archive_backup/journal.txt` into
+// aligned record lists. Unknown record kinds, duplicate targets or backup
+// names, tabs/newlines inside names, paths that are not canonical relative
+// entry names, bad confirmation values and incomplete lines are rejected.
+int function parse_extraction_journal(
+    string destination,
+    borrow mut ptr list.List<string_owned> file_names,
+    borrow mut ptr list.List<uint64> file_existed,
+    borrow mut ptr list.List<string_owned> file_backups,
+    borrow mut ptr list.List<uint64> file_sizes,
+    borrow mut ptr list.List<uint64> file_crcs,
+    borrow mut ptr list.List<uint64> file_confirmed,
+    borrow mut ptr list.List<string_owned> dir_names,
+    borrow mut ptr list.List<uint64> dir_existed,
+    borrow mut ptr uint64 out_root_existed
+) {
+    *out_root_existed = 0 as uint64;
+    let string_owned journal = journal_path_for(destination);
+    if (!exists(journal)) {
+        return ERR_NOT_FOUND;
+    }
+    let result.Result<fs.FileMetadata, int> info = metadata(journal);
+    switch (info) {
+        case Result.Ok(fs.FileMetadata meta): {
+            if ((meta.attributes & attribute_reparse_point()) != 0) {
+                return ERR_UNSAFE_PATH;
+            }
+            if ((meta.attributes & attribute_directory()) != 0) {
+                return ERR_MALFORMED;
+            }
+        }
+        case Result.Err(int code): { return ERR_IO; }
+    }
+    let result.Result<string_owned, int> loaded = fs.read_text(journal);
+    var string_owned text = "" + "";
+    switch (loaded) {
+        case Result.Ok(string_owned value): { text = value; }
+        case Result.Err(int code): { return ERR_IO; }
+    }
+    if (text.length > 8388608) {
+        return ERR_LIMIT;
+    }
+    let int header_end = find_byte_from(text, 0, 10);
+    if (header_end < 0) {
+        return ERR_MALFORMED;
+    }
+    let string_owned header = string.slice(text, 0, header_end);
+    if (header != "nrqba-extract-journal-v1") {
+        return ERR_MALFORMED;
+    }
+    var bool seen_root = false;
+    var bool seen_record = false;
+    var int pos = header_end + 1;
+    while (pos < text.length) {
+        let int next = find_byte_from(text, pos, 10);
+        if (next < 0) {
+            return ERR_MALFORMED;
+        }
+        let string_owned line = string.slice(text, pos, next);
+        pos = next + 1;
+        if (line.length == 0) {
+            return ERR_MALFORMED;
+        }
+        let int tab1 = find_byte_from(line, 2, 9);
+        if (string.starts_with(line, "R\t")) {
+            if (seen_record || find_byte_from(line, 2, 9) >= 0) {
+                return ERR_MALFORMED;
+            }
+            if (line == "R\t0") {
+                *out_root_existed = 0 as uint64;
+            } else if (line == "R\t1") {
+                *out_root_existed = 1 as uint64;
+            } else {
+                return ERR_MALFORMED;
+            }
+            seen_root = true;
+            seen_record = true;
+        } else if (string.starts_with(line, "D\t")) {
+            if (!seen_root || tab1 < 0) { return ERR_MALFORMED; }
+            let string_owned flag = string.slice(line, 2, tab1);
+            var int64 existed = 0;
+            if (flag == "0") {
+                existed = 0;
+            } else if (flag == "1") {
+                existed = 1;
+            } else {
+                return ERR_MALFORMED;
+            }
+            let string_owned raw_name = string.slice(line, tab1 + 1, line.length);
+            let result.Result<string_owned, int> checked = canonical_entry_name(raw_name);
+            var string_owned name = "" + "";
+            switch (checked) {
+                case Result.Ok(string_owned value): { name = value; }
+                case Result.Err(int code): { return ERR_MALFORMED; }
+            }
+            if (name != raw_name || name.length == 0 || is_reserved_backup_name(name)) {
+                return ERR_MALFORMED;
+            }
+            var int j = 0;
+            while (j < string_count(dir_names)) {
+                let string_owned prior = get_string(dir_names, j);
+                if (ascii_equal_fold(prior, name)) { return ERR_MALFORMED; }
+                j = j + 1;
+            }
+            push_string(dir_names, name);
+            push_i64(dir_existed, existed);
+            seen_record = true;
+        } else if (string.starts_with(line, "F\t")) {
+            if (!seen_root || tab1 < 0) { return ERR_MALFORMED; }
+            let string_owned flag = string.slice(line, 2, tab1);
+            var int64 existed = 0;
+            if (flag == "0") {
+                existed = 0;
+            } else if (flag == "1") {
+                existed = 1;
+            } else {
+                return ERR_MALFORMED;
+            }
+            var string_owned raw_name = "" + "";
+            var string_owned backup_leaf = "" + "";
+            if (existed != 0) {
+                let int tab2 = find_byte_from(line, tab1 + 1, 9);
+                if (tab2 < 0) { return ERR_MALFORMED; }
+                raw_name = string.slice(line, tab1 + 1, tab2);
+                backup_leaf = string.slice(line, tab2 + 1, line.length);
+                if (!valid_backup_leaf(backup_leaf)) { return ERR_MALFORMED; }
+                var int b = 0;
+                while (b < string_count(file_backups)) {
+                    let string_owned prior_backup = get_string(file_backups, b);
+                    if (prior_backup == backup_leaf) { return ERR_MALFORMED; }
+                    b = b + 1;
+                }
+                // An overwritten record has exactly three tab separators.
+                if (find_byte_from(line, tab2 + 1, 9) >= 0) { return ERR_MALFORMED; }
+            } else {
+                raw_name = string.slice(line, tab1 + 1, line.length);
+                if (find_byte_from(line, tab1 + 1, 9) >= 0) { return ERR_MALFORMED; }
+            }
+            let result.Result<string_owned, int> checked = canonical_entry_name(raw_name);
+            var string_owned name = "" + "";
+            switch (checked) {
+                case Result.Ok(string_owned value): { name = value; }
+                case Result.Err(int code): { return ERR_MALFORMED; }
+            }
+            if (name != raw_name || name.length == 0 || is_reserved_backup_name(name)) {
+                return ERR_MALFORMED;
+            }
+            var int j = 0;
+            while (j < string_count(file_names)) {
+                let string_owned prior = get_string(file_names, j);
+                if (ascii_equal_fold(prior, name)) { return ERR_MALFORMED; }
+                j = j + 1;
+            }
+            push_string(file_names, name);
+            push_i64(file_existed, existed);
+            push_string(file_backups, backup_leaf);
+            push_i64(file_sizes, 0);
+            push_i64(file_crcs, 0);
+            push_i64(file_confirmed, 0);
+            seen_record = true;
+        } else if (string.starts_with(line, "K\t")) {
+            if (!seen_root || tab1 < 0) { return ERR_MALFORMED; }
+            let string_owned leaf = string.slice(line, 2, tab1);
+            if (!valid_backup_leaf(leaf)) { return ERR_MALFORMED; }
+            let int tab2 = find_byte_from(line, tab1 + 1, 9);
+            if (tab2 < 0) { return ERR_MALFORMED; }
+            if (find_byte_from(line, tab2 + 1, 9) >= 0) { return ERR_MALFORMED; }
+            let string_owned raw_size = string.slice(line, tab1 + 1, tab2);
+            let string_owned raw_crc = string.slice(line, tab2 + 1, line.length);
+            var int64 size_value = 0;
+            var int64 crc_value = 0;
+            if (!parse_journal_uint(raw_size, 9223372036854775807, &size_value) ||
+                !parse_journal_uint(raw_crc, 4294967295, &crc_value)) {
+                return ERR_MALFORMED;
+            }
+            var int found = 0 - 1;
+            var int j = 0;
+            while (j < string_count(file_backups)) {
+                let string_owned prior = get_string(file_backups, j);
+                if (prior == leaf) { found = j; break; }
+                j = j + 1;
+            }
+            if (found < 0 || get_i64(file_confirmed, found) != 0) {
+                return ERR_MALFORMED;
+            }
+            (*file_sizes).items[found] = size_value as uint64;
+            (*file_crcs).items[found] = crc_value as uint64;
+            (*file_confirmed).items[found] = 1 as uint64;
+        } else {
+            return ERR_MALFORMED;
+        }
+    }
+    if (!seen_root) {
+        return ERR_MALFORMED;
+    }
+    return 0;
+}
+
+bool function valid_recovery_target(string target) {
+    if (!exists(target)) {
+        return true;
+    }
+    let result.Result<fs.FileMetadata, int> info = metadata(target);
+    switch (info) {
+        case Result.Ok(fs.FileMetadata meta): {
+            return (meta.attributes & attribute_reparse_point()) == 0 &&
+                (meta.attributes & attribute_directory()) == 0;
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+// Recovers the interrupted extraction recorded in the destination-local
+// journal. Only canonical relative targets, planned backup names and confirmed
+// backup bytes are trusted. Callers must quiesce other writers to the
+// destination first; recovery is cooperative and never runs implicitly.
+public result.Result<RecoveryReport, int> function recover_extraction(string destination) {
+    if (destination.length == 0) {
+        return result.err(ERR_INVALID_ARGUMENT);
+    }
+    let int prefix_status = check_existing_prefixes(destination);
+    if (prefix_status != 0) {
+        return result.err(prefix_status);
+    }
+    if (!exists(destination) || !is_dir(destination)) {
+        return result.err(ERR_NOT_FOUND);
+    }
+    let string_owned backup_root = backup_directory_for(destination);
+    let string_owned journal = journal_path_for(destination);
+    if (!exists(journal)) {
+        return result.err(ERR_NOT_FOUND);
+    }
+    let result.Result<fs.FileMetadata, int> root_info = metadata(backup_root);
+    switch (root_info) {
+        case Result.Ok(fs.FileMetadata meta): {
+            if ((meta.attributes & attribute_reparse_point()) != 0) {
+                return result.err(ERR_UNSAFE_PATH);
+            }
+            if ((meta.attributes & attribute_directory()) == 0) {
+                return result.err(ERR_MALFORMED);
+            }
+        }
+        case Result.Err(int code): { return result.err(ERR_IO); }
+    }
+    var list.List<string_owned> file_names = new_string_list(16);
+    var list.List<uint64> file_existed = new_i64_list(16);
+    var list.List<string_owned> file_backups = new_string_list(16);
+    var list.List<uint64> file_sizes = new_i64_list(16);
+    var list.List<uint64> file_crcs = new_i64_list(16);
+    var list.List<uint64> file_confirmed = new_i64_list(16);
+    var list.List<string_owned> dir_names = new_string_list(16);
+    var list.List<uint64> dir_existed = new_i64_list(16);
+    var uint64 root_existed = 0 as uint64;
+    let int parsed = parse_extraction_journal(
+        destination, &file_names, &file_existed, &file_backups,
+        &file_sizes, &file_crcs, &file_confirmed,
+        &dir_names, &dir_existed, &root_existed);
+    if (parsed != 0) {
+        return result.err(parsed);
+    }
+    var RecoveryReport report = RecoveryReport {
+        removed_files: 0,
+        restored_files: 0,
+        removed_dirs: 0,
+        removed_backups: 0,
+        root_removed: false,
+        complete: true
+    };
+    var int i = string_count(&file_names) - 1;
+    while (i >= 0) {
+        let string_owned name = get_string(&file_names, i);
+        let string_owned target = join_entry_path(destination, name);
+        let bool existed = get_i64(&file_existed, i) != 0;
+        if (!existed) {
+            if (exists(target)) {
+                if (!valid_recovery_target(target)) {
+                    report.complete = false;
+                } else {
+                    let result.Result<bool, int> removed = remove_file(target);
+                    switch (removed) {
+                        case Result.Ok(bool value): {
+                            if (value) {
+                                report.removed_files = report.removed_files + 1;
+                            } else {
+                                report.complete = false;
+                            }
+                        }
+                        case Result.Err(int code): { report.complete = false; }
+                    }
+                }
+            }
+        } else if (get_i64(&file_confirmed, i) != 0) {
+            let string_owned leaf = get_string(&file_backups, i);
+            let string_owned backup_path = join_entry_path(backup_root, leaf);
+            let int64 expected_size = get_i64(&file_sizes, i);
+            let uint32 expected_crc = (get_i64(&file_crcs, i) as uint64) as uint32;
+            var bool backup_ready = false;
+            if (exists(backup_path) && valid_recovery_target(backup_path)) {
+                let result.Result<fs.FileMetadata, int> binfo = metadata(backup_path);
+                switch (binfo) {
+                    case Result.Ok(fs.FileMetadata meta): {
+                        if ((meta.attributes & attribute_reparse_point()) == 0 &&
+                            (meta.attributes & attribute_directory()) == 0 &&
+                            verify_backup_file(backup_path, expected_size, expected_crc)) {
+                            backup_ready = true;
+                        }
+                    }
+                    case Result.Err(int code): { backup_ready = false; }
+                }
+            }
+            if (!backup_ready) {
+                // Never touch the target when its pre-image cannot be
+                // authenticated; leave the journal and backup for inspection.
+                report.complete = false;
+            } else if (!valid_recovery_target(target)) {
+                report.complete = false;
+            } else {
+                let int restored = stream_copy_secure(backup_path, target, exists(target));
+                if (restored != 0) {
+                    report.complete = false;
+                } else {
+                    report.restored_files = report.restored_files + 1;
+                }
+            }
+        }
+        // An existing target with an unconfirmed backup was never modified:
+        // the confirmation is written and flushed before truncation begins.
+        i = i - 1;
+    }
+    i = string_count(&dir_names) - 1;
+    while (i >= 0) {
+        if (get_i64(&dir_existed, i) == 0) {
+            let string_owned name = get_string(&dir_names, i);
+            let string_owned dir_path = join_entry_path(destination, name);
+            if (exists(dir_path)) {
+                let result.Result<fs.FileMetadata, int> dinfo = metadata(dir_path);
+                var bool real_dir = false;
+                switch (dinfo) {
+                    case Result.Ok(fs.FileMetadata meta): {
+                        real_dir = (meta.attributes & attribute_reparse_point()) == 0 &&
+                            (meta.attributes & attribute_directory()) != 0;
+                    }
+                    case Result.Err(int code): { real_dir = false; }
+                }
+                if (!real_dir) {
+                    report.complete = false;
+                } else {
+                    let result.Result<bool, int> removed = remove_dir(dir_path);
+                    switch (removed) {
+                        case Result.Ok(bool value): {
+                            if (value) {
+                                report.removed_dirs = report.removed_dirs + 1;
+                            } else {
+                                report.complete = false;
+                            }
+                        }
+                        case Result.Err(int code): { report.complete = false; }
+                    }
+                }
+            }
+        }
+        i = i - 1;
+    }
+    if (report.complete) {
+        // The journal is the commit point: once targets are back to their
+        // pre-extraction state it is removed before discarding backups.
+        let result.Result<bool, int> removed_journal = remove_file(journal);
+        switch (removed_journal) {
+            case Result.Ok(bool value): {
+                if (!value) { report.complete = false; }
+            }
+            case Result.Err(int code): { report.complete = false; }
+        }
+    }
+    if (report.complete) {
+        var int b = 0;
+        while (b < string_count(&file_backups)) {
+            let string_owned leaf = get_string(&file_backups, b);
+            if (leaf.length > 0) {
+                let string_owned backup_path = join_entry_path(backup_root, leaf);
+                if (exists(backup_path)) {
+                    let result.Result<bool, int> removed = remove_file(backup_path);
+                    switch (removed) {
+                        case Result.Ok(bool value): {
+                            if (value) {
+                                report.removed_backups = report.removed_backups + 1;
+                            } else {
+                                report.complete = false;
+                            }
+                        }
+                        case Result.Err(int code): { report.complete = false; }
+                    }
+                }
+            }
+            b = b + 1;
+        }
+        if (exists(backup_root)) {
+            let result.Result<bool, int> removed_root = remove_dir(backup_root);
+            switch (removed_root) {
+                case Result.Ok(bool value): {
+                    if (!value) { report.complete = false; }
+                }
+                case Result.Err(int code): { report.complete = false; }
+            }
+        }
+        if (root_existed == (0 as uint64) && report.complete) {
+            if (exists(destination)) {
+                let result.Result<bool, int> removed_dest = remove_dir(destination);
+                switch (removed_dest) {
+                    case Result.Ok(bool value): {
+                        if (value) {
+                            report.root_removed = true;
+                        } else {
+                            report.complete = false;
+                        }
+                    }
+                    case Result.Err(int code): { report.complete = false; }
+                }
+            }
+        }
+    }
+    return result.ok(report);
 }
 
 // ---------------------------------------------------------------------------
