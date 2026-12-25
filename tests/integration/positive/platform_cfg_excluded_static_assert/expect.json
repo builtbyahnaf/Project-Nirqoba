@@ -1,0 +1,6 @@
+{
+  "mode": "build",
+  "platforms": ["win32"],
+  "expect_exit": 0,
+  "expect_files": ["main.exe"]
+}

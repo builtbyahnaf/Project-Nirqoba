@@ -1,0 +1,11 @@
+// A failing assertion on the excluded branch is dropped with the branch and
+// never evaluated, while the active branch still runs.
+@cfg(os("linux"))
+static_assert(false, "linux-only failure must not be evaluated on windows");
+
+@cfg(os("windows"))
+static_assert(target_os() == "windows", "active branch assertion");
+
+int function main() {
+    return 0;
+}
