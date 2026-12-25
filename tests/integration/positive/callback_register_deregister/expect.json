@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/events_callbacks/01_callback_register_deregister/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\ncallback_register_deregister_ok\n"
+}
