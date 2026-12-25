@@ -17,6 +17,7 @@ constexpr const char* kType = "NRQ4004";
 constexpr const char* kOwnership = "NRQ4006";
 constexpr const char* kBorrow = "NRQ4007";
 constexpr const char* kDestruction = "NRQ4008";
+constexpr const char* kVerification = "NRQ3053";
 
 std::string_view transfer_name(tir::TransferKind kind) {
   switch (kind) {
@@ -830,6 +831,7 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
         case tir::OpKind::AdtProject:
         case tir::OpKind::PackedArrayLoad:
         case tir::OpKind::PackedArrayStore:
+        case tir::OpKind::VerifyObligation:
           // A packed element lives in the byte a plain load or store of the same
           // array would touch, so the operation names storage the array
           // operations already cover and needs no contract of its own.
@@ -1352,6 +1354,113 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
                               std::to_string(obligation.id) +
                               " is never discharged or transferred");
         ok = false;
+      }
+    }
+
+    // NVE verification integrity. Every table record must pair with exactly one
+    // VerifyObligation marker in the operation stream, and the marker must name
+    // the same kind, proof state and source expression as the table record. A
+    // marker without a record, a record without a marker, or a disagreement is
+    // an integrity failure rather than a silently dropped obligation.
+    const nve::FunctionVerification* verification = function->verification();
+    std::unordered_map<int, const nve::Obligation*> verification_table;
+    if (verification != nullptr) {
+      if (verification->obligations.empty()) {
+        diagnostics.error(kVerification, SourceLocation{},
+                          "internal: function '" + function->name() +
+                              "' carries an empty NVE verification record");
+        ok = false;
+      }
+      if (verification->function_symbol != function->name()) {
+        diagnostics.error(kVerification, SourceLocation{},
+                          "internal: NVE record symbol '" +
+                              verification->function_symbol +
+                              "' does not match TIR function '" +
+                              function->name() + "'");
+        ok = false;
+      }
+      for (const nve::Obligation& obligation : verification->obligations) {
+        const int id = static_cast<int>(obligation.id);
+        if (!verification_table.emplace(id, &obligation).second) {
+          diagnostics.error(kVerification, obligation.location,
+                            "internal: duplicate NVE obligation id " +
+                                std::to_string(obligation.id) + " in function '" +
+                                function->name() + "'");
+          ok = false;
+        }
+        if (obligation.function_symbol != function->name()) {
+          diagnostics.error(kVerification, obligation.location,
+                            "internal: NVE obligation " +
+                                std::to_string(obligation.id) +
+                                " names function '" +
+                                obligation.function_symbol +
+                                "' inside TIR function '" + function->name() +
+                                "'");
+          ok = false;
+        }
+        if (obligation.source_text.empty()) {
+          diagnostics.error(kVerification, obligation.location,
+                            "internal: NVE obligation " +
+                                std::to_string(obligation.id) +
+                                " has no source expression");
+          ok = false;
+        }
+      }
+    }
+    std::unordered_map<int, int> verification_markers;
+    for (const tir::Op& op : operations) {
+      if (op.kind != tir::OpKind::VerifyObligation) continue;
+      if (verification == nullptr) {
+        diagnostics.error(kVerification, op.location,
+                          "internal: verify obligation marker #" +
+                              std::to_string(op.verification_id) +
+                              " appears in function '" + function->name() +
+                              "' without an NVE verification table");
+        ok = false;
+        continue;
+      }
+      ++verification_markers[op.verification_id];
+      const auto found = verification_table.find(op.verification_id);
+      if (found == verification_table.end()) {
+        diagnostics.error(kVerification, op.location,
+                          "internal: verify obligation marker #" +
+                              std::to_string(op.verification_id) +
+                              " has no NVE table record in function '" +
+                              function->name() + "'");
+        ok = false;
+        continue;
+      }
+      const nve::Obligation& obligation = *found->second;
+      if (op.verification_kind != nve::obligation_kind_name(obligation.kind) ||
+          op.verification_state != nve::proof_state_name(obligation.state) ||
+          op.verification_source != obligation.source_text) {
+        diagnostics.error(kVerification, op.location,
+                          "internal: verify obligation marker #" +
+                              std::to_string(op.verification_id) +
+                              " disagrees with its NVE table record in function '" +
+                              function->name() + "'");
+        ok = false;
+      }
+    }
+    if (verification != nullptr) {
+      for (const nve::Obligation& obligation : verification->obligations) {
+        const int id = static_cast<int>(obligation.id);
+        const int count = verification_markers[id];
+        if (count == 0) {
+          diagnostics.error(kVerification, obligation.location,
+                            "internal: NVE obligation " +
+                                std::to_string(obligation.id) +
+                                " has no VerifyObligation marker in function '" +
+                                function->name() + "'");
+          ok = false;
+        } else if (count > 1) {
+          diagnostics.error(kVerification, obligation.location,
+                            "internal: NVE obligation " +
+                                std::to_string(obligation.id) +
+                                " has duplicate VerifyObligation markers in function '" +
+                                function->name() + "'");
+          ok = false;
+        }
       }
     }
   }
