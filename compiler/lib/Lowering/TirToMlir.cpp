@@ -21,6 +21,7 @@
 #include "mlir/IR/Location.h"
 
 #include "nirqoba/Diagnostics/Diagnostic.h"
+#include "nirqoba/NVE/VerificationIR.h"
 #include "nirqoba/Lowering/DataLayout.h"
 #include "nirqoba/Lowering/NrqDialect.h"
 #include "nirqoba/Lowering/NrqOps.h"
@@ -11913,6 +11914,11 @@ class FunctionTranslator {
         return true;
       }
 
+      case tir::OpKind::VerifyObligation:
+        // Static verification obligations are carried in TIR metadata and
+        // markers; they never emit runtime code or evaluate their condition.
+        return true;
+
       case tir::OpKind::AdtProject: {
         const Type adt_ty = declared_adt(op.operand.type);
         mlir::Type adt_mlir = tir_type_to_mlir(adt_ty, ctx_, builder_);
@@ -13168,6 +13174,14 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
           "nirqoba.destruction_obligations",
           builder.getI32IntegerAttr(
               static_cast<int32_t>(tir_fn->obligations().size())));
+    if (const nve::FunctionVerification* verification =
+            tir_fn->verification()) {
+      if (!verification->obligations.empty())
+        func_op->setAttr(
+            "nirqoba.nve_obligations",
+            builder.getStringAttr(
+                nve::encode_manifest({*verification})));
+    }
     if (!tir_fn->return_borrow_parameter().empty())
       func_op->setAttr("nirqoba.return_borrow_parameter",
                        builder.getStringAttr(tir_fn->return_borrow_parameter()));
@@ -13394,6 +13408,20 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
                             configuration, diagnostics)) {
       return nullptr;
     }
+  }
+
+  // Durable module-level NVE manifest. Every obligation proved (or rejected)
+  // by the static engine is encoded here and checked by the pipeline after
+  // MLIR translation and after every MLIR pass.
+  {
+    std::vector<nve::FunctionVerification> verifications;
+    for (const auto& tir_fn : tir_module.functions()) {
+      if (tir_fn && tir_fn->verification() != nullptr)
+        verifications.push_back(*tir_fn->verification());
+    }
+    module->getOperation()->setAttr(
+        "nirqoba.nve_manifest",
+        builder.getStringAttr(nve::encode_manifest(verifications)));
   }
 
   if (inspect_cdmm) {
