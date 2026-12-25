@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "align\n0\n1\n1\n0\n1\n0\n0\n0\n0\n16\n16\n32\n1024\n0\n0\n16\n16\n0\n8\n8\n8\n12\n0\nbuffer_ranges\n0\n1\n1\n1\n1\n1\n1\n0\n1\n1\n0\n1\n0\n1\nimage_regions\n48\n64\n0\n0\n0\n68719476720\n0\n1\n1\n10\n1\nmip_plan\n1\n4\n1\n1\n1\n340\n1\n3\n1\n1\n72\n4\n2040\n5\n1\n348\n3\n1\n292\n1360\n0\n0\n0\n0\n0\n0\n256\n4\n4\n0\nstaging\n1\n256\n64\n4\n232\n0\n256\n768\n0\n2\n256\n96\n2\n4\n0\n0\n0\n0\n0\n0\ntimestamps\n150\n18446744073709551466\n0\n0\n150\n1\n0\n2\ndiagnostics\n1\n0\n0\nrecording\nnone\n0\n1\n1\nrecording\nend_pass\n0\n1\n1\ninvalid\nset_viewport\n0\n1\n0\nnone\nlist_integration\n0\n34\n0\n1\n1\nrecording\nend_pass\n0\n0\n0\n0\n0\n1\n0\nready\nutil_ok\n"
+}

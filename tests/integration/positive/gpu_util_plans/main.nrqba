@@ -1,0 +1,270 @@
+import result;
+import gpu_types;
+import gpu_command;
+import gpu_util;
+
+// CPU test for the backend-independent GPU utilities: alignment helpers,
+// transfer range validation, image region sizing, mip-chain planning,
+// staging chunk plans, timestamp math and command diagnostic helpers.
+
+int function main() {
+    print("align");
+    print(is_power_of_two_u64(0 as uint64) ? 1 : 0);
+    print(is_power_of_two_u64(1 as uint64) ? 1 : 0);
+    print(is_power_of_two_u64(64 as uint64) ? 1 : 0);
+    print(is_power_of_two_u64(48 as uint64) ? 1 : 0);
+    print(is_aligned_u64(64 as uint64, 16 as uint64) ? 1 : 0);
+    print(is_aligned_u64(66 as uint64, 16 as uint64) ? 1 : 0);
+    print(is_aligned_u64(64 as uint64, 0 as uint64) ? 1 : 0);
+    print(is_aligned_u64(64 as uint64, 3 as uint64) ? 1 : 0);
+    print(align_up_u64(0 as uint64, 16 as uint64));
+    print(align_up_u64(1 as uint64, 16 as uint64));
+    print(align_up_u64(16 as uint64, 16 as uint64));
+    print(align_up_u64(17 as uint64, 16 as uint64));
+    print(align_up_u64(1000 as uint64, 256 as uint64));
+    print(align_up_u64(GPU_UTIL_UINT64_MAX - (1 as uint64), 16 as uint64));
+    print(align_up_u64(7 as uint64, 3 as uint64));
+    print(align_down_u64(17 as uint64, 16 as uint64));
+    print(align_down_u64(16 as uint64, 16 as uint64));
+    print(align_down_u64(0 as uint64, 16 as uint64));
+    print(align_down_u64(9 as uint64, 4 as uint64));
+    print(align_up_u32(5 as uint32, 4 as uint32));
+    print(align_up_u32(8 as uint32, 4 as uint32));
+    print(align_up_u32(9 as uint32, 4 as uint32));
+    print(align_up_u32(9 as uint32, 0 as uint32));
+
+    print("buffer_ranges");
+    print(buffer_copy_range_valid(0 as uint64, 16 as uint64, 16 as uint64));
+    print(buffer_copy_range_valid(0 as uint64, 0 as uint64, 16 as uint64));
+    print(buffer_copy_range_valid(2 as uint64, 8 as uint64, 16 as uint64));
+    print(buffer_copy_range_valid(0 as uint64, 6 as uint64, 16 as uint64));
+    print(buffer_copy_range_valid(8 as uint64, 16 as uint64, 16 as uint64));
+    print(buffer_copy_range_valid(16 as uint64, 4 as uint64, 16 as uint64));
+    print(buffer_copy_range_valid(
+        4 as uint64, 0xFFFFFFFFFFFFFFFC as uint64, 16 as uint64));
+    print(buffer_copy_between_valid(
+        0 as uint64, 0 as uint64, 8 as uint64, 8 as uint64, 8 as uint64));
+    print(buffer_copy_between_valid(
+        4 as uint64, 0 as uint64, 8 as uint64, 8 as uint64, 8 as uint64));
+    print(buffer_copy_between_valid(
+        0 as uint64, 4 as uint64, 8 as uint64, 16 as uint64, 8 as uint64));
+    print(buffer_fill_range_valid(4 as uint64, 8 as uint64, 12 as uint64));
+    print(buffer_fill_range_valid(4 as uint64, 8 as uint64, 8 as uint64));
+    print(buffer_readback_range_valid(0 as uint64, 256 as uint64, 256 as uint64));
+    print(buffer_readback_range_valid(1 as uint64, 4 as uint64, 16 as uint64));
+
+    print("image_regions");
+    print(image_region_bytes(4 as uint32, 3 as uint32, GPU_FORMAT_RGBA8_UNORM));
+    print(image_region_bytes(2 as uint32, 2 as uint32, GPU_FORMAT_RGBA32_SFLOAT));
+    print(image_region_bytes(0 as uint32, 3 as uint32, GPU_FORMAT_RGBA8_UNORM));
+    print(image_region_bytes(4 as uint32, 3 as uint32, GPU_FORMAT_UNKNOWN));
+    print(image_region_bytes(
+        0xFFFFFFFF as uint32, 0xFFFFFFFF as uint32, GPU_FORMAT_RGBA32_SFLOAT));
+    print(image_region_bytes(
+        0xFFFFFFFF as uint32, 1 as uint32, GPU_FORMAT_RGBA32_SFLOAT));
+    print(image_buffer_region_valid(
+        4 as uint32, 3 as uint32, GPU_FORMAT_RGBA8_UNORM,
+        0 as uint64, 48 as uint64));
+    print(image_buffer_region_valid(
+        4 as uint32, 3 as uint32, GPU_FORMAT_RGBA8_UNORM,
+        0 as uint64, 44 as uint64));
+    print(image_buffer_region_valid(
+        4 as uint32, 3 as uint32, GPU_FORMAT_RGBA8_UNORM,
+        2 as uint64, 64 as uint64));
+    print(image_buffer_region_valid(
+        4 as uint32, 3 as uint32, GPU_FORMAT_UNKNOWN,
+        0 as uint64, 64 as uint64));
+    print(image_buffer_region_valid(
+        0 as uint32, 3 as uint32, GPU_FORMAT_RGBA8_UNORM,
+        0 as uint64, 64 as uint64));
+
+    print("mip_plan");
+    let MipChainPlan p0 = mip_chain_plan(
+        8 as uint32, 8 as uint32, 1 as uint32, 1 as uint32,
+        GPU_FORMAT_RGBA8_UNORM);
+    print(p0.valid ? 1 : 0);
+    print(p0.level_count);
+    print(p0.last_width);
+    print(p0.last_height);
+    print(p0.last_depth);
+    print(p0.total_bytes);
+    let MipChainPlan p1 = mip_chain_plan(
+        5 as uint32, 3 as uint32, 1 as uint32, 1 as uint32,
+        GPU_FORMAT_RGBA8_UNORM);
+    print(p1.valid ? 1 : 0);
+    print(p1.level_count);
+    print(p1.last_width);
+    print(p1.last_height);
+    print(p1.total_bytes);
+    let MipChainPlan p2 = mip_chain_plan(
+        8 as uint32, 8 as uint32, 1 as uint32, 6 as uint32,
+        GPU_FORMAT_RGBA8_UNORM);
+    print(p2.level_count);
+    print(p2.total_bytes);
+    let MipChainPlan p3 = mip_chain_plan(
+        16 as uint32, 4 as uint32, 1 as uint32, 1 as uint32,
+        GPU_FORMAT_RGBA8_UNORM);
+    print(p3.level_count);
+    print(p3.last_width);
+    print(p3.total_bytes);
+    let MipChainPlan p4 = mip_chain_plan(
+        4 as uint32, 4 as uint32, 4 as uint32, 1 as uint32,
+        GPU_FORMAT_RGBA8_UNORM);
+    print(p4.level_count);
+    print(p4.last_depth);
+    print(p4.total_bytes);
+    let MipChainPlan p5 = mip_chain_plan(
+        8 as uint32, 8 as uint32, 1 as uint32, 1 as uint32,
+        GPU_FORMAT_RGBA32_SFLOAT);
+    print(p5.total_bytes);
+    let MipChainPlan p6 = mip_chain_plan(
+        0 as uint32, 8 as uint32, 1 as uint32, 1 as uint32,
+        GPU_FORMAT_RGBA8_UNORM);
+    print(p6.valid ? 1 : 0);
+    print(p6.level_count);
+    print(p6.total_bytes);
+    let MipChainPlan p7 = mip_chain_plan(
+        8 as uint32, 8 as uint32, 1 as uint32, 1 as uint32,
+        GPU_FORMAT_UNKNOWN);
+    print(p7.valid ? 1 : 0);
+    let MipChainPlan p8 = mip_chain_plan_empty();
+    print(p8.valid ? 1 : 0);
+    print(p8.array_layers);
+    print(mip_level_bytes(
+        8 as uint32, 8 as uint32, 1 as uint32, 1 as uint32,
+        GPU_FORMAT_RGBA8_UNORM, 0 as uint32));
+    print(mip_level_bytes(
+        8 as uint32, 8 as uint32, 1 as uint32, 1 as uint32,
+        GPU_FORMAT_RGBA8_UNORM, 3 as uint32));
+    print(mip_level_bytes(
+        8 as uint32, 8 as uint32, 1 as uint32, 1 as uint32,
+        GPU_FORMAT_RGBA8_UNORM, 7 as uint32));
+    print(mip_level_bytes(
+        8 as uint32, 8 as uint32, 1 as uint32, 1 as uint32,
+        GPU_FORMAT_UNKNOWN, 0 as uint32));
+
+    print("staging");
+    let StagingPlan s0 = staging_plan(
+        1000 as uint64, 256 as uint64, 64 as uint64);
+    print(s0.valid ? 1 : 0);
+    print(s0.chunk_capacity);
+    print(s0.alignment);
+    print(s0.chunk_count);
+    print(s0.last_chunk_bytes);
+    print(staging_chunk_offset(s0, 0 as uint32));
+    print(staging_chunk_offset(s0, 1 as uint32));
+    print(staging_chunk_offset(s0, 3 as uint32));
+    print(staging_chunk_offset(s0, 4 as uint32));
+    let StagingPlan s1 = staging_plan(
+        512 as uint64, 256 as uint64, 64 as uint64);
+    print(s1.chunk_count);
+    print(s1.last_chunk_bytes);
+    let StagingPlan s2 = staging_plan(
+        100 as uint64, 100 as uint64, 16 as uint64);
+    print(s2.chunk_capacity);
+    print(s2.chunk_count);
+    print(s2.last_chunk_bytes);
+    let StagingPlan s3 = staging_plan(
+        0 as uint64, 256 as uint64, 64 as uint64);
+    print(s3.valid ? 1 : 0);
+    print(s3.chunk_count);
+    let StagingPlan s4 = staging_plan(
+        100 as uint64, 32 as uint64, 64 as uint64);
+    print(s4.valid ? 1 : 0);
+    let StagingPlan s5 = staging_plan(
+        100 as uint64, 128 as uint64, 48 as uint64);
+    print(s5.valid ? 1 : 0);
+    let StagingPlan s6 = staging_plan(
+        512 as uint64, 256 as uint64, 0 as uint64);
+    print(s6.valid ? 1 : 0);
+    print(staging_chunk_offset(s3, 0 as uint32));
+
+    print("timestamps");
+    print(timestamp_delta(100 as uint64, 250 as uint64));
+    print(timestamp_delta(250 as uint64, 100 as uint64));
+    print(timestamp_delta(5 as uint64, 5 as uint64));
+    print(timestamp_delta_clamped(250 as uint64, 100 as uint64));
+    print(timestamp_delta_clamped(100 as uint64, 250 as uint64));
+    print(timestamp_micros(1500 as uint64));
+    print(timestamp_micros(999 as uint64));
+    print(timestamp_millis(2500000 as uint64));
+
+    print("diagnostics");
+    let CommandDiagnostic d_ok = CommandDiagnostic {
+        code: GPU_OK,
+        state: CMD_STATE_RECORDING,
+        op_count: 3,
+        error_op: 0,
+        operation: 0
+    };
+    print(command_diagnostic_ok(d_ok) ? 1 : 0);
+    print(command_diagnostic_failed(d_ok) ? 1 : 0);
+    print(command_diagnostic_has_error_op(d_ok) ? 1 : 0);
+    print(command_diagnostic_state_name(d_ok));
+    print(command_diagnostic_operation_name(d_ok));
+    let CommandDiagnostic d_err = CommandDiagnostic {
+        code: GPU_ERR_COMMAND_SEQUENCE,
+        state: CMD_STATE_RECORDING,
+        op_count: 3,
+        error_op: 3,
+        operation: CMD_OP_END_PASS
+    };
+    print(command_diagnostic_ok(d_err) ? 1 : 0);
+    print(command_diagnostic_failed(d_err) ? 1 : 0);
+    print(command_diagnostic_has_error_op(d_err) ? 1 : 0);
+    print(command_diagnostic_state_name(d_err));
+    print(command_diagnostic_operation_name(d_err));
+    let CommandDiagnostic d_inv = CommandDiagnostic {
+        code: GPU_ERR_COMMAND_STATE,
+        state: CMD_STATE_INVALID,
+        op_count: 0,
+        error_op: 0,
+        operation: CMD_OP_SET_VIEWPORT
+    };
+    print(command_diagnostic_ok(d_inv) ? 1 : 0);
+    print(command_diagnostic_failed(d_inv) ? 1 : 0);
+    print(command_diagnostic_has_error_op(d_inv) ? 1 : 0);
+    print(command_diagnostic_state_name(d_inv));
+    print(command_diagnostic_operation_name(d_inv));
+    let CommandDiagnostic d_inv_clean = CommandDiagnostic {
+        code: GPU_OK,
+        state: CMD_STATE_INVALID,
+        op_count: 0,
+        error_op: 0,
+        operation: 0
+    };
+    print(command_diagnostic_ok(d_inv_clean) ? 1 : 0);
+    print(command_diagnostic_failed(d_inv_clean) ? 1 : 0);
+    print(command_diagnostic_has_error_op(d_inv_clean) ? 1 : 0);
+    print(command_diagnostic_operation_name(d_inv_clean));
+
+    print("list_integration");
+    let result.Result<CommandList, int> made = CommandList.create(16);
+    switch (made) {
+        case Result.Ok(CommandList list): {
+            print(list.begin());
+            print(list.end_pass());
+            let CommandDiagnostic d_fail = list.diagnostic();
+            print(command_diagnostic_ok(d_fail) ? 1 : 0);
+            print(command_diagnostic_failed(d_fail) ? 1 : 0);
+            print(command_diagnostic_has_error_op(d_fail) ? 1 : 0);
+            print(command_diagnostic_state_name(d_fail));
+            print(command_diagnostic_operation_name(d_fail));
+            print(d_fail.error_op);
+            print(d_fail.op_count);
+            print(list.reset());
+            print(list.begin());
+            print(list.end());
+            let CommandDiagnostic d_submit = list.diagnostic();
+            print(command_diagnostic_ok(d_submit) ? 1 : 0);
+            print(command_diagnostic_failed(d_submit) ? 1 : 0);
+            print(command_diagnostic_state_name(d_submit));
+        }
+        case Result.Err(int err): {
+            print(err);
+            return 1;
+        }
+    }
+    print("util_ok");
+    return 0;
+}

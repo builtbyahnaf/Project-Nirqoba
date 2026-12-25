@@ -1,0 +1,425 @@
+module gpu_util;
+
+// Backend-independent GPU utility planners and validators. Everything in this
+// module is pure CPU logic: transfer range checks use the same alignment and
+// bounds rules the Vulkan backend enforces before recording copy/fill/readback
+// operations, mip-chain plans mirror image_mip_count/image_mip_dimension, and
+// staging plans give callers deterministic chunk sizes for upload batching.
+// Timestamp helpers handle counter wraparound, and diagnostic helpers classify
+// CommandDiagnostic snapshots without requiring a live device.
+
+import result;
+import gpu_types;
+import gpu_command;
+
+public const uint64 GPU_UTIL_UINT64_MAX = 0xFFFFFFFFFFFFFFFF;
+public const uint64 GPU_UTIL_COPY_ALIGNMENT = 4;
+
+// ---------------------------------------------------------------------------
+// Alignment helpers
+// ---------------------------------------------------------------------------
+
+public bool function is_power_of_two_u64(uint64 value) {
+    if (value == (0 as uint64)) {
+        return false;
+    }
+    return (value & (value - (1 as uint64))) == (0 as uint64);
+}
+
+// True when value is a multiple of a non-zero power-of-two alignment.
+public bool function is_aligned_u64(uint64 value, uint64 alignment) {
+    if (!is_power_of_two_u64(alignment)) {
+        return false;
+    }
+    return (value % alignment) == (0 as uint64);
+}
+
+// Rounds value up to the next multiple of alignment. Returns 0 when alignment
+// is not a power of two or when rounding would overflow uint64.
+public uint64 function align_up_u64(uint64 value, uint64 alignment) {
+    if (!is_power_of_two_u64(alignment)) {
+        return 0 as uint64;
+    }
+    let uint64 rem = value % alignment;
+    if (rem == (0 as uint64)) {
+        return value;
+    }
+    let uint64 add = alignment - rem;
+    if (value > GPU_UTIL_UINT64_MAX - add) {
+        return 0 as uint64;
+    }
+    return value + add;
+}
+
+// Rounds value down to the previous multiple of alignment. Returns 0 when
+// alignment is not a power of two.
+public uint64 function align_down_u64(uint64 value, uint64 alignment) {
+    if (!is_power_of_two_u64(alignment)) {
+        return 0 as uint64;
+    }
+    return value - (value % alignment);
+}
+
+public uint32 function align_up_u32(uint32 value, uint32 alignment) {
+    if (alignment == (0 as uint32)) {
+        return 0 as uint32;
+    }
+    let uint32 rem = value % alignment;
+    if (rem == (0 as uint32)) {
+        return value;
+    }
+    let uint32 add = alignment - rem;
+    return value + add;
+}
+
+// ---------------------------------------------------------------------------
+// Buffer transfer range validation
+// ---------------------------------------------------------------------------
+
+// Shared bounds and 4-byte alignment check for a single buffer range.
+private int function buffer_range_valid(
+    uint64 offset, uint64 size, uint64 buffer_size
+) {
+    if (size == (0 as uint64)) {
+        return GPU_ERR_INVALID_ARGUMENT;
+    }
+    if (!is_aligned_u64(offset, GPU_UTIL_COPY_ALIGNMENT)
+        || !is_aligned_u64(size, GPU_UTIL_COPY_ALIGNMENT)) {
+        return GPU_ERR_INVALID_ARGUMENT;
+    }
+    if (offset > buffer_size) {
+        return GPU_ERR_INVALID_ARGUMENT;
+    }
+    if (size > buffer_size - offset) {
+        return GPU_ERR_INVALID_ARGUMENT;
+    }
+    return GPU_OK;
+}
+
+// Validates a copy source or destination range on a single buffer.
+public int function buffer_copy_range_valid(
+    uint64 offset, uint64 size, uint64 buffer_size
+) {
+    return buffer_range_valid(offset, size, buffer_size);
+}
+
+// Validates a buffer-to-buffer copy touching two buffers.
+public int function buffer_copy_between_valid(
+    uint64 src_offset,
+    uint64 dst_offset,
+    uint64 size,
+    uint64 src_size,
+    uint64 dst_size
+) {
+    let int src_check = buffer_range_valid(src_offset, size, src_size);
+    if (src_check != GPU_OK) {
+        return src_check;
+    }
+    return buffer_range_valid(dst_offset, size, dst_size);
+}
+
+// Validates a fillBuffer range (offset and size are 4-byte aligned).
+public int function buffer_fill_range_valid(
+    uint64 offset, uint64 size, uint64 buffer_size
+) {
+    return buffer_range_valid(offset, size, buffer_size);
+}
+
+// Validates a buffer-to-host readback range.
+public int function buffer_readback_range_valid(
+    uint64 offset, uint64 size, uint64 buffer_size
+) {
+    return buffer_range_valid(offset, size, buffer_size);
+}
+
+// ---------------------------------------------------------------------------
+// Image transfer sizing
+// ---------------------------------------------------------------------------
+
+// Byte size of one tightly packed width x height region in the given format.
+// Returns 0 when the format has no known texel size or a dimension is zero.
+public uint64 function image_region_bytes(
+    uint32 width, uint32 height, int format
+) {
+    let int texel = format_byte_size(format);
+    if (texel <= 0 || width == (0 as uint32) || height == (0 as uint32)) {
+        return 0 as uint64;
+    }
+    let uint64 row = (width as uint64) * (texel as uint64);
+    if (height > (1 as uint32) && row > GPU_UTIL_UINT64_MAX / (height as uint64)) {
+        return 0 as uint64;
+    }
+    return row * (height as uint64);
+}
+
+// Validates an image-to-buffer or buffer-to-image copy of a tightly packed
+// region against the destination/source buffer size and the 4-byte copy
+// alignment used by the backend.
+public int function image_buffer_region_valid(
+    uint32 width,
+    uint32 height,
+    int format,
+    uint64 buffer_offset,
+    uint64 buffer_size
+) {
+    if (width == (0 as uint32) || height == (0 as uint32)) {
+        return GPU_ERR_INVALID_ARGUMENT;
+    }
+    if (format_byte_size(format) <= 0) {
+        return GPU_ERR_UNSUPPORTED;
+    }
+    let uint64 bytes = image_region_bytes(width, height, format);
+    if (bytes == (0 as uint64)) {
+        return GPU_ERR_INVALID_ARGUMENT;
+    }
+    return buffer_range_valid(buffer_offset, bytes, buffer_size);
+}
+
+// ---------------------------------------------------------------------------
+// Mip-chain planning
+// ---------------------------------------------------------------------------
+
+public struct MipChainPlan {
+    public uint32 width;
+    public uint32 height;
+    public uint32 depth;
+    public uint32 array_layers;
+    public uint32 level_count;
+    public uint32 last_width;
+    public uint32 last_height;
+    public uint32 last_depth;
+    public uint64 total_bytes;
+    public bool valid;
+}
+
+public MipChainPlan function mip_chain_plan_empty() {
+    return MipChainPlan {
+        width: 0 as uint32,
+        height: 0 as uint32,
+        depth: 0 as uint32,
+        array_layers: 0 as uint32,
+        level_count: 0 as uint32,
+        last_width: 0 as uint32,
+        last_height: 0 as uint32,
+        last_depth: 0 as uint32,
+        total_bytes: 0 as uint64,
+        valid: false
+    };
+}
+
+// Byte size of a single mip level across all array layers. Returns 0 when the
+// format is unknown, a dimension is zero, or the result overflows uint64.
+public uint64 function mip_level_bytes(
+    uint32 width,
+    uint32 height,
+    uint32 depth,
+    uint32 array_layers,
+    int format,
+    uint32 level
+) {
+    let int texel = format_byte_size(format);
+    if (texel <= 0 || array_layers == (0 as uint32)) {
+        return 0 as uint64;
+    }
+    let uint32 w = image_mip_dimension(width, level);
+    let uint32 h = image_mip_dimension(height, level);
+    let uint32 d = image_mip_dimension(depth, level);
+    if (w == (0 as uint32) || h == (0 as uint32) || d == (0 as uint32)) {
+        return 0 as uint64;
+    }
+    let uint64 max = GPU_UTIL_UINT64_MAX;
+    var uint64 bytes = w as uint64;
+    if (bytes > max / (h as uint64)) { return 0 as uint64; }
+    bytes = bytes * (h as uint64);
+    if (bytes > max / (d as uint64)) { return 0 as uint64; }
+    bytes = bytes * (d as uint64);
+    if (bytes > max / (texel as uint64)) { return 0 as uint64; }
+    bytes = bytes * (texel as uint64);
+    if (bytes > max / (array_layers as uint64)) { return 0 as uint64; }
+    bytes = bytes * (array_layers as uint64);
+    return bytes;
+}
+
+// Builds a full mip-chain plan for the given dimensions, format and layer
+// count. A plan is valid only when every level's byte size is representable.
+public MipChainPlan function mip_chain_plan(
+    uint32 width,
+    uint32 height,
+    uint32 depth,
+    uint32 array_layers,
+    int format
+) {
+    if (width == (0 as uint32) || height == (0 as uint32)
+        || depth == (0 as uint32) || array_layers == (0 as uint32)) {
+        return mip_chain_plan_empty();
+    }
+    if (format_byte_size(format) <= 0) {
+        return mip_chain_plan_empty();
+    }
+    let uint32 levels = image_mip_count(width, height, depth);
+    if (levels == (0 as uint32)) {
+        return mip_chain_plan_empty();
+    }
+    var uint64 total = 0 as uint64;
+    var uint32 level = 0 as uint32;
+    while (level < levels) {
+        let uint64 bytes = mip_level_bytes(
+            width, height, depth, array_layers, format, level);
+        if (bytes == (0 as uint64)) {
+            return mip_chain_plan_empty();
+        }
+        if (total > GPU_UTIL_UINT64_MAX - bytes) {
+            return mip_chain_plan_empty();
+        }
+        total = total + bytes;
+        level = level + (1 as uint32);
+    }
+    return MipChainPlan {
+        width: width,
+        height: height,
+        depth: depth,
+        array_layers: array_layers,
+        level_count: levels,
+        last_width: image_mip_dimension(width, levels - (1 as uint32)),
+        last_height: image_mip_dimension(height, levels - (1 as uint32)),
+        last_depth: image_mip_dimension(depth, levels - (1 as uint32)),
+        total_bytes: total,
+        valid: true
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Staging chunk planning
+// ---------------------------------------------------------------------------
+
+public struct StagingPlan {
+    public uint64 total_bytes;
+    public uint64 chunk_capacity;
+    public uint64 alignment;
+    public uint64 last_chunk_bytes;
+    public uint32 chunk_count;
+    public bool valid;
+}
+
+public StagingPlan function staging_plan_empty() {
+    return StagingPlan {
+        total_bytes: 0 as uint64,
+        chunk_capacity: 0 as uint64,
+        alignment: 0 as uint64,
+        last_chunk_bytes: 0 as uint64,
+        chunk_count: 0 as uint32,
+        valid: false
+    };
+}
+
+// Splits total_bytes into chunks no larger than chunk_limit, with each chunk
+// capacity rounded down to alignment. Invalid when total is zero, the limit
+// cannot hold one aligned chunk, alignment is not a power of two, or the
+// chunk count exceeds uint32 range.
+public StagingPlan function staging_plan(
+    uint64 total_bytes, uint64 chunk_limit, uint64 alignment
+) {
+    if (total_bytes == (0 as uint64) || chunk_limit == (0 as uint64)) {
+        return staging_plan_empty();
+    }
+    if (!is_power_of_two_u64(alignment)) {
+        return staging_plan_empty();
+    }
+    let uint64 capacity = align_down_u64(chunk_limit, alignment);
+    if (capacity == (0 as uint64)) {
+        return staging_plan_empty();
+    }
+    var uint64 count = total_bytes / capacity;
+    if ((total_bytes % capacity) != (0 as uint64)) {
+        count = count + (1 as uint64);
+    }
+    if (count == (0 as uint64) || count > (0xFFFFFFFF as uint64)) {
+        return staging_plan_empty();
+    }
+    let uint64 full_chunks = count - (1 as uint64);
+    let uint64 last = total_bytes - full_chunks * capacity;
+    return StagingPlan {
+        total_bytes: total_bytes,
+        chunk_capacity: capacity,
+        alignment: alignment,
+        last_chunk_bytes: last,
+        chunk_count: count as uint32,
+        valid: true
+    };
+}
+
+// Offset in the total transfer stream where chunk `index` starts.
+public uint64 function staging_chunk_offset(
+    StagingPlan plan, uint32 index
+) {
+    if (!plan.valid || index >= plan.chunk_count) {
+        return 0 as uint64;
+    }
+    return (index as uint64) * plan.chunk_capacity;
+}
+
+// ---------------------------------------------------------------------------
+// Timestamp math
+// ---------------------------------------------------------------------------
+
+// Wraparound-safe delta between two monotonically increasing GPU timestamp
+// values. If end is behind start the calculation assumes a single wrap of the
+// 64-bit counter.
+public uint64 function timestamp_delta(uint64 start, uint64 end) {
+    if (end >= start) {
+        return end - start;
+    }
+    return (GPU_UTIL_UINT64_MAX - start) + (1 as uint64) + end;
+}
+
+// Non-wrapping delta that reports zero when end is behind start.
+public uint64 function timestamp_delta_clamped(uint64 start, uint64 end) {
+    if (end >= start) {
+        return end - start;
+    }
+    return 0 as uint64;
+}
+
+public uint64 function timestamp_micros(uint64 delta_ns) {
+    return delta_ns / (1000 as uint64);
+}
+
+public uint64 function timestamp_millis(uint64 delta_ns) {
+    return delta_ns / (1000000 as uint64);
+}
+
+// ---------------------------------------------------------------------------
+// Command diagnostic helpers
+// ---------------------------------------------------------------------------
+
+// True when a diagnostic snapshot represents a clean recording: no error code
+// and the command list is not in the explicitly invalidated state.
+public bool function command_diagnostic_ok(CommandDiagnostic diag) {
+    return diag.code == GPU_OK && diag.state != CMD_STATE_INVALID;
+}
+
+// True when a diagnostic snapshot carries an error or an invalid state.
+public bool function command_diagnostic_failed(CommandDiagnostic diag) {
+    return diag.code != GPU_OK || diag.state == CMD_STATE_INVALID;
+}
+
+// True when the error index points at a recorded failure within the list.
+public bool function command_diagnostic_has_error_op(CommandDiagnostic diag) {
+    return diag.code != GPU_OK && diag.error_op >= 0
+        && diag.error_op <= diag.op_count;
+}
+
+// Names the diagnostic's state using the shared command state vocabulary.
+public string function command_diagnostic_state_name(CommandDiagnostic diag) {
+    return command_state_name(diag.state);
+}
+
+// Names the diagnostic's failing operation using the shared op vocabulary.
+public string function command_diagnostic_operation_name(
+    CommandDiagnostic diag
+) {
+    if (diag.code == GPU_OK) {
+        return "none";
+    }
+    return command_op_name(diag.operation);
+}
