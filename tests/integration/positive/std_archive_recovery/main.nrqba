@@ -1,0 +1,236 @@
+import archive;
+import compression;
+import fs;
+import list;
+import result;
+import string;
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function text_equals(string path, string expected) {
+    let result.Result<string_owned, int> loaded = fs.read_text(path);
+    switch (loaded) {
+        case Result.Ok(string_owned text): { return text == expected; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function crc_of(string text) {
+    var list.List<uint8> data = bytes_of(text);
+    return (compression.crc32(&data) as int64) as int;
+}
+
+bool function extraction_fails_with(string dest, int wanted) {
+    var list.List<uint8> payload = bytes_of("new");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    let added = writer.add_file_with_options("new.txt", &payload, 0, archive.METHOD_STORED);
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            var archive.ExtractOptions options = archive.default_extract_options();
+            options.overwrite = true;
+            let result.Result<bool, int> outcome =
+                archive.extract_archive_bytes(&data, dest, options);
+            switch (outcome) {
+                case Result.Ok(bool value): { return false; }
+                case Result.Err(int code): { return code == wanted; }
+            }
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function report_matches(
+    result.Result<archive.RecoveryReport, int> outcome,
+    int removed_files,
+    int restored_files,
+    int removed_dirs,
+    int removed_backups,
+    bool root_removed,
+    bool complete
+) {
+    switch (outcome) {
+        case Result.Ok(archive.RecoveryReport report): {
+            return report.removed_files == removed_files &&
+                report.restored_files == restored_files &&
+                report.removed_dirs == removed_dirs &&
+                report.removed_backups == removed_backups &&
+                report.root_removed == root_removed &&
+                report.complete == complete;
+        }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+bool function recovery_fails_with(string dest, int wanted) {
+    let result.Result<archive.RecoveryReport, int> outcome = archive.recover_extraction(dest);
+    switch (outcome) {
+        case Result.Ok(archive.RecoveryReport report): { return false; }
+        case Result.Err(int code): { return code == wanted; }
+    }
+    return false;
+}
+
+void function cleanup() {
+    fs.remove_dir_all("recover_ok");
+    fs.remove_dir_all("recover_bad_crc");
+    fs.remove_dir_all("recover_unconfirmed");
+    fs.remove_dir_all("recover_root_new");
+    fs.remove_dir_all("recover_traversal");
+    fs.remove_dir_all("recover_clean_run");
+}
+
+void function check_clean_extraction_leaves_no_journal() {
+    let string dest = "recover_clean_run";
+    fs.create_dir_all(dest);
+    fs.write_text(dest + "/old.txt", "old");
+    var list.List<uint8> payload = bytes_of("fresh");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    let added = writer.add_file_with_options("old.txt", &payload, 0, archive.METHOD_STORED);
+    print(added.is_ok());
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            var archive.ExtractOptions options = archive.default_extract_options();
+            options.overwrite = true;
+            let result.Result<bool, int> outcome =
+                archive.extract_archive_bytes(&data, dest, options);
+            switch (outcome) {
+                case Result.Ok(bool value): { print(value); }
+                case Result.Err(int code): { print("extract_err"); }
+            }
+        }
+        case Result.Err(int code): { print(false); }
+    }
+    print(text_equals(dest + "/old.txt", "fresh"));
+    print(!fs.exists(dest + "/nrqba_archive_backup"));
+    print(recovery_fails_with(dest, archive.ERR_NOT_FOUND));
+}
+
+void function check_successful_recovery() {
+    let string dest = "recover_ok";
+    fs.create_dir_all(dest + "/existing_dir");
+    fs.write_text(dest + "/keep.txt", "original");
+    let string original = "original";
+    let string_owned journal =
+        "nrqba-extract-journal-v1\n" +
+        "R\t1\n" +
+        "D\t1\texisting_dir\n" +
+        "D\t0\tcreated_dir\n" +
+        "D\t0\tcreated_dir/nested\n" +
+        "F\t0\tcreated.txt\n" +
+        "F\t0\tcreated_dir/nested/new.txt\n" +
+        "F\t1\tkeep.txt\tbackup_0.tmp\n" +
+        "K\tbackup_0.tmp\t" + string.from_int(original.length) + "\t" +
+        string.from_int(crc_of(original)) + "\n";
+    fs.create_dir_all(dest + "/nrqba_archive_backup");
+    fs.write_text(dest + "/nrqba_archive_backup/backup_0.tmp", original);
+    fs.write_text(dest + "/nrqba_archive_backup/journal.txt", journal);
+    fs.write_text(dest + "/created.txt", "extracted-new");
+    fs.create_dir_all(dest + "/created_dir/nested");
+    fs.write_text(dest + "/created_dir/nested/new.txt", "partial");
+    fs.write_text(dest + "/keep.txt", "replaced");
+
+    // A second extraction must not trample an unrecovered journal.
+    print(extraction_fails_with(dest, archive.ERR_RECOVERY_REQUIRED));
+
+    let result.Result<archive.RecoveryReport, int> outcome =
+        archive.recover_extraction(dest);
+    print(report_matches(outcome, 2, 1, 2, 1, false, true));
+    print(!fs.exists(dest + "/created.txt"));
+    print(!fs.exists(dest + "/created_dir"));
+    print(fs.is_dir(dest + "/existing_dir"));
+    print(text_equals(dest + "/keep.txt", "original"));
+    print(!fs.exists(dest + "/nrqba_archive_backup"));
+}
+
+void function check_unverified_backup_is_not_restored() {
+    let string dest = "recover_bad_crc";
+    fs.create_dir_all(dest + "/nrqba_archive_backup");
+    fs.write_text(dest + "/keep.txt", "modified");
+    fs.write_text(dest + "/nrqba_archive_backup/backup_0.tmp", "original");
+    let string_owned journal =
+        "nrqba-extract-journal-v1\n" +
+        "R\t1\n" +
+        "F\t1\tkeep.txt\tbackup_0.tmp\n" +
+        "K\tbackup_0.tmp\t8\t0\n";
+    fs.write_text(dest + "/nrqba_archive_backup/journal.txt", journal);
+    let result.Result<archive.RecoveryReport, int> outcome =
+        archive.recover_extraction(dest);
+    print(report_matches(outcome, 0, 0, 0, 0, false, false));
+    print(text_equals(dest + "/keep.txt", "modified"));
+    print(fs.exists(dest + "/nrqba_archive_backup/journal.txt"));
+    print(fs.exists(dest + "/nrqba_archive_backup/backup_0.tmp"));
+}
+
+void function check_unconfirmed_backup_preserves_target() {
+    let string dest = "recover_unconfirmed";
+    fs.create_dir_all(dest + "/nrqba_archive_backup");
+    fs.write_text(dest + "/keep.txt", "untouched");
+    fs.write_text(dest + "/nrqba_archive_backup/backup_0.tmp", "untouched");
+    let string_owned journal =
+        "nrqba-extract-journal-v1\n" +
+        "R\t1\n" +
+        "F\t1\tkeep.txt\tbackup_0.tmp\n";
+    fs.write_text(dest + "/nrqba_archive_backup/journal.txt", journal);
+    let result.Result<archive.RecoveryReport, int> outcome =
+        archive.recover_extraction(dest);
+    print(report_matches(outcome, 0, 0, 0, 1, false, true));
+    print(text_equals(dest + "/keep.txt", "untouched"));
+    print(!fs.exists(dest + "/nrqba_archive_backup"));
+}
+
+void function check_created_root_is_removed() {
+    let string dest = "recover_root_new";
+    fs.create_dir_all(dest + "/nrqba_archive_backup");
+    fs.write_text(dest + "/stale.txt", "partial");
+    let string_owned journal =
+        "nrqba-extract-journal-v1\n" +
+        "R\t0\n" +
+        "F\t0\tstale.txt\n";
+    fs.write_text(dest + "/nrqba_archive_backup/journal.txt", journal);
+    let result.Result<archive.RecoveryReport, int> outcome =
+        archive.recover_extraction(dest);
+    print(report_matches(outcome, 1, 0, 0, 0, true, true));
+    print(!fs.exists(dest));
+}
+
+void function check_malformed_journal_is_rejected() {
+    let string dest = "recover_traversal";
+    fs.create_dir_all(dest + "/nrqba_archive_backup");
+    fs.write_text(dest + "/keep.txt", "keep");
+    let string_owned journal =
+        "nrqba-extract-journal-v1\n" +
+        "R\t1\n" +
+        "F\t0\t../escape.txt\n";
+    fs.write_text(dest + "/nrqba_archive_backup/journal.txt", journal);
+    print(recovery_fails_with(dest, archive.ERR_MALFORMED));
+    print(text_equals(dest + "/keep.txt", "keep"));
+    print(fs.exists(dest + "/nrqba_archive_backup/journal.txt"));
+}
+
+int function main() {
+    cleanup();
+    check_clean_extraction_leaves_no_journal();
+    check_successful_recovery();
+    check_unverified_backup_is_not_restored();
+    check_unconfirmed_backup_preserves_target();
+    check_created_root_is_removed();
+    check_malformed_journal_is_rejected();
+    cleanup();
+    print("archive_recovery_ok");
+    return 0;
+}
