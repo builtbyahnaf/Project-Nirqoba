@@ -757,12 +757,22 @@ Notes:
 - Objects keep a lazy internal open-addressing key index in addition to their
   ordered child slice, so `get`/`has_key` do not walk every entry. The index is
   empty until the first object entry is added, starts at 16 slots, validates
-  slots against the live parent and entry key, and doubles then rebuilds when
-  an insertion would pass half capacity. Replacing an existing key updates its
+  slots against the live parent and entry key, and doubles when an insertion
+  would pass half capacity. Since `1.151-beta`, growth and shrink use a
+  slot-table `index_rehash` (scanning the occupied old table) instead of
+  rebuilding from the whole node pool. Replacing an existing key updates its
   index slot in place and keeps its child position. Removing a key uses
   backward-shift deletion to close the probe hole, so stale slots do not
-  accumulate under replace/remove churn. The public API and entry order are
-  unchanged.
+  accumulate under replace/remove churn.
+- Large object indices shrink after bulk removals: when a table above 1024
+  slots has fewer than `capacity / 64` live entries, `object_remove` rehashes
+  it down to the larger of 1024 slots and the power of two that keeps load at
+  or below one half. The 1024-slot floor deliberately leaves smaller tables
+  alone (including a 512-entry object that is cleared and repopulated), trading
+  negligible memory there for avoiding repeated re-growth rehashes. One bulk
+  removal therefore normally causes a single shrink rebuild. This addresses the
+  former unbounded-growth-after-removals limit while keeping the public API and
+  entry order unchanged.
 - `get`/`has_key` look up object properties. `at` indexes array elements or
   object entries by insertion order through the direct child slice; `key_at`
   returns an entry key and `value_at` is an alias of `at`.
@@ -1026,7 +1036,12 @@ Integration fixtures:
   index growth and rebuild, duplicate-key first-position/last-value rules,
   replacement, first/middle/last removal, detached-node reuse, sibling object
   isolation, serialization order, numeric boundary parsing and escape
-  round-trips.
+  round-trips. Since `1.151-beta`, also removes most entries of a 2500-key
+  object to exercise the shrink-to-floor rebuild, then checks retained lookups,
+  entry order, later insertion and serialization.
+- `tests/integration/positive/string_builder_append_range/` (`1.151-beta`):
+  range-copy bounds/negative/non-positive-length behavior and builder growth
+  across repeated range appends.
 - `tests/integration/positive/std_json_mutation_positions/` — positional
   `at`/`key_at`/`value_at`, `entry_key` and `first_child_of`/`next_sibling_of`
   consistency after replacement, compaction and repeated removal, plus array
