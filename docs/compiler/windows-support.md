@@ -1,11 +1,11 @@
 # Windows Support
 
-**Status:** implemented and validated on Windows x64 for `1.134-beta`. The
-source tree keeps Windows and POSIX runtime backends, but only Windows x64
-was built and tested in this milestone.
+**Status:** implemented and validated on Windows x64 through `1.138-beta`.
+The source tree keeps Windows and POSIX runtime backends, but only Windows
+x64 was built and tested in this milestone.
 
 Windows x64 is the primary supported target and the host used for every
-validation run recorded for `1.134-beta`.
+validation run recorded for `1.138-beta`.
 
 ## Defaults on Windows
 
@@ -58,7 +58,16 @@ string function surface_name() { return "portable"; }
   facade (see [platform-abstraction.md](platform-abstraction.md) and
   [docs/portable-programming.md](../portable-programming.md)).
 - `@repr(C)` structs may combine with `@cfg` in either order for ABI-exact
-  layout on Windows.
+  layout on Windows. `@cfg` may also sit on struct fields and class/interface/
+  impl members, so Windows-only handles or reserve fields are excluded from
+  layout and conformance on other targets and vice versa.
+- Windows implementations of a portable module can live under
+  `lib/platform/windows/` (or a more specific selector such as
+  `windows-x86_64`/`windows-x86_64-msvc`), selected only for Windows targets
+  without changing the import name. No applicable Windows implementation
+  reports `NRQ2020`; ambiguous selectors report `NRQ2019`.
+- `--cfg-symbol=<name>` toggles `@cfg(config("..."))` branches without
+  changing the Windows target, ABI or capability defaults.
 - The existing `fs` secure-open guarantees, console handling, process
   launching and networking behavior documented in `docs/system-programming.md`,
   `docs/io.md` and `docs/networking.md` are unchanged by this milestone.
@@ -75,8 +84,13 @@ string function surface_name() { return "portable"; }
   but not link or run a Linux executable.
 - Capability overrides are compile-time contracts only; they do not disable
   runtime features or change linking.
-- No `@cfg` on fields, statements or expressions, and no conditional
-  annotations other than `@cfg`.
+- No statement-level or expression-level `@cfg` and no `cfg_attr`-style
+  conditional annotations. Structs cannot declare methods, and nested struct
+  bodies cannot declare nested types, so `@cfg` members apply to fields there
+  and to methods on classes/interfaces/impls/traits.
+- Platform selector directory names match OS, arch, ABI and environment
+  components only; vendor and pointer width require in-source `@cfg`.
 - The GPU/Graphics subsystem is out of scope for this milestone and was not
   modified or validated here; the pre-existing uncommitted GPU documentation
-  changes in the workspace were left untouched.
+  changes in the workspace were left untouched and `Nirqoba-Graphics` remains
+  a separate repository.
