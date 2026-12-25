@@ -1,0 +1,12 @@
+[package]
+name = "gpu_win32_multiframe"
+version = "1.125.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "gpu_win32_multiframe"
+path = "src/main.nrqba"
+
+[dependencies]
+gpu = { path = "../../../../lib/gpu" }
+win32 = { path = "../../../../lib/win32" }

@@ -1,0 +1,457 @@
+import result;
+import list;
+import fs;
+import gpu_types;
+import gpu_presentation;
+import gpu_descriptor;
+import gpu_shader;
+import gpu_pipeline;
+import gpu_command;
+import gpu_vulkan;
+import gpu_win32;
+import win32;
+
+// Hardware integration fixture for multi-frame orchestration: configures three
+// frames in flight, records/submits/presents three frames back to back without
+// waiting between them, verifies frame-resource binding and the rejection of
+// frame-count changes while work is in flight, waits all frames, then resizes
+// the swapchain and reuses a slot after waiting.
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+void function put_u32_le(borrow mut ptr uint8 dst, int offset, uint32 value) {
+    dst[offset] = (value & (0xFF as uint32)) as uint8;
+    dst[offset + 1] = ((value >> (8 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 2] = ((value >> (16 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 3] = ((value >> (24 as uint32)) & (0xFF as uint32)) as uint8;
+}
+
+void function put_vertex(
+    borrow mut ptr uint8 dst, int base,
+    uint32 px, uint32 py,
+    uint32 cr, uint32 cg, uint32 cb
+) {
+    put_u32_le(dst, base, px);
+    put_u32_le(dst, base + 4, py);
+    put_u32_le(dst, base + 8, 0x00000000 as uint32);
+    put_u32_le(dst, base + 12, 0x3F800000 as uint32);
+    put_u32_le(dst, base + 16, cr);
+    put_u32_le(dst, base + 20, cg);
+    put_u32_le(dst, base + 24, cb);
+    put_u32_le(dst, base + 28, 0x3F800000 as uint32);
+}
+
+int function load_shader(
+    borrow ptr VulkanGpu gpu,
+    string path,
+    borrow mut ptr GpuHandle out
+) {
+    let result.Result<ShaderModule, ShaderDiagnostic> parsed =
+        load_shader_module_file(path);
+    switch (parsed) {
+        case Result.Ok(ShaderModule meta): {
+            let result.Result<list.List<uint8>, int> raw = read_bytes(path);
+            switch (raw) {
+                case Result.Ok(list.List<uint8> bytes): {
+                    var list.List<uint8> shader_bytes = bytes;
+                    switch ((*gpu).create_shader_module(&meta, &shader_bytes)) {
+                        case Result.Ok(GpuHandle h): {
+                            (*out) = h;
+                            return GPU_OK;
+                        }
+                        case Result.Err(int err): { return err; }
+                    }
+                }
+                case Result.Err(int err): { return err; }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): { return diag.code; }
+    }
+    return GPU_ERR_SHADER_IO;
+}
+
+// Records, submits, and presents one swapchain frame without waiting for it.
+// Returns the summed status codes and stores the chosen slot.
+int function submit_frame(
+    borrow ptr VulkanGpu gpu,
+    GpuHandle pipeline,
+    GpuHandle vbuf,
+    int width,
+    int height,
+    borrow mut ptr int out_slot
+) {
+    var int frame_slot = 0;
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int chosen): { frame_slot = chosen; }
+        case Result.Err(int err): {
+            print("begin_err");
+            print(err);
+            return err;
+        }
+    }
+    (*out_slot) = frame_slot;
+    var int fail = 0;
+    let result.Result<CommandList, int> list_made = CommandList.create(16);
+    switch (list_made) {
+        case Result.Ok(CommandList list): {
+            fail = fail + list.begin();
+            fail = fail + list.begin_swapchain_pass(
+                0.0 as float, 0.0 as float, 1.0 as float, 1.0 as float,
+                1.0 as float, CMD_CLEAR_COLOR);
+            fail = fail + list.bind_graphics_pipeline(pipeline);
+            fail = fail + list.set_viewport(ViewportDesc {
+                x: 0.0 as float,
+                y: 0.0 as float,
+                width: width as float,
+                height: height as float,
+                min_depth: 0.0 as float,
+                max_depth: 1.0 as float
+            });
+            fail = fail + list.set_scissor(0, 0, width, height);
+            fail = fail + list.bind_vertex_buffer(vbuf, 0 as uint32);
+            fail = fail + list.draw(
+                6 as uint32, 1 as uint32, 0 as uint32, 0 as uint32);
+            fail = fail + list.end_pass();
+            fail = fail + list.end();
+            print("record");
+            print(fail);
+            fail = fail + (*gpu).bind_frame_resource(vbuf);
+            fail = fail + (*gpu).bind_frame_local(vbuf);
+            print("bind");
+            print((*gpu).frame_resource_count(frame_slot) > 0 ? 1 : 0);
+            fail = fail + (*gpu).execute_command_list(&list);
+            if (fail == 0) {
+                fail = fail + (*gpu).end_frame();
+                fail = fail + (*gpu).present_frame();
+            }
+        }
+        case Result.Err(int err): {
+            fail = fail + err;
+        }
+    }
+    return fail;
+}
+
+int function run_multiframe(
+    borrow ptr VulkanGpu gpu,
+    borrow ptr win32.NativeWindow window
+) {
+    if (!(*gpu).supports_presentation()) {
+        print("no_presentation");
+        return 1;
+    }
+    print("presentation_ok");
+    var GpuHandle surface = handle_null();
+    switch (gpu_win32.create_surface(gpu, window)) {
+        case Result.Ok(GpuHandle h): { surface = h; }
+        case Result.Err(int err): {
+            print("surface_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("surface_ok");
+
+    var GpuHandle swapchain = handle_null();
+    switch ((*gpu).create_swapchain(
+        surface, 320, 240, GPU_FORMAT_UNKNOWN, GPU_PRESENT_MODE_AUTO, 0)) {
+        case Result.Ok(GpuHandle h): { swapchain = h; }
+        case Result.Err(int err): {
+            print("swapchain_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("swapchain_ok");
+    var SwapchainConfig cfg = SwapchainConfig {
+        width: 0,
+        height: 0,
+        format: GPU_FORMAT_UNKNOWN,
+        present_mode: GPU_PRESENT_MODE_INVALID,
+        image_count: 0,
+        usage: 0 as uint32
+    };
+    switch ((*gpu).swapchain_config(swapchain)) {
+        case Result.Ok(SwapchainConfig c): { cfg = c; }
+        case Result.Err(int err): {
+            print("config_err");
+            print(err);
+            return 1;
+        }
+    }
+    let int cfg_ok = (cfg.width > 0 && cfg.height > 0 && cfg.image_count >= 2
+        && format_is_color_target(cfg.format)) ? 1 : 0;
+    print("config");
+    print(cfg_ok);
+    if (cfg_ok != 1) { return 1; }
+
+    var GpuHandle vert_shader = handle_null();
+    var GpuHandle frag_shader = handle_null();
+    let int s0 = load_shader(gpu, "assets/spv/quad.vert.spv", &vert_shader);
+    let int s1 = load_shader(gpu, "assets/spv/quad.frag.spv", &frag_shader);
+    if (s0 + s1 != 0) {
+        print("shader_err");
+        print(s0 + s1);
+        return 1;
+    }
+    print("shaders");
+    print(2);
+
+    var GpuHandle dummy_layout = handle_null();
+    let result.Result<DescriptorLayout, int> layout_made =
+        DescriptorLayout.create(4);
+    switch (layout_made) {
+        case Result.Ok(DescriptorLayout layout): {
+            // The graphics pipeline currently requires a descriptor set layout
+            // handle; one unused binding satisfies that until empty layouts
+            // are accepted.
+            if (bool_status(layout.add_binding(DescriptorBinding {
+                binding: 0 as uint32,
+                kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+                count: 1 as uint32,
+                stages: GPU_SHADER_VERTEX | GPU_SHADER_FRAGMENT
+            })) != 0) {
+                print("layout_binding_err");
+                return 1;
+            }
+            switch ((*gpu).create_descriptor_layout(&layout)) {
+                case Result.Ok(GpuHandle h): { dummy_layout = h; }
+                case Result.Err(int err): {
+                    print("layout_err");
+                    print(err);
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(int err): {
+            print("layout_create_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("layout");
+    print(handle_is_null(dummy_layout) ? 0 : 1);
+
+    var GpuHandle vbuf = handle_null();
+    let uint32 vb_usage = GPU_BUFFER_USAGE_VERTEX | GPU_BUFFER_USAGE_TRANSFER_DST;
+    switch ((*gpu).create_buffer(BufferDesc {
+        size: 192 as uint64,
+        usage: vb_usage,
+        memory_hint: GPU_MEMORY_DEVICE
+    })) {
+        case Result.Ok(GpuHandle h): { vbuf = h; }
+        case Result.Err(int err): {
+            print("buffer_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("buffer");
+    print(handle_is_null(vbuf) ? 0 : 1);
+    var ptr uint8 vertex_bytes = memory.allocate<uint8>(192);
+    if (vertex_bytes == nullptr) { return 1; }
+    let uint32 red = 0x3F800000 as uint32;
+    let uint32 zero = 0x00000000 as uint32;
+    let uint32 neg_q = 0xBF400000 as uint32;
+    let uint32 pos_q = 0x3F400000 as uint32;
+    put_vertex(vertex_bytes, 0, neg_q, neg_q, red, zero, zero);
+    put_vertex(vertex_bytes, 32, pos_q, neg_q, red, zero, zero);
+    put_vertex(vertex_bytes, 64, neg_q, pos_q, red, zero, zero);
+    put_vertex(vertex_bytes, 96, neg_q, pos_q, red, zero, zero);
+    put_vertex(vertex_bytes, 128, pos_q, neg_q, red, zero, zero);
+    put_vertex(vertex_bytes, 160, pos_q, pos_q, red, zero, zero);
+    let int v_upload = (*gpu).upload_buffer(vbuf, vertex_bytes, 192);
+    memory.deallocate(vertex_bytes);
+    if (v_upload != 0) {
+        print("upload_err");
+        print(v_upload);
+        return 1;
+    }
+
+    var GraphicsPipelineDesc pipe =
+        pipeline_desc_default(vert_shader, frag_shader, dummy_layout);
+    let int b_add = pipeline_desc_add_binding(&pipe, VertexBindingDesc {
+        binding: 0 as uint32,
+        stride: 32 as uint32,
+        input_rate: GPU_VERTEX_RATE_VERTEX
+    });
+    let int a0_add = pipeline_desc_add_attribute(&pipe, VertexAttributeDesc {
+        location: 0 as uint32,
+        binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT,
+        offset: 0 as uint32
+    });
+    let int a1_add = pipeline_desc_add_attribute(&pipe, VertexAttributeDesc {
+        location: 1 as uint32,
+        binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT,
+        offset: 16 as uint32
+    });
+    let int c_add = pipeline_desc_add_color_target(&pipe, cfg.format);
+    print("pipeline_desc");
+    print(b_add + a0_add + a1_add + c_add);
+
+    var GpuHandle pipeline = handle_null();
+    switch ((*gpu).create_graphics_pipeline(pipe)) {
+        case Result.Ok(GpuHandle h): { pipeline = h; }
+        case Result.Err(int err): {
+            print("pipeline_err");
+            print(err);
+            return 1;
+        }
+    }
+    print("pipeline");
+    print(handle_is_null(pipeline) ? 1 : 0);
+
+    let int fif3 = (*gpu).set_frames_in_flight(3);
+    print("fif");
+    print(fif3);
+    print((*gpu).frames_in_flight());
+
+    var int slot0 = 0;
+    let int f0 = submit_frame(
+        gpu, pipeline, vbuf, cfg.width, cfg.height, &slot0);
+    print("frame");
+    print(slot0);
+    print("frame_status");
+    print(f0);
+    print("frame_in_flight");
+    print((*gpu).frame_in_flight_count() == 1 ? 1 : 0);
+    let int fif_reject = (*gpu).set_frames_in_flight(2);
+    print("fif_reject");
+    print(fif_reject == GPU_ERR_FRAME_IN_FLIGHT ? 1 : 0);
+
+    var int slot1 = 0;
+    let int f1 = submit_frame(
+        gpu, pipeline, vbuf, cfg.width, cfg.height, &slot1);
+    print("frame");
+    print(slot1);
+    print("frame_status");
+    print(f1);
+    var int slot2 = 0;
+    let int f2 = submit_frame(
+        gpu, pipeline, vbuf, cfg.width, cfg.height, &slot2);
+    print("frame");
+    print(slot2);
+    print("frame_status");
+    print(f2);
+    print("in_flight_three");
+    print((*gpu).frame_in_flight_count() == 3 ? 1 : 0);
+    print("counters");
+    print((*gpu).presentation_acquire_count() == (3 as uint64) ? 1 : 0);
+    print((*gpu).presentation_present_count() == (3 as uint64) ? 1 : 0);
+
+    let int waited_all = (*gpu).wait_all_frames();
+    print("wait_all");
+    print(waited_all);
+    print("waited");
+    print(((*gpu).frame_in_flight_count() == 0
+        && (*gpu).frame_waited_count() == (3 as uint64)) ? 1 : 0);
+
+    let int fif2 = (*gpu).set_frames_in_flight(2);
+    print("fif_two");
+    print(fif2);
+    print((*gpu).frames_in_flight());
+
+    let int resize_req = (*gpu).request_resize(400, 300);
+    print("resize_req");
+    print(resize_req == GPU_ERR_SWAPCHAIN_OUT_OF_DATE ? 1 : 0);
+    var int resize_block = 0;
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int chosen): { resize_block = 0; }
+        case Result.Err(int err): { resize_block = err; }
+    }
+    print("resize_blocked");
+    print(resize_block == GPU_ERR_SWAPCHAIN_OUT_OF_DATE ? 1 : 0);
+    let int resized = (*gpu).swapchain_resize(swapchain, 400, 300);
+    print("resize_apply");
+    print(resized == GPU_OK ? 1 : 0);
+    var SwapchainConfig cfg2 = cfg;
+    switch ((*gpu).swapchain_config(swapchain)) {
+        case Result.Ok(SwapchainConfig c): { cfg2 = c; }
+        case Result.Err(int err): { print("config2_err"); print(err); return 1; }
+    }
+
+    var int rslot0 = 0;
+    let int r0 = submit_frame(
+        gpu, pipeline, vbuf, cfg2.width, cfg2.height, &rslot0);
+    print("frame");
+    print(rslot0);
+    print("frame_status");
+    print(r0);
+    var int rslot1 = 0;
+    let int r1 = submit_frame(
+        gpu, pipeline, vbuf, cfg2.width, cfg2.height, &rslot1);
+    print("frame");
+    print(rslot1);
+    print("frame_status");
+    print(r1);
+    let int waited_two = (*gpu).wait_all_frames();
+    print("wait_all2");
+    print(waited_two);
+
+    var int rslot2 = 0;
+    let int r2 = submit_frame(
+        gpu, pipeline, vbuf, cfg2.width, cfg2.height, &rslot2);
+    print("reuse_frame");
+    print(rslot2);
+    print("frame_status");
+    print(r2);
+    let int waited_last = (*gpu).wait_slot(rslot2);
+    print("wait_last");
+    print(waited_last);
+    print("counters_total");
+    print((*gpu).presentation_acquire_count() == (6 as uint64) ? 1 : 0);
+    print((*gpu).presentation_present_count() == (6 as uint64) ? 1 : 0);
+
+    print("cleanup");
+    print(bool_status((*gpu).release_resource(pipeline)));
+    print(bool_status((*gpu).release_resource(vbuf)));
+    print(bool_status((*gpu).release_resource(dummy_layout)));
+    print(bool_status((*gpu).release_resource(vert_shader)));
+    print(bool_status((*gpu).release_resource(frag_shader)));
+    print(bool_status((*gpu).release_resource(swapchain)));
+    print(bool_status((*gpu).release_resource(surface)));
+    print((*gpu).live_resource_count());
+    return 0;
+}
+
+int function main() {
+    var win32.NativeWindow window = win32.NativeWindow.create(
+        "NirqobaGpuMultiFrame",
+        "Nirqoba GPU MultiFrame",
+        320 as int32,
+        240 as int32,
+        false
+    );
+    if (!window.is_valid()) {
+        print("window_failed");
+        return 1;
+    }
+    print("window_ok");
+    let result.Result<VulkanGpu, int> gpu_made = VulkanGpu.create(64);
+    var int status = 0;
+    switch (gpu_made) {
+        case Result.Ok(VulkanGpu gpu): {
+            status = run_multiframe(&gpu, &window);
+            print("shutdown");
+            print(gpu.shutdown());
+        }
+        case Result.Err(int err): {
+            print("gpu_err");
+            print(err);
+            status = 1;
+        }
+    }
+    window.destroy();
+    if (status == 0) {
+        print("multiframe_ok");
+    }
+    return status;
+}

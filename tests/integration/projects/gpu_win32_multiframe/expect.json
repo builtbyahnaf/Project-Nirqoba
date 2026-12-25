@@ -1,0 +1,19 @@
+{
+  "mode": "project_run",
+  "module_paths": [
+    "../../../../lib/gpu",
+    "../../../../lib/win32"
+  ],
+  "pre_run": [
+    [
+      "{python}",
+      "make_spirv.py"
+    ]
+  ],
+  "requires_vulkan": true,
+  "expect_exit": 0,
+  "platforms": [
+    "win32"
+  ],
+  "expect_stdout": "window_ok\npresentation_ok\nsurface_ok\nswapchain_ok\nconfig\n1\nshaders\n2\nlayout\n1\nbuffer\n1\npipeline_desc\n0\npipeline\n0\nfif\n0\n3\nrecord\n0\nbind\n1\nframe\n0\nframe_status\n0\nframe_in_flight\n1\nfif_reject\n1\nrecord\n0\nbind\n1\nframe\n1\nframe_status\n0\nrecord\n0\nbind\n1\nframe\n2\nframe_status\n0\nin_flight_three\n1\ncounters\n1\n1\nwait_all\n0\nwaited\n1\nfif_two\n0\n2\nresize_req\n1\nresize_blocked\n1\nresize_apply\n1\nrecord\n0\nbind\n1\nframe\n0\nframe_status\n0\nrecord\n0\nbind\n1\nframe\n1\nframe_status\n0\nwait_all2\n0\nrecord\n0\nbind\n1\nreuse_frame\n0\nframe_status\n0\nwait_last\n0\ncounters_total\n1\n1\ncleanup\n0\n0\n0\n0\n0\n0\n0\n0\nshutdown\n0\nmultiframe_ok\n"
+}
