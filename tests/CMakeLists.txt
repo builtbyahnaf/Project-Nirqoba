@@ -13,6 +13,7 @@ add_executable(nirqoba_unit_tests
   unit/lexer_test.cpp
   unit/parser_test.cpp
   unit/cfg_test.cpp
+  unit/cfg_semantics_test.cpp
   unit/sema_test.cpp
   unit/symbol_table_test.cpp
   unit/comptime_test.cpp
