@@ -21919,6 +21919,16 @@ Type TypeChecker::check_call(CallExpr& call) {
     return Type::void_type();
   }
 
+  // A local value named `event` or `timer` keeps method-call precedence over
+  // the builtin namespaces of the same name (existing programs call
+  // `event.signal()` or `timer.tick_seconds()` on their own values).
+  const bool shadowed_event_namespace =
+      call.callee().rfind("event.", 0) == 0 &&
+      lookup_symbol_or_capture("event") != nullptr;
+  const bool shadowed_timer_namespace =
+      call.callee().rfind("timer.", 0) == 0 &&
+      lookup_symbol_or_capture("timer") != nullptr;
+
   // Native concurrency runtime builtins. Every handle is an opaque pointer
   // returned by its create/spawn builtin; explicit destroy/join/detach retires
   // it, and runtime shutdown reclaims anything still live at process exit.
@@ -21931,6 +21941,8 @@ Type TypeChecker::check_call(CallExpr& call) {
       call.callee().rfind("future.", 0) == 0 ||
       call.callee().rfind("cancel.", 0) == 0 ||
       call.callee().rfind("group.", 0) == 0 ||
+      (!shadowed_event_namespace && call.callee().rfind("event.", 0) == 0) ||
+      (!shadowed_timer_namespace && call.callee().rfind("timer.", 0) == 0) ||
       call.callee().rfind("atomic.", 0) == 0 ||
       call.callee() == "task.set_priority" ||
       call.callee() == "task.priority" ||
@@ -22184,6 +22196,196 @@ Type TypeChecker::check_call(CallExpr& call) {
       return unknown_builtin();
     }
 
+    if (callee.rfind("event.", 0) == 0) {
+      const Type context_expected = Type::pointer_type(Type::function_type(
+          {Type::pointer_type(Type::void_type())}, Type::void_type()));
+      auto check_flag = [&](size_t index, const char* what) {
+        const Type type = check_expression(const_cast<Expr&>(*call.arguments()[index]));
+        if (type.is_valid() && !type.is_integer() && !type.is_bool())
+          diagnostics_.error(diag::kTypeMismatch,
+                             call.arguments()[index]->location(),
+                             "'" + callee + "' expects " + what +
+                                 ", got '" + type.to_string() + "'");
+      };
+      if (callee == "event.create") {
+        if (!arity_ok(2)) return handle_type;
+        check_flag(0, "a manual-reset flag");
+        check_flag(1, "an initial-state flag");
+        return handle_type;
+      }
+      if (callee == "event.set" || callee == "event.reset") {
+        if (!arity_ok(1)) return Type::bool_type();
+        check_handle(0, "an event handle");
+        return Type::bool_type();
+      }
+      if (callee == "event.is_set") {
+        if (!arity_ok(1)) return Type::int_type();
+        check_handle(0, "an event handle");
+        return Type::int_type();
+      }
+      if (callee == "event.wait") {
+        if (!arity_ok(2)) return Type::int_type();
+        check_handle(0, "an event handle");
+        check_integer(1, "an integer millisecond timeout");
+        return Type::int_type();
+      }
+      if (callee == "event.wait_cancel") {
+        if (!arity_ok(3)) return Type::int_type();
+        check_handle(0, "an event handle");
+        check_handle(1, "a cancellation token handle");
+        check_integer(2, "an integer millisecond timeout");
+        return Type::int_type();
+      }
+      if (callee == "event.wait_until") {
+        if (!arity_ok(2)) return Type::int_type();
+        check_handle(0, "an event handle");
+        check_integer(1, "an integer monotonic deadline in nanoseconds");
+        return Type::int_type();
+      }
+      if (callee == "event.wait_cancel_until") {
+        if (!arity_ok(3)) return Type::int_type();
+        check_handle(0, "an event handle");
+        check_handle(1, "a cancellation token handle");
+        check_integer(2, "an integer monotonic deadline in nanoseconds");
+        return Type::int_type();
+      }
+      if (callee == "event.wait_any") {
+        if (!arity_ok(3)) return Type::int_type();
+        check_handle(0, "a pointer to an array of event handles");
+        check_integer(1, "an integer event count");
+        check_integer(2, "an integer millisecond timeout");
+        return Type::int_type();
+      }
+      if (callee == "event.wait_any_cancel") {
+        if (!arity_ok(4)) return Type::int_type();
+        check_handle(0, "a pointer to an array of event handles");
+        check_integer(1, "an integer event count");
+        check_handle(2, "a cancellation token handle");
+        check_integer(3, "an integer millisecond timeout");
+        return Type::int_type();
+      }
+      if (callee == "event.wait_all") {
+        if (!arity_ok(3)) return Type::int_type();
+        check_handle(0, "a pointer to an array of event handles");
+        check_integer(1, "an integer event count");
+        check_integer(2, "an integer millisecond timeout");
+        return Type::int_type();
+      }
+      if (callee == "event.wait_any_until") {
+        if (!arity_ok(3)) return Type::int_type();
+        check_handle(0, "a pointer to an array of event handles");
+        check_integer(1, "an integer event count");
+        check_integer(2, "an integer monotonic deadline in nanoseconds");
+        return Type::int_type();
+      }
+      if (callee == "event.wait_any_cancel_until") {
+        if (!arity_ok(4)) return Type::int_type();
+        check_handle(0, "a pointer to an array of event handles");
+        check_integer(1, "an integer event count");
+        check_handle(2, "a cancellation token handle");
+        check_integer(3, "an integer monotonic deadline in nanoseconds");
+        return Type::int_type();
+      }
+      if (callee == "event.wait_all_until") {
+        if (!arity_ok(3)) return Type::int_type();
+        check_handle(0, "a pointer to an array of event handles");
+        check_integer(1, "an integer event count");
+        check_integer(2, "an integer monotonic deadline in nanoseconds");
+        return Type::int_type();
+      }
+      if (callee == "event.native_handle") {
+        if (!arity_ok(1)) return handle_type;
+        check_handle(0, "an event handle");
+        return handle_type;
+      }
+      if (callee == "event.destroy") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_handle(0, "an event handle");
+        return Type::void_type();
+      }
+      if (callee == "event.live_count") {
+        if (!arity_ok(0)) return Type::int_type();
+        return Type::int_type();
+      }
+      return unknown_builtin();
+    }
+
+    if (callee.rfind("timer.", 0) == 0) {
+      auto check_flag = [&](size_t index, const char* what) {
+        const Type type = check_expression(const_cast<Expr&>(*call.arguments()[index]));
+        if (type.is_valid() && !type.is_integer() && !type.is_bool())
+          diagnostics_.error(diag::kTypeMismatch,
+                             call.arguments()[index]->location(),
+                             "'" + callee + "' expects " + what +
+                                 ", got '" + type.to_string() + "'");
+      };
+      if (callee == "timer.create") {
+        if (!arity_ok(2)) return handle_type;
+        check_integer(0, "an integer interval in nanoseconds");
+        check_flag(1, "a repeating flag");
+        return handle_type;
+      }
+      if (callee == "timer.create_at") {
+        if (!arity_ok(2)) return handle_type;
+        check_integer(0, "an integer monotonic deadline in nanoseconds");
+        check_integer(1, "an integer interval in nanoseconds (0 for one-shot)");
+        return handle_type;
+      }
+      if (callee == "timer.arm") {
+        if (!arity_ok(3)) return Type::bool_type();
+        check_handle(0, "a timer handle");
+        check_integer(1, "an integer interval in nanoseconds");
+        check_flag(2, "a repeating flag");
+        return Type::bool_type();
+      }
+      if (callee == "timer.cancel" || callee == "timer.is_active") {
+        if (!arity_ok(1)) return Type::bool_type();
+        check_handle(0, "a timer handle");
+        return Type::bool_type();
+      }
+      if (callee == "timer.deadline") {
+        if (!arity_ok(1)) return Type::int_type();
+        check_handle(0, "a timer handle");
+        return Type::int_type();
+      }
+      if (callee == "timer.wait") {
+        if (!arity_ok(2)) return Type::int_type();
+        check_handle(0, "a timer handle");
+        check_integer(1, "an integer millisecond timeout");
+        return Type::int_type();
+      }
+      if (callee == "timer.wait_cancel") {
+        if (!arity_ok(3)) return Type::int_type();
+        check_handle(0, "a timer handle");
+        check_handle(1, "a cancellation token handle");
+        check_integer(2, "an integer millisecond timeout");
+        return Type::int_type();
+      }
+      if (callee == "timer.wait_until") {
+        if (!arity_ok(2)) return Type::int_type();
+        check_handle(0, "a timer handle");
+        check_integer(1, "an integer monotonic deadline in nanoseconds");
+        return Type::int_type();
+      }
+      if (callee == "timer.wait_cancel_until") {
+        if (!arity_ok(3)) return Type::int_type();
+        check_handle(0, "a timer handle");
+        check_handle(1, "a cancellation token handle");
+        check_integer(2, "an integer monotonic deadline in nanoseconds");
+        return Type::int_type();
+      }
+      if (callee == "timer.destroy") {
+        if (!arity_ok(1)) return Type::void_type();
+        check_handle(0, "a timer handle");
+        return Type::void_type();
+      }
+      if (callee == "timer.live_count") {
+        if (!arity_ok(0)) return Type::int_type();
+        return Type::int_type();
+      }
+      return unknown_builtin();
+    }
+
     if (callee.rfind("future.", 0) == 0) {
       if (callee == "future.create") {
         if (!arity_ok(0)) return handle_type;
@@ -22223,6 +22425,31 @@ Type TypeChecker::check_call(CallExpr& call) {
             "continuation");
         return Type::bool_type();
       }
+      if (callee == "future.then_ctx" || callee == "future.then_owned") {
+        if (!arity_ok(callee == "future.then_ctx" ? 3 : 4))
+          return Type::bool_type();
+        check_handle(0, "a future handle");
+        degrade_callback(
+            1,
+            Type::pointer_type(Type::function_type(
+                {Type::int_type(), Type::pointer_type(Type::void_type())},
+                Type::void_type())),
+            "continuation");
+        check_handle(2, "a context pointer");
+        if (callee == "future.then_owned") {
+          degrade_callback(
+              3,
+              Type::pointer_type(Type::function_type(
+                  {Type::pointer_type(Type::void_type())}, Type::void_type())),
+              "release callback");
+        }
+        return Type::bool_type();
+      }
+      if (callee == "future.clear_then") {
+        if (!arity_ok(1)) return Type::bool_type();
+        check_handle(0, "a future handle");
+        return Type::bool_type();
+      }
       if (callee == "future.destroy") {
         if (!arity_ok(1)) return Type::void_type();
         check_handle(0, "a future handle");
@@ -22259,6 +22486,31 @@ Type TypeChecker::check_call(CallExpr& call) {
             Type::pointer_type(Type::function_type({}, Type::void_type())),
             "callback");
         return Type::void_type();
+      }
+      if (callee == "cancel.on_cancel_ctx" ||
+          callee == "cancel.on_cancel_owned") {
+        if (!arity_ok(callee == "cancel.on_cancel_ctx" ? 3 : 4))
+          return Type::void_type();
+        check_handle(0, "a cancellation token handle");
+        degrade_callback(
+            1,
+            Type::pointer_type(Type::function_type(
+                {Type::pointer_type(Type::void_type())}, Type::void_type())),
+            "callback");
+        check_handle(2, "a context pointer");
+        if (callee == "cancel.on_cancel_owned") {
+          degrade_callback(
+              3,
+              Type::pointer_type(Type::function_type(
+                  {Type::pointer_type(Type::void_type())}, Type::void_type())),
+              "release callback");
+        }
+        return Type::void_type();
+      }
+      if (callee == "cancel.clear_on_cancel") {
+        if (!arity_ok(1)) return Type::bool_type();
+        check_handle(0, "a cancellation token handle");
+        return Type::bool_type();
       }
       if (callee == "cancel.destroy") {
         if (!arity_ok(1)) return Type::void_type();
