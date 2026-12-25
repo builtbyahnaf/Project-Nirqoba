@@ -1261,3 +1261,18 @@ public struct VkImageFormatProperties {
     public uint32 sampleCounts;
     public uint64 maxResourceSize;
 }
+
+// 272-byte VkPhysicalDeviceMemoryBudgetPropertiesEXT (VK_EXT_memory_budget)
+// and structure type discriminants used for memory budget reporting.
+public const int32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2 = 1000059006;
+public const int32 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT = 1000237000;
+public const uint32 VK_MEMORY_HEAP_DEVICE_LOCAL_BIT = 0x00000001;
+
+@repr(C)
+public struct VkPhysicalDeviceMemoryBudgetPropertiesEXT {
+    public VkStructureType sType;
+    public ptr void pNext;
+    public uint64[16] heapBudget;
+    public uint64[16] heapUsage;
+}
+

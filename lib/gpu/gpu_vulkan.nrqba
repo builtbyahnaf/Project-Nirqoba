@@ -87,6 +87,11 @@ type GpuPFN_vkGetPhysicalDeviceProperties = ptr fn(
     ptr void
 ) -> void;
 
+type GpuPFN_vkGetPhysicalDeviceMemoryProperties2 = ptr fn(
+    vulkan_types.VkPhysicalDevice,
+    ptr void
+) -> void;
+
 type GpuPFN_vkGetPhysicalDeviceFormatProperties = ptr fn(
     vulkan_types.VkPhysicalDevice,
     uint32,
@@ -857,12 +862,22 @@ struct GpuPhysicalDevicePropertiesPrefix {
     GpuVkPhysicalDeviceLimitsPrefix limits;
 }
 
+// Leading fields of VkPhysicalDeviceMemoryProperties2. The query output also
+// carries a VkPhysicalDeviceMemoryProperties tail that the memory budget path
+// never reads; callers pass a raw buffer large enough for the full structure.
+@repr(C)
+struct GpuVkMemoryProperties2Header {
+    int32 sType;
+    ptr void pNext;
+}
+
 public class GpuVkInstance {
     public vulkan_types.VkInstance handle;
     public GpuPFN_vkDestroyInstance pfn_destroy_instance;
     public GpuPFN_vkEnumeratePhysicalDevices pfn_enumerate_physical_devices;
     public GpuPFN_vkGetPhysicalDeviceQueueFamilyProperties pfn_get_queue_family_properties;
     public GpuPFN_vkGetPhysicalDeviceMemoryProperties pfn_get_memory_properties;
+    public GpuPFN_vkGetPhysicalDeviceMemoryProperties2 pfn_get_memory_properties2;
     public GpuPFN_vkGetPhysicalDeviceProperties pfn_get_properties;
     public GpuPFN_vkGetPhysicalDeviceFormatProperties pfn_get_format_properties;
     public GpuPFN_vkGetPhysicalDeviceImageFormatProperties pfn_get_image_format_properties;
@@ -881,6 +896,7 @@ public class GpuVkInstance {
             pfn_enumerate_physical_devices: vulkan.vkGetInstanceProcAddr(inst, "vkEnumeratePhysicalDevices") as GpuPFN_vkEnumeratePhysicalDevices,
             pfn_get_queue_family_properties: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceQueueFamilyProperties") as GpuPFN_vkGetPhysicalDeviceQueueFamilyProperties,
             pfn_get_memory_properties: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceMemoryProperties") as GpuPFN_vkGetPhysicalDeviceMemoryProperties,
+            pfn_get_memory_properties2: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceMemoryProperties2") as GpuPFN_vkGetPhysicalDeviceMemoryProperties2,
             pfn_get_properties: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceProperties") as GpuPFN_vkGetPhysicalDeviceProperties,
             pfn_get_format_properties: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceFormatProperties") as GpuPFN_vkGetPhysicalDeviceFormatProperties,
             pfn_get_image_format_properties: vulkan.vkGetInstanceProcAddr(inst, "vkGetPhysicalDeviceImageFormatProperties") as GpuPFN_vkGetPhysicalDeviceImageFormatProperties,
@@ -935,6 +951,17 @@ public class GpuVkInstance {
         borrow mut ptr vulkan_types.VkPhysicalDeviceMemoryProperties out_props
     ) -> void {
         let GpuPFN_vkGetPhysicalDeviceMemoryProperties fp = self.pfn_get_memory_properties;
+        fp(phys, out_props);
+    }
+
+    public function get_memory_properties2(
+        vulkan_types.VkPhysicalDevice phys,
+        borrow mut ptr void out_props
+    ) -> void {
+        if (self.pfn_get_memory_properties2 == nullptr) {
+            return;
+        }
+        let GpuPFN_vkGetPhysicalDeviceMemoryProperties2 fp = self.pfn_get_memory_properties2;
         fp(phys, out_props);
     }
 
@@ -2431,6 +2458,7 @@ struct StagingBuffer {
     vulkan_types.VkBuffer buffer;
     vulkan_types.VkDeviceMemory memory;
     uint64 size;
+    uint64 allocation_size;
 }
 
 public int32 function vk_layout_for(int layout) {
@@ -2821,6 +2849,7 @@ public class VulkanGpu {
     private bool has_win32_surface_ext;
     private bool has_debug_utils_ext;
     private bool has_swapchain_ext;
+    private bool has_memory_budget_ext;
     private FrameScheduler scheduler;
     private FrameResources frame_resources;
     private GraphicsPipelineCache pipeline_cache;
@@ -2861,6 +2890,13 @@ public class VulkanGpu {
     private owned ptr vulkan_types.VkQueryPool timestamp_pools;
     private owned ptr int timestamp_query_counts;
     private owned ptr byte debug_label_buf;
+    private uint64 memory_live_bytes;
+    private uint64 memory_peak_bytes;
+    private uint64 memory_cumulative_bytes;
+    private uint64 memory_freed_bytes;
+    private uint32 memory_live_allocs;
+    private uint32 memory_peak_allocs;
+    private uint64 memory_total_allocs;
 
     public static function create(int capacity) -> result.Result<VulkanGpu, int> {
         if (capacity < 32 || capacity > 4096) {
@@ -3177,27 +3213,58 @@ public class VulkanGpu {
             ppEnabledExtensionNames: nullptr,
             pEnabledFeatures: nullptr
         };
-        var vulkan_types.CStr[1] dev_ext_names = [
-            "VK_KHR_swapchain" as vulkan_types.CStr
+        // Device extensions are opportunistic. VK_KHR_swapchain is requested
+        // when the instance has surface support and VK_EXT_memory_budget is
+        // requested for driver memory budget reporting; each is dropped
+        // independently if the loader or device rejects it.
+        var vulkan_types.CStr[2] dev_ext_names = [
+            "VK_KHR_swapchain" as vulkan_types.CStr,
+            "VK_EXT_memory_budget" as vulkan_types.CStr
         ];
-        if (has_surface_ext) {
-            dev_info.enabledExtensionCount = 1 as uint32;
-            dev_info.ppEnabledExtensionNames = &dev_ext_names[0];
-        }
         @Nullable var vulkan_types.VkDevice raw_device = nullptr;
         var vulkan_types.VkResult dev_res =
-            vk_inst.create_device(chosen_phys, &dev_info, &raw_device);
-        var bool has_swapchain_ext = false;
-        if (has_surface_ext) {
-            if (dev_res == vulkan_types.VK_SUCCESS && raw_device != nullptr) {
-                has_swapchain_ext = true;
+            vulkan_types.VK_SUCCESS as vulkan_types.VkResult;
+        var bool enabled_swapchain = false;
+        var bool enabled_memory_budget = false;
+        var int dev_attempt = 0;
+        while (dev_attempt < 4) {
+            var bool want_swap = false;
+            var bool want_budget = false;
+            if (dev_attempt == 0) {
+                want_swap = has_surface_ext;
+                want_budget = true;
+            } else if (dev_attempt == 1) {
+                want_swap = has_surface_ext;
+                want_budget = !has_surface_ext;
+            } else if (dev_attempt == 2) {
+                want_swap = false;
+                want_budget = has_surface_ext;
+            }
+            if (want_swap && want_budget) {
+                dev_info.enabledExtensionCount = 2 as uint32;
+                dev_info.ppEnabledExtensionNames = &dev_ext_names[0];
+            } else if (want_swap) {
+                dev_info.enabledExtensionCount = 1 as uint32;
+                dev_info.ppEnabledExtensionNames = &dev_ext_names[0];
+            } else if (want_budget) {
+                dev_info.enabledExtensionCount = 1 as uint32;
+                dev_info.ppEnabledExtensionNames = &dev_ext_names[1];
             } else {
-                raw_device = nullptr;
                 dev_info.enabledExtensionCount = 0 as uint32;
                 dev_info.ppEnabledExtensionNames = nullptr;
-                dev_res = vk_inst.create_device(chosen_phys, &dev_info, &raw_device);
             }
+            raw_device = nullptr;
+            dev_res = vk_inst.create_device(chosen_phys, &dev_info, &raw_device);
+            if (dev_res == vulkan_types.VK_SUCCESS && raw_device != nullptr) {
+                enabled_swapchain = want_swap;
+                enabled_memory_budget = want_budget;
+                break;
+            }
+            raw_device = nullptr;
+            dev_attempt = dev_attempt + 1;
         }
+        var bool has_swapchain_ext = enabled_swapchain;
+        var bool has_memory_budget_ext = enabled_memory_budget;
         memory.deallocate(queue_infos);
         if (dev_res != vulkan_types.VK_SUCCESS || raw_device == nullptr) {
             vk_inst.destroy_instance(raw_instance);
@@ -3223,6 +3290,10 @@ public class VulkanGpu {
             && (vk_dev.pfn_cmd_begin_debug_label == nullptr
                 || vk_dev.pfn_cmd_end_debug_label == nullptr)) {
             has_debug_utils_ext = false;
+        }
+        if (has_memory_budget_ext
+            && vk_inst.pfn_get_memory_properties2 == nullptr) {
+            has_memory_budget_ext = false;
         }
 
         // Read physical device metadata.
@@ -3452,6 +3523,7 @@ public class VulkanGpu {
             has_win32_surface_ext: has_win32_surface_ext,
             has_debug_utils_ext: has_debug_utils_ext,
             has_swapchain_ext: has_swapchain_ext,
+            has_memory_budget_ext: has_memory_budget_ext,
             scheduler: scheduler,
             frame_resources: frame_resources,
             pipeline_cache: pipeline_cache,
@@ -3489,7 +3561,14 @@ public class VulkanGpu {
             swap_rp_load: nullptr,
             timestamp_pools: nullptr,
             timestamp_query_counts: nullptr,
-            debug_label_buf: nullptr
+            debug_label_buf: nullptr,
+            memory_live_bytes: 0 as uint64,
+            memory_peak_bytes: 0 as uint64,
+            memory_cumulative_bytes: 0 as uint64,
+            memory_freed_bytes: 0 as uint64,
+            memory_live_allocs: 0 as uint32,
+            memory_peak_allocs: 0 as uint32,
+            memory_total_allocs: 0 as uint64
         };
         let int init_status = gpu.initialize_graphics_state();
         if (init_status != GPU_OK) {
@@ -6178,7 +6257,9 @@ public class VulkanGpu {
             has_debug_labels: self.has_debug_utils_ext
                 && self.vk_device.pfn_cmd_begin_debug_label != nullptr
                 && self.vk_device.pfn_cmd_end_debug_label != nullptr,
-            has_memory_budget: false,
+            has_memory_budget: self.has_memory_budget_ext
+                && !self.shut_down
+                && self.vk_instance.pfn_get_memory_properties2 != nullptr,
             has_dynamic_rendering: false,
             supports_compute: has_c,
             supports_instancing: has_g,
@@ -6188,14 +6269,92 @@ public class VulkanGpu {
             supports_specialization_constants: true,
             supports_timestamps: self.timestamp_pools != nullptr
                 && self.timestamp_pools[0] != nullptr,
-            supports_texture_arrays: false,
-            supports_cubemaps: false,
+            supports_texture_arrays: true,
+            supports_cubemaps: true,
             supports_3d_images: has_g || has_c,
             supports_storage_images: rgba32.storage_image,
             supports_multisample: max_ms >= (2 as uint32),
             max_samples: max_ms,
             max_color_attachments: self.device_limits_cache.max_fragment_output_attachments
         };
+    }
+
+    // Returns backend-tracked device memory statistics. Byte counts are the
+    // driver-reported allocation sizes of buffers, images and transient
+    // staging allocations owned by this instance. Heap totals come from
+    // VkPhysicalDeviceMemoryProperties; driver budget and usage figures are
+    // reported only when VK_EXT_memory_budget was enabled and queried.
+    public function memory_stats() -> GpuMemoryStats {
+        var GpuMemoryStats stats = memory_stats_empty();
+        stats.live_bytes = self.memory_live_bytes;
+        stats.peak_bytes = self.memory_peak_bytes;
+        stats.cumulative_bytes = self.memory_cumulative_bytes;
+        stats.freed_bytes = self.memory_freed_bytes;
+        stats.live_allocations = self.memory_live_allocs;
+        stats.peak_allocations = self.memory_peak_allocs;
+        stats.total_allocations = self.memory_total_allocs;
+        if (self.memory_properties != nullptr) {
+            var uint32 heaps = self.memory_properties[0].memoryHeapCount;
+            if (heaps > (16 as uint32)) {
+                heaps = 16 as uint32;
+            }
+            stats.heap_count = heaps;
+            var uint32 hi = 0 as uint32;
+            while (hi < heaps) {
+                let vulkan_types.VkMemoryHeap heap =
+                    self.memory_properties[0].memoryHeaps[hi as int];
+                stats.total_heap_bytes = stats.total_heap_bytes + heap.size;
+                if ((heap.flags & vulkan_types.VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                    != (0 as uint32)) {
+                    stats.device_local_heap_bytes =
+                        stats.device_local_heap_bytes + heap.size;
+                }
+                hi = hi + (1 as uint32);
+            }
+        }
+        if (self.has_memory_budget_ext
+            && !self.shut_down
+            && self.instance != nullptr
+            && self.physical_device != nullptr
+            && self.vk_instance.pfn_get_memory_properties2 != nullptr) {
+            var vulkan_types.VkPhysicalDeviceMemoryBudgetPropertiesEXT budget =
+                vulkan_types.VkPhysicalDeviceMemoryBudgetPropertiesEXT {
+                    sType: vulkan_types.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT,
+                    pNext: nullptr,
+                    heapBudget: [0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+                        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+                        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+                        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64],
+                    heapUsage: [0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+                        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+                        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+                        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64]
+                };
+            var ptr uint8 props2_raw = memory.allocate<uint8>(1024);
+            if (props2_raw != nullptr) {
+                var ptr GpuVkMemoryProperties2Header head =
+                    props2_raw as ptr GpuVkMemoryProperties2Header;
+                head[0].sType = vulkan_types.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2;
+                var ptr void budget_ptr = &budget as ptr void;
+                head[0].pNext = budget_ptr;
+                var ptr void raw_void = props2_raw as ptr void;
+                self.vk_instance.get_memory_properties2(
+                    self.physical_device, raw_void);
+                memory.deallocate(props2_raw);
+                var int hi2 = 0;
+                while (hi2 < 16) {
+                    stats.driver_budget_bytes =
+                        stats.driver_budget_bytes + budget.heapBudget[hi2];
+                    stats.driver_usage_bytes =
+                        stats.driver_usage_bytes + budget.heapUsage[hi2];
+                    hi2 = hi2 + 1;
+                }
+                if (stats.driver_budget_bytes > (0 as uint64)) {
+                    stats.has_driver_budget = true;
+                }
+            }
+        }
+        return stats;
     }
 
     // True when per-frame timestamp query pools were created on the device.
@@ -6819,6 +6978,29 @@ public class VulkanGpu {
         return GPU_QUEUE_GRAPHICS;
     }
 
+    // Records a successful native memory allocation for memory_stats().
+    private function note_memory_alloc(uint64 bytes) -> void {
+        self.memory_live_bytes = self.memory_live_bytes + bytes;
+        self.memory_cumulative_bytes = self.memory_cumulative_bytes + bytes;
+        self.memory_live_allocs = self.memory_live_allocs + (1 as uint32);
+        self.memory_total_allocs = self.memory_total_allocs + (1 as uint64);
+        if (self.memory_live_bytes > self.memory_peak_bytes) {
+            self.memory_peak_bytes = self.memory_live_bytes;
+        }
+        if (self.memory_live_allocs > self.memory_peak_allocs) {
+            self.memory_peak_allocs = self.memory_live_allocs;
+        }
+    }
+
+    // Records a matching native memory free for memory_stats().
+    private function note_memory_free(uint64 bytes) -> void {
+        self.memory_live_bytes = self.memory_live_bytes - bytes;
+        self.memory_freed_bytes = self.memory_freed_bytes + bytes;
+        if (self.memory_live_allocs > (0 as uint32)) {
+            self.memory_live_allocs = self.memory_live_allocs - (1 as uint32);
+        }
+    }
+
     private function create_staging(
         uint64 size,
         uint32 extra_usage
@@ -6878,17 +7060,20 @@ public class VulkanGpu {
             self.vk_device.destroy_buffer(raw);
             return result.err(GPU_ERR_OUT_OF_MEMORY);
         }
+        self.note_memory_alloc(req.size);
         let vulkan_types.VkResult bound =
             self.vk_device.bind_buffer_memory(raw, memory, 0 as uint64);
         if (bound != vulkan_types.VK_SUCCESS) {
             self.vk_device.free_memory(memory);
+            self.note_memory_free(req.size);
             self.vk_device.destroy_buffer(raw);
             return result.err(self.note_device_result(bound));
         }
         return result.ok(StagingBuffer {
             buffer: raw,
             memory: memory,
-            size: size
+            size: size,
+            allocation_size: req.size
         });
     }
 
@@ -6898,6 +7083,7 @@ public class VulkanGpu {
         }
         if (staging.memory != nullptr) {
             self.vk_device.free_memory(staging.memory);
+            self.note_memory_free(staging.allocation_size);
         }
     }
 
@@ -6977,7 +7163,8 @@ public class VulkanGpu {
         var StagingBuffer staging = StagingBuffer {
             buffer: nullptr,
             memory: nullptr,
-            size: 0 as uint64
+            size: 0 as uint64,
+            allocation_size: 0 as uint64
         };
         switch (self.create_staging(
             byte_count as uint64,
@@ -7054,7 +7241,8 @@ public class VulkanGpu {
         var StagingBuffer staging = StagingBuffer {
             buffer: nullptr,
             memory: nullptr,
-            size: 0 as uint64
+            size: 0 as uint64,
+            allocation_size: 0 as uint64
         };
         switch (self.create_staging(
             byte_count as uint64,
@@ -7234,7 +7422,8 @@ public class VulkanGpu {
         var StagingBuffer staging = StagingBuffer {
             buffer: nullptr,
             memory: nullptr,
-            size: 0 as uint64
+            size: 0 as uint64,
+            allocation_size: 0 as uint64
         };
         switch (self.create_staging(
             byte_count as uint64,
@@ -7349,7 +7538,8 @@ public class VulkanGpu {
         var StagingBuffer staging = StagingBuffer {
             buffer: nullptr,
             memory: nullptr,
-            size: 0 as uint64
+            size: 0 as uint64,
+            allocation_size: 0 as uint64
         };
         switch (self.create_staging(
             byte_count as uint64,
@@ -7486,7 +7676,8 @@ public class VulkanGpu {
         var StagingBuffer staging = StagingBuffer {
             buffer: nullptr,
             memory: nullptr,
-            size: 0 as uint64
+            size: 0 as uint64,
+            allocation_size: 0 as uint64
         };
         switch (self.create_staging(
             byte_count as uint64,
@@ -9831,10 +10022,12 @@ public class VulkanGpu {
             };
             return result.err(GPU_ERR_OUT_OF_MEMORY);
         }
+        self.note_memory_alloc(req.size);
         let vulkan_types.VkResult bound =
             self.vk_device.bind_buffer_memory(raw_buffer, memory, 0 as uint64);
         if (bound != vulkan_types.VK_SUCCESS) {
             self.vk_device.free_memory(memory);
+            self.note_memory_free(req.size);
             self.vk_device.destroy_buffer(raw_buffer);
             let bool ignored = match self.registry.release(handle) {
                 Result.Ok(bool ok) => ok,
@@ -10099,10 +10292,12 @@ public class VulkanGpu {
             };
             return result.err(GPU_ERR_OUT_OF_MEMORY);
         }
+        self.note_memory_alloc(req.size);
         let vulkan_types.VkResult bound =
             self.vk_device.bind_image_memory(raw_image, memory, 0 as uint64);
         if (bound != vulkan_types.VK_SUCCESS) {
             self.vk_device.free_memory(memory);
+            self.note_memory_free(req.size);
             self.vk_device.destroy_image(raw_image);
             let bool ignored = match self.registry.release(handle) {
                 Result.Ok(bool ok) => ok,
@@ -10116,6 +10311,7 @@ public class VulkanGpu {
             image_flags, &default_view);
         if (made_view != vulkan_types.VK_SUCCESS || default_view == nullptr) {
             self.vk_device.free_memory(memory);
+            self.note_memory_free(req.size);
             self.vk_device.destroy_image(raw_image);
             let bool ignored = match self.registry.release(handle) {
                 Result.Ok(bool ok) => ok,
@@ -12421,6 +12617,7 @@ public class VulkanGpu {
             }
             if (slot.memory != nullptr) {
                 self.vk_device.free_memory(slot.memory);
+                self.note_memory_free(slot.allocation_size);
             }
         } else if (slot.kind == GPU_KIND_BUFFER) {
             if (slot.buffer != nullptr) {
@@ -12428,6 +12625,7 @@ public class VulkanGpu {
             }
             if (slot.memory != nullptr) {
                 self.vk_device.free_memory(slot.memory);
+                self.note_memory_free(slot.allocation_size);
             }
         } else if (slot.kind == GPU_KIND_SEMAPHORE && slot.semaphore != nullptr) {
             self.vk_device.destroy_semaphore(slot.semaphore);

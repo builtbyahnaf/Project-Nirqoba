@@ -1,0 +1,123 @@
+import result;
+import gpu_types;
+import gpu_vulkan;
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function main() {
+    let result.Result<VulkanGpu, int> made = VulkanGpu.create(64);
+    switch (made) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            let GpuCapabilities caps = gpu.capabilities();
+            print("capabilities");
+            print(caps.supports_texture_arrays ? 1 : 0);
+            print(caps.supports_cubemaps ? 1 : 0);
+            print(caps.has_dynamic_rendering ? 1 : 0);
+            print(caps.has_memory_budget ? 1 : 0);
+            let GpuMemoryStats s0 = gpu.memory_stats();
+            print("stats0");
+            print(s0.live_bytes == (0 as uint64) ? 1 : 0);
+            print(s0.live_allocations == (0 as uint32) ? 1 : 0);
+            print(s0.total_allocations == (0 as uint64) ? 1 : 0);
+            print(s0.cumulative_bytes == (0 as uint64) ? 1 : 0);
+            print(s0.freed_bytes == (0 as uint64) ? 1 : 0);
+            print(s0.heap_count >= (1 as uint32) ? 1 : 0);
+            print(s0.total_heap_bytes > (0 as uint64) ? 1 : 0);
+            print(s0.device_local_heap_bytes > (0 as uint64) ? 1 : 0);
+            print(s0.has_driver_budget == caps.has_memory_budget ? 1 : 0);
+            print(s0.has_driver_budget
+                ? (s0.driver_budget_bytes > (0 as uint64) ? 1 : 0) : 1);
+            print(memory_stats_balanced(s0) ? 1 : 0);
+            print("buffer");
+            var GpuHandle buf = handle_null();
+            switch (gpu.create_buffer(BufferDesc {
+                size: 4096 as uint64,
+                usage: GPU_BUFFER_USAGE_TRANSFER_DST,
+                memory_hint: GPU_MEMORY_DEVICE
+            })) {
+                case Result.Ok(GpuHandle h): { buf = h; print(1); }
+                case Result.Err(int err): { print(err); return 1; }
+            }
+            let GpuMemoryStats s1 = gpu.memory_stats();
+            print("stats1");
+            print(s1.live_allocations == s0.live_allocations + (1 as uint32) ? 1 : 0);
+            print(s1.total_allocations == s0.total_allocations + (1 as uint64) ? 1 : 0);
+            print(s1.live_bytes >= (4096 as uint64) ? 1 : 0);
+            print(s1.live_bytes > s0.live_bytes ? 1 : 0);
+            print(s1.cumulative_bytes == s1.live_bytes + s1.freed_bytes ? 1 : 0);
+            print(s1.peak_bytes >= s1.live_bytes ? 1 : 0);
+            print(memory_stats_balanced(s1) ? 1 : 0);
+            print("image");
+            var GpuHandle img = handle_null();
+            switch (gpu.create_image(ImageDesc {
+                width: 64 as uint32, height: 64 as uint32, depth: 1 as uint32,
+                mip_levels: 1 as uint32, array_layers: 1 as uint32,
+                format: GPU_FORMAT_RGBA8_UNORM,
+                usage: GPU_IMAGE_USAGE_SAMPLED | GPU_IMAGE_USAGE_TRANSFER_DST,
+                samples: 1 as uint32
+            })) {
+                case Result.Ok(GpuHandle h): { img = h; print(1); }
+                case Result.Err(int err): { print(err); return 1; }
+            }
+            let GpuMemoryStats s2 = gpu.memory_stats();
+            print("stats2");
+            print(s2.live_allocations == s1.live_allocations + (1 as uint32) ? 1 : 0);
+            print(s2.live_bytes > s1.live_bytes ? 1 : 0);
+            print(s2.peak_allocations >= s2.live_allocations ? 1 : 0);
+            print(s2.peak_bytes >= s2.live_bytes ? 1 : 0);
+            print(s2.cumulative_bytes == s2.live_bytes + s2.freed_bytes ? 1 : 0);
+            print(memory_stats_balanced(s2) ? 1 : 0);
+            print("upload");
+            var ptr uint8 payload = memory.allocate<uint8>(16);
+            if (payload == nullptr) { return 1; }
+            var int pi = 0;
+            while (pi < 16) {
+                payload[pi] = (pi + 1) as uint8;
+                pi = pi + 1;
+            }
+            print(gpu.upload_buffer(buf, payload, 16));
+            memory.deallocate(payload);
+            let GpuMemoryStats s3 = gpu.memory_stats();
+            print("stats3");
+            print(s3.total_allocations == s2.total_allocations + (1 as uint64) ? 1 : 0);
+            print(s3.live_bytes == s2.live_bytes ? 1 : 0);
+            print(s3.live_allocations == s2.live_allocations ? 1 : 0);
+            print(s3.freed_bytes > s2.freed_bytes ? 1 : 0);
+            print(s3.cumulative_bytes == s3.live_bytes + s3.freed_bytes ? 1 : 0);
+            print(memory_stats_balanced(s3) ? 1 : 0);
+            print("release");
+            print(bool_status(gpu.release_resource(img)));
+            print(bool_status(gpu.release_resource(buf)));
+            let GpuMemoryStats s4 = gpu.memory_stats();
+            print("stats4");
+            print(s4.live_bytes == (0 as uint64) ? 1 : 0);
+            print(s4.live_allocations == (0 as uint32) ? 1 : 0);
+            print(s4.total_allocations == s3.total_allocations ? 1 : 0);
+            print(s4.freed_bytes == s4.cumulative_bytes ? 1 : 0);
+            print(s4.peak_allocations >= (3 as uint32) ? 1 : 0);
+            print(s4.peak_bytes == s4.cumulative_bytes ? 1 : 0);
+            print(memory_stats_balanced(s4) ? 1 : 0);
+            print("shutdown");
+            print(gpu.shutdown());
+            let GpuMemoryStats s5 = gpu.memory_stats();
+            print("stats5");
+            print(s5.live_bytes == (0 as uint64) ? 1 : 0);
+            print(s5.live_allocations == (0 as uint32) ? 1 : 0);
+            print(s5.has_driver_budget ? 0 : 1);
+            print("memory_stats_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_create_err");
+            print(err);
+            return 1;
+        }
+    }
+    return 0;
+}

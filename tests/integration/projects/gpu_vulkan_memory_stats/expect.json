@@ -1,0 +1,9 @@
+{
+  "mode": "project_run",
+  "module_paths": [
+    "../../../../lib/gpu"
+  ],
+  "requires_vulkan": true,
+  "expect_exit": 0,
+  "expect_stdout": "gpu_ready\ncapabilities\n1\n1\n0\n1\nstats0\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\n1\nbuffer\n1\nstats1\n1\n1\n1\n1\n1\n1\n1\nimage\n1\nstats2\n1\n1\n1\n1\n1\n1\nupload\n0\nstats3\n1\n1\n1\n1\n1\n1\nrelease\n0\n0\nstats4\n1\n1\n1\n1\n1\n1\n1\nshutdown\n0\nstats5\n1\n1\n1\nmemory_stats_ok\n"
+}

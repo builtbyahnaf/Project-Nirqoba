@@ -357,6 +357,52 @@ public struct GpuCapabilities {
     public uint32 max_color_attachments;
 }
 
+// Backend-tracked device memory statistics. Byte counts come from the native
+// allocation sizes returned by the driver; heap and driver budget figures come
+// from VkPhysicalDeviceMemoryProperties and, when available,
+// VK_EXT_memory_budget. `has_driver_budget` is true only when the driver
+// budget query succeeded and reported a positive budget.
+public struct GpuMemoryStats {
+    public uint64 live_bytes;
+    public uint64 peak_bytes;
+    public uint64 cumulative_bytes;
+    public uint64 freed_bytes;
+    public uint32 live_allocations;
+    public uint32 peak_allocations;
+    public uint64 total_allocations;
+    public uint32 heap_count;
+    public uint64 total_heap_bytes;
+    public uint64 device_local_heap_bytes;
+    public bool has_driver_budget;
+    public uint64 driver_budget_bytes;
+    public uint64 driver_usage_bytes;
+}
+
+public GpuMemoryStats function memory_stats_empty() {
+    return GpuMemoryStats {
+        live_bytes: 0 as uint64,
+        peak_bytes: 0 as uint64,
+        cumulative_bytes: 0 as uint64,
+        freed_bytes: 0 as uint64,
+        live_allocations: 0 as uint32,
+        peak_allocations: 0 as uint32,
+        total_allocations: 0 as uint64,
+        heap_count: 0 as uint32,
+        total_heap_bytes: 0 as uint64,
+        device_local_heap_bytes: 0 as uint64,
+        has_driver_budget: false,
+        driver_budget_bytes: 0 as uint64,
+        driver_usage_bytes: 0 as uint64
+    };
+}
+
+// True when allocation and free counters add up and peaks are consistent.
+public bool function memory_stats_balanced(GpuMemoryStats stats) {
+    return stats.cumulative_bytes == stats.live_bytes + stats.freed_bytes
+        && stats.peak_bytes >= stats.live_bytes
+        && stats.live_allocations <= stats.peak_allocations;
+}
+
 // Format feature report derived from VkFormatProperties.
 public struct GpuFormatSupport {
     public int format;
