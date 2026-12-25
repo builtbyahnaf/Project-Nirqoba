@@ -1,0 +1,45 @@
+// Registering a native callback with an explicit context and removing the
+// pending registration again with `clear_then` / `clear_on_cancel`.
+void function record_future(int value, ptr void context) {
+    let ptr int state = context as ptr int;
+    *state = *state + value;
+}
+
+void function record_cancel(ptr void context) {
+    let ptr int state = context as ptr int;
+    *state = *state + 1;
+}
+
+int function main() {
+    var int[2] state = [0, 0];
+    let ptr void state_ptr = (&state[0]) as ptr void;
+
+    let ptr byte fut = future.create();
+    if (!future.then_ctx(fut, record_future, state_ptr)) {
+        print("fail: register future callback");
+        return 1;
+    }
+    if (!future.clear_then(fut)) {
+        print("fail: clear future callback");
+        return 2;
+    }
+    if (future.clear_then(fut)) {
+        print("fail: second clear");
+        return 3;
+    }
+    future.complete(fut, 40);
+    future.destroy(fut);
+    print(state[0] == 0);
+
+    let ptr byte token = cancel.create();
+    cancel.on_cancel_ctx(token, record_cancel, state_ptr);
+    if (!cancel.clear_on_cancel(token)) {
+        print("fail: clear cancel callback");
+        return 4;
+    }
+    cancel.cancel(token);
+    cancel.destroy(token);
+    print(state[1] == 0);
+    print("callback_register_deregister_ok");
+    return 0;
+}
