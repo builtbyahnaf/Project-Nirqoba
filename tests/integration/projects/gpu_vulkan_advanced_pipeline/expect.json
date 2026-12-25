@@ -1,0 +1,15 @@
+{
+  "mode": "project_run",
+  "module_paths": [
+    "../../../../lib/gpu"
+  ],
+  "pre_run": [
+    [
+      "{python}",
+      "make_spirv.py"
+    ]
+  ],
+  "requires_vulkan": true,
+  "expect_exit": 0,
+  "expect_stdout": "gpu_ready\n1\nshaders\n2\nlayout\n1\nupload\n0\nimages\n2\nbase_desc\n0\nblend_state\n0\n0\n1\n3\n0\nblend_pipeline\n1\nblend_cache_hit\n1\nblend_alt\n0\nblend_distinct\n1\nstencil_without_depth\n0\n36\nstencil_depth_target\n0\n0\n0\nstencil_pipeline\n1\nprimitive_restart\n0\nstrip_pipeline\n1\n0\nrestart_distinct\n1\nmsaa_gate\n0\n0\n10\nframe\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n3\n0\n0\n4\nreadback0\n0\nreadback1\n0\nchecks\n10\ncleanup\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\nshutdown\n0\nadvanced_pipeline_ok\n"
+}

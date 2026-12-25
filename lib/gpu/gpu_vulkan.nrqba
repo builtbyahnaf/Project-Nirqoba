@@ -2156,6 +2156,96 @@ uint32 function vk_samples_for_count(uint32 samples) {
     return 0 as uint32;
 }
 
+int32 function vk_compare_op_for(int compare) {
+    if (compare == GPU_COMPARE_NEVER) { return vulkan_types.VK_COMPARE_OP_NEVER; }
+    if (compare == GPU_COMPARE_LESS) { return vulkan_types.VK_COMPARE_OP_LESS; }
+    if (compare == GPU_COMPARE_EQUAL) { return vulkan_types.VK_COMPARE_OP_EQUAL; }
+    if (compare == GPU_COMPARE_LESS_EQUAL) {
+        return vulkan_types.VK_COMPARE_OP_LESS_OR_EQUAL;
+    }
+    if (compare == GPU_COMPARE_GREATER) { return vulkan_types.VK_COMPARE_OP_GREATER; }
+    if (compare == GPU_COMPARE_NOT_EQUAL) {
+        return vulkan_types.VK_COMPARE_OP_NOT_EQUAL;
+    }
+    if (compare == GPU_COMPARE_GREATER_EQUAL) {
+        return vulkan_types.VK_COMPARE_OP_GREATER_OR_EQUAL;
+    }
+    return vulkan_types.VK_COMPARE_OP_ALWAYS;
+}
+
+int32 function vk_stencil_op_for(int op) {
+    if (op == GPU_STENCIL_OP_ZERO) { return vulkan_types.VK_STENCIL_OP_ZERO; }
+    if (op == GPU_STENCIL_OP_REPLACE) { return vulkan_types.VK_STENCIL_OP_REPLACE; }
+    if (op == GPU_STENCIL_OP_INCREMENT_CLAMP) {
+        return vulkan_types.VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+    }
+    if (op == GPU_STENCIL_OP_DECREMENT_CLAMP) {
+        return vulkan_types.VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+    }
+    if (op == GPU_STENCIL_OP_INVERT) { return vulkan_types.VK_STENCIL_OP_INVERT; }
+    if (op == GPU_STENCIL_OP_INCREMENT_WRAP) {
+        return vulkan_types.VK_STENCIL_OP_INCREMENT_AND_WRAP;
+    }
+    if (op == GPU_STENCIL_OP_DECREMENT_WRAP) {
+        return vulkan_types.VK_STENCIL_OP_DECREMENT_AND_WRAP;
+    }
+    return vulkan_types.VK_STENCIL_OP_KEEP;
+}
+
+vulkan_types.VkStencilOpState function vk_stencil_state_for(
+    StencilOpState state
+) {
+    return vulkan_types.VkStencilOpState {
+        failOp: vk_stencil_op_for(state.fail_op),
+        passOp: vk_stencil_op_for(state.pass_op),
+        depthFailOp: vk_stencil_op_for(state.depth_fail_op),
+        compareOp: vk_compare_op_for(state.compare),
+        compareMask: state.compare_mask,
+        writeMask: state.write_mask,
+        reference: state.reference
+    };
+}
+
+vulkan_types.VkPipelineColorBlendAttachmentState function vk_blend_attachment_for(
+    int blend_mode
+) {
+    var vulkan_types.VkPipelineColorBlendAttachmentState att =
+        vulkan_types.VkPipelineColorBlendAttachmentState {
+            blendEnable: vulkan_types.VK_FALSE,
+            srcColorBlendFactor: vulkan_types.VK_BLEND_FACTOR_ONE,
+            dstColorBlendFactor: vulkan_types.VK_BLEND_FACTOR_ZERO,
+            colorBlendOp: vulkan_types.VK_BLEND_OP_ADD,
+            srcAlphaBlendFactor: vulkan_types.VK_BLEND_FACTOR_ONE,
+            dstAlphaBlendFactor: vulkan_types.VK_BLEND_FACTOR_ZERO,
+            alphaBlendOp: vulkan_types.VK_BLEND_OP_ADD,
+            colorWriteMask: vulkan_types.VK_COLOR_COMPONENT_ALL
+        };
+    if (blend_mode == GPU_BLEND_ALPHA) {
+        att.blendEnable = vulkan_types.VK_TRUE;
+        att.srcColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
+        att.dstColorBlendFactor =
+            vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        att.srcAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
+        att.dstAlphaBlendFactor =
+            vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    } else if (blend_mode == GPU_BLEND_ADDITIVE) {
+        att.blendEnable = vulkan_types.VK_TRUE;
+        att.srcColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
+        att.dstColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
+        att.srcAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
+        att.dstAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
+    } else if (blend_mode == GPU_BLEND_PREMULTIPLIED) {
+        att.blendEnable = vulkan_types.VK_TRUE;
+        att.srcColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
+        att.dstColorBlendFactor =
+            vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        att.srcAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
+        att.dstAlphaBlendFactor =
+            vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+    }
+    return att;
+}
+
 GpuDeviceLimits function device_limits_from_prefix(
     GpuVkPhysicalDeviceLimitsPrefix raw
 ) {
@@ -7859,6 +7949,17 @@ public class VulkanGpu {
         if (desc_code != GPU_OK) {
             return result.err(desc_code);
         }
+        if (desc.targets.samples != 1) {
+            // Multisample render passes and resolve are not wired yet; reject
+            // multisampled pipelines explicitly instead of handing the driver
+            // a sample-count mismatch against the 1-sample render pass.
+            return result.err(GPU_ERR_UNSUPPORTED);
+        }
+        let uint32 vk_raster_samples = vk_samples_for_count(
+            desc.targets.samples as uint32);
+        if (vk_raster_samples == (0 as uint32)) {
+            return result.err(GPU_ERR_PIPELINE_TARGET);
+        }
         let int vertex_status = self.handle_matches_kind(
             desc.vertex_shader, GPU_KIND_SHADER);
         if (vertex_status != GPU_OK) {
@@ -8015,7 +8116,8 @@ public class VulkanGpu {
                 pNext: nullptr,
                 flags: 0 as uint32,
                 topology: vk_topology,
-                primitiveRestartEnable: vulkan_types.VK_FALSE
+                primitiveRestartEnable: desc.primitive_restart
+                    ? vulkan_types.VK_TRUE : vulkan_types.VK_FALSE
             };
         var vulkan_types.VkPipelineViewportStateCreateInfo viewport_state =
             vulkan_types.VkPipelineViewportStateCreateInfo {
@@ -8062,22 +8164,12 @@ public class VulkanGpu {
                 sType: vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
                 pNext: nullptr,
                 flags: 0 as uint32,
-                rasterizationSamples: vulkan_types.VK_SAMPLE_COUNT_1_BIT,
+                rasterizationSamples: vk_raster_samples,
                 sampleShadingEnable: vulkan_types.VK_FALSE,
                 minSampleShading: 1.0 as float,
                 pSampleMask: nullptr,
                 alphaToCoverageEnable: vulkan_types.VK_FALSE,
                 alphaToOneEnable: vulkan_types.VK_FALSE
-            };
-        var vulkan_types.VkStencilOpState stencil_default =
-            vulkan_types.VkStencilOpState {
-                failOp: vulkan_types.VK_STENCIL_OP_KEEP,
-                passOp: vulkan_types.VK_STENCIL_OP_KEEP,
-                depthFailOp: vulkan_types.VK_STENCIL_OP_KEEP,
-                compareOp: vulkan_types.VK_COMPARE_OP_ALWAYS,
-                compareMask: 0 as uint32,
-                writeMask: 0 as uint32,
-                reference: 0 as uint32
             };
         var vulkan_types.VkPipelineDepthStencilStateCreateInfo depth_state =
             vulkan_types.VkPipelineDepthStencilStateCreateInfo {
@@ -8090,54 +8182,24 @@ public class VulkanGpu {
                     ? vulkan_types.VK_TRUE : vulkan_types.VK_FALSE,
                 depthCompareOp: desc.depth_compare as int32,
                 depthBoundsTestEnable: vulkan_types.VK_FALSE,
-                stencilTestEnable: vulkan_types.VK_FALSE,
-                front: stencil_default,
-                back: stencil_default,
+                stencilTestEnable: desc.stencil_test
+                    ? vulkan_types.VK_TRUE : vulkan_types.VK_FALSE,
+                front: vk_stencil_state_for(desc.stencil_front),
+                back: vk_stencil_state_for(desc.stencil_back),
                 minDepthBounds: 0.0 as float,
                 maxDepthBounds: 1.0 as float
             };
         var ptr void depth_state_ptr = (&depth_state) as ptr void;
-        var vulkan_types.VkPipelineColorBlendAttachmentState blend_att =
-            vulkan_types.VkPipelineColorBlendAttachmentState {
-                blendEnable: vulkan_types.VK_FALSE,
-                srcColorBlendFactor: vulkan_types.VK_BLEND_FACTOR_ONE,
-                dstColorBlendFactor: vulkan_types.VK_BLEND_FACTOR_ZERO,
-                colorBlendOp: vulkan_types.VK_BLEND_OP_ADD,
-                srcAlphaBlendFactor: vulkan_types.VK_BLEND_FACTOR_ONE,
-                dstAlphaBlendFactor: vulkan_types.VK_BLEND_FACTOR_ZERO,
-                alphaBlendOp: vulkan_types.VK_BLEND_OP_ADD,
-                colorWriteMask: vulkan_types.VK_COLOR_COMPONENT_ALL
-            };
-        if (desc.blend_mode == GPU_BLEND_ALPHA) {
-            blend_att.blendEnable = vulkan_types.VK_TRUE;
-            blend_att.srcColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
-            blend_att.dstColorBlendFactor =
-                vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-            blend_att.srcAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
-            blend_att.dstAlphaBlendFactor =
-                vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        } else if (desc.blend_mode == GPU_BLEND_ADDITIVE) {
-            blend_att.blendEnable = vulkan_types.VK_TRUE;
-            blend_att.srcColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
-            blend_att.dstColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
-            blend_att.srcAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_SRC_ALPHA;
-            blend_att.dstAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
-        } else if (desc.blend_mode == GPU_BLEND_PREMULTIPLIED) {
-            blend_att.blendEnable = vulkan_types.VK_TRUE;
-            blend_att.srcColorBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
-            blend_att.dstColorBlendFactor =
-                vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-            blend_att.srcAlphaBlendFactor = vulkan_types.VK_BLEND_FACTOR_ONE;
-            blend_att.dstAlphaBlendFactor =
-                vulkan_types.VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
-        }
         let int color_target_count = desc.targets.color_count;
+        let vulkan_types.VkPipelineColorBlendAttachmentState blend_default =
+            vk_blend_attachment_for(GPU_BLEND_REPLACE);
         var vulkan_types.VkPipelineColorBlendAttachmentState[4] blend_atts = [
-            blend_att, blend_att, blend_att, blend_att
+            blend_default, blend_default, blend_default, blend_default
         ];
         var int ci = 0;
         while (ci < color_target_count) {
-            blend_atts[ci] = blend_att;
+            blend_atts[ci] = vk_blend_attachment_for(
+                pipeline_desc_effective_blend(desc, ci));
             ci = ci + 1;
         }
         let float bz = 0.0 as float;
