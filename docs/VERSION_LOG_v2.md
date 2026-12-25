@@ -12,6 +12,177 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.138-beta
+
+### Summary of Changes (since `1.134-beta`)
+
+Release label `1.134-beta` -> `1.138-beta`. This pass makes conditional
+compilation fine-grained and adds a portable module architecture: `@cfg` now
+filters struct fields, class fields/methods, enum variants, interface
+associated types and methods, impl members, trait members and nested
+declarations where the grammar permits; excluded members never enter
+semantics, layout, overload resolution, interface conformance or enum
+representation. New predicates (`vendor`, `environment`, `pointer_bits`,
+`host_abi`, `config`) and repeatable `--cfg-symbol` configuration symbols
+mature the predicate system; `lib/platform/<selector>/` overlays select
+platform-specific module implementations with deterministic specificity and
+`NRQ2017`-`NRQ2020` diagnostics; conditional `@repr(C)` layouts and enum
+representations follow the selected target ABI; eight portable scenarios are
+demonstrated in `examples/portable/`. Existing top-level `@cfg` syntax and
+behavior are preserved. Windows x64 is the validated target; native Linux
+validation is deferred in `TODO_FOR_LINUX.md` and not claimed here. No GPU or
+Nirqoba-Graphics code was added, duplicated or modified.
+
+### Changes in the release
+
+- **Nested `@cfg` parsing and member filtering
+  (`compiler/lib/Frontend/Parser.cpp`, `Parser.h`):** conditional struct
+  fields, class fields/methods, enum variants, interface associated types and
+  methods, impl members, trait members and nested declarations where the
+  grammar permits. Member annotations combine with visibility in any order;
+  declaration order is preserved. Excluded members are parsed for syntax but
+  omitted from the AST, type registration, layout, enum representation,
+  overload resolution and interface conformance. Active duplicate
+  declarations/members are rejected with `NRQ2018` naming both predicates and
+  the target; distinct-shape generic method overloads coexist via a
+  signature-aware conflict key. Invalid/unknown predicates use `NRQ2015`;
+  unknown capability names in `@cfg` use `NRQ2016`.
+- **Excluded-declaration records and diagnostics
+  (`compiler/include/nirqoba/Frontend/Ast.h`, `Diagnostic.h`,
+  `compiler/lib/Sema/TypeChecker.cpp`, `TypeChecker.h`):** new
+  `Program::ExcludedDecl` records the kind, qualified name (`Owner.member`),
+  rendered `@cfg(...)` predicate and location. Uses of excluded declarations
+  or members in struct construction, calls, field access, enum variants,
+  method calls, name uses and annotations report new `NRQ2017` naming the
+  declaration, target triple and excluding predicate, deduplicated per
+  declaration and source line. New `NRQ2018` conflicting active arms,
+  `NRQ2019` ambiguous platform implementation and `NRQ2020` missing platform
+  implementation diagnostics.
+- **New `@cfg` predicates and configuration symbols
+  (`compiler/lib/Frontend/Parser.cpp`,
+  `compiler/include/nirqoba/Platform/TargetPlatform.h`,
+  `compiler/lib/Platform/TargetPlatform.cpp`):** `vendor("...")`,
+  `environment("...")` (lowercase triple-component syntax validation),
+  `pointer_bits(32|64)` (integer literal), `host_abi("...")` and
+  `config("...")` join `os`, `arch`, `abi`, `endian`, `capability`,
+  `host_os`, `host_arch`, `triple` and `all`/`any`/`not`. `TargetPlatform`
+  carries `cfg_symbols`, `has_cfg_symbol()` and validated
+  `parse_cfg_symbol_name()`; `format_target_platform()` prints `cfg-symbols:`
+  after `capabilities:` only when symbols were supplied. Target identity,
+  host identity and configuration symbols remain distinct inputs.
+- **CLI and pipeline (`compiler/include/nirqoba/CLI/CommandLine.h`,
+  `compiler/lib/CLI/Driver.cpp`, `CompilationPipeline.h/.cpp`):** repeatable
+  `--cfg-symbol=<name>` / `--cfg-symbol <name>` for `check`, `build`, `run`
+  and `target`; invalid or missing values produce `NRQ5002` exit 2; help text
+  and `target` output updated. The pipeline applies symbols to the resolved
+  target platform and discovers `lib/platform` overlay directories alongside
+  project/search roots before module loading.
+- **Portable module overlays (`compiler/include/nirqoba/Driver/ModuleResolver.h`,
+  `compiler/lib/Driver/ModuleResolver.cpp`):** new
+  `lib/platform/<selector>/<module>.nrqba` lookup. Selectors are order-free,
+  case-insensitive `-`-separated target components matched against OS, arch,
+  ABI and environment; `common` matches at specificity 0 and the highest
+  distinct-category match wins. Equal top specificity across distinct files
+  gives `NRQ2019`; overlay candidates with no applicable implementation give
+  `NRQ2020` with import chain; ordinary missing modules keep `NRQ2028`;
+  overlay import cycles reuse ordinary cycle diagnostics. Only the winning
+  file is opened; overlay lookup preempts ordinary referencing-directory and
+  search-path lookup for that module name, while named project-module
+  mappings keep precedence. Unqualified import conventions and visibility are
+  preserved.
+- **Conditional layout and ABI:** excluded fields are omitted before
+  `@repr(C)` size/alignment/padding/offset computation; excluded enum variants
+  do not affect discriminants or runtime representation; layout and lowering
+  use the target's pointer width and ABI, not the host's, including for
+  cross-target check/IR/object emission. `@repr(C)` remains top-level-only and
+  combines with `@cfg` on declarations in either order.
+- **Standard library (`lib/std/platform.nrqba`):** added
+  `current_abi()`, `current_vendor()`, `current_environment()` and
+  `current_endian()` `comptime` wrappers over existing platform builtins;
+  existing wrappers and capability gating unchanged.
+- **Examples (`examples/portable/`):** one runnable source tree with
+  `main.nrqba`, `platform_contract.nrqba`, `abi_record.nrqba`,
+  `capability_router.nrqba`, `lib/platform/{common,windows,linux}/`
+  overlays, a Windows-only module, `README.md`, and `diagnostics/` sources
+  for conflicting active arms (`NRQ2018`) and missing platform
+  implementations (`NRQ2020`). Covers all eight required demonstration
+  scenarios using real Nirqoba source and APIs.
+- **Tests:** `tests/unit/cfg_test.cpp` extended from 25 to 36 tests (nested
+  fields/class/enum/interface/impl, active conflicts, invalid predicates,
+  excluded records, new predicates, `pointer_bits`, config symbols); new
+  `tests/unit/cfg_semantics_test.cpp` with 4 `TypeChecker` tests (conditional
+  field catalog, `NRQ2017` uses, interface conformance, distinct generic
+  overloads) registered in
+  `tests/CMakeLists.txt`; `tests/unit/cli_test.cpp` extended from 23 to 24
+  tests (`--cfg-symbol` parsing, `target` with symbols, missing/invalid
+  values); 31 new integration fixtures (16 positive, 15 negative) covering
+  nested fields, enums, class members, interface/impl conformance, default /
+  configured / cross-host predicates, generic overloads, Windows isolation,
+  conditional ABI layout and cross object emission, overlay selection /
+  common fallback / specificity / missing / ambiguous / cycles, excluded-
+  member uses, active conflicts, invalid predicates, invalid config symbols
+  and interface missing impls. Existing `platform_cfg_unknown_predicate`
+  expectation updated for the expanded predicate list.
+- **Documentation:** updated
+  `docs/compiler/conditional-compilation.md`, `target-model.md`,
+  `capability-model.md`, `platform-abstraction.md`,
+  `cross-compilation.md`, `cli.md`, `windows-support.md`,
+  `linux-support.md`, `docs/portable-programming.md`, `docs/platform.md`,
+  `docs/imports.md`, `docs/SYNTAX_GUIDELINES.md`,
+  `docs/TODO.md` (moved from root `TODO.md` by the user change, preserved),
+  `TODO_FOR_LINUX.md` (dedicated `1.138-beta` deferred section),
+  `README.md`, and this log; `CMakeLists.txt` version label bumped to
+  `1.138-beta`.
+
+### Validation and limits
+
+- **Windows x64 (MSVC dev build, Ninja, RelWithDebInfo tree):** `nirqoba`
+  and `nirqoba_unit_tests` built successfully; `nirqoba version` prints
+  `Nirqoba version 1.138-beta`.
+- **Unit tests (Windows x64):** `CfgTest` **36/36**, `CfgSemanticsTest`
+  **4/4**, `PlatformTest` **10/10**, `PlatformBuiltinTest` **15/15**,
+  `CliTest` **24/24**, `TargetTest` **10/10** (all exit 0). Targeted filters
+  only; the full unit suite was not rerun for this milestone.
+- **Integration fixtures (Windows x64):** `platform_` filter **69 of 69**
+  passed (0 failed, 0 skipped); `cfg_` filter **37 of 37** passed; 
+  `target_profile` filter **12 of 12** passed; `import_|module_` regression
+  filter **37 of 37** passed. All exit 0. Generated Windows x64 executables
+  from `build_and_run` fixtures ran and matched expected stdout/exit codes.
+- **Example and cross-target checks (Windows x64 host):**
+  `nirqoba run examples/portable/main.nrqba` exits 0 and prints
+  `20, 1, 24, 4, 24, 1, 1, 9`; with `--capability=-terminal` it prints
+  `20, 1, 24, 4, 24, 1, 0, 9` (exit 0). `nirqoba check --target-profile=
+  explicit --target x86_64-unknown-linux-gnu examples/portable/main.nrqba`
+  exits 0; `--emit=llvm-raw` for the Linux target emits the Linux backend
+  (`platform_backend.linux_backend`, `PlatformFile_FileOps_poll`) and no
+  Windows backend or `registry_id`. `--emit=obj` for the example writes an
+  ELF 64-bit LSB relocatable x86-64 object for the Linux target and an
+  x86-64 COFF object for the Windows target. `nirqoba target
+  --target-profile=explicit --target x86_64-unknown-linux-gnu
+  --cfg-symbol=use_alt` shows 13 Linux capabilities, `cross-compiling: yes`,
+  `executable-linking: unsupported` and `cfg-symbols: use_alt`. Diagnostic
+  examples report `NRQ2018` (two active arms, with predicates and target
+  triple) and `NRQ2020` for the missing Linux overlay implementation while
+  the Windows check succeeds.
+- **Linux deferred / not validated:** no native Linux x86_64 build, unit
+  run, integration run, ELF executable run or runtime validation was
+  performed for `1.138-beta`; the dedicated `1.138-beta` section in
+  `TODO_FOR_LINUX.md` records the full checklist, required toolchains and
+  exact future VM commands. Historical `1.1-stable` and prior `1.134-beta`
+  entries do not validate this milestone. No macOS, FreeBSD, 32-bit or
+  non-x64 validation. No cross-target executable linking or execution
+  (runtime archive is host-built); no cross sysroot/linker configuration.
+- **Known limits:** `@cfg` is not supported on statements, expressions or
+  individual field `@repr` attributes; structs cannot declare methods or
+  nested types; `config(...)` is presence-only and CLI-only; overlay selector
+  names match OS/arch/ABI/environment only (not vendor or pointer width);
+  unknown `config(...)` names are false while malformed names are errors;
+  excluded arms are still syntax-checked; capability overrides remain
+  compile-time contracts only; `lib/std/terminal.nrqba` has no POSIX backend.
+  The pre-existing uncommitted GPU documentation changes and root `TODO.md`
+  -> `docs/TODO.md` move were preserved; no `Nirqoba-Graphics` code was
+  duplicated.
+
 ## Version 1.134-beta
 
 ### Summary of Changes (since `1.129-beta`)
