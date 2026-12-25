@@ -1,0 +1,7 @@
+// Same portable import on a Linux cross target. Only the Linux overlay file is
+// loaded; the Windows-specific dependency must not leak into the target.
+import platform_backend;
+
+int function main() {
+    return backend_id();
+}

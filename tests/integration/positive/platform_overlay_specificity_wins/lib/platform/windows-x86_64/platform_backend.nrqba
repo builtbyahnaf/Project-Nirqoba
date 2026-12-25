@@ -1,0 +1,3 @@
+public int function arch_specific() { return 2; }
+
+public int function backend_id() { return arch_specific(); }

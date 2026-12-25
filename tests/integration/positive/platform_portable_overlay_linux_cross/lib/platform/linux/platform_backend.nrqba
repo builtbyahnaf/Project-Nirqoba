@@ -1,0 +1,3 @@
+public int function linux_native() { return 2; }
+
+public int function backend_id() { return linux_native(); }

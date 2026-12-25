@@ -1,0 +1,12 @@
+{
+  "mode": "build",
+  "platforms": ["win32"],
+  "args": [
+    "--emit=llvm-raw",
+    "--target-profile=explicit",
+    "--target", "x86_64-unknown-linux-gnu"
+  ],
+  "expect_exit": 0,
+  "expect_ir_contains": ["@platform_backend.backend_id", "@platform_backend.linux_native"],
+  "expect_ir_not_contains": ["@platform_backend.windows_native", "@platform_backend.common_fallback"]
+}

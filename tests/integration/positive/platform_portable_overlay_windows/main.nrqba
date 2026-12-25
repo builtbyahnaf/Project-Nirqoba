@@ -1,0 +1,8 @@
+// Portable module import: `backend_id` is written unqualified once and
+// resolves to the most specific lib/platform implementation for the target.
+import platform_backend;
+
+int function main() {
+    print(backend_id());
+    return 0;
+}

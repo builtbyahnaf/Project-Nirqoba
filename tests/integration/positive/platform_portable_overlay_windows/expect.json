@@ -1,0 +1,8 @@
+{
+  "mode": "build_and_run",
+  "platforms": ["win32"],
+  "expect_exit": 0,
+  "expect_stdout": "1\n",
+  "expect_ir_contains": ["@platform_backend.backend_id", "@platform_backend.windows_native"],
+  "expect_ir_not_contains": ["@platform_backend.linux_native", "@platform_backend.common_fallback"]
+}

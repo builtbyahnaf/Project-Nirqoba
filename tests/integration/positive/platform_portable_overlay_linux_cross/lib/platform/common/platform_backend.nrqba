@@ -1,0 +1,3 @@
+public int function common_fallback() { return 100; }
+
+public int function backend_id() { return common_fallback(); }

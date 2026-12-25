@@ -1,0 +1,3 @@
+public int function os_specific() { return 1; }
+
+public int function backend_id() { return os_specific(); }

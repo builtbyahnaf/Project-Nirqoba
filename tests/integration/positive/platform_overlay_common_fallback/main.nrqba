@@ -1,0 +1,8 @@
+// With no target-specific selector defining platform_backend, the common
+// fallback in lib/platform/common is selected.
+import platform_backend;
+
+int function main() {
+    print(backend_id());
+    return 0;
+}

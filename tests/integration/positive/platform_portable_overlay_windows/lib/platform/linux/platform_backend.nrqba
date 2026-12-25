@@ -1,0 +1,7 @@
+// This file must never be loaded for a Windows target: if it were parsed,
+// the false assertion would fail the build.
+static_assert(false, "linux implementation must not load for windows");
+
+public int function linux_native() { return 2; }
+
+public int function backend_id() { return linux_native(); }

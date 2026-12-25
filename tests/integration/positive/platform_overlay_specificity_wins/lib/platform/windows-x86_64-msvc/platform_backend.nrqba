@@ -1,0 +1,3 @@
+public int function triple_specific() { return 3; }
+
+public int function backend_id() { return triple_specific(); }

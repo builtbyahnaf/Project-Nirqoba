@@ -1,0 +1,8 @@
+// Four applicable selectors define the same module; the most specific one
+// (os-arch-abi) wins deterministically over windows-x86_64, windows and common.
+import platform_backend;
+
+int function main() {
+    print(backend_id());
+    return 0;
+}

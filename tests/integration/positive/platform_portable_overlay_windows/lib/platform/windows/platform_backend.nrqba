@@ -1,0 +1,4 @@
+// Windows implementation selected for the win32 host target.
+public int function windows_native() { return 1; }
+
+public int function backend_id() { return windows_native(); }

@@ -1,0 +1,6 @@
+// This file must never be loaded for a Linux target.
+static_assert(false, "windows implementation must not load for linux");
+
+public int function windows_native() { return 1; }
+
+public int function backend_id() { return windows_native(); }
