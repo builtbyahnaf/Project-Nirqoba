@@ -1,0 +1,5 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "desc\n0\n2\ninitial\n0\n0\n0\n0\n0\n0\nmiss0\n1\n0\nhit0\n1\n1\n0\ncache1\n1\n1\n1\n1\n0\nmiss2\n1\n0\nevicted0\n0\n1\n1\ncache2\n2\n2\n3\n3\n1\ninvalidate_pipeline\n1\n0\n1\ninvalidate_layout\n1\n0\n2\n0\n0\nfinal\n1\n2\n4\n5\n1\n3\n1\n"
+}

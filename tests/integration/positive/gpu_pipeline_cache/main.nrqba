@@ -1,0 +1,104 @@
+import result;
+import gpu_types;
+import gpu_pipeline;
+
+// CPU policy test for the graphics pipeline cache: lookup misses and hits,
+// duplicate inserts, capacity eviction in insertion order, invalidation by
+// pipeline and by layout handle, clear, and the reported counters.
+
+void function print_cache(borrow ptr GraphicsPipelineCache cache, string label) {
+    print(label);
+    print((*cache).entry_count());
+    print((*cache).hit_count() as int);
+    print((*cache).miss_count() as int);
+    print((*cache).insert_count() as int);
+    print((*cache).eviction_count() as int);
+    print((*cache).invalidation_count() as int);
+}
+
+int function main() {
+    let GpuHandle vs = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+    let GpuHandle fs = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+    let GpuHandle layout = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+    let GpuHandle p1 = GpuHandle { index: 10 as uint32, generation: 1 as uint32 };
+    let GpuHandle p2 = GpuHandle { index: 11 as uint32, generation: 1 as uint32 };
+    let GpuHandle p3 = GpuHandle { index: 12 as uint32, generation: 1 as uint32 };
+
+    var GraphicsPipelineDesc d0 = pipeline_desc_default(vs, fs, layout);
+    let int t0 = pipeline_desc_add_color_target(&d0, GPU_FORMAT_RGBA8_UNORM);
+    var GraphicsPipelineDesc d1 = d0;
+    d1.topology = GPU_TOPOLOGY_LINE_LIST;
+    var GraphicsPipelineDesc d2 = d0;
+    d2.cull_mode = GPU_CULL_BACK;
+    print("desc");
+    print(t0 + validate_graphics_pipeline_desc(d0)
+        + validate_graphics_pipeline_desc(d1)
+        + validate_graphics_pipeline_desc(d2));
+
+    let result.Result<GraphicsPipelineCache, int> made =
+        GraphicsPipelineCache.create(2);
+    switch (made) {
+        case Result.Ok(GraphicsPipelineCache cache): {
+            print(cache.capacity());
+            print_cache(&cache, "initial");
+
+            print("miss0");
+            print(handle_is_null(cache.lookup(d0)) ? 1 : 0);
+            print(cache.insert(d0, p1, layout));
+            let GpuHandle got1 = cache.lookup(d0);
+            print("hit0");
+            print(handle_equal(got1, p1) ? 1 : 0);
+            print(cache.contains(d0) ? 1 : 0);
+            print(cache.contains(d1) ? 1 : 0);
+            print("cache1");
+            print(cache.entry_count());
+            print(cache.hit_count() as int);
+            print(cache.miss_count() as int);
+            print(cache.insert_count() as int);
+
+            print(cache.insert(d1, p2, layout));
+            print("miss2");
+            print(handle_is_null(cache.lookup(d2)) ? 1 : 0);
+            // The cache holds two entries; inserting a third evicts d0.
+            print(cache.insert(d2, p3, layout));
+            print("evicted0");
+            print(cache.contains(d0) ? 1 : 0);
+            print(handle_is_null(cache.lookup(d0)) ? 1 : 0);
+            let GpuHandle got2 = cache.lookup(d1);
+            print(handle_equal(got2, p2) ? 1 : 0);
+            print("cache2");
+            print(cache.entry_count());
+            print(cache.hit_count() as int);
+            print(cache.miss_count() as int);
+            print(cache.insert_count() as int);
+            print(cache.eviction_count() as int);
+
+            print("invalidate_pipeline");
+            print(cache.invalidate_pipeline(p2));
+            print(cache.contains(d1) ? 1 : 0);
+            print(handle_is_null(cache.lookup(d1)) ? 1 : 0);
+            print("invalidate_layout");
+            print(cache.invalidate_layout(layout));
+            print(cache.entry_count());
+            print(cache.invalidation_count() as int);
+
+            print(cache.insert(d0, p1, layout));
+            cache.clear();
+            print(cache.insert(d1, p2, layout));
+            print_cache(&cache, "final");
+        }
+        case Result.Err(int err): {
+            print("cache_err");
+            print(err);
+            return 1;
+        }
+    }
+
+    let result.Result<GraphicsPipelineCache, int> bad =
+        GraphicsPipelineCache.create(0);
+    switch (bad) {
+        case Result.Ok(GraphicsPipelineCache c): { print("unexpected"); }
+        case Result.Err(int err): { print(err); }
+    }
+    return 0;
+}
