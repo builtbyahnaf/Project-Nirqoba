@@ -1,0 +1,354 @@
+// Subresource views, cubemap layout and mipmap generation example.
+//
+// Image A is an 8x8 two-layer RGBA8 texture with four mip levels. Layer 0
+// starts as alternating red/blue columns and layer 1 as solid green.
+// `generate_mipmaps` filters both layers independently, producing averaged
+// purple on layer 0 and green on layer 1 at lower mips. The readbacks check
+// each layer separately through `readback_image_mip`, and 2D / 2D-array
+// subresource views are created.
+//
+// Image B is an 8x8 cube-compatible image with six coloured faces and four
+// mip levels. Its mip chain is generated and read back per face, and cube /
+// cube-array / single-face views are created. Invalid view ranges, invalid
+// cube shapes and invalid mip generation calls are rejected.
+// Run from this directory:
+//
+//   nirqoba run
+import result;
+import gpu_types;
+import gpu_vulkan;
+
+void function put_rgba(
+    borrow mut ptr uint8 dst, int offset, uint8 r, uint8 g, uint8 b, uint8 a
+) {
+    dst[offset] = r;
+    dst[offset + 1] = g;
+    dst[offset + 2] = b;
+    dst[offset + 3] = a;
+}
+
+// pattern: 0 alternating red/blue columns, 1 green, 2 yellow, 3 cyan,
+// 4 magenta, 5 white.
+void function fill_pattern(
+    borrow mut ptr uint8 dst, int base, int width, int height, int pattern
+) {
+    var int y = 0;
+    while (y < height) {
+        var int x = 0;
+        while (x < width) {
+            let int off = base + (y * width + x) * 4;
+            if (pattern == 0) {
+                if ((x % 2) == 0) {
+                    put_rgba(dst, off, 255 as uint8, 0 as uint8, 0 as uint8, 255 as uint8);
+                } else {
+                    put_rgba(dst, off, 0 as uint8, 0 as uint8, 255 as uint8, 255 as uint8);
+                }
+            } else if (pattern == 1) {
+                put_rgba(dst, off, 0 as uint8, 255 as uint8, 0 as uint8, 255 as uint8);
+            } else if (pattern == 2) {
+                put_rgba(dst, off, 255 as uint8, 255 as uint8, 0 as uint8, 255 as uint8);
+            } else if (pattern == 3) {
+                put_rgba(dst, off, 0 as uint8, 255 as uint8, 255 as uint8, 255 as uint8);
+            } else if (pattern == 4) {
+                put_rgba(dst, off, 255 as uint8, 0 as uint8, 255 as uint8, 255 as uint8);
+            } else {
+                put_rgba(dst, off, 255 as uint8, 255 as uint8, 255 as uint8, 255 as uint8);
+            }
+            x = x + 1;
+        }
+        y = y + 1;
+    }
+}
+
+int function is_purple(borrow ptr uint8 px, int offset) {
+    let int r = px[offset] as int;
+    let int g = px[offset + 1] as int;
+    let int b = px[offset + 2] as int;
+    let int a = px[offset + 3] as int;
+    if (r >= 100 && r <= 156 && g <= 20 && b >= 100 && b <= 156 && a >= 230) {
+        return 1;
+    }
+    return 0;
+}
+
+int function is_green(borrow ptr uint8 px, int offset) {
+    let int r = px[offset] as int;
+    let int g = px[offset + 1] as int;
+    let int b = px[offset + 2] as int;
+    let int a = px[offset + 3] as int;
+    if (r <= 20 && g >= 230 && b <= 20 && a >= 230) {
+        return 1;
+    }
+    return 0;
+}
+
+int function is_white(borrow ptr uint8 px, int offset) {
+    let int r = px[offset] as int;
+    let int g = px[offset + 1] as int;
+    let int b = px[offset + 2] as int;
+    let int a = px[offset + 3] as int;
+    if (r >= 230 && g >= 230 && b >= 230 && a >= 230) {
+        return 1;
+    }
+    return 0;
+}
+
+int function is_cyan(borrow ptr uint8 px, int offset) {
+    let int r = px[offset] as int;
+    let int g = px[offset + 1] as int;
+    let int b = px[offset + 2] as int;
+    let int a = px[offset + 3] as int;
+    if (r <= 20 && g >= 230 && b >= 230 && a >= 230) {
+        return 1;
+    }
+    return 0;
+}
+
+int function view_roundtrip(borrow ptr VulkanGpu gpu, ImageViewDesc desc) {
+    switch ((*gpu).create_image_view_ex(desc)) {
+        case Result.Ok(GpuHandle view): {
+            switch ((*gpu).release_resource(view)) {
+                case Result.Ok(bool ok): { return ok ? 0 : -1; }
+                case Result.Err(int err): { return err; }
+            }
+        }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function create_image_result(
+    borrow ptr VulkanGpu gpu, ImageDesc desc, uint32 flags,
+    borrow mut ptr GpuHandle out
+) {
+    switch ((*gpu).create_image_ex(desc, flags)) {
+        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+int function release_status(borrow ptr VulkanGpu gpu, GpuHandle h) {
+    switch ((*gpu).release_resource(h)) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+ImageDesc function texture_desc(int mip_levels, int layers) {
+    return ImageDesc {
+        width: 8 as uint32, height: 8 as uint32, depth: 1 as uint32,
+        mip_levels: mip_levels as uint32, array_layers: layers as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM,
+        usage: GPU_IMAGE_USAGE_TRANSFER_SRC | GPU_IMAGE_USAGE_TRANSFER_DST
+            | GPU_IMAGE_USAGE_SAMPLED,
+        samples: 1 as uint32
+    };
+}
+
+int function run_example(borrow ptr VulkanGpu gpu) {
+    print("discovery");
+    let GpuCapabilities caps = (*gpu).capabilities();
+    print(caps.supports_cubemaps ? 1 : 0);
+    print(caps.supports_texture_arrays ? 1 : 0);
+
+    var ptr uint8 pixels = memory.allocate<uint8>(1536);
+    var ptr uint8 readback = memory.allocate<uint8>(256);
+    if (pixels == nullptr || readback == nullptr) { return 1; }
+
+    // ---- Image A: 8x8, 2 layers, 4 mips, non-cube. --------------------
+    var GpuHandle image_a = handle_null();
+    print("image_a");
+    print(create_image_result(gpu, texture_desc(4, 2), 0 as uint32, &image_a));
+    fill_pattern(pixels, 0, 8, 8, 0);
+    fill_pattern(pixels, 256, 8, 8, 1);
+    print("upload_a");
+    print((*gpu).upload_image(image_a, pixels, 512));
+    print("mipgen_a");
+    print((*gpu).generate_mipmaps(image_a));
+
+    var int checks_a = 0;
+    print("readback_mip1_a_layer0");
+    let int ra0 = (*gpu).readback_image_mip(
+        image_a, 1 as uint32, 0 as uint32, 1 as uint32, readback, 64);
+    print(ra0);
+    if (ra0 == 0) {
+        checks_a = checks_a + is_purple(readback, 0);
+        checks_a = checks_a + is_purple(readback, 15 * 4);
+    }
+    print("readback_mip1_a_layer1");
+    let int ra1 = (*gpu).readback_image_mip(
+        image_a, 1 as uint32, 1 as uint32, 1 as uint32, readback, 64);
+    print(ra1);
+    if (ra1 == 0) {
+        checks_a = checks_a + is_green(readback, 0);
+        checks_a = checks_a + is_green(readback, 15 * 4);
+    }
+    print("readback_mip2_a_layers");
+    let int ra2 = (*gpu).readback_image_mip(
+        image_a, 2 as uint32, 0 as uint32, 2 as uint32, readback, 32);
+    print(ra2);
+    if (ra2 == 0) {
+        checks_a = checks_a + is_purple(readback, 0);
+        checks_a = checks_a + is_green(readback, 16);
+    }
+    print("checks_a");
+    print(checks_a);
+
+    // A 2D view exposes one mip and one layer; a 2D-array view spans mips
+    // and both layers.
+    print("view_a_2d");
+    var ImageViewDesc va = image_view_desc_default(image_a);
+    image_view_desc_set_type(&va, GPU_VIEW_TYPE_2D);
+    image_view_desc_set_mips(&va, 0 as uint32, 1 as uint32);
+    image_view_desc_set_layers(&va, 1 as uint32, 1 as uint32);
+    print(view_roundtrip(gpu, va));
+    print("view_a_array");
+    var ImageViewDesc vb = image_view_desc_default(image_a);
+    image_view_desc_set_type(&vb, GPU_VIEW_TYPE_2D_ARRAY);
+    image_view_desc_set_mips(&vb, 1 as uint32, 2 as uint32);
+    image_view_desc_set_layers(&vb, 0 as uint32, 2 as uint32);
+    print(view_roundtrip(gpu, vb));
+    // A mip range beyond the image's four levels is rejected.
+    print("view_a_bad_mip");
+    var ImageViewDesc vb_bad = image_view_desc_default(image_a);
+    image_view_desc_set_type(&vb_bad, GPU_VIEW_TYPE_2D_ARRAY);
+    image_view_desc_set_mips(&vb_bad, 3 as uint32, 2 as uint32);
+    image_view_desc_set_layers(&vb_bad, 0 as uint32, 2 as uint32);
+    print(view_roundtrip(gpu, vb_bad));
+
+    // ---- Image B: 8x8 cube-compatible, 6 faces, 4 mips. ---------------
+    var GpuHandle image_b = handle_null();
+    print("image_b");
+    print(create_image_result(gpu, texture_desc(4, 6),
+        GPU_IMAGE_FLAG_CUBE_COMPATIBLE, &image_b));
+    fill_pattern(pixels, 0, 8, 8, 0);
+    fill_pattern(pixels, 256, 8, 8, 1);
+    fill_pattern(pixels, 512, 8, 8, 2);
+    fill_pattern(pixels, 768, 8, 8, 3);
+    fill_pattern(pixels, 1024, 8, 8, 4);
+    fill_pattern(pixels, 1280, 8, 8, 5);
+    print("upload_b");
+    print((*gpu).upload_image(image_b, pixels, 1536));
+    print("mipgen_b");
+    print((*gpu).generate_mipmaps(image_b));
+
+    var int checks_b = 0;
+    print("readback_mip1_b_face0");
+    let int rb0 = (*gpu).readback_image_mip(
+        image_b, 1 as uint32, 0 as uint32, 1 as uint32, readback, 64);
+    print(rb0);
+    if (rb0 == 0) {
+        checks_b = checks_b + is_purple(readback, 0);
+        checks_b = checks_b + is_purple(readback, 15 * 4);
+    }
+    print("readback_mip1_b_face1");
+    let int rb1 = (*gpu).readback_image_mip(
+        image_b, 1 as uint32, 1 as uint32, 1 as uint32, readback, 64);
+    print(rb1);
+    if (rb1 == 0) {
+        checks_b = checks_b + is_green(readback, 0);
+        checks_b = checks_b + is_green(readback, 15 * 4);
+    }
+    print("readback_mip2_b_face5");
+    let int rb5 = (*gpu).readback_image_mip(
+        image_b, 2 as uint32, 5 as uint32, 1 as uint32, readback, 16);
+    print(rb5);
+    if (rb5 == 0) {
+        checks_b = checks_b + is_white(readback, 0);
+        checks_b = checks_b + is_white(readback, 12);
+    }
+    print("readback_mip3_b_face3");
+    let int rb3 = (*gpu).readback_image_mip(
+        image_b, 3 as uint32, 3 as uint32, 1 as uint32, readback, 4);
+    print(rb3);
+    if (rb3 == 0) {
+        checks_b = checks_b + is_cyan(readback, 0);
+    }
+    print("checks_b");
+    print(checks_b);
+
+    // Cube views require exactly six layers; a cube-array view spans all
+    // six faces, and a plain 2D view can select any single face.
+    print("view_b_cube");
+    var ImageViewDesc vc = image_view_desc_default(image_b);
+    image_view_desc_set_type(&vc, GPU_VIEW_TYPE_CUBE);
+    image_view_desc_set_mips(&vc, 0 as uint32, 1 as uint32);
+    image_view_desc_set_layers(&vc, 0 as uint32, 6 as uint32);
+    print(view_roundtrip(gpu, vc));
+    print("view_b_cube_array");
+    var ImageViewDesc vca = image_view_desc_default(image_b);
+    image_view_desc_set_type(&vca, GPU_VIEW_TYPE_CUBE_ARRAY);
+    image_view_desc_set_mips(&vca, 0 as uint32, 4 as uint32);
+    image_view_desc_set_layers(&vca, 0 as uint32, 6 as uint32);
+    print(view_roundtrip(gpu, vca));
+    print("view_b_face2d");
+    var ImageViewDesc vf = image_view_desc_default(image_b);
+    image_view_desc_set_type(&vf, GPU_VIEW_TYPE_2D);
+    image_view_desc_set_mips(&vf, 0 as uint32, 1 as uint32);
+    image_view_desc_set_layers(&vf, 1 as uint32, 1 as uint32);
+    print(view_roundtrip(gpu, vf));
+    print("view_b_bad_cube_layers");
+    var ImageViewDesc vc5 = image_view_desc_default(image_b);
+    image_view_desc_set_type(&vc5, GPU_VIEW_TYPE_CUBE);
+    image_view_desc_set_mips(&vc5, 0 as uint32, 1 as uint32);
+    image_view_desc_set_layers(&vc5, 0 as uint32, 5 as uint32);
+    print(view_roundtrip(gpu, vc5));
+
+    // A cube-compatible image must be square, have six layers and depth 1.
+    var GpuHandle scratch = handle_null();
+    print("cube_bad_shape");
+    print(create_image_result(gpu, ImageDesc {
+        width: 8 as uint32, height: 4 as uint32, depth: 1 as uint32,
+        mip_levels: 1 as uint32, array_layers: 6 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM, usage: GPU_IMAGE_USAGE_SAMPLED,
+        samples: 1 as uint32
+    }, GPU_IMAGE_FLAG_CUBE_COMPATIBLE, &scratch));
+
+    // A single-mip image has nothing to generate.
+    var GpuHandle single_mip = handle_null();
+    print("single_image");
+    print(create_image_result(gpu, texture_desc(1, 1), 0 as uint32,
+        &single_mip));
+    print("mipgen_single_mip");
+    print((*gpu).generate_mipmaps(single_mip) == GPU_ERR_INVALID_ARGUMENT
+        ? 1 : 0);
+    print("readback_bad_mip");
+    print((*gpu).readback_image_mip(
+        image_b, 4 as uint32, 0 as uint32, 1 as uint32, readback, 4)
+        == GPU_ERR_INVALID_ARGUMENT ? 1 : 0);
+
+    print("cleanup");
+    let int cleaned = release_status(gpu, image_a)
+        + release_status(gpu, image_b)
+        + release_status(gpu, single_mip);
+    print(cleaned);
+    memory.deallocate(pixels);
+    memory.deallocate(readback);
+    print("live");
+    print((*gpu).live_resource_count());
+    if (cleaned != 0 || (*gpu).live_resource_count() != 0) { return 1; }
+    if (checks_a != 6 || checks_b != 7) { return 1; }
+    return 0;
+}
+
+int function main() {
+    switch (VulkanGpu.create(64)) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            print(gpu.is_valid() ? 1 : 0);
+            let int status = run_example(&gpu);
+            print("shutdown");
+            print(gpu.shutdown());
+            if (status != 0) { return status; }
+            print("cubemap_mips_example_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_unavailable");
+            print(err);
+            return 0;
+        }
+    }
+    return 0;
+}
