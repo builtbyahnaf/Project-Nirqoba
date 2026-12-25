@@ -1,0 +1,32 @@
+// Portable application entry point. One source tree demonstrates nested
+// conditional declarations, interface conformance, platform overlay modules,
+// capability selection and isolated Windows-only code.
+import platform_contract;
+import abi_record;
+import capability_router;
+import platform_backend;
+
+@cfg(os("windows"))
+import win_registry;
+
+@cfg(os("windows"))
+int function windows_only_feature() { return registry_id(); }
+
+@cfg(not(os("windows")))
+int function windows_only_feature() { return 0; }
+
+int function main() {
+    let PlatformFile file = make_platform_file(2);
+    print(file.open());
+    print(platform_specific_op(file));
+    print(sizeof(PlatformFile));
+
+    let AbiRecord record = make_abi_record(3);
+    print(abi_value(record));
+    print(sizeof(AbiRecord));
+
+    print(backend_id());
+    print(selected_ui_mode());
+    print(windows_only_feature());
+    return 0;
+}

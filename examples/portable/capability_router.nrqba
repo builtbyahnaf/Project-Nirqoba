@@ -1,0 +1,9 @@
+module capability_router;
+
+// Capability-based implementation selection. The compile-time capability set
+// decides the available implementation; the target triple is unchanged.
+@cfg(capability("terminal"))
+public int function selected_ui_mode() { return 1; }
+
+@cfg(all(not(capability("terminal")), capability("console")))
+public int function selected_ui_mode() { return 0; }

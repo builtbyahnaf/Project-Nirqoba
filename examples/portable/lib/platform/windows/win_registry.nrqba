@@ -1,0 +1,3 @@
+// Windows-only module. It is resolved only for Windows targets; other targets
+// exclude the guarded import and never load this file.
+public int function registry_id() { return 9; }

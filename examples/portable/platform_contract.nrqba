@@ -1,0 +1,58 @@
+module platform_contract;
+
+// Portable interface with conditional contract members and OS-specific
+// implementations selected entirely at compile time.
+public interface FileOps {
+    int function open();
+    @cfg(os("windows"))
+    int function lock();
+    @cfg(os("linux"))
+    int function poll();
+}
+
+@repr(C)
+@cfg(os("windows"))
+public struct PlatformFile {
+    public int tag;
+    public int handle;
+    public ptr byte reserved;
+}
+
+@repr(C)
+@cfg(os("linux"))
+public struct PlatformFile {
+    public int tag;
+    public int fd;
+}
+
+@cfg(os("windows"))
+impl FileOps for PlatformFile {
+    int function open() { return self.handle; }
+    int function lock() { return 1; }
+}
+
+@cfg(os("linux"))
+impl FileOps for PlatformFile {
+    int function open() { return self.fd; }
+    int function poll() { return 0; }
+}
+
+@cfg(os("windows"))
+public PlatformFile function make_platform_file(int tag) {
+    return PlatformFile { tag: tag, handle: tag * 10, reserved: NULL };
+}
+
+@cfg(os("linux"))
+public PlatformFile function make_platform_file(int tag) {
+    return PlatformFile { tag: tag, fd: tag * 10 };
+}
+
+@cfg(os("windows"))
+public int function platform_specific_op(PlatformFile file) {
+    return file.lock();
+}
+
+@cfg(os("linux"))
+public int function platform_specific_op(PlatformFile file) {
+    return file.poll();
+}

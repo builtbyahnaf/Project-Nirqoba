@@ -1,0 +1,4 @@
+// Portable fallback backend selected when no target-specific module exists.
+public int function portable_fallback() { return 0; }
+
+public int function backend_id() { return portable_fallback(); }

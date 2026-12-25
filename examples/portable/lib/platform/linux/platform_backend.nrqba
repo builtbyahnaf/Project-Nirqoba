@@ -1,0 +1,4 @@
+// Linux implementation selected when compiling for a Linux target.
+public int function linux_backend() { return 2; }
+
+public int function backend_id() { return linux_backend(); }

@@ -1,0 +1,34 @@
+module abi_record;
+
+// Target-specific @repr(C) ABI record. Only the fields active for the target
+// take part in layout, alignment and code generation.
+@repr(C)
+public struct AbiRecord {
+    public int tag;
+    @cfg(os("windows"))
+    public int handle;
+    @cfg(os("linux"))
+    public int fd;
+    @cfg(os("windows"))
+    public ptr byte reserved;
+}
+
+@cfg(os("windows"))
+public AbiRecord function make_abi_record(int tag) {
+    return AbiRecord { tag: tag, handle: tag + 1, reserved: NULL };
+}
+
+@cfg(os("linux"))
+public AbiRecord function make_abi_record(int tag) {
+    return AbiRecord { tag: tag, fd: tag + 2 };
+}
+
+@cfg(os("windows"))
+public int function abi_value(AbiRecord record) {
+    return record.handle;
+}
+
+@cfg(os("linux"))
+public int function abi_value(AbiRecord record) {
+    return record.fd;
+}
