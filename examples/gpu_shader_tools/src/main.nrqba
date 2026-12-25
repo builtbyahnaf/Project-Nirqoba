@@ -1,0 +1,172 @@
+// Shader dependency tracking and pipeline cache invalidation example
+// (CPU-only, no graphics device required).
+//
+// Exercises `ShaderDependencySet` from `gpu_shader` (registering shader files,
+// polling their combined digest, committing a baseline, and handling a read
+// failure) and `invalidate_shader` on both `GraphicsPipelineCache` and
+// `ComputePipelineCache` from `gpu_pipeline`.
+// Run from this directory:
+//
+//   nirqoba run
+import result;
+import gpu_types;
+import gpu_shader;
+import gpu_pipeline;
+
+int function index_of(result.Result<int, int> value) {
+    return match value {
+        Result.Ok(int index) => index,
+        Result.Err(int err) => -err
+    };
+}
+
+void function report(string tag, ShaderDependencyStatus status) {
+    print(tag);
+    print(status.io_ok ? 1 : 0);
+    print(status.changed ? 1 : 0);
+    print(status.io_error != 0 ? 1 : 0);
+    print(status.failed_index);
+    print(status.changed_index);
+    print(status.file_count);
+    print(status.revision);
+    print(status.change_count);
+}
+
+int function run_dependencies() {
+    print("deps");
+    switch (ShaderDependencySet.create(2)) {
+        case Result.Ok(ShaderDependencySet deps): {
+            print(deps.capacity());
+            print(index_of(deps.add_file("assets/a.spv")));
+            print(index_of(deps.add_file("assets/b.spv")));
+            // Registering the same path again is a no-op; a third file does
+            // not fit the capacity of two.
+            print(index_of(deps.add_file("assets/a.spv")));
+            print(index_of(deps.add_file("assets/c.spv")));
+            print(deps.file_count());
+
+            // First poll: no baseline yet, so the set counts as changed until
+            // commit() accepts the current state.
+            let ShaderDependencyStatus s0 = deps.poll();
+            report("initial", s0);
+            print(s0.baseline_digest == (0 as uint64) ? 1 : 0);
+            print(deps.file_digest(0) != (0 as uint64) ? 1 : 0);
+            print(deps.file_byte_size(0));
+            print(deps.commit());
+            print(deps.revision());
+            print(deps.change_count());
+
+            // Second poll against the committed baseline: unchanged, and a
+            // second commit does not bump the revision.
+            let ShaderDependencyStatus s1 = deps.poll();
+            report("committed", s1);
+            print(s1.digest == deps.baseline_digest() ? 1 : 0);
+            print(deps.commit());
+            print(deps.revision());
+            print(deps.poll_count());
+            print(deps.failure_count());
+        }
+        case Result.Err(int err): { print("create_err"); print(err); return err; }
+    }
+
+    // A dependency on a missing file fails the poll but keeps the previous
+    // baseline and digests so a transient error does not trigger a rebuild.
+    print("missing");
+    switch (ShaderDependencySet.create(2)) {
+        case Result.Ok(ShaderDependencySet deps): {
+            print(index_of(deps.add_file("assets/a.spv")));
+            let ShaderDependencyStatus m0 = deps.poll();
+            print(m0.changed ? 1 : 0);
+            print(deps.commit());
+            let uint64 baseline = deps.baseline_digest();
+            print(index_of(deps.add_file("assets/does_not_exist.spv")));
+            let ShaderDependencyStatus m1 = deps.poll();
+            report("failed", m1);
+            print(m1.baseline_digest == baseline ? 1 : 0);
+            print(deps.commit());
+            print(deps.revision());
+            print(deps.failure_count());
+            print(deps.last_io_error() != 0 ? 1 : 0);
+        }
+        case Result.Err(int err): { print("create_err"); print(err); return err; }
+    }
+    return 0;
+}
+
+int function run_pipeline_caches() {
+    let GpuHandle vs = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+    let GpuHandle fs = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+    let GpuHandle other = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+    let GpuHandle layout = GpuHandle { index: 4 as uint32, generation: 1 as uint32 };
+    let GpuHandle p1 = GpuHandle { index: 10 as uint32, generation: 1 as uint32 };
+    let GpuHandle p2 = GpuHandle { index: 11 as uint32, generation: 1 as uint32 };
+    let GpuHandle p3 = GpuHandle { index: 12 as uint32, generation: 1 as uint32 };
+
+    var GraphicsPipelineDesc d0 = pipeline_desc_default(vs, fs, layout);
+    let int target = pipeline_desc_add_color_target(&d0, GPU_FORMAT_RGBA8_UNORM);
+    var GraphicsPipelineDesc d1 = d0;
+    d1.blend_mode = GPU_BLEND_ALPHA;
+    var GraphicsPipelineDesc d2 = d0;
+    d2.vertex_shader = other;
+
+    print("graphics_cache");
+    switch (GraphicsPipelineCache.create(4)) {
+        case Result.Ok(GraphicsPipelineCache cache): {
+            print(target);
+            print(cache.insert(d0, p1, layout));
+            print(cache.insert(d1, p2, layout));
+            print(cache.insert(d2, p3, layout));
+            print(cache.entry_count());
+
+            // Releasing the vertex shader drops both entries that reference
+            // it; the entry using the other vertex shader survives.
+            print(cache.invalidate_shader(vs));
+            print(cache.entry_count());
+            print(cache.contains(d0) ? 1 : 0);
+            print(cache.contains(d1) ? 1 : 0);
+            print(cache.contains(d2) ? 1 : 0);
+            print(cache.invalidation_count() as int);
+            print(cache.invalidate_shader(handle_null()));
+
+            // A rebuilt pipeline can be cached again under the same key.
+            print(cache.insert(d0, p1, layout));
+            print(cache.entry_count());
+            print(handle_equal(cache.lookup(d0), p1) ? 1 : 0);
+        }
+        case Result.Err(int err): { print("cache_err"); print(err); return err; }
+    }
+
+    var ComputePipelineDesc c0 = compute_pipeline_desc_default(vs, layout);
+    var ComputePipelineDesc c1 = c0;
+    c1.push_constant_bytes = 16;
+    var ComputePipelineDesc c2 = compute_pipeline_desc_default(other, layout);
+
+    print("compute_cache");
+    switch (ComputePipelineCache.create(4)) {
+        case Result.Ok(ComputePipelineCache cache): {
+            print(cache.insert(c0, p1, layout));
+            print(cache.insert(c1, p2, layout));
+            print(cache.insert(c2, p3, layout));
+            print(cache.entry_count());
+            print(cache.invalidate_shader(vs));
+            print(cache.entry_count());
+            print(cache.contains(c0) ? 1 : 0);
+            print(cache.contains(c1) ? 1 : 0);
+            print(cache.contains(c2) ? 1 : 0);
+            print(cache.invalidation_count() as int);
+            print(cache.invalidate_shader(other));
+            print(cache.entry_count());
+            print(cache.invalidation_count() as int);
+        }
+        case Result.Err(int err): { print("cache_err"); print(err); return err; }
+    }
+    return 0;
+}
+
+int function main() {
+    let int a = run_dependencies();
+    let int b = run_pipeline_caches();
+    if (a + b != 0) { return a + b; }
+    print("shader_tools_example_ok");
+    return 0;
+}
