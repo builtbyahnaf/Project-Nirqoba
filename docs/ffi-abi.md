@@ -101,10 +101,20 @@ Nested `@repr(C)` `Coord` and `SmallRect` structs produce the exact layout.
 - Callback parameters and out-pointers are raw borrowed native memory. Do not
   retain them after the native call returns unless the OS contract explicitly
   gives the callback ownership.
-- Callback state: Nirqoba has no mutable module-level globals for callback
-  contexts in this milestone. Stateless callbacks and OS-provided context slots
-  (for example `GWLP_USERDATA` in `lib/win32/window.nrqba`) are the available
-  pattern. See `docs/TODO.md` for the recorded gap.
+- Callback state: Nirqoba still has no mutable module-level globals for C
+  callback state. Stateless callbacks and OS-provided context slots (for
+  example `GWLP_USERDATA` in `lib/win32/window.nrqba`) remain the pattern for
+  arbitrary Win32 callbacks such as `SetConsoleCtrlHandler`.
+- **Runtime callback contexts (`1.147-beta`):** for runtime-owned
+  registrations, `future.then_ctx`/`then_owned` and
+  `cancel.on_cancel_ctx`/`on_cancel_owned` carry an explicit `ptr void`
+  context into a capture-free callback. Borrowed-context registrations require
+  the caller to wait for callback completion or call `clear_then`/
+  `clear_on_cancel` before releasing the context; owned registrations transfer
+  release responsibility to the runtime via a capture-free `release(context)`
+  callback that runs exactly once. These are Nirqoba runtime APIs, not a
+  general solution for arbitrary C callbacks; see
+  [event-driven.md](event-driven.md) and [closure.md](closure.md).
 
 ## 5. Native error propagation
 
@@ -134,8 +144,11 @@ Unicode module use explicit negative statuses/`Result` errors.
   `ptr void`. APIs that demand integer handles would need an explicit native
   helper or future cast support.
 - **Callback context state:** capture-free function pointers are available, but
-  mutable module-level callback state/global variables are not; session guards
-  needing callback state must use OS context slots or future language support.
+  mutable module-level callback state/global variables are not. `1.147-beta`
+  adds explicit `ptr void` context and owned-release callbacks for the runtime
+  `future.*`/`cancel.*` registration APIs; arbitrary Win32 C callbacks still
+  must use OS context slots (for example `GWLP_USERDATA`) until a general
+  FFI-callback context mechanism exists.
 
 ## 7. Validation summary
 
