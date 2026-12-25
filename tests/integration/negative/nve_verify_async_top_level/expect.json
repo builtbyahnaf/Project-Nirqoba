@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3049",
+  "expect_stderr_contains": [
+    "'verify' is not supported in an async function"
+  ]
+}

@@ -1,0 +1,7 @@
+comptime int function f() {
+    int x = 5;
+    verify { assert x == 5; }
+    return 0;
+}
+
+int function main() { return 0; }

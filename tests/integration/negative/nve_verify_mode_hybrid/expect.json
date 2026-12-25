@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2022",
+  "expect_stderr_contains": [
+    "'verify hybrid' is not available in NVE 1.159-beta"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ2002]",
+    "error[NRQ2021]"
+  ]
+}
