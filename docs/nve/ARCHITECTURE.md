@@ -1,0 +1,203 @@
+# NVE Architecture (`1.159-beta`)
+
+This document describes how Nirqoba Verified Execution (NVE) Milestone
+`1.159-beta` is integrated into the compiler. It covers the static engine, the
+verification IR, the lowering pipeline and the integrity checks that keep
+verification obligations visible from source to LLVM IR.
+
+NVE `1.159-beta` implements **strict static verification only**. Verification
+conditions are checked at compile time and are never emitted as runtime code.
+There is no runtime checker, hybrid mode, contract system, assumption clause or
+runtime rejection path in this milestone.
+
+## Pipeline position
+
+```
+source (.nrqba)
+  │
+  ▼
+Lexer / Parser ── VerifyStmt, VerifyClause (§ strict syntax)
+  │               NRQ2021 malformed block, NRQ2022 unsupported mode/clause
+  ▼
+Sema / TypeChecker ── check_verify
+  │               NRQ3049 context and condition type errors
+  │               run_static_verification -> nve::StaticVerifier
+  ▼
+Program::verifications() ── durable nve::FunctionVerification / Obligation
+  │                          NRQ3050 / NRQ3051 / NRQ3052 diagnostics
+  │                          compilation stops unless every obligation is Proven
+  ▼
+TIR Builder ── VerifyObligation bookkeeping op + Function::verification()
+  │              TIR Verifier cross-checks markers against the table (NRQ3053)
+  ▼
+TIR → MLIR (TirToMlir)
+  │              per-function `nirqoba.nve_obligations`
+  │              module `nirqoba.nve_manifest`
+  │              VerifyObligation emits no runtime code
+  ▼
+MLIR passes ── manifest attribute is checked after translation and after the
+  │              optimization and lowering pipelines (NRQ3053)
+  ▼
+LLVM IR (LLVMEmitter)
+  │              module named metadata `nirqoba.nve` carrying the manifest string
+  │              checked after translation and after LLVM optimization/LTO
+  ▼
+object / executable ── contains no verification evaluation code
+```
+
+## Components
+
+### Parser (`compiler/lib/Frontend/Parser.cpp`, `Ast.h`)
+
+`parse_verify` parses the strict form:
+
+- `verify { require <bool-expr>; assert <bool-expr>; }`
+- At least one clause is required (`NRQ2021`).
+- Every clause must be `require` or `assert`, terminated by `;` (`NRQ2021`).
+- `verify runtime { ... }` and `verify hybrid { ... }` are recognised and
+  rejected with a single `NRQ2022`; the balanced block is skipped so no
+  cascading syntax errors follow.
+- Unknown clauses (`ensure`, `invariant`, `assume`, `reject`, ...) are rejected
+  with `NRQ2022`.
+- `verify` is a contextual keyword: an identifier named `verify` remains valid
+  (`nve_verify_identifier_keyword`).
+- Blocks written inside an `async` function are rejected before the coroutine
+  transform rewrites locals (`NRQ3049`), including nested blocks.
+
+### Type checker (`compiler/lib/Sema/TypeChecker.cpp`)
+
+`check_verify` validates every clause condition:
+
+- Conditions must have type `bool` (`NRQ3049` otherwise).
+- `verify` is rejected in compile-time functions (`NRQ3049`).
+- `verify` is rejected in async functions (`NRQ3049`).
+- The source text of each condition is retained for diagnostics and the
+  durable obligation record.
+
+After semantic analysis of a compilation unit, `run_static_verification`
+constructs `nve::StaticVerifier` with link-symbol-to-declaration maps covering
+all modules and runs it over every program that contains a `verify` clause.
+The verifier stores `nve::FunctionVerification` records on `Program`; for each
+obligation that is not `Proven` it emits a structured diagnostic and compilation
+fails.
+
+### Integer domain (`compiler/include/nirqoba/NVE/IntegerDomain.h`, `lib/NVE/IntegerDomain.cpp`)
+
+A portable, width-aware abstract domain for scalar integers:
+
+- Values are raw two's-complement bit patterns normalised to the declared width;
+  host signed overflow is never used and no compiler-specific 128-bit type is
+  required.
+- `IntRange` is a closed interval (`Bottom`, `Range`, `Top`) ordered by the
+  type's signedness; `full()` represents the explicit type bounds of an unknown
+  value.
+- Arithmetic (`add`, `sub`, `mul`, `div`, `rem`, negation) reports an exact
+  range only when no input value can wrap or divide by zero; otherwise the
+  result is `Top` with `wrapped` or `div_by_zero` set and a reason string.
+- Bitwise operations and shifts are modelled for singleton/constant operands;
+  invalid shift counts are `unsupported`.
+- Casts follow TIR `CastKind` rules (narrowing truncates, widening extends by
+  source signedness) and report whether truncation was possible.
+- Comparisons and boolean operators return three-valued `Truth`
+  (`False`, `True`, `Unknown`).
+
+The domain is deterministic and platform-independent (unit suite
+`NveIntegerDomain`).
+
+### Static verifier (`compiler/include/nirqoba/NVE/StaticVerifier.h`, `lib/NVE/StaticVerifier.cpp`)
+
+An abstract interpreter over the typed AST that tracks scalar integer ranges,
+booleans, nullability, and fixed-length string literals per local variable, plus
+path reachability. Key properties:
+
+- Four proof states only: `Proven`, `Contradicted`, `Unproven`, `Unsupported`.
+  An unsupported or unknown value never turns into proof.
+- Unsupported results carry a category (`unverified_call`,
+  `unsupported_expression`, `unsupported_statement`) and reason through variable
+  state, assignments, and branch joins. Joining branches keeps unsupported
+  state; conflicting categories erase to a generic unsupported reason.
+- Branch conditions refine variables (including negated forms and `&&`/`||`
+  where the domain supports it); else edges receive the negated fact.
+- Loops are analysed with conservative widening; a loop whose bound and
+  increments are exact constants can be resolved, while a dynamic loop leaves
+  unknown values unless a guard proves the fact. Loop invariants are not yet
+  available.
+- Function summaries evaluate pure scalar user functions over argument ranges.
+  Summaries reject pointers, aggregates, external/body-less functions,
+  comptime functions, I/O, panic and unsupported statements. The cache is keyed
+  by symbol and argument ranges and validated by definition/dependency
+  fingerprints; `invalidate_summary` removes dependents.
+- Every obligation records id, kind, function symbol/name, location of the
+  clause keyword, original source expression, `bool` type, control-flow context,
+  dependencies, state, failure category, rule, inferred values, explanation and
+  guidance. Obligations on statically unreachable paths are recorded with
+  `reachable = false` and are vacuously proven.
+
+### Verification IR (`compiler/include/nirqoba/NVE/VerificationIR.h`, `lib/NVE/VerificationIR.cpp`)
+
+Stage-independent records and a canonical manifest:
+
+- Manifest header `NVE-MANIFEST-V1|<fnv1a64 digest>|<record count>`.
+- Records are sorted canonically by obligation `function_symbol` then `id`.
+- Each record has 21 `;`-separated fields; every field byte outside
+  `[A-Za-z0-9_.-]` is percent-encoded so separators and newlines cannot appear
+  inside a field.
+- `decode_manifest` verifies header, digest, field count and encoding;
+  `compare_manifests` reports the first missing, extra or changed obligation.
+
+### TIR integration
+
+- `tir::OpKind::VerifyObligation` is a bookkeeping operation. `Tir::Builder`
+  emits it at the point of each clause and attaches `Function::verification()`.
+- The TIR textual printer emits comments such as `// nve #1 assert state=proven`
+  for inspection; the operation has no runtime effect.
+- `tir::Verifier` validates that every verification table record pairs with
+  exactly one marker, ids are unique, markers carry the same kind/state/source
+  as their table record, and no marker exists without a table entry
+  (`NRQ3053` on tampering).
+
+### MLIR and LLVM integration
+
+- `TirToMlir` attaches `nirqoba.nve_obligations` (per function with obligations)
+  and `nirqoba.nve_manifest` (module attribute, always present, including the
+  canonical empty manifest for programs without obligations) and translates
+  `VerifyObligation` to no runtime code.
+- `LLVMEmitter` copies the MLIR manifest string into LLVM named metadata
+  `nirqoba.nve` as an `MDString`. LLVM passes preserve named metadata, so the
+  manifest survives optimization at `-O0`, `-O2` and with debug info.
+- `CompilationPipeline` encodes the expected manifest from `Program::
+  verifications()` and re-checks it:
+  1. after TIR lowering against the TIR verification tables,
+  2. after MLIR translation against `nirqoba.nve_manifest`,
+  3. after the MLIR optimization pipeline,
+  4. after the MLIR lowering pipeline,
+  5. after LLVM translation against `nirqoba.nve`,
+  6. after LLVM optimization / whole-program LTO.
+  Any dropped, duplicated or altered obligation fails compilation with
+  `NRQ3053` naming the stage and the manifest difference.
+- `--verbose` reports `nve: obligations=N proven=N contradicted=N unproven=N unsupported=N verified_functions=N`.
+
+## Guarantees and design constraints
+
+- **Compile-time only.** `VerifyObligation` produces no instructions; verification
+  conditions are never evaluated at runtime and side-effecting expressions are
+  never evaluated by the verifier.
+- **Strictness.** Any obligation that is not `Proven` fails compilation with a
+  specific diagnostic code (`NRQ3050` unproven, `NRQ3051` contradicted,
+  `NRQ3052` unsupported). Unsupported/unknown never becomes an assumption.
+- **Mandatory obligations cannot disappear.** Canonical manifest comparison at
+  every stage and TIR table/marker pairing make dropping or changing an
+  obligation an internal integrity error (`NRQ3053`).
+- **Stage and build-mode agreement.** Verification runs before lowering, so
+  `check`, `build`, `run`, debug/release and optimization levels share one
+  result; integrity checks confirm nothing changes downstream.
+- **Preserved architecture.** HMMM + CDMM, deterministic ownership, the existing
+  compiler/runtime architecture and the Windows x64 target are unchanged. No
+  external-language workaround is used.
+
+## Not present in `1.159-beta`
+
+`verify runtime`, `verify hybrid`, contracts, `assume`/`ensure`/`invariant`/
+`reject` clauses, runtime rejection, provenance/taint tracking, security
+policies, and machine-checkable proof certificates. These remain future NVE
+phases and are not silently approximated.
