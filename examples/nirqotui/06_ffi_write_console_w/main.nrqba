@@ -1,0 +1,73 @@
+import unicode;
+
+@repr(C)
+struct Coord {
+    int16 x;
+    int16 y;
+}
+
+@repr(C)
+struct SmallRect {
+    int16 left;
+    int16 top;
+    int16 right;
+    int16 bottom;
+}
+
+@repr(C)
+struct ConsoleScreenBufferInfo {
+    Coord size;
+    Coord cursor_position;
+    uint16 attributes;
+    SmallRect window;
+    Coord maximum_window_size;
+}
+
+extern "C" __stdcall ptr void function GetStdHandle(int32 which);
+extern "C" __stdcall int32 function SetStdHandle(int32 which, ptr void handle);
+extern "C" __stdcall int32 function FreeConsole();
+extern "C" __stdcall ptr void function CreateFileW(ptr uint16 path, uint32 access, uint32 share, ptr void security, uint32 disposition, uint32 flags, ptr void template_file);
+extern "C" __stdcall int32 function CloseHandle(ptr void handle);
+extern "C" __stdcall int32 function AllocConsole();
+extern "C" __stdcall int32 function WriteConsoleW(ptr void output, ptr uint16 buffer, uint32 count, ptr uint32 written, ptr void reserved);
+extern "C" __stdcall int32 function GetConsoleScreenBufferInfo(ptr void output, ptr ConsoleScreenBufferInfo info);
+
+// Probe 06: real WriteConsoleW with UTF-16 including a surrogate pair, plus
+// GetConsoleScreenBufferInfo layout verification.
+int function main() {
+    let ptr void saved_out = GetStdHandle((0 - 11) as int32);
+    let ptr void saved_err = GetStdHandle((0 - 12) as int32);
+    FreeConsole();
+    let int32 allocated = AllocConsole();
+    var uint16[16] device = [0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16];
+    utf8_to_utf16("CONOUT$", &device[0], 16);
+    let ptr void output = CreateFileW(&device[0], 3221225472 as uint32, 3 as uint32, nullptr, 3 as uint32, 0 as uint32, nullptr);
+    SetStdHandle((0 - 11) as int32, saved_out);
+    SetStdHandle((0 - 12) as int32, saved_err);
+    print(allocated);
+    print(output != nullptr);
+
+    print(sizeof(ConsoleScreenBufferInfo));
+    var ConsoleScreenBufferInfo info = ConsoleScreenBufferInfo {
+        size: Coord { x: 0 as int16, y: 0 as int16 },
+        cursor_position: Coord { x: 0 as int16, y: 0 as int16 },
+        attributes: 0 as uint16,
+        window: SmallRect { left: 0 as int16, top: 0 as int16, right: 0 as int16, bottom: 0 as int16 },
+        maximum_window_size: Coord { x: 0 as int16, y: 0 as int16 }
+    };
+    let int32 info_ok = GetConsoleScreenBufferInfo(output, &info);
+    print(info_ok);
+    print(info.size.x > (0 as int16));
+
+    let string text = "Aé中😀";
+    var uint16[16] units = [0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16];
+    let int unit_count = utf8_to_utf16(text, &units[0], 16);
+    print(unit_count);
+    var uint32 written = 0 as uint32;
+    let int32 wrote = WriteConsoleW(output, &units[0], unit_count as uint32, &written, nullptr);
+    print(wrote);
+    print(written as int);
+    print(written as int == unit_count);
+    print(CloseHandle(output));
+    return 0;
+}
