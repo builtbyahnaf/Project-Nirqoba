@@ -786,10 +786,16 @@ are:
   round trips with DNS and IP hosts plus timeout/close semantics, verification
   failures (wrong host, expired, untrusted, system trust rejecting the test
   CA), close waking a blocked infinite read, descriptor cleanup, and malformed
-  CA rejection. On Linux the `NetTest` suite and the Linux-only TLS runtime
-  tests in `tests/unit/tls_runtime_test.cpp` cover these cases; on Windows the
-  socket and TLS tests pass. Existing Windows-only socket and
-  filesystem/process tests are registered conditionally in
+  CA rejection. On Windows x64, `NetTest` adds
+  `DeadlineLookupsCoverBlockedDnsResolution` (TCP connect, UDP send, and TLS
+  connect time out against a hook-blocked resolver) and
+  `DnsPoolBoundsQueueAndRecoversAfterSaturation` (all workers held, 32 queued
+  requests admitted, the next call fails immediately with `Busy`, detail 0,
+  and the pool recovers when released). On Linux the `NetTest` suite and the
+  Linux-only TLS runtime tests in `tests/unit/tls_runtime_test.cpp` cover these
+  cases; the new saturation tests were validated on Windows x64 in
+  `1.155-beta` and remain pending Linux revalidation. Existing Windows-only
+  socket and filesystem/process tests are registered conditionally in
   `tests/CMakeLists.txt`.
 - Integration fixtures: `std_url_api`, `std_net_api`, `std_tls_api`,
   `std_http_api`, `std_http_security`, `std_http_streaming`, `std_http_https`.
