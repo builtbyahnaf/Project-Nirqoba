@@ -1,0 +1,5 @@
+import missing_backend;
+
+int function main() {
+    return backend_id();
+}

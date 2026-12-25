@@ -1,0 +1,11 @@
+@cfg(os("windows"))
+public struct PlatformFile {
+    public int handle;
+}
+
+@cfg(not(os("linux")))
+public struct PlatformFile {
+    public int other;
+}
+
+int function main() { return 0; }
