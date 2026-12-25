@@ -89,6 +89,8 @@ void function cleanup() {
     fs.remove_dir_all("recover_unconfirmed");
     fs.remove_dir_all("recover_root_new");
     fs.remove_dir_all("recover_traversal");
+    fs.remove_dir_all("recover_malformed");
+    fs.remove_dir_all("recover_missing_backup");
     fs.remove_dir_all("recover_clean_run");
 }
 
@@ -222,6 +224,61 @@ void function check_malformed_journal_is_rejected() {
     print(fs.exists(dest + "/nrqba_archive_backup/journal.txt"));
 }
 
+void function check_malformed_variant(string journal) {
+    let string dest = "recover_malformed";
+    fs.remove_dir_all(dest);
+    fs.create_dir_all(dest + "/nrqba_archive_backup");
+    fs.write_text(dest + "/keep.txt", "keep");
+    fs.write_text(dest + "/nrqba_archive_backup/journal.txt", journal);
+    print(recovery_fails_with(dest, archive.ERR_MALFORMED));
+    print(text_equals(dest + "/keep.txt", "keep"));
+    print(fs.exists(dest + "/nrqba_archive_backup/journal.txt"));
+}
+
+void function check_malformed_journal_variants() {
+    check_malformed_variant("nrqba-extract-journal-v1\nF\t0\tcreated.txt\n");
+    check_malformed_variant("nrqba-extract-journal-v1\nR\t1\nX\t0\tname\n");
+    check_malformed_variant("nrqba-extract-journal-v1\nR\t2\n");
+    check_malformed_variant("nrqba-extract-journal-v1\nR\t1\textra\n");
+    check_malformed_variant(
+        "nrqba-extract-journal-v1\nR\t1\nF\t0\tFile.txt\nF\t0\tfile.txt\n");
+    check_malformed_variant(
+        "nrqba-extract-journal-v1\nR\t1\n" +
+        "F\t1\ta.txt\tbackup_0.tmp\nF\t1\tb.txt\tbackup_0.tmp\n");
+    check_malformed_variant(
+        "nrqba-extract-journal-v1\nR\t1\nF\t1\ta.txt\tbackup_0.txt\n");
+    check_malformed_variant(
+        "nrqba-extract-journal-v1\nR\t1\nF\t1\ta.txt\tbackup_0.tmp\n" +
+        "K\tbackup_1.tmp\t8\t0\n");
+    check_malformed_variant(
+        "nrqba-extract-journal-v1\nR\t1\nF\t1\ta.txt\tbackup_0.tmp\n" +
+        "K\tbackup_0.tmp\t8\t0\nK\tbackup_0.tmp\t8\t0\n");
+    check_malformed_variant(
+        "nrqba-extract-journal-v1\nR\t1\nD\t0\tDir\nD\t0\tdir\n");
+    check_malformed_variant(
+        "nrqba-extract-journal-v1\nR\t1\nF\t0\tnrqba_archive_backup/x\n");
+    check_malformed_variant("nrqba-extract-journal-v1\nR\t1\nF\t0\ta.txt\textra\n");
+    check_malformed_variant("nrqba-extract-journal-v1\nR\t1\nD\t0\tx");
+    check_malformed_variant("nrqba-extract-journal-v1\nR\t1\n\nF\t0\ta.txt\n");
+}
+
+void function check_missing_confirmed_backup_preserves_target() {
+    let string dest = "recover_missing_backup";
+    fs.create_dir_all(dest + "/nrqba_archive_backup");
+    fs.write_text(dest + "/keep.txt", "modified");
+    let string_owned journal =
+        "nrqba-extract-journal-v1\n" +
+        "R\t1\n" +
+        "F\t1\tkeep.txt\tbackup_0.tmp\n" +
+        "K\tbackup_0.tmp\t8\t" + string.from_int(crc_of("original")) + "\n";
+    fs.write_text(dest + "/nrqba_archive_backup/journal.txt", journal);
+    let result.Result<archive.RecoveryReport, int> outcome =
+        archive.recover_extraction(dest);
+    print(report_matches(outcome, 0, 0, 0, 0, false, false));
+    print(text_equals(dest + "/keep.txt", "modified"));
+    print(fs.exists(dest + "/nrqba_archive_backup/journal.txt"));
+}
+
 int function main() {
     cleanup();
     check_clean_extraction_leaves_no_journal();
@@ -230,6 +287,8 @@ int function main() {
     check_unconfirmed_backup_preserves_target();
     check_created_root_is_removed();
     check_malformed_journal_is_rejected();
+    check_malformed_journal_variants();
+    check_missing_confirmed_backup_preserves_target();
     cleanup();
     print("archive_recovery_ok");
     return 0;
