@@ -644,3 +644,195 @@ Linux VM, with exact results committed to this file and
 `docs/VERSION_LOG_v2.md`; skipped platform fixtures are reported as skips,
 not passes; any failure is diagnosed and either fixed with tests or recorded
 as a known defect. Until then `1.138-beta` Linux support remains deferred.
+
+
+---
+
+## `1.143-beta` deferred Linux work (not validated)
+
+**Status:** Windows x64 is the only validated target for `1.143-beta`. No
+native Linux build, unit run, integration/memory-model run, POSIX FFI probe or
+ELF executable validation was performed for this milestone. Native Linux
+validation from `1.1-stable` and the `1.134-beta`/`1.138-beta` deferred records
+above remain historical and do not validate this milestone. All work below must
+run in a separate Linux VM effort; do not add `terminal` to the Linux default
+capability set or claim Linux terminal support until it passes.
+
+### 1. POSIX terminal backend requirements for NirqoTUI (future framework work)
+
+- Implement a NirqoTUI-owned POSIX terminal backend (not core Nirqoba) using
+  `termios`/`tcgetattr`/`tcsetattr`, `ioctl`/`TIOCGWINSZ` for size and
+  `TIOCSWINSZ`/SIGWINCH handling, and raw/cbreak mode setup/restore.
+- Input must read bytes from the tty, handle `EINTR`/partial reads, parse
+  UTF-8 and escape sequences (arrows/function keys, mouse SGR/X10, focus,
+  bracketed paste, modifiers) and deliver resize events. It must not use the
+  Windows legacy `ReadConsoleInputA` model.
+- Output must produce exact UTF-8 ANSI/VT sequences without CRT buffering,
+  with alternate screen, cursor visibility, synchronized output, SGR
+  style/color-depth fallback, SGR reset and cursor-position restoration owned
+  by NirqoTUI's serializer and session guard.
+- Session restore must save/restore termios flags, cursor visibility, SGR
+  state, alternate screen and any enabled mouse/focus/paste modes on normal
+  exit, early return, propagated errors and as far as possible on signals
+  (SIGINT/SIGTERM/SIGQUIT/SIGHUP) or panic. Forced `SIGKILL`/process death
+  cannot run cleanup; document that limit.
+- Do not add a POSIX backend to `lib/std/terminal.nrqba` in `1.143-beta` or
+  expose Windows-only declarations as portable Linux APIs. Keep the Linux
+  capability default at 13 without `terminal`.
+
+### 2. `termios`, `ioctl`, and terminal input handling requirements
+
+- Raw mode: clear `ICANON`, `ECHO`, `ISIG` (or handle signals deliberately),
+  `IEXTEN`, `IXON`, `ICRNL` as required; set non-blocking or use `poll`/`select`
+  timeouts; restore the exact original `termios` saved before changes.
+- Read paths: test partial UTF-8 sequences across reads, invalid bytes,
+  combining marks, CJK, emoji ZWJ/VS16/regional indicators, bracketed paste
+  chunks, mouse reports, resize during input, EOF/hangup, and EINTR retry.
+- Output paths: test exact bytes with `write(2)` complete-write loops,
+  embedded NUL-free UTF-8, large frames, partial writes under a slow pty,
+  broken pipe/EPIPE behavior (SIGPIPE masked per runtime), and ordering with
+  `print` (runtime shares stdout mutex in `io_linux.cpp`).
+- Control/session behavior: verify signal handlers/restoration, terminal
+  resize, foreground/background process-group behavior (`tcsetpgrp` if
+  required), and that a child process cannot leave the parent pty raw after a
+  handled failure.
+
+### 3. POSIX waiting and timing implementations
+
+- `runtime/src/time_linux.cpp` contains compile-parity implementations of
+  `nrq_monotonic_ns` (`CLOCK_MONOTONIC`), `nrq_time_sleep_ms`/`us`
+  (`nanosleep` with EINTR loop), wall clock (`CLOCK_REALTIME`) and stubs for
+  handle waiting. Build and validate them natively; verify monotonic
+  non-decreasing behavior, nanosecond scaling, EINTR handling, large duration
+  conversion and overflow validation.
+- Replace or extend the handle-wait stubs with a validated POSIX design (for
+  example `poll`/`epoll` over a fd or eventfd abstraction) while keeping
+  `ptr void` handle ownership explicit and documenting that POSIX handles are
+  not Windows HANDLEs. Do not pretend the current stubs wait successfully.
+- Validate deadline saturation, remaining-time rounding, elapsed helpers,
+  timeout-aware waiting, early wakeup re-check loops, cancellation/interruption
+  policy, and no exact-sleep/FPS claims on Linux.
+
+### 4. UTF-8 terminal input/output behavior
+
+- Verify Linux runtimes preserve exact UTF-8 bytes through `io.write_stdout`
+  and `print`; no locale/code-page conversion should occur in the runtime.
+- Validate `std/unicode` on Linux natively: strict UTF-8 validation, invalid/
+  truncated sequences, NUL scalar handling, UTF-16 surrogate pairs (even
+  though Linux terminals use UTF-8), grapheme count/boundary/next, display width
+  for combining/CJK/emoji/ZWJ/RI/modifiers, and safe slicing.
+- Confirm `tests/unit/unicode_test.cpp` executes the complete official 1187-line
+  Unicode 15.1 `GraphemeBreakTest` fixture on Linux and passes. Confirm the
+  generated tables (`scripts/generate_unicode_tables.py`) reproduce the
+  committed `runtime/src/unicode_tables.inc` byte-for-byte on Linux.
+
+### 5. Native ABI and FFI validation
+
+- Build/run real native Linux FFI probes for `extern "C"` calling convention,
+  pointer/out-pointer, fixed-width integers, opaque handles, `@repr(C)` layout,
+  arrays/UTF-16 buffers, callbacks (`qsort` and a POSIX callback such as
+  `pthread_create`/`signal`), and native errno/return error retrieval. Do not
+  use mocked FFI.
+- Confirm `__stdcall`/`__cdecl` declarations behave as intended on x86_64
+  System V ABI and that Windows-only probes remain excluded by `platforms`
+  metadata rather than accidentally passing as Linux ABI proof.
+- Add Linux-appropriate native interop checks if a future POSIX backend needs
+  them (`open`/`read`/`write`/`poll`/`close`, `termios`, `ioctl`), while keeping
+  the OS-specific abstractions outside core stdlib.
+
+### 6. Linux Unicode and display-width test execution
+
+- Run fixtures using only the repository's Python/Nirqoba test runner and the
+  committed official Unicode fixture under `tests/unicode/`.
+- Verify `UnicodeTest`, `TimeWallClockTest`, `IoTest`, new `nirqotui_*`
+  fixtures (only those marked portable or explicitly adapted; Windows-only
+  console fixtures must skip) and the existing terminal capability tests.
+- Validate `platform.supports_terminal()` is false for default Linux targets,
+  true only with `--capability=+terminal`, and `lib/std/terminal.nrqba`
+  remains empty by default. Keep cross-target executable linking rejected as
+  documented for `1.138-beta`.
+
+### 7. Linux cleanup and signal-handling considerations
+
+- Verify `Drop`/`defer`/owning field cleanup on Linux for native file
+  descriptors, `fs.File`, process handles and threads; run the cleanup
+  memory-model fixtures and add FD-leak probes if needed.
+- POSIX signal handling cannot be treated as equivalent to Win32
+  `SetConsoleCtrlHandler`: document async-signal-safety limits, handler
+  restoration, `sigaction` flags, EINTR interactions and process-group signal
+  delivery. Test cleanup across normal exit, early return, propagated Result
+  errors, partial initialization, transfer, repeated close, and signal-based
+  interruption where safe.
+- Confirm panic/abort/`system.exit`/SIGKILL limits are documented and that no
+  Linux terminal session is promised to restore after forced termination.
+
+### 8. Standard-library portability gaps
+
+- `std/terminal.nrqba` is Windows-only; no POSIX terminal module/implementation
+  exists. Do not mark Linux terminal available merely because cross-target
+  compilation succeeds.
+- `std/time.nrqba` handle waiting has Windows semantics (`WaitForSingleObject`,
+  `ptr void` handles); Linux handle waiting and its API mapping remain
+  deferred.
+- `std/unicode.nrqba` and runtime `unicode.cpp` are portable sources compiled
+  into both runtime configurations, but Linux native execution remains
+  unvalidated.
+- Known language/FFI gaps recorded in `docs/TODO.md` (no C `union`, bitfields,
+  pointer-to-integer casts, mutable callback context/global state) apply on
+  Linux too; do not silently substitute C++/Rust/Python for missing Nirqoba
+  functionality.
+
+### 9. Required dependencies and build tools for the VM
+
+- Linux x86_64 host with GCC/G++ 13+ (C++20), CMake 3.31+, Ninja 1.12+,
+  Python 3.12+ and the in-repo `toolchain/llvm-23.1.4-linux` LLVM/MLIR 23.1.4
+  build; OpenSSL 3.0 dev libraries only for networking/TLS fixtures outside
+  this milestone. PGO runtime (`libclang_rt.profile-x86_64.a`) is only needed
+  for PGO fixtures, outside `1.143-beta` scope.
+- Record distro/kernel, CPU, compiler, Ninja, Python, LLVM versions and the
+  exact tree/commit hash in the native run log. Build serially on a shared VM.
+
+### 10. Exact future VM build/test/integration procedures (not yet run for `1.143-beta`)
+
+```sh
+export PATH=/tmp/opencode/tools:$PATH
+export LIBRARY_PATH=/tmp/opencode/sysroot/usr/lib/x86_64-linux-gnu:/tmp/opencode/sysroot/usr/lib
+export LD_LIBRARY_PATH=/tmp/opencode/sysroot/usr/lib/x86_64-linux-gnu:/tmp/opencode/sysroot/usr/lib
+
+cmake -S . -B build/linux-1143 -G Ninja \
+  -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_PREFIX_PATH=/tmp/opencode/sysroot/usr \
+  -DLLVM_DIR="$PWD/toolchain/llvm-23.1.4-linux/lib/cmake/llvm" \
+  -DMLIR_DIR="$PWD/toolchain/llvm-23.1.4-linux/lib/cmake/mlir" \
+  -DNIRQOBA_WERROR=OFF -DNIRQOBA_ENABLE_ASSERTS=ON
+cmake --build build/linux-1143 --parallel 1
+
+./build/linux-1143/tests/nirqoba_unit_tests UnicodeTest
+./build/linux-1143/tests/nirqoba_unit_tests TimeWallClockTest
+./build/linux-1143/tests/nirqoba_unit_tests IoTest
+
+python3 tests/run_tests.py --compiler build/linux-1143/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 180 \
+  --filter 'nirqotui_|std_terminal_|std_time_|std_io_|ffi_|platform_'
+
+python3 tests/run_tests.py --compiler build/linux-1143/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 180 \
+  --filter 'memory_model/(drop_|propagate_result_cleanup|uninit_user_drop_partial|field_move_early_return|field_move_error_propagation|discarded_temporary_drop|generic_owned_text_cleanup|manual_automatic_cleanup|concurrency_cleanup|std_io_process_cleanup|std_process_stream_cleanup)'
+
+# Unicode table reproducibility and portable probes (adapt Windows-only
+# console probes; they must skip on Linux rather than claim console validation).
+python3 scripts/generate_unicode_tables.py build/ucd build/unicode_tables_check.inc
+cmp runtime/src/unicode_tables.inc build/unicode_tables_check.inc
+
+# Native terminal/POSIX FFI work belongs to the future NirqoTUI Linux backend;
+# do not treat Windows tests skipped on Linux as passed Linux results.
+python3 tests/run_tests.py --compiler build/linux-1143/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 180
+```
+
+Exit criteria: all applicable native Linux unit/integration/memory-model
+checks pass with exact counts, Windows-only fixtures are explicitly reported
+as skips, table generation is byte-reproducible, POSIX timing/handle-wait
+behavior is validated or documented as unsupported, and no Linux terminal
+support is claimed until a POSIX terminal backend exists and passes its own
+session/signal tests on the VM.
