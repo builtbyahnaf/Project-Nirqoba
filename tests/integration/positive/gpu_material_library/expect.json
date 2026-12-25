@@ -1,0 +1,6 @@
+{
+    "mode": "build_and_run",
+    "cwd": ".",
+    "expect_exit": 0,
+    "expect_stdout": "library_create\n1\n1\n4\n0\nlibrary_lookup_empty\nmiss_lit\n0\n0\n0\n0\n0\n0\n46\n1\n1\n0\nlibrary_register\n36\n46\n0\n0\n0\n1\n1\nlit\n1\n111\n1\n3\n0\n0\n0\n1\n1\n1\n0\nlibrary_replay\n0\n0\n1\n0\nlit_replay\n1\n111\n1\n3\n0\n0\n0\n0\n1\n0\nlit_culled\n1\n111\n2\n3\n0\n2\n0\n0\n2\n1\nlit_digest\n1\n222\n3\n3\n0\n2\n0\n1\n1\nlibrary_capacity\n0\n0\n0\n4\n4\n24\n4\n4\n24\n0\nlibrary_invalidate\n1\n0\n0\n3\n1\n0\n1\n2\n2\n0\n0\n1\n0\n5\n3\n1\n2\n3\n0\n5\n0\n0\n5\n2\n1\n1\n4\n3\n5\n0\n0\n0\n0\n0\n0\nvariant_create\n1\n1\n2\n0\n1\n0\nvariant_insert\n36\n46\n35\n36\n0\n0\n0\n1\n1\n1\n1\n0\nvariant_evict\n0\n2\n0\n1\n2\n0\n1\n1\n1\n1\n0\n2\n0\n1\n1\n0\n5\n2\n2\n1\nvariant_invalidate\n1\n1\n1\n0\n1\n1\n1\n0\n2\n0\n4\n1\nvariant_cache2\n0\n0\n0\n0\n4\n4\n0\n3\n1\n0\n3\n1\n3\n0\n1\n0\n0\n4\n0\n1\n1\n1\n3\n0\n4\n0\n4\nmaterial_library_done\n"
+}

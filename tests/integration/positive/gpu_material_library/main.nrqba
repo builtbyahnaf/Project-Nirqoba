@@ -1,0 +1,318 @@
+import result;
+import gpu_types;
+import gpu_shader;
+import gpu_descriptor;
+import gpu_pipeline;
+import gpu_material;
+
+// CPU test for `MaterialLibrary` and `MaterialVariantCache`: registration,
+// replay/update accounting, capacity enforcement, name and shader-digest
+// invalidation, variant lookup/miss accounting, round-robin eviction, and
+// pipeline/layout/material invalidation. No graphics device is involved.
+
+int function err_of_library(result.Result<MaterialLibrary, int> value) {
+    return match value {
+        Result.Ok(MaterialLibrary lib) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+int function err_of_variant_cache(result.Result<MaterialVariantCache, int> value) {
+    return match value {
+        Result.Ok(MaterialVariantCache cache) => 0,
+        Result.Err(int err) => err
+    };
+}
+
+GpuMaterialDesc function basic_material(
+    string name, GpuHandle vs, GpuHandle fs, GpuHandle layout, int color_format
+) {
+    var GpuMaterialDesc m = material_desc_default(name, vs, fs, layout);
+    let int added = pipeline_desc_add_color_target(&m.pipeline, color_format);
+    if (added != GPU_OK) {
+        return m;
+    }
+    return m;
+}
+
+GpuMaterialDesc function depth_material(
+    string name, GpuHandle vs, GpuHandle fs, GpuHandle layout, int color_format
+) {
+    var GpuMaterialDesc m = basic_material(name, vs, fs, layout, color_format);
+    let int set = pipeline_desc_set_depth_target(&m.pipeline, GPU_FORMAT_D32_SFLOAT);
+    if (set != GPU_OK) {
+        return m;
+    }
+    return m;
+}
+
+void function report_record(string tag, MaterialRecord record) {
+    print(tag);
+    print(record.found ? 1 : 0);
+    print(record.shader_digest);
+    print(record.revision);
+    print(record.desc.name_length);
+    print(record.desc.param_count);
+    print(record.desc.pipeline.cull_mode);
+    print(validate_material_desc(record.desc));
+}
+
+int function run_library() {
+    print("library_create");
+    print(err_of_library(MaterialLibrary.create(0)));
+    print(err_of_library(MaterialLibrary.create(1025)));
+    let result.Result<MaterialLibrary, int> made = MaterialLibrary.create(4);
+    switch (made) {
+        case Result.Ok(MaterialLibrary lib): {
+            print(lib.capacity());
+            print(lib.entry_count());
+            let GpuHandle vs = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+            let GpuHandle fs = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+            let GpuHandle pl = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+            let GpuMaterialDesc lit = basic_material(
+                "lit", vs, fs, pl, GPU_FORMAT_RGBA8_UNORM);
+            let GpuMaterialDesc unlit = basic_material(
+                "unlit", vs, fs, pl, GPU_FORMAT_RGBA8_UNORM);
+            var GpuMaterialDesc glass = basic_material(
+                "glass", vs, fs, pl, GPU_FORMAT_RGBA8_UNORM);
+            glass.pipeline.blend_mode = GPU_BLEND_ALPHA;
+            let GpuMaterialDesc sky = basic_material(
+                "sky", vs, fs, pl, GPU_FORMAT_RGBA8_UNORM);
+            let GpuMaterialDesc extra = basic_material(
+                "extra", vs, fs, pl, GPU_FORMAT_RGBA8_UNORM);
+            let GpuMaterialDesc invalid = material_desc_default("invalid", vs, fs, pl);
+            let GpuMaterialDesc unnamed = basic_material(
+                "", vs, fs, pl, GPU_FORMAT_RGBA8_UNORM);
+
+            print("library_lookup_empty");
+            report_record("miss_lit", lib.lookup("lit"));
+            print(lib.hit_count() == (0 as uint64) ? 1 : 0);
+            print(lib.miss_count());
+            print(lib.contains("lit") ? 1 : 0);
+
+            print("library_register");
+            print(lib.add_material(invalid, 100 as uint64));
+            print(lib.add_material(unnamed, 100 as uint64));
+            print(lib.entry_count());
+            print(lib.insert_count());
+            print(lib.add_material(lit, 111 as uint64));
+            print(lib.entry_count());
+            print(lib.insert_count());
+            report_record("lit", lib.lookup("lit"));
+            print(lib.hit_count());
+            print(lib.miss_count());
+            print(lib.contains("lit") ? 1 : 0);
+            print(lib.contains("unlit") ? 1 : 0);
+
+            print("library_replay");
+            print(lib.add_material(lit, 111 as uint64));
+            print(lib.update_count());
+            print(lib.unchanged_count());
+            print(lib.shader_digest_change_count());
+            report_record("lit_replay", lib.lookup("lit"));
+            var GpuMaterialDesc lit_culled = lit;
+            lit_culled.pipeline.cull_mode = GPU_CULL_BACK;
+            print(lib.add_material(lit_culled, 111 as uint64));
+            print(lib.update_count());
+            print(lib.shader_digest_change_count());
+            report_record("lit_culled", lib.lookup("lit"));
+            print(lib.add_material(lit_culled, 222 as uint64));
+            print(lib.update_count());
+            print(lib.shader_digest_change_count());
+            report_record("lit_digest", lib.lookup("lit"));
+            print(lib.entry_count());
+            print(lib.insert_count());
+
+            print("library_capacity");
+            print(lib.add_material(unlit, 222 as uint64));
+            print(lib.add_material(glass, 333 as uint64));
+            print(lib.add_material(sky, 444 as uint64));
+            print(lib.entry_count());
+            print(lib.insert_count());
+            print(lib.add_material(extra, 555 as uint64));
+            print(lib.entry_count());
+            print(lib.insert_count());
+            print(lib.add_material(extra, 555 as uint64));
+            print(lib.lookup("extra").found ? 1 : 0);
+
+            print("library_invalidate");
+            print(lib.invalidate_name("unlit"));
+            print(lib.invalidate_name("unlit"));
+            print(lib.invalidate_name("missing"));
+            print(lib.entry_count());
+            print(lib.invalidation_count());
+            print(lib.invalidate_shader(0 as uint64));
+            print(lib.invalidate_shader(222 as uint64));
+            print(lib.entry_count());
+            print(lib.invalidation_count());
+            print(lib.contains("lit") ? 1 : 0);
+            print(lib.contains("unlit") ? 1 : 0);
+            print(lib.contains("glass") ? 1 : 0);
+            print(lib.add_material(lit_culled, 333 as uint64));
+            print(lib.insert_count());
+            print(lib.entry_count());
+            print(lib.invalidate_name("glass"));
+            print(lib.entry_count());
+            print(lib.invalidation_count());
+            lib.clear();
+            print(lib.entry_count());
+            print(lib.invalidation_count());
+            print(lib.lookup("lit").found ? 1 : 0);
+            print(lib.contains("sky") ? 1 : 0);
+            print(lib.insert_count());
+            print(lib.update_count());
+            print(lib.unchanged_count());
+            print(lib.shader_digest_change_count());
+            print(lib.hit_count());
+            print(lib.miss_count());
+            print(lib.invalidation_count());
+        }
+        case Result.Err(int err): { print("library_create_failed"); print(err); }
+    }
+    return 0;
+}
+
+int function run_variant_cache() {
+    let GpuHandle vs = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+    let GpuHandle fs = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+    let GpuHandle pl = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+    let GpuHandle pipe1 = GpuHandle { index: 11 as uint32, generation: 1 as uint32 };
+    let GpuHandle pipe2 = GpuHandle { index: 12 as uint32, generation: 1 as uint32 };
+    let GpuHandle pipe3 = GpuHandle { index: 13 as uint32, generation: 1 as uint32 };
+    let GpuHandle pipe4 = GpuHandle { index: 14 as uint32, generation: 1 as uint32 };
+    let GpuHandle layout1 = GpuHandle { index: 21 as uint32, generation: 1 as uint32 };
+    let GpuHandle layout2 = GpuHandle { index: 22 as uint32, generation: 1 as uint32 };
+
+    let GpuMaterialDesc matA = depth_material(
+        "mat_a", vs, fs, pl, GPU_FORMAT_RGBA8_UNORM);
+    let GpuMaterialDesc matB = basic_material(
+        "mat_b", vs, fs, pl, GPU_FORMAT_RGBA8_UNORM);
+    let GpuMaterialDesc matN = basic_material(
+        "mat_nodepth", vs, fs, pl, GPU_FORMAT_RGBA8_UNORM);
+    let GpuMaterialDesc matSky = basic_material(
+        "mat_sky", vs, fs, pl, GPU_FORMAT_RGBA8_UNORM);
+    let GpuMaterialDesc unresolved = material_desc_default("no_target", vs, fs, pl);
+
+    let MaterialVariantKey k0 = material_variant_key_default();
+    var MaterialVariantKey k1 = material_variant_key_default();
+    print(material_variant_set_cull(&k1, GPU_CULL_BACK));
+    var MaterialVariantKey k2 = material_variant_key_default();
+    print(material_variant_set_cull(&k2, GPU_CULL_FRONT));
+    print(material_variant_set_depth_test(&k2, true));
+    print(material_variant_set_depth_compare(&k2, GPU_COMPARE_LESS_EQUAL));
+    print(material_variant_set_blend(&k2, GPU_BLEND_ALPHA));
+    var MaterialVariantKey k_depth = material_variant_key_default();
+    print(material_variant_set_depth_test(&k_depth, true));
+    var MaterialVariantKey k_bad = material_variant_key_default();
+    k_bad.flags = 0x80 as uint32;
+
+    print("variant_create");
+    print(err_of_variant_cache(MaterialVariantCache.create(0)));
+    print(err_of_variant_cache(MaterialVariantCache.create(1025)));
+    switch (MaterialVariantCache.create(2)) {
+        case Result.Ok(MaterialVariantCache vc): {
+            print(vc.capacity());
+            print(vc.entry_count());
+            let GpuHandle miss0 = vc.lookup(matA, k0);
+            print(handle_is_null(miss0) ? 1 : 0);
+            print(vc.contains(matA, k0) ? 1 : 0);
+
+            print("variant_insert");
+            print(vc.insert(unresolved, k0, pipe1, layout1));
+            print(vc.insert(matA, k_bad, pipe1, layout1));
+            print(vc.insert(matA, k0, handle_null(), layout1));
+            print(vc.insert(matN, k_depth, pipe1, layout1));
+            print(vc.entry_count());
+            print(vc.insert_count());
+            print(vc.insert(matA, k0, pipe1, layout1));
+            print(vc.entry_count());
+            print(vc.insert_count());
+            print(handle_equal(vc.lookup(matA, k0), pipe1) ? 1 : 0);
+            print(vc.contains(matA, k0) ? 1 : 0);
+            print(vc.contains(matA, k1) ? 1 : 0);
+
+            print("variant_evict");
+            print(vc.insert(matA, k1, pipe2, layout1));
+            print(vc.entry_count());
+            print(vc.insert(matA, k2, pipe3, layout1));
+            print(vc.eviction_count());
+            print(vc.entry_count());
+            print(vc.contains(matA, k0) ? 1 : 0);
+            print(vc.contains(matA, k1) ? 1 : 0);
+            print(vc.contains(matA, k2) ? 1 : 0);
+            print(handle_equal(vc.lookup(matA, k1), pipe2) ? 1 : 0);
+            print(handle_equal(vc.lookup(matA, k2), pipe3) ? 1 : 0);
+            print(vc.insert(matB, k0, pipe4, layout2));
+            print(vc.eviction_count());
+            print(vc.contains(matA, k1) ? 1 : 0);
+            print(vc.contains(matA, k2) ? 1 : 0);
+            print(vc.contains(matB, k0) ? 1 : 0);
+            print(vc.insert(matB, k0, pipe1, layout2));
+            print(vc.insert_count());
+            print(vc.entry_count());
+            print(vc.eviction_count());
+            print(handle_equal(vc.lookup(matB, k0), pipe1) ? 1 : 0);
+
+            print("variant_invalidate");
+            print(vc.invalidate_pipeline(pipe1));
+            print(vc.entry_count());
+            print(vc.invalidation_count());
+            print(vc.contains(matB, k0) ? 1 : 0);
+            print(vc.invalidate_pipeline(handle_null()));
+            print(vc.invalidate_layout(handle_null()));
+            print(vc.invalidate_layout(layout1));
+            print(vc.entry_count());
+            print(vc.invalidation_count());
+            print(vc.count_for_material(matA));
+            print(vc.hit_count());
+            print(vc.miss_count());
+        }
+        case Result.Err(int err): { print("vc_create_failed"); print(err); }
+    }
+
+    print("variant_cache2");
+    switch (MaterialVariantCache.create(4)) {
+        case Result.Ok(MaterialVariantCache vc2): {
+            print(vc2.insert(matA, k0, pipe1, layout1));
+            print(vc2.insert(matA, k1, pipe2, layout1));
+            print(vc2.insert(matB, k0, pipe3, layout2));
+            print(vc2.insert(matA, k2, pipe4, layout2));
+            print(vc2.entry_count());
+            print(vc2.insert_count());
+            print(vc2.eviction_count());
+            print(vc2.count_for_material(matA));
+            print(vc2.count_for_material(matB));
+            print(vc2.count_for_material(matSky));
+            print(vc2.invalidate_material(matA));
+            print(vc2.entry_count());
+            print(vc2.invalidation_count());
+            print(vc2.contains(matA, k0) ? 1 : 0);
+            print(vc2.contains(matB, k0) ? 1 : 0);
+            print(vc2.invalidate_material(matA));
+            vc2.clear();
+            print(vc2.entry_count());
+            print(vc2.invalidation_count());
+            print(vc2.contains(matB, k0) ? 1 : 0);
+            let GpuHandle after_clear = vc2.lookup(matA, k0);
+            print(handle_is_null(after_clear) ? 1 : 0);
+            let GpuHandle miss_bad_material = vc2.lookup(unresolved, k0);
+            print(handle_is_null(miss_bad_material) ? 1 : 0);
+            let GpuHandle miss_bad_key = vc2.lookup(matA, k_bad);
+            print(handle_is_null(miss_bad_key) ? 1 : 0);
+            print(vc2.miss_count());
+            print(vc2.hit_count());
+            print(vc2.capacity());
+            print(vc2.eviction_count());
+            print(vc2.insert_count());
+        }
+        case Result.Err(int err): { print("vc2_create_failed"); print(err); }
+    }
+    return 0;
+}
+
+int function main() {
+    let int a = run_library();
+    let int b = run_variant_cache();
+    print("material_library_done");
+    return a + b;
+}

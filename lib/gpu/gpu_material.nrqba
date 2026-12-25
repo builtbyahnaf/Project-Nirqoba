@@ -683,3 +683,513 @@ public uint64 function material_variant_fingerprint(
 ) {
     return material_desc_fingerprint(material_variant_desc(material, key));
 }
+
+public struct MaterialRecord {
+    public bool found;
+    public uint64 fingerprint;
+    public uint64 shader_digest;
+    public int revision;
+    public GpuMaterialDesc desc;
+}
+
+struct MaterialLibrarySlot {
+    public bool occupied;
+    public uint64 fingerprint;
+    public uint64 shader_digest;
+    public int revision;
+    public GpuMaterialDesc desc;
+}
+
+MaterialRecord function material_record_empty() {
+    return MaterialRecord {
+        found: false,
+        fingerprint: 0 as uint64,
+        shader_digest: 0 as uint64,
+        revision: 0,
+        desc: material_desc_default("", handle_null(), handle_null(), handle_null())
+    };
+}
+
+MaterialLibrarySlot function material_library_slot_empty() {
+    let GpuMaterialDesc empty = material_desc_default(
+        "", handle_null(), handle_null(), handle_null());
+    return MaterialLibrarySlot {
+        occupied: false,
+        fingerprint: 0 as uint64,
+        shader_digest: 0 as uint64,
+        revision: 0,
+        desc: empty
+    };
+}
+
+// Name-keyed registry of validated materials. Unlike the pipeline caches,
+// registration never evicts silently: a full library rejects new names with
+// `GPU_ERR_CAPACITY`. Re-registering an existing name replaces the entry and
+// advances its revision, which is the entry point for hot-reloaded shaders;
+// the caller-supplied `shader_digest` records which shader build the material
+// was validated against and lets `invalidate_shader` drop every material built
+// from that build in one call.
+public class MaterialLibrary {
+    private owned ptr MaterialLibrarySlot slots;
+    private int capacity;
+    private int entry_count;
+    private uint64 hit_count;
+    private uint64 miss_count;
+    private uint64 insert_count;
+    private uint64 update_count;
+    private uint64 unchanged_count;
+    private uint64 invalidation_count;
+    private uint64 shader_digest_change_count;
+
+    public static function create(int capacity) -> result.Result<MaterialLibrary, int> {
+        if (capacity <= 0 || capacity > 1024) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var ptr MaterialLibrarySlot block = memory.allocate<MaterialLibrarySlot>(
+            sizeof(MaterialLibrarySlot) * capacity);
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < capacity) {
+            block[i] = material_library_slot_empty();
+            i = i + 1;
+        }
+        return result.ok(MaterialLibrary {
+            slots: block,
+            capacity: capacity,
+            entry_count: 0,
+            hit_count: 0 as uint64,
+            miss_count: 0 as uint64,
+            insert_count: 0 as uint64,
+            update_count: 0 as uint64,
+            unchanged_count: 0 as uint64,
+            invalidation_count: 0 as uint64,
+            shader_digest_change_count: 0 as uint64
+        });
+    }
+
+    private function find_index(uint64 name_hash, int name_length) -> int {
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.slots[i].occupied
+                && self.slots[i].desc.name_hash == name_hash
+                && self.slots[i].desc.name_length == name_length) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    public function capacity() -> int { return self.capacity; }
+    public function entry_count() -> int { return self.entry_count; }
+    public function hit_count() -> uint64 { return self.hit_count; }
+    public function miss_count() -> uint64 { return self.miss_count; }
+    public function insert_count() -> uint64 { return self.insert_count; }
+    public function update_count() -> uint64 { return self.update_count; }
+    public function unchanged_count() -> uint64 { return self.unchanged_count; }
+    public function invalidation_count() -> uint64 { return self.invalidation_count; }
+    public function shader_digest_change_count() -> uint64 {
+        return self.shader_digest_change_count;
+    }
+
+    // Registers or replays a validated material. Invalid descriptions propagate
+    // the pipeline/material validation code unchanged.
+    public function add_material(GpuMaterialDesc desc, uint64 shader_digest) -> int {
+        let int code = validate_material_desc(desc);
+        if (code != GPU_OK) {
+            return code;
+        }
+        let int existing = self.find_index(desc.name_hash, desc.name_length);
+        if (existing >= 0) {
+            let bool same_desc = material_desc_equal(self.slots[existing].desc, desc);
+            let bool same_digest = self.slots[existing].shader_digest == shader_digest;
+            if (same_desc && same_digest) {
+                self.unchanged_count = self.unchanged_count + (1 as uint64);
+                return GPU_OK;
+            }
+            if (!same_digest) {
+                self.shader_digest_change_count =
+                    self.shader_digest_change_count + (1 as uint64);
+            }
+            self.slots[existing].desc = desc;
+            self.slots[existing].fingerprint = material_desc_fingerprint(desc);
+            self.slots[existing].shader_digest = shader_digest;
+            self.slots[existing].revision = self.slots[existing].revision + 1;
+            self.update_count = self.update_count + (1 as uint64);
+            return GPU_OK;
+        }
+        var int slot = -1;
+        var int i = 0;
+        while (i < self.capacity) {
+            if (!self.slots[i].occupied) {
+                slot = i;
+                i = self.capacity;
+            } else {
+                i = i + 1;
+            }
+        }
+        if (slot < 0) {
+            return GPU_ERR_CAPACITY;
+        }
+        self.slots[slot].occupied = true;
+        self.slots[slot].desc = desc;
+        self.slots[slot].fingerprint = material_desc_fingerprint(desc);
+        self.slots[slot].shader_digest = shader_digest;
+        self.slots[slot].revision = 1;
+        self.entry_count = self.entry_count + 1;
+        self.insert_count = self.insert_count + (1 as uint64);
+        return GPU_OK;
+    }
+
+    public function lookup(string name) -> MaterialRecord {
+        let int index = self.find_index(shader_hash_text(name), name.length);
+        if (index < 0) {
+            self.miss_count = self.miss_count + (1 as uint64);
+            return material_record_empty();
+        }
+        self.hit_count = self.hit_count + (1 as uint64);
+        return MaterialRecord {
+            found: true,
+            fingerprint: self.slots[index].fingerprint,
+            shader_digest: self.slots[index].shader_digest,
+            revision: self.slots[index].revision,
+            desc: self.slots[index].desc
+        };
+    }
+
+    public function contains(string name) -> bool {
+        let int index = self.find_index(shader_hash_text(name), name.length);
+        return index >= 0;
+    }
+
+    public function invalidate_name(string name) -> int {
+        let int index = self.find_index(shader_hash_text(name), name.length);
+        if (index < 0) {
+            return 0;
+        }
+        self.slots[index] = material_library_slot_empty();
+        self.entry_count = self.entry_count - 1;
+        self.invalidation_count = self.invalidation_count + (1 as uint64);
+        return 1;
+    }
+
+    // Removes every material registered with `shader_digest`. Digest 0 means
+    // "untracked" and is ignored so callers that do not track shaders are not
+    // mass-invalidated.
+    public function invalidate_shader(uint64 shader_digest) -> int {
+        if (shader_digest == (0 as uint64)) {
+            return 0;
+        }
+        var int removed = 0;
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.slots[i].occupied
+                && self.slots[i].shader_digest == shader_digest) {
+                self.slots[i] = material_library_slot_empty();
+                removed = removed + 1;
+            }
+            i = i + 1;
+        }
+        self.entry_count = self.entry_count - removed;
+        self.invalidation_count = self.invalidation_count + (removed as uint64);
+        return removed;
+    }
+
+    public function clear() -> void {
+        var int removed = 0;
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.slots[i].occupied) {
+                removed = removed + 1;
+            }
+            self.slots[i] = material_library_slot_empty();
+            i = i + 1;
+        }
+        self.entry_count = 0;
+        self.invalidation_count = self.invalidation_count + (removed as uint64);
+    }
+}
+
+struct MaterialVariantSlot {
+    public bool occupied;
+    public uint64 fingerprint;
+    public GpuMaterialDesc material;
+    public MaterialVariantKey key;
+    public GpuHandle pipeline;
+    public GpuHandle layout;
+    public uint64 last_use;
+}
+
+MaterialVariantSlot function material_variant_slot_empty() {
+    let GpuMaterialDesc empty = material_desc_default(
+        "", handle_null(), handle_null(), handle_null());
+    return MaterialVariantSlot {
+        occupied: false,
+        fingerprint: 0 as uint64,
+        material: empty,
+        key: material_variant_key_default(),
+        pipeline: handle_null(),
+        layout: handle_null(),
+        last_use: 0 as uint64
+    };
+}
+
+// Maps a validated `(material, variant key)` pair to the graphics pipeline
+// built for that variant. Matching reuses the material and variant equality
+// and fingerprint helpers, and invalidation mirrors `GraphicsPipelineCache`
+// so a destroyed pipeline, destroyed layout, or re-registered material drops
+// every affected variant.
+public class MaterialVariantCache {
+    private owned ptr MaterialVariantSlot entries;
+    private int capacity;
+    private int entry_count;
+    private int next_evict;
+    private uint64 clock;
+    private uint64 hit_count;
+    private uint64 miss_count;
+    private uint64 insert_count;
+    private uint64 eviction_count;
+    private uint64 invalidation_count;
+
+    public static function create(int capacity) -> result.Result<MaterialVariantCache, int> {
+        if (capacity <= 0 || capacity > 1024) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var ptr MaterialVariantSlot block = memory.allocate<MaterialVariantSlot>(
+            sizeof(MaterialVariantSlot) * capacity);
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < capacity) {
+            block[i] = material_variant_slot_empty();
+            i = i + 1;
+        }
+        return result.ok(MaterialVariantCache {
+            entries: block,
+            capacity: capacity,
+            entry_count: 0,
+            next_evict: 0,
+            clock: 0 as uint64,
+            hit_count: 0 as uint64,
+            miss_count: 0 as uint64,
+            insert_count: 0 as uint64,
+            eviction_count: 0 as uint64,
+            invalidation_count: 0 as uint64
+        });
+    }
+
+    public function entry_count() -> int { return self.entry_count; }
+    public function capacity() -> int { return self.capacity; }
+    public function hit_count() -> uint64 { return self.hit_count; }
+    public function miss_count() -> uint64 { return self.miss_count; }
+    public function insert_count() -> uint64 { return self.insert_count; }
+    public function eviction_count() -> uint64 { return self.eviction_count; }
+    public function invalidation_count() -> uint64 { return self.invalidation_count; }
+
+    public function lookup(
+        GpuMaterialDesc material, MaterialVariantKey key
+    ) -> GpuHandle {
+        if (!material_variant_key_valid(key)) {
+            self.miss_count = self.miss_count + (1 as uint64);
+            return handle_null();
+        }
+        if (validate_material_desc(material) != GPU_OK) {
+            self.miss_count = self.miss_count + (1 as uint64);
+            return handle_null();
+        }
+        let uint64 fp = material_variant_fingerprint(material, key);
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied
+                && self.entries[i].fingerprint == fp
+                && material_variant_key_equal(self.entries[i].key, key)
+                && material_desc_equal(self.entries[i].material, material)) {
+                self.clock = self.clock + (1 as uint64);
+                self.entries[i].last_use = self.clock;
+                self.hit_count = self.hit_count + (1 as uint64);
+                return self.entries[i].pipeline;
+            }
+            i = i + 1;
+        }
+        self.miss_count = self.miss_count + (1 as uint64);
+        return handle_null();
+    }
+
+    public function contains(
+        GpuMaterialDesc material, MaterialVariantKey key
+    ) -> bool {
+        if (!material_variant_key_valid(key)) {
+            return false;
+        }
+        let uint64 fp = material_variant_fingerprint(material, key);
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied
+                && self.entries[i].fingerprint == fp
+                && material_variant_key_equal(self.entries[i].key, key)
+                && material_desc_equal(self.entries[i].material, material)) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    public function insert(
+        GpuMaterialDesc material,
+        MaterialVariantKey key,
+        GpuHandle pipeline,
+        GpuHandle layout
+    ) -> int {
+        let int code = material_variant_validate(material, key);
+        if (code != GPU_OK) {
+            return code;
+        }
+        if (handle_is_null(pipeline)) {
+            return GPU_ERR_PIPELINE_STATE;
+        }
+        let uint64 fp = material_variant_fingerprint(material, key);
+        self.clock = self.clock + (1 as uint64);
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied
+                && self.entries[i].fingerprint == fp
+                && material_variant_key_equal(self.entries[i].key, key)
+                && material_desc_equal(self.entries[i].material, material)) {
+                self.entries[i].pipeline = pipeline;
+                self.entries[i].layout = layout;
+                self.entries[i].last_use = self.clock;
+                self.insert_count = self.insert_count + (1 as uint64);
+                return GPU_OK;
+            }
+            i = i + 1;
+        }
+        var int slot = -1;
+        i = 0;
+        while (i < self.capacity) {
+            if (!self.entries[i].occupied) {
+                slot = i;
+                i = self.capacity;
+            } else {
+                i = i + 1;
+            }
+        }
+        if (slot < 0) {
+            slot = self.next_evict;
+            self.next_evict = (self.next_evict + 1) % self.capacity;
+            self.eviction_count = self.eviction_count + (1 as uint64);
+        } else {
+            self.entry_count = self.entry_count + 1;
+        }
+        self.entries[slot] = MaterialVariantSlot {
+            occupied: true,
+            fingerprint: fp,
+            material: material,
+            key: key,
+            pipeline: pipeline,
+            layout: layout,
+            last_use: self.clock
+        };
+        self.insert_count = self.insert_count + (1 as uint64);
+        return GPU_OK;
+    }
+
+    public function count_for_material(GpuMaterialDesc material) -> int {
+        var int count = 0;
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied
+                && material_desc_equal(self.entries[i].material, material)) {
+                count = count + 1;
+            }
+            i = i + 1;
+        }
+        return count;
+    }
+
+    public function invalidate_pipeline(GpuHandle pipeline) -> int {
+        if (handle_is_null(pipeline)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        var int removed = 0;
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied
+                && handle_equal(self.entries[i].pipeline, pipeline)) {
+                self.entries[i].occupied = false;
+                self.entries[i].pipeline = handle_null();
+                self.entries[i].layout = handle_null();
+                self.entries[i].fingerprint = 0 as uint64;
+                self.entries[i].last_use = 0 as uint64;
+                removed = removed + 1;
+            }
+            i = i + 1;
+        }
+        self.entry_count = self.entry_count - removed;
+        self.invalidation_count = self.invalidation_count + (removed as uint64);
+        return removed;
+    }
+
+    public function invalidate_layout(GpuHandle layout) -> int {
+        if (handle_is_null(layout)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        var int removed = 0;
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied
+                && handle_equal(self.entries[i].layout, layout)) {
+                self.entries[i].occupied = false;
+                self.entries[i].pipeline = handle_null();
+                self.entries[i].layout = handle_null();
+                self.entries[i].fingerprint = 0 as uint64;
+                self.entries[i].last_use = 0 as uint64;
+                removed = removed + 1;
+            }
+            i = i + 1;
+        }
+        self.entry_count = self.entry_count - removed;
+        self.invalidation_count = self.invalidation_count + (removed as uint64);
+        return removed;
+    }
+
+    public function invalidate_material(GpuMaterialDesc material) -> int {
+        var int removed = 0;
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied
+                && material_desc_equal(self.entries[i].material, material)) {
+                self.entries[i].occupied = false;
+                self.entries[i].pipeline = handle_null();
+                self.entries[i].layout = handle_null();
+                self.entries[i].fingerprint = 0 as uint64;
+                self.entries[i].last_use = 0 as uint64;
+                removed = removed + 1;
+            }
+            i = i + 1;
+        }
+        self.entry_count = self.entry_count - removed;
+        self.invalidation_count = self.invalidation_count + (removed as uint64);
+        return removed;
+    }
+
+    public function clear() -> void {
+        var int i = 0;
+        while (i < self.capacity) {
+            if (self.entries[i].occupied) {
+                self.invalidation_count = self.invalidation_count + (1 as uint64);
+            }
+            self.entries[i].occupied = false;
+            self.entries[i].pipeline = handle_null();
+            self.entries[i].layout = handle_null();
+            self.entries[i].fingerprint = 0 as uint64;
+            self.entries[i].last_use = 0 as uint64;
+            i = i + 1;
+        }
+        self.entry_count = 0;
+        self.next_evict = 0;
+    }
+}
