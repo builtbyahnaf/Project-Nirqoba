@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/events_callbacks/07_async_error_propagation/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "2\n42\n3\n42\n0\nasync_error_propagation_ok\n"
+}
