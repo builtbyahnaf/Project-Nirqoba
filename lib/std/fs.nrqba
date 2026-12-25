@@ -141,6 +141,15 @@ extern "C" __cdecl int32 function nrq_fs_file_size(
     ptr int64 out_size
 );
 extern "C" __cdecl int32 function nrq_fs_file_flush(ptr void file);
+extern "C" __cdecl int32 function nrq_fs_file_same(
+    ptr void first,
+    ptr void second,
+    ptr int32 out_same
+);
+extern "C" __cdecl int32 function nrq_fs_file_truncate(
+    ptr void file,
+    int64 size
+);
 extern "C" __cdecl int32 function nrq_fs_file_close(ptr void file);
 
 // Metadata for one filesystem entry. `attributes` is a portable bit mask:
@@ -753,6 +762,37 @@ public class File {
             return result.err(status as int);
         }
         return result.ok(length);
+    }
+
+    // Returns `Ok(true)` when `other` is open on the same underlying file as
+    // this handle. Comparing open handles closes the path-reopen window of
+    // `fs.same_file`: the identity belongs to the exact open files. Returns
+    // `Err(6)` when either handle is closed.
+    public Result<bool, int> function same_file(borrow ptr File other) {
+        if (self.handle == nullptr || (*other).handle == nullptr) {
+            return result.err(6);
+        }
+        var int32 same = 0 as int32;
+        let int32 status = nrq_fs_file_same(self.handle, (*other).handle, &same);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(same != (0 as int32));
+    }
+
+    // Resizes the open file to exactly `length` bytes. The handle must be
+    // writable and `length` must be non-negative; the current file offset is
+    // preserved. Truncating to zero is the safe way to reset a file opened
+    // without `open_truncate`.
+    public Result<bool, int> function truncate(int64 length) {
+        if (self.handle == nullptr) {
+            return result.err(6);
+        }
+        let int32 status = nrq_fs_file_truncate(self.handle, length);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
     }
 
     // Closes the handle. Calling `close` again is harmless and returns
