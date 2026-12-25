@@ -1,14 +1,37 @@
 module time;
 
-// Wall-clock UTC epoch timestamps, QPC monotonic clocks, synchronous thread
-// sleep, and UTC civil calendar / ISO-8601 formatting.
+// Wall-clock UTC epoch timestamps, monotonic high-resolution clocks,
+// synchronous thread sleep, deadline helpers, timeout-aware native handle
+// waiting, and UTC civil calendar / ISO-8601 formatting.
+//
+// Wall-clock `now_unix_*` can jump because of NTP or manual clock changes;
+// use `monotonic_*` for elapsed time, deadlines and timeouts. Monotonic
+// timestamps never move backward for the process.
+//
+// Sleeps and waits are at-least requests. The OS scheduler can delay wakeups,
+// and unit tests must not assume exact timings. `sleep_until` and
+// `wait_handle_until` re-check the monotonic deadline after early wakeups.
+// Finite waits are not cancellable by another thread on Windows; they end on
+// handle signaling, timeout, OS failure or process termination.
 
 extern "C" __cdecl int64 function nrq_wall_unix_sec();
 extern "C" __cdecl int64 function nrq_wall_unix_ms();
 extern "C" __cdecl int64 function nrq_wall_unix_us();
 extern "C" __cdecl int64 function nrq_monotonic_ms();
 extern "C" __cdecl int64 function nrq_monotonic_us();
+extern "C" __cdecl int64 function nrq_monotonic_ns();
 extern "C" __cdecl void function nrq_time_sleep_ms(uint32 ms);
+extern "C" __cdecl void function nrq_time_sleep_us(uint64 us);
+extern "C" __cdecl int32 function nrq_time_wait_handle_ms(ptr void handle, int64 timeout_ms);
+extern "C" __cdecl int32 function nrq_time_wait_handle_us(ptr void handle, int64 timeout_us);
+
+public const int WAIT_OBJECT = 0;
+public const int WAIT_TIMEOUT = 1;
+public const int WAIT_ABANDONED = 2;
+public const int WAIT_ERROR = 0 - 1;
+public const int WAIT_INVALID = 0 - 2;
+public const int64 MAX_DURATION_NS = 9223372036854775807;
+public const int64 MAX_FINITE_WAIT_MS = 4294967294;
 
 // Current UTC wall-clock time in whole seconds since 1970-01-01T00:00:00Z.
 public int64 function now_unix_sec() {
@@ -50,6 +73,152 @@ public void function sleep_ms_u32(uint32 ms) {
         return;
     }
     nrq_time_sleep_ms(ms);
+}
+
+// Nanosecond monotonic clock. This is the base for overflow-safe deadlines.
+public int64 function monotonic_ns() {
+    return nrq_monotonic_ns();
+}
+
+// Blocks the calling thread for at least `us` microseconds. Non-positive
+// durations return immediately. Windows uses a high-resolution waitable timer
+// when available; Linux uses nanosleep. The scheduler may wake later.
+public void function sleep_us(int64 us) {
+    if (us <= (0 as int64)) {
+        return;
+    }
+    nrq_time_sleep_us(us as uint64);
+}
+
+// Returns a monotonic deadline `us` microseconds in the future. The addition
+// saturates at MAX_DURATION_NS instead of overflowing. Non-positive durations
+// return the current monotonic timestamp.
+public int64 function deadline_after_us(int64 us) {
+    let int64 now = nrq_monotonic_ns();
+    if (us <= (0 as int64)) {
+        return now;
+    }
+    if (now >= MAX_DURATION_NS || now < (0 as int64)) {
+        return MAX_DURATION_NS;
+    }
+    if (us > (MAX_DURATION_NS - now) / (1000 as int64)) {
+        return MAX_DURATION_NS;
+    }
+    return now + us * (1000 as int64);
+}
+
+// Returns a monotonic deadline `ms` milliseconds in the future, saturating at
+// MAX_DURATION_NS. Non-positive durations return the current monotonic time.
+public int64 function deadline_after_ms(int64 ms) {
+    let int64 now = nrq_monotonic_ns();
+    if (ms <= (0 as int64)) {
+        return now;
+    }
+    if (now >= MAX_DURATION_NS || now < (0 as int64)) {
+        return MAX_DURATION_NS;
+    }
+    if (ms > (MAX_DURATION_NS - now) / (1000000 as int64)) {
+        return MAX_DURATION_NS;
+    }
+    return now + ms * (1000000 as int64);
+}
+
+// True when the monotonic deadline has passed (or is exactly now).
+public bool function deadline_expired(int64 deadline_ns) {
+    return nrq_monotonic_ns() >= deadline_ns;
+}
+
+// Remaining time until `deadline_ns` in microseconds, rounded up so a finite
+// wait does not return early because of truncation. Returns 0 if expired.
+public int64 function remaining_us(int64 deadline_ns) {
+    let int64 now = nrq_monotonic_ns();
+    if (deadline_ns <= now) {
+        return 0 as int64;
+    }
+    let int64 diff = deadline_ns - now;
+    return diff / (1000 as int64) + (diff % (1000 as int64) != (0 as int64) ? (1 as int64) : (0 as int64));
+}
+
+// Remaining time until `deadline_ns` in milliseconds, rounded up. Returns 0
+// if expired.
+public int64 function remaining_ms(int64 deadline_ns) {
+    let int64 now = nrq_monotonic_ns();
+    if (deadline_ns <= now) {
+        return 0 as int64;
+    }
+    let int64 diff = deadline_ns - now;
+    return diff / (1000000 as int64) + (diff % (1000000 as int64) != (0 as int64) ? (1 as int64) : (0 as int64));
+}
+
+// Microseconds elapsed since a monotonic start timestamp. Returns 0 when the
+// clock has not advanced (or the start is in the future).
+public int64 function elapsed_us(int64 start_ns) {
+    let int64 now = nrq_monotonic_ns();
+    if (now <= start_ns) {
+        return 0 as int64;
+    }
+    if (start_ns < (0 as int64) && now > MAX_DURATION_NS + start_ns) {
+        return MAX_DURATION_NS / (1000 as int64);
+    }
+    return (now - start_ns) / (1000 as int64);
+}
+
+// Milliseconds elapsed since a monotonic start timestamp.
+public int64 function elapsed_ms(int64 start_ns) {
+    return elapsed_us(start_ns) / (1000 as int64);
+}
+
+// Sleeps until the monotonic deadline, re-checking after any early wakeup.
+// A deadline already in the past returns immediately.
+public void function sleep_until(int64 deadline_ns) {
+    while (true) {
+        let int64 now = nrq_monotonic_ns();
+        if (now >= deadline_ns) {
+            return;
+        }
+        let int64 remaining = deadline_ns - now;
+        let int64 us = remaining / (1000 as int64) + (remaining % (1000 as int64) != (0 as int64) ? (1 as int64) : (0 as int64));
+        if (us <= (0 as int64)) {
+            return;
+        }
+        nrq_time_sleep_us(us as uint64);
+    }
+}
+
+// Timeout-aware native handle wait in milliseconds. Returns WAIT_OBJECT,
+// WAIT_TIMEOUT, WAIT_ABANDONED, WAIT_ERROR or WAIT_INVALID. `timeout_ms == -1`
+// waits indefinitely; finite timeouts above MAX_FINITE_WAIT_MS are rejected.
+public int function wait_handle_ms(ptr void handle, int64 timeout_ms) {
+    return nrq_time_wait_handle_ms(handle, timeout_ms) as int;
+}
+
+// Timeout-aware native handle wait in microseconds. Sub-millisecond positive
+// timeouts round up to one millisecond. `timeout_us == -1` waits forever.
+public int function wait_handle_us(ptr void handle, int64 timeout_us) {
+    return nrq_time_wait_handle_us(handle, timeout_us) as int;
+}
+
+// Waits until the handle is signaled or the monotonic deadline expires,
+// re-checking the deadline after each timeout. Returns WAIT_OBJECT,
+// WAIT_TIMEOUT (deadline expired), WAIT_ABANDONED, WAIT_ERROR or
+// WAIT_INVALID.
+public int function wait_handle_until(ptr void handle, int64 deadline_ns) {
+    while (true) {
+        let int64 now = nrq_monotonic_ns();
+        if (now >= deadline_ns) {
+            return nrq_time_wait_handle_ms(handle, 0 as int64) as int;
+        }
+        var int64 wait_ms = remaining_ms(deadline_ns);
+        if (wait_ms > MAX_FINITE_WAIT_MS) {
+            wait_ms = MAX_FINITE_WAIT_MS;
+        }
+        let int code = nrq_time_wait_handle_ms(handle, wait_ms) as int;
+        if (code == WAIT_OBJECT || code == WAIT_ABANDONED || code < 0) {
+            return code;
+        }
+        // WAIT_TIMEOUT: loop to re-check the monotonic deadline.
+    }
+    return WAIT_ERROR;
 }
 
 public struct DateTime {
