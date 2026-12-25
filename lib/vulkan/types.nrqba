@@ -1250,3 +1250,14 @@ public struct VkDebugUtilsLabelEXT {
     public float color2;
     public float color3;
 }
+
+// 32-byte `VkImageFormatProperties` returned by
+// vkGetPhysicalDeviceImageFormatProperties.
+@repr(C)
+public struct VkImageFormatProperties {
+    public VkExtent3D maxExtent;
+    public uint32 maxMipLevels;
+    public uint32 maxArrayLayers;
+    public uint32 sampleCounts;
+    public uint64 maxResourceSize;
+}

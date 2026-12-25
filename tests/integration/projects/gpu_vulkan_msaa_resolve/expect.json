@@ -1,0 +1,15 @@
+{
+  "mode": "project_run",
+  "module_paths": [
+    "../../../../lib/gpu"
+  ],
+  "pre_run": [
+    [
+      "{python}",
+      "make_spirv.py"
+    ]
+  ],
+  "requires_vulkan": true,
+  "expect_exit": 0,
+  "expect_stdout": "gpu_ready\n1\ncaps\n1\n1\nlegacy_image_samples4\n10\nshaders\n2\nlayout\n1\nbuffer\n1\nupload\n0\nimages\n0\n0\n0\nbad_sample_count\n1\nlegacy_pipeline_samples4\n10\n1\nbad_pipeline_samples3\n35\npipeline_desc\n0\npipeline\n1\nrecord_checks\n2\nbad_resolve_playback\n1\nframe\n1\n1\n0\n0\n0\n0\n0\n0\n0\n0\n0\n7\n0\n0\n3\n0\n0\n4\nreadback_resolve\n0\nchecks\n4\nframe\n2\n0\n0\n0\n0\n0\n2\n0\n0\n3\n0\n0\n4\nreadback_cleared\n0\nclear_checks\n2\ncleanup\n0\n0\n0\n0\n0\n0\n0\n0\n0\nshutdown\n0\nmsaa_resolve_ok\n"
+}

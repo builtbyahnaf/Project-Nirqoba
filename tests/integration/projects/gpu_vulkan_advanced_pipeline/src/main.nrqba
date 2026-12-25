@@ -347,13 +347,18 @@ int function run_advanced(borrow ptr VulkanGpu gpu) {
     print("restart_distinct");
     print(!handle_equal(p_strip, p_strip_plain) ? 1 : 0);
 
+    // Multisample pipelines resolve a single color attachment; this base
+    // pipeline has two color targets, so creation reports
+    // GPU_ERR_PIPELINE_TARGET even though the descriptor itself is valid.
     print("msaa_gate");
     var GraphicsPipelineDesc msaa_pipe = base;
     print(pipeline_desc_set_samples_count(&msaa_pipe, 4));
     print(validate_graphics_pipeline_desc(msaa_pipe));
     switch ((*gpu).create_graphics_pipeline(msaa_pipe)) {
         case Result.Ok(GpuHandle h): { print("unexpected"); return 1; }
-        case Result.Err(int err): { print(err); }
+        case Result.Err(int err): {
+            print(err == GPU_ERR_PIPELINE_TARGET ? 1 : 0);
+        }
     }
 
     var int frame_slot = 0;

@@ -50,6 +50,7 @@ public const int CMD_OP_TIMESTAMP_END = 28;
 public const int CMD_OP_DEBUG_LABEL_BEGIN = 29;
 public const int CMD_OP_DEBUG_LABEL_END = 30;
 public const int CMD_OP_BEGIN_OFFSCREEN_PASS_MRT = 31;
+public const int CMD_OP_BEGIN_OFFSCREEN_PASS_RESOLVE = 32;
 
 public const int CMD_CLEAR_COLOR = 1;
 public const int CMD_CLEAR_DEPTH = 2;
@@ -171,6 +172,7 @@ public string function command_op_name(int op) {
     if (op == CMD_OP_DEBUG_LABEL_BEGIN) { return "debug_label_begin"; }
     if (op == CMD_OP_DEBUG_LABEL_END) { return "debug_label_end"; }
     if (op == CMD_OP_BEGIN_OFFSCREEN_PASS_MRT) { return "begin_offscreen_pass_mrt"; }
+    if (op == CMD_OP_BEGIN_OFFSCREEN_PASS_RESOLVE) { return "begin_offscreen_pass_resolve"; }
     return "unknown";
 }
 
@@ -491,6 +493,50 @@ public class CommandList {
             return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
         }
         if (!handle_is_null(color3) && handle_is_null(color2)) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        if ((clear_flags & (~(CMD_CLEAR_COLOR | CMD_CLEAR_DEPTH))) != 0) {
+            return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
+        }
+        self.pass_active = true;
+        self.pass_swapchain = false;
+        self.graphics_bound = false;
+        self.compute_bound = false;
+        self.viewport_set = false;
+        self.scissor_set = false;
+        self.vertex_bound = false;
+        self.index_bound = false;
+        self.descriptor_mask = 0 as uint32;
+        return self.push_op(op);
+    }
+
+    // Begins an offscreen multisample pass that resolves a multisampled color
+    // attachment (`color`) into a single-sample `resolve` image at the end of
+    // the pass, with an optional multisampled depth/stencil attachment
+    // (`depth`). Only one color attachment is supported for resolve passes.
+    public function begin_offscreen_pass_resolve(
+        GpuHandle color, GpuHandle resolve, GpuHandle depth,
+        float r, float g, float b, float a,
+        float clear_depth, int clear_flags
+    ) -> int {
+        var CommandOp op = zero_op();
+        op.op = CMD_OP_BEGIN_OFFSCREEN_PASS_RESOLVE;
+        op.a = color;
+        op.b = resolve;
+        op.c = depth;
+        op.i0 = clear_flags;
+        op.values[0] = r;
+        op.values[1] = g;
+        op.values[2] = b;
+        op.values[3] = a;
+        op.values[4] = clear_depth;
+        if (self.state != CMD_STATE_RECORDING) {
+            return self.fail(GPU_ERR_COMMAND_STATE, op.op);
+        }
+        if (self.pass_active) {
+            return self.fail(GPU_ERR_COMMAND_SEQUENCE, op.op);
+        }
+        if (handle_is_null(color) || handle_is_null(resolve)) {
             return self.fail(GPU_ERR_INVALID_ARGUMENT, op.op);
         }
         if ((clear_flags & (~(CMD_CLEAR_COLOR | CMD_CLEAR_DEPTH))) != 0) {
