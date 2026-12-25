@@ -30,6 +30,10 @@
 
 using namespace std;
 
+#if defined(_WIN32) && defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+extern "C" void nrq_debug_process_set_fail_spool(int32_t mode);
+#endif
+
 namespace {
 
 long current_process_id() {
@@ -266,6 +270,84 @@ BlockedSpawnResult spawn_blocked_on_output_fifo(
   worker.join();
   return result;
 }
+#endif
+
+#if defined(_WIN32)
+struct WinTempDir {
+  std::filesystem::path path;
+  explicit WinTempDir(const string& label) {
+    static atomic<unsigned> counter{0};
+    path = std::filesystem::temp_directory_path() /
+           ("nirqoba-process-test-" + label + "-" +
+            std::to_string(current_process_id()) + "-" +
+            std::to_string(++counter));
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+    std::filesystem::create_directories(path, ec);
+  }
+  ~WinTempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
+bool wait_for_nonempty_file(const std::filesystem::path& path, string* out,
+                            int timeout_ms) {
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(timeout_ms);
+  while (std::chrono::steady_clock::now() < deadline) {
+    if (std::filesystem::exists(path)) {
+      string text = read_file_text(path);
+      while (!text.empty() &&
+             (text.back() == '\n' || text.back() == '\r' ||
+              text.back() == ' ' || text.back() == '\t')) {
+        text.pop_back();
+      }
+      if (!text.empty()) {
+        *out = text;
+        return true;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  return false;
+}
+
+bool windows_process_alive(DWORD pid) {
+  HANDLE handle = OpenProcess(SYNCHRONIZE, FALSE, pid);
+  if (handle == nullptr) return false;
+  const DWORD wait_result = WaitForSingleObject(handle, 0);
+  CloseHandle(handle);
+  return wait_result == WAIT_TIMEOUT;
+}
+
+bool wait_for_process_gone(DWORD pid, int timeout_ms) {
+  const auto deadline = std::chrono::steady_clock::now() +
+                        std::chrono::milliseconds(timeout_ms);
+  for (;;) {
+    if (!windows_process_alive(pid)) return true;
+    if (std::chrono::steady_clock::now() >= deadline) return false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+}
+
+string write_batch_script(const std::filesystem::path& dir,
+                          const string& name, const string& body) {
+  const std::filesystem::path path = dir / name;
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << body;
+  out.close();
+  return path_to_utf8(path);
+}
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+struct SpoolFailGuard {
+  explicit SpoolFailGuard(int32_t mode) {
+    nrq_debug_process_set_fail_spool(mode);
+  }
+  ~SpoolFailGuard() { nrq_debug_process_set_fail_spool(0); }
+};
+#endif
 #endif
 
 }  // namespace
@@ -999,6 +1081,363 @@ TEST(ProcessRuntimeTest, TerminatesChildWithBlockedStdinWriter) {
   ASSERT_EQ(query_status(process).code, int64_t{1});
   nrq_process_free(process);
 }
+
+#if defined(_WIN32)
+TEST(ProcessRuntimeTest, WaitTimeoutReportsRunningWithoutBlockingStatusOrTerminate) {
+  void* command = create_command("ping.exe");
+  add_arg(command, "-n");
+  add_arg(command, "20");
+  add_arg(command, "127.0.0.1");
+  set_stdio(command, 0, 2);
+  set_stdio(command, 1, 2);
+  set_stdio(command, 2, 2);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+
+  int32_t timed_out = -1;
+  ASSERT_EQ(nrq_process_wait_timeout(nullptr, 10, &timed_out),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(timed_out, int32_t{0});
+  ASSERT_EQ(nrq_process_wait_timeout(process, -2, &timed_out),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  timed_out = -1;
+  ASSERT_EQ(nrq_process_wait_timeout(process, 0, &timed_out), int32_t{0});
+  ASSERT_EQ(timed_out, int32_t{1});
+
+  const auto start = std::chrono::steady_clock::now();
+  timed_out = 0;
+  ASSERT_EQ(nrq_process_wait_timeout(process, 120, &timed_out), int32_t{0});
+  const int64_t elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - start)
+          .count();
+  ASSERT_EQ(timed_out, int32_t{1});
+  ASSERT_TRUE(elapsed >= 100);
+  ASSERT_TRUE(elapsed < 3000);
+  ASSERT_EQ(nrq_process_is_running(process), int32_t{1});
+
+  // A blocked wait must not hold the internal state lock: status and
+  // terminate from this thread must complete while the waiter is parked.
+  std::atomic<bool> wait_done{false};
+  std::atomic<int32_t> wait_status{-1};
+  std::thread waiter([&]() {
+    wait_status.store(nrq_process_wait(process));
+    wait_done.store(true);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(80));
+  ASSERT_TRUE(!wait_done.load());
+
+  const auto status_start = std::chrono::steady_clock::now();
+  const ProcessStatus while_waiting = query_status(process);
+  ASSERT_EQ(while_waiting.running, int32_t{1});
+  ASSERT_TRUE(std::chrono::steady_clock::now() - status_start <
+              std::chrono::milliseconds(800));
+
+  int32_t requested = 0;
+  ASSERT_EQ(nrq_process_terminate(process, &requested), int32_t{0});
+  ASSERT_EQ(requested, int32_t{1});
+  waiter.join();
+  ASSERT_TRUE(wait_done.load());
+  ASSERT_EQ(wait_status.load(), int32_t{0});
+  ASSERT_EQ(query_status(process).code, int64_t{1});
+  nrq_process_free(process);
+}
+
+TEST(ProcessRuntimeTest, TerminateTreeKillsGrandchildBeforeReap) {
+  WinTempDir dir("tree");
+  const std::filesystem::path pid_file = dir.path / "grandchild.pid";
+  const string script =
+      "@echo off\r\n"
+      "powershell.exe -NoProfile -Command \"$PID | Set-Content -Path '" +
+      path_to_utf8(pid_file) +
+      "'; Start-Sleep -Seconds 30\"\r\n";
+  const string batch = write_batch_script(dir.path, "tree.cmd", script);
+
+  void* command = create_shell_command();
+  add_shell_script(command, batch);
+  set_stdio(command, 0, 2);
+  set_stdio(command, 1, 1);
+  set_stdio(command, 2, 1);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+
+  string pid_text;
+  ASSERT_TRUE(wait_for_nonempty_file(pid_file, &pid_text, 15000));
+  const DWORD grandchild_pid =
+      static_cast<DWORD>(std::strtoul(pid_text.c_str(), nullptr, 10));
+  ASSERT_TRUE(grandchild_pid != 0);
+  ASSERT_TRUE(grandchild_pid != static_cast<DWORD>(current_process_id()));
+  ASSERT_TRUE(windows_process_alive(grandchild_pid));
+  ASSERT_EQ(nrq_process_is_running(process), int32_t{1});
+
+  int32_t requested = 0;
+  ASSERT_EQ(nrq_process_terminate_tree(process, &requested), int32_t{0});
+  ASSERT_EQ(requested, int32_t{1});
+  // Job termination kills the grandchild immediately, not only after reap.
+  ASSERT_TRUE(wait_for_process_gone(grandchild_pid, 5000));
+  ASSERT_EQ(nrq_process_wait_timeout(process, 5000, nullptr), int32_t{0});
+  ASSERT_EQ(query_status(process).code, int64_t{1});
+  requested = 1;
+  ASSERT_EQ(nrq_process_terminate_tree(process, &requested), int32_t{0});
+  ASSERT_EQ(requested, int32_t{0});
+  nrq_process_free(process);
+}
+
+TEST(ProcessRuntimeTest, ReapHealsCapturePipeHeldByDetachedGrandchild) {
+  WinTempDir dir("detached");
+  const std::filesystem::path pid_file = dir.path / "detached.pid";
+  const string pid_path = path_to_utf8(pid_file);
+  const string script =
+      "@echo off\r\n"
+      "start \"\" /b powershell.exe -NoProfile -Command \"$PID | Set-Content "
+      "-Path '" +
+      pid_path +
+      "'; Start-Sleep -Seconds 30\"\r\n"
+      ":wait\r\n"
+      "if exist \"" +
+      pid_path +
+      "\" goto done\r\n"
+      "ping -n 1 -w 25 127.0.0.1 >nul\r\n"
+      "goto wait\r\n"
+      ":done\r\n"
+      "exit /b 0\r\n";
+  const string batch = write_batch_script(dir.path, "detached.cmd", script);
+
+  void* command = create_shell_command();
+  add_shell_script(command, batch);
+  set_stdio(command, 0, 2);
+  set_stdio(command, 1, 1);
+  set_stdio(command, 2, 1);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+
+  string pid_text;
+  ASSERT_TRUE(wait_for_nonempty_file(pid_file, &pid_text, 15000));
+  const DWORD grandchild_pid =
+      static_cast<DWORD>(std::strtoul(pid_text.c_str(), nullptr, 10));
+  ASSERT_TRUE(grandchild_pid != 0);
+  ASSERT_TRUE(grandchild_pid != static_cast<DWORD>(current_process_id()));
+
+  // The direct cmd.exe exits on its own while the detached grandchild still
+  // holds the inherited capture pipe for 30 seconds. Reaping must terminate
+  // the remaining descendant and join the reader well before that.
+  const auto start = std::chrono::steady_clock::now();
+  int32_t timed_out = -1;
+  ASSERT_EQ(nrq_process_wait_timeout(process, 8000, &timed_out), int32_t{0});
+  const int64_t elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - start)
+          .count();
+  ASSERT_EQ(timed_out, int32_t{0});
+  ASSERT_TRUE(elapsed < 8000);
+  ASSERT_EQ(query_status(process).code, int64_t{0});
+  ASSERT_TRUE(wait_for_process_gone(grandchild_pid, 3000));
+  nrq_process_free(process);
+}
+
+TEST(ProcessRuntimeTest, TimedStdinWriteAndCloseStdinUnblockWriter) {
+  void* command = create_command("ping.exe");
+  add_arg(command, "-n");
+  add_arg(command, "20");
+  add_arg(command, "127.0.0.1");
+  set_stdio(command, 0, 1);
+  set_stdio(command, 1, 2);
+  set_stdio(command, 2, 2);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+
+  const string payload(4 * 1024 * 1024, 'x');
+  const int64_t length = static_cast<int64_t>(payload.size());
+  int64_t written = -1;
+  int32_t timed_out = -1;
+
+  ASSERT_EQ(nrq_process_write_stdin_timeout(process, nullptr, 1, 100, &written,
+                                            &timed_out),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  ASSERT_EQ(written, int64_t{0});
+  ASSERT_EQ(timed_out, int32_t{0});
+  ASSERT_EQ(nrq_process_write_stdin_timeout(process, payload.data(), 4, -2,
+                                            &written, &timed_out),
+            static_cast<int32_t>(ERROR_INVALID_PARAMETER));
+  written = -1;
+  timed_out = -1;
+  ASSERT_EQ(nrq_process_write_stdin_timeout(process, payload.data(), 0, 0,
+                                            &written, &timed_out),
+            int32_t{0});
+  ASSERT_EQ(written, int64_t{0});
+  ASSERT_EQ(timed_out, int32_t{0});
+
+  // Nobody reads this child's stdin, so a multi-megabyte write fills the pipe
+  // and times out with a bounded, honest completion count.
+  const auto timeout_start = std::chrono::steady_clock::now();
+  written = -1;
+  timed_out = 0;
+  ASSERT_EQ(nrq_process_write_stdin_timeout(process, payload.data(), length,
+                                            120, &written, &timed_out),
+            int32_t{0});
+  const int64_t timeout_elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - timeout_start)
+          .count();
+  ASSERT_EQ(timed_out, int32_t{1});
+  ASSERT_TRUE(written >= 0);
+  ASSERT_TRUE(written < length);
+  ASSERT_TRUE(timeout_elapsed >= 100);
+  ASSERT_TRUE(timeout_elapsed < 3000);
+
+  // An unbounded writer blocked on the full pipe is released by close_stdin
+  // without terminating the child or deadlocking on the stdin lock.
+  const int32_t sentinel = -777777;
+  std::atomic<int32_t> writer_status{sentinel};
+  std::thread writer([&]() {
+    writer_status.store(nrq_process_write_stdin(process, payload.data(), length));
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  ASSERT_EQ(writer_status.load(), sentinel);
+
+  const auto close_start = std::chrono::steady_clock::now();
+  ASSERT_EQ(nrq_process_close_stdin(process), int32_t{0});
+  const int64_t close_elapsed =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::now() - close_start)
+          .count();
+  writer.join();
+  ASSERT_TRUE(close_elapsed < 3000);
+  ASSERT_EQ(writer_status.load(), static_cast<int32_t>(ERROR_BROKEN_PIPE));
+  ASSERT_EQ(nrq_process_is_running(process), int32_t{1});
+  ASSERT_EQ(nrq_process_write_stdin(process, payload.data(), length),
+            static_cast<int32_t>(ERROR_INVALID_HANDLE));
+  ASSERT_EQ(nrq_process_close_stdin(process), int32_t{0});
+
+  int32_t requested = 0;
+  ASSERT_EQ(nrq_process_terminate(process, &requested), int32_t{0});
+  ASSERT_EQ(requested, int32_t{1});
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+}
+
+TEST(ProcessRuntimeTest, CapturedOutputTruncationIsReported) {
+  constexpr int64_t kLimit = 16 * 1024 * 1024;
+  void* command = create_command("powershell.exe");
+  add_arg(command, "-NoProfile");
+  add_arg(command, "-Command");
+  add_arg(command, "[Console]::Out.Write('x' * 17825792)");
+  set_stdio(command, 0, 2);
+  set_stdio(command, 1, 1);
+  set_stdio(command, 2, 1);
+  void* process = spawn_or_fail(command);
+  nrq_process_command_free(command);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+
+  void* bytes = nullptr;
+  int64_t len = 0;
+  ASSERT_EQ(nrq_process_stdout_bytes(process, &bytes, &len), int32_t{0});
+  ASSERT_EQ(len, kLimit);
+  if (bytes != nullptr) {
+    ASSERT_EQ(nrq_process_byte_at(bytes, 0), static_cast<uint8_t>('x'));
+    ASSERT_EQ(nrq_process_byte_at(bytes, kLimit - 1), static_cast<uint8_t>('x'));
+  }
+  nrq_process_free_bytes(bytes);
+  int32_t truncated = -1;
+  ASSERT_EQ(nrq_process_stream_truncated(process, 1, &truncated), int32_t{0});
+  ASSERT_EQ(truncated, int32_t{1});
+  truncated = -1;
+  ASSERT_EQ(nrq_process_stream_truncated(process, 2, &truncated), int32_t{0});
+  ASSERT_EQ(truncated, int32_t{0});
+  nrq_process_free(process);
+
+  void* brief = create_shell_command();
+  add_shell_script(brief, "echo brief");
+  set_stdio(brief, 0, 2);
+  set_stdio(brief, 1, 1);
+  set_stdio(brief, 2, 1);
+  void* brief_process = spawn_or_fail(brief);
+  nrq_process_command_free(brief);
+  ASSERT_EQ(nrq_process_wait(brief_process), int32_t{0});
+  truncated = -1;
+  ASSERT_EQ(nrq_process_stream_truncated(brief_process, 1, &truncated),
+            int32_t{0});
+  ASSERT_EQ(truncated, int32_t{0});
+  nrq_process_free(brief_process);
+}
+
+#if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
+TEST(ProcessRuntimeTest, SpoolFailuresAreReportedExplicitly) {
+  {
+    SpoolFailGuard guard(1);
+    void* command = create_shell_command();
+    add_shell_script(command, "echo spool-create");
+    set_stdio(command, 0, 2);
+    set_stdio(command, 1, 3);
+    void* process = reinterpret_cast<void*>(static_cast<intptr_t>(1));
+    const int32_t status = nrq_process_spawn(command, &process);
+    ASSERT_EQ(status, static_cast<int32_t>(ERROR_DISK_FULL));
+    ASSERT_EQ(process, nullptr);
+    nrq_process_command_free(command);
+  }
+
+  {
+    // A spool write failure on the reader thread must surface as an error from
+    // read_stream, never as a silent empty stream or fake EOF.
+    SpoolFailGuard guard(2);
+    void* command = create_shell_command();
+    add_shell_script(command, "echo spool-write");
+    set_stdio(command, 0, 2);
+    set_stdio(command, 1, 3);
+    set_stdio(command, 2, 3);
+    void* process = spawn_or_fail(command);
+    nrq_process_command_free(command);
+    ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+
+    void* raw = reinterpret_cast<void*>(static_cast<intptr_t>(1));
+    int64_t len = -1;
+    int32_t eof = -1;
+    const int32_t read_status = nrq_process_read_stream(
+        process, 1, 1024, 0, &raw, &len, &eof);
+    ASSERT_EQ(read_status, static_cast<int32_t>(ERROR_DISK_FULL));
+    ASSERT_EQ(raw, nullptr);
+    ASSERT_EQ(len, int64_t{0});
+    ASSERT_EQ(eof, int32_t{0});
+    nrq_process_free(process);
+  }
+
+  {
+    // Mode-1 capture does not use the spool and is unaffected by spool faults.
+    SpoolFailGuard guard(2);
+    void* command = create_shell_command();
+    add_shell_script(command, "echo pipe-ok");
+    set_stdio(command, 0, 2);
+    set_stdio(command, 1, 1);
+    void* process = spawn_or_fail(command);
+    nrq_process_command_free(command);
+    ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+    ASSERT_TRUE(read_process_text(process, false).find("pipe-ok") !=
+                string::npos);
+    nrq_process_free(process);
+  }
+
+  {
+    // After the fault is cleared, fresh mode-3 streams work normally.
+    void* command = create_shell_command();
+    add_shell_script(command, "echo spool-ok");
+    set_stdio(command, 0, 2);
+    set_stdio(command, 1, 3);
+    void* process = spawn_or_fail(command);
+    nrq_process_command_free(command);
+    string collected;
+    bool eof = false;
+    int guard_count = 0;
+    while (!eof && guard_count < 100) {
+      ++guard_count;
+      ASSERT_EQ(read_chunk(process, 1, 1024, 0, &collected, &eof), int32_t{0});
+    }
+    ASSERT_TRUE(eof);
+    ASSERT_TRUE(collected.find("spool-ok") != string::npos);
+    nrq_process_free(process);
+  }
+}
+#endif
+#endif
 
 TEST(ProcessRuntimeTest, ReleasesResourcesAndQueriesHostHelpers) {
   void* warmup_cmd = create_shell_command();
