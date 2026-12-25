@@ -120,6 +120,46 @@ functionality; no Altair or Nirqoba-Graphics change was made.
   `1.151-beta`; README current-release/verification line, release paragraph,
   release table row and documentation links updated.
 
+### TODO classification summary
+
+Every relevant TODO entry was classified in the `1.151-beta` section of
+`docs/TODO.md` as **Fixed**, **Improved**, **Accepted**, **Deferred** or
+**Unresolved** with evidence. Closure is claimed only where implementation and
+Windows x64 verification exist:
+
+- **Fixed / improved:** handle-based GZIP existing-destination overwrite;
+  large JSON index capacity shrink with the deliberate 1024-slot floor;
+  direct segment copying for escaped strings; one-pass clean-document JSON
+  checked serialization with conservative validate-first fallback.
+- **Accepted:** small-index shrink floor; GZIP lexical alias/case behavior
+  and lack of an atomic compare-and-open claim; unchanged parallel-list
+  `alloc_node` layout; SHA partial-block/incremental cost (no SHA code change
+  or speedup claim); TIR cleanup limits (generic owning-element `owned_array`
+  teardown, foreign-returned nested aggregates, borrowed/deferred temporary
+  pointee lifetime) re-audited in `docs/cleanup.md` §5a; QA2-03 dynamic/owned
+  array teardown and ADT nested-drop guard limits and `owned_array` element
+  overwrite behavior; archive secure-open extraction cost and existing
+  extraction security behavior; F-09 stuck DNS resolver worker after timeout;
+  async-sync indirect-acquisition rollback scope; process cancellation,
+  blocking stdin, child tree termination/reaping, capture-pipe inheritance,
+  reader-thread lifetime and timeout/cancellation race limits; embedded-NUL
+  process output text truncation.
+- **Deferred:** SHA-NI/hardware-accelerated hashing; multi-thread allocator,
+  fragmentation and peak-memory benchmark harness dimensions; native Linux
+  validation for `1.151-beta`; macOS backend and validation (unsupported).
+- **Unresolved:** JSON positional-access regression (`json_at_us`) and JSON
+  mutation regression (`json_mutation_us`) as observed follow-up limits;
+  QA2-03 dynamic-index fixed-array element moves and closure environment
+  nested moves; SC-02/SC-03 source-only borrow-flow candidates without a
+  concrete failing fixture; archive rollback/restore/backup cleanup/duplicate
+  detection/hard-link/concurrent-modification deterministic failure-injection
+  coverage; stale Windows installer payload.
+
+No archive, process, DNS, async-sync, TIR, QA2-03 or SC-02/SC-03 code change
+or new stress/failure-injection test was added in this milestone. Those items
+remain accepted/deferred/unresolved exactly as recorded, rather than being
+claimed closed.
+
 ## Version 1.147-beta
 
 ### Summary of Changes (since `1.143-beta`)
