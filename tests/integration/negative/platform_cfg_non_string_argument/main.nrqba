@@ -1,0 +1,6 @@
+@cfg(os(1))
+const int X = 1;
+
+int function main() {
+    return 0;
+}

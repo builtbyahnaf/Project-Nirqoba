@@ -1,0 +1,9 @@
+{
+  "mode": "build",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2015",
+  "expect_stderr_contains": [
+    "unknown architecture 'amd64'",
+    "expected x86_64, aarch64, x86, arm, riscv64 or other"
+  ]
+}
