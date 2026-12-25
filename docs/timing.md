@@ -1,7 +1,9 @@
 # Monotonic Timing, Sleep, and Timeout-Aware Waiting (`import time;`)
 
-**Status:** implemented and validated on Windows x64 in `1.143-beta`. Native
-Linux validation is deferred in `TODO_FOR_LINUX.md`.
+**Status:** implemented and validated on Windows x64 in `1.143-beta`, and
+extended in `1.147-beta` with monotonic-deadline event and timer waits, both
+validated on Windows x64. Native Linux validation is deferred in
+`TODO_FOR_LINUX.md`; no Linux event/timer backend validation is claimed.
 
 ## 1. Wall clock vs monotonic time
 
@@ -97,6 +99,29 @@ On Linux, `time_linux.cpp` mirrors `monotonic_ns` and sleep with
 `clock_gettime`/`nanosleep`; handle waiting returns failure because the POSIX
 backend is deferred and unvalidated. See `TODO_FOR_LINUX.md`.
 
+### `1.147-beta` event and timer deadlines
+
+The `event.*` and `timer.*` builtins use the same monotonic nanosecond clock
+(`monotonic_ns`) and the same overflow-saturating deadline convention as the
+helpers above. They are runtime primitives, not a new clock or scheduler; see
+[event-driven.md](event-driven.md) for the complete API tables.
+
+| Deadline surface | Behavior |
+|---|---|
+| `event.wait_until(handle, deadline_ns)` | Waits for one event until the monotonic deadline. A deadline already reached performs one immediate state check and returns `SIGNALED`, `TIMEOUT` (`-1`) or an error code. |
+| `event.wait_cancel_until(handle, token, deadline_ns)` | Cancellation-aware single-event deadline wait; cancellation reports `CANCELLED` (`-2`) before consuming a signaled auto-reset event. |
+| `event.wait_any_until`, `event.wait_any_cancel_until`, `event.wait_all_until` | Deadline variants of the array waits; wait-any returns the zero-based signaled index, wait-all only reports when every event is signaled. The cancel-aware wait-any accepts at most 63 events (64 without cancellation, because the token's native wait signal occupies one slot). |
+| `timer.create_at(deadline_ns, interval_ns)` | Creates a timer at an absolute monotonic deadline; a zero interval is one-shot and a positive interval repeats from that deadline. A deadline at or before now notifies immediately. |
+| `timer.deadline(handle)` | Returns the next monotonic deadline in nanoseconds (or `-1` inactive / `-2` invalid). |
+| `timer.wait_until`, `timer.wait_cancel_until` | Wait for a timer notification against a monotonic deadline. Cancel-aware waits poll cancellation in slices of at most 10 ms, so cancellation latency is bounded by that slice plus OS scheduling delay. |
+
+Timer and event waits are **at-least** waits: OS scheduling, power management
+and system load can delay wakeup or resumption. No exact-deadline or real-time
+guarantee is claimed. Cancel-aware event waits use the token's native wait
+signal; cancel-aware timer waits poll the token through the slice above. Both
+return cancellation as a distinct code rather than as a timeout or failure.
+Destroying an event or timer with blocked/active waiters is a fatal error.
+
 ## 6. Runtime implementation notes
 
 - `runtime/include/nirqoba/runtime/time_ops.h` declares the C ABI.
@@ -128,6 +153,11 @@ Windows x64:
   Win32 event.
 - Backward compatibility fixtures `std_time_sleep` and `std_time_wallclock`
   still pass.
+- `1.147-beta` on Windows x64: `EventTest` 14/14 and `TimerTest` 11/11 cover
+  timeout/deadline waits, cancellation-aware waits, repeating drift-aware
+  scheduling and waiter-drain shutdown; integration fixtures `event_api_basic`,
+  `event_cancel_aware_wait`, `event_coordination_worker` and `timer_api_basic`
+  exercise the Nirqoba-facing deadline/timer paths.
 
 Limitations:
 
@@ -136,4 +166,11 @@ Limitations:
 - Exact elapsed-time resolution is hardware/OS dependent (QPC frequency varies).
 - No sub-millisecond `WaitForSingleObject` timeout exists in the Win32 API;
   `wait_handle_us` rounds finite waits up to the next millisecond.
-- Linux native validation and POSIX handle waiting are deferred.
+- `timer.*` wakeups are at-least notifications; repeating timers are
+  drift-aware and coalesce missed periods into one pending notification rather
+  than delivering catch-up bursts. Exact interval/real-time guarantees are not
+  provided.
+- `event.wait_all` has no cancellation-token parameter; cancellation requires a
+  wait-any set or bounded wait-all slices.
+- Linux native validation, POSIX handle waiting and the POSIX event backend
+  are deferred in `TODO_FOR_LINUX.md`.
