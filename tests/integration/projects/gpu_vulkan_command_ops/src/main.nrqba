@@ -687,7 +687,8 @@ int function run_ops(borrow ptr VulkanGpu gpu) {
         &img_fmt);
     img_rc = img_rc + make_image(
         gpu, 8 as uint32, 8 as uint32, GPU_FORMAT_D24_UNORM_S8_UINT,
-        GPU_IMAGE_USAGE_DEPTH_ATTACHMENT | GPU_IMAGE_USAGE_TRANSFER_SRC,
+        GPU_IMAGE_USAGE_DEPTH_ATTACHMENT | GPU_IMAGE_USAGE_TRANSFER_SRC
+            | GPU_IMAGE_USAGE_TRANSFER_DST,
         &depth_img);
     print("images");
     print(img_rc);

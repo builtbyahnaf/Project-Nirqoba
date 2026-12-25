@@ -2476,6 +2476,18 @@ int32 function vk_aspect_for_format(int format) {
     return vulkan_types.VK_IMAGE_ASPECT_COLOR_BIT as int32;
 }
 
+// Transfer commands that copy image data (buffer/image and image/image
+// copies and blits) operate on a single aspect per region. Depth/stencil
+// formats use the depth aspect for those copies; full-image barriers, clears
+// and views use the combined `vk_aspect_for_format` value instead.
+int32 function vk_copy_aspect_for_format(int format) {
+    if (format == GPU_FORMAT_D32_SFLOAT
+        || format == GPU_FORMAT_D24_UNORM_S8_UINT) {
+        return vulkan_types.VK_IMAGE_ASPECT_DEPTH_BIT as int32;
+    }
+    return vulkan_types.VK_IMAGE_ASPECT_COLOR_BIT as int32;
+}
+
 uint32 function vk_samples_for_count(uint32 samples) {
     if (samples == (1 as uint32)) { return vulkan_types.VK_SAMPLE_COUNT_1_BIT; }
     if (samples == (2 as uint32)) { return vulkan_types.VK_SAMPLE_COUNT_2_BIT; }
@@ -5746,8 +5758,18 @@ public class VulkanGpu {
                     ? vulkan_types.VK_ATTACHMENT_LOAD_OP_CLEAR
                     : vulkan_types.VK_ATTACHMENT_LOAD_OP_LOAD;
                 dd.storeOp = vulkan_types.VK_ATTACHMENT_STORE_OP_STORE;
-                dd.stencilLoadOp = vulkan_types.VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-                dd.stencilStoreOp = vulkan_types.VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                if (format_has_stencil(layout.depth_format)) {
+                    dd.stencilLoadOp = clear_depth
+                        ? vulkan_types.VK_ATTACHMENT_LOAD_OP_CLEAR
+                        : vulkan_types.VK_ATTACHMENT_LOAD_OP_LOAD;
+                    dd.stencilStoreOp =
+                        vulkan_types.VK_ATTACHMENT_STORE_OP_STORE;
+                } else {
+                    dd.stencilLoadOp =
+                        vulkan_types.VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+                    dd.stencilStoreOp =
+                        vulkan_types.VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                }
                 dd.initialLayout = clear_depth
                     ? vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED
                     : vulkan_types.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -7072,7 +7094,7 @@ public class VulkanGpu {
             bufferRowLength: 0 as uint32,
             bufferImageHeight: 0 as uint32,
             imageSubresource: vulkan_types.VkImageSubresourceLayers {
-                aspectMask: vk_aspect_for_format(slot.format as int) as uint32,
+                aspectMask: vk_copy_aspect_for_format(slot.format as int) as uint32,
                 mipLevel: 0 as uint32,
                 baseArrayLayer: 0 as uint32,
                 layerCount: slot.array_layers
@@ -7182,7 +7204,7 @@ public class VulkanGpu {
             bufferRowLength: 0 as uint32,
             bufferImageHeight: 0 as uint32,
             imageSubresource: vulkan_types.VkImageSubresourceLayers {
-                aspectMask: vk_aspect_for_format(slot.format as int) as uint32,
+                aspectMask: vk_copy_aspect_for_format(slot.format as int) as uint32,
                 mipLevel: 0 as uint32,
                 baseArrayLayer: 0 as uint32,
                 layerCount: slot.array_layers
@@ -10272,6 +10294,7 @@ public class VulkanGpu {
         layout.color_count = color_count;
         var bool has_depth = false;
         var int depth_idx = 0;
+        var int depth_format = GPU_FORMAT_UNKNOWN;
         @Nullable var vulkan_types.VkImageView depth_view = nullptr;
         if (!handle_is_null(hdepth)) {
             let int d_status = self.handle_matches_kind(hdepth, GPU_KIND_IMAGE);
@@ -10281,7 +10304,7 @@ public class VulkanGpu {
             if (dslot.image == nullptr || dslot.image_view == nullptr) {
                 return GPU_ERR_INVALID_ARGUMENT;
             }
-            if ((dslot.format as int) != GPU_FORMAT_D32_SFLOAT) {
+            if (!format_is_depth(dslot.format as int)) {
                 return GPU_ERR_INVALID_ARGUMENT;
             }
             if ((dslot.usage & GPU_IMAGE_USAGE_DEPTH_ATTACHMENT) == (0 as uint32)) {
@@ -10291,12 +10314,13 @@ public class VulkanGpu {
                 return GPU_ERR_INVALID_ARGUMENT;
             }
             has_depth = true;
+            depth_format = dslot.format as int;
             depth_view = dslot.image_view;
         }
         if ((flags & CMD_CLEAR_DEPTH) != 0 && !has_depth) {
             return GPU_ERR_INVALID_ARGUMENT;
         }
-        layout.depth_format = has_depth ? GPU_FORMAT_D32_SFLOAT
+        layout.depth_format = has_depth ? depth_format
             : GPU_FORMAT_UNKNOWN;
         layout.samples = 1;
         @Nullable var vulkan_types.VkRenderPass native_rp = nullptr;
@@ -10341,7 +10365,7 @@ public class VulkanGpu {
                     | vulkan_types.VK_ACCESS_TRANSFER_READ_BIT
                     | vulkan_types.VK_ACCESS_TRANSFER_WRITE_BIT);
             self.record_playback_image_barrier_cmd(
-                cmd, ds.image, GPU_FORMAT_D32_SFLOAT,
+                cmd, ds.image, depth_format,
                 ds.mip_levels, ds.array_layers,
                 old_d,
                 vulkan_types.VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
@@ -10924,7 +10948,7 @@ public class VulkanGpu {
             bufferRowLength: 0 as uint32,
             bufferImageHeight: 0 as uint32,
             imageSubresource: vulkan_types.VkImageSubresourceLayers {
-                aspectMask: vk_aspect_for_format(img_slot.format as int) as uint32,
+                aspectMask: vk_copy_aspect_for_format(img_slot.format as int) as uint32,
                 mipLevel: 0 as uint32,
                 baseArrayLayer: 0 as uint32,
                 layerCount: 1 as uint32
@@ -11094,8 +11118,12 @@ public class VulkanGpu {
             if (i_status != GPU_OK) { return i_status; }
             let int idx = op.a.index as int;
             let NativeSlot img = self.slots[idx];
+            // vkCmdClearDepthStencilImage is a transfer command: the image
+            // must be a depth/stencil attachment and also carry
+            // TRANSFER_DST usage.
             if (img.image == nullptr
-                || (img.usage & GPU_IMAGE_USAGE_DEPTH_ATTACHMENT) == (0 as uint32)) {
+                || (img.usage & GPU_IMAGE_USAGE_DEPTH_ATTACHMENT) == (0 as uint32)
+                || (img.usage & GPU_IMAGE_USAGE_TRANSFER_DST) == (0 as uint32)) {
                 return GPU_ERR_INVALID_ARGUMENT;
             }
             let int fmt = img.format as int;
@@ -11183,7 +11211,7 @@ public class VulkanGpu {
             if (vk.pfn_cmd_copy_image == nullptr) {
                 return GPU_ERR_UNSUPPORTED;
             }
-            let uint32 aspect = vk_aspect_for_format(src.format as int) as uint32;
+            let uint32 aspect = vk_copy_aspect_for_format(src.format as int) as uint32;
             var vulkan_types.VkImageCopy region = vulkan_types.VkImageCopy {
                 srcSubresource: vulkan_types.VkImageSubresourceLayers {
                     aspectMask: aspect, mipLevel: 0 as uint32,
@@ -11274,7 +11302,7 @@ public class VulkanGpu {
             }
             var vulkan_types.VkImageBlit region = vulkan_types.VkImageBlit {
                 srcSubresource: vulkan_types.VkImageSubresourceLayers {
-                    aspectMask: vk_aspect_for_format(sf) as uint32,
+                    aspectMask: vk_copy_aspect_for_format(sf) as uint32,
                     mipLevel: 0 as uint32,
                     baseArrayLayer: 0 as uint32, layerCount: 1 as uint32
                 },
@@ -11285,7 +11313,7 @@ public class VulkanGpu {
                     x: op.i2 as int32, y: op.i3 as int32, z: 1 as int32
                 },
                 dstSubresource: vulkan_types.VkImageSubresourceLayers {
-                    aspectMask: vk_aspect_for_format(df) as uint32,
+                    aspectMask: vk_copy_aspect_for_format(df) as uint32,
                     mipLevel: 0 as uint32,
                     baseArrayLayer: 0 as uint32, layerCount: 1 as uint32
                 },
