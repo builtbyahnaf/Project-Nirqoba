@@ -1,0 +1,124 @@
+import archive;
+import fs;
+import list;
+import result;
+
+extern "C" __stdcall int32 function CreateHardLinkA(
+    ptr byte new_name,
+    ptr byte existing_name,
+    ptr void security
+);
+
+list.List<uint8> function bytes_of(string text) {
+    var list.List<uint8> out = list.list_new<uint8>(text.length > 0 ? text.length : 1);
+    var int i = 0;
+    while (i < text.length) {
+        list.list_push<uint8>(&out, ((text[i] as int) & 255) as uint8);
+        i = i + 1;
+    }
+    return out;
+}
+
+bool function failed_with(result.Result<bool, int> outcome, int wanted) {
+    switch (outcome) {
+        case Result.Ok(bool value): { return false; }
+        case Result.Err(int code): { return code == wanted; }
+    }
+    return false;
+}
+
+bool function text_equals(string path, string expected) {
+    let result.Result<string_owned, int> loaded = fs.read_text(path);
+    switch (loaded) {
+        case Result.Ok(string_owned text): { return text == expected; }
+        case Result.Err(int code): { return false; }
+    }
+    return false;
+}
+
+int function main() {
+    fs.remove_dir_all("archive_hardlink_safe");
+    let string dest = "archive_hardlink_safe";
+    fs.create_dir_all(dest);
+    fs.write_text(dest + "/source.txt", "original-shared");
+    let int32 linked = CreateHardLinkA(
+        dest + "/alias.txt",
+        dest + "/source.txt",
+        nullptr
+    );
+    print(linked != (0 as int32));
+
+    let result.Result<int, int> count = fs.link_count(dest + "/source.txt");
+    switch (count) {
+        case Result.Ok(int links): { print(links == 2); }
+        case Result.Err(int code): { print("link_count_err"); }
+    }
+
+    var list.List<uint8> replacement = bytes_of("replacement");
+    var archive.ArchiveWriter writer = archive.ArchiveWriter.create_zip();
+    print(writer.add_file_with_options("source.txt", &replacement, 0, archive.METHOD_STORED).is_ok());
+    let produced = writer.to_bytes();
+    switch (produced) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            var archive.ExtractOptions overwrite = archive.default_extract_options();
+            overwrite.overwrite = true;
+
+            // Overwriting a hard-linked target is refused before any output
+            // and leaves both link names unchanged.
+            print(failed_with(
+                archive.extract_archive_bytes(&data, dest, overwrite),
+                archive.ERR_UNSAFE_PATH
+            ));
+            print(text_equals(dest + "/source.txt", "original-shared"));
+            print(text_equals(dest + "/alias.txt", "original-shared"));
+            print(!fs.exists(dest + "/nrqba_archive_backup"));
+
+            // With overwrite disabled the ordinary conflict still wins.
+            var archive.ExtractOptions no_overwrite = archive.default_extract_options();
+            print(failed_with(
+                archive.extract_archive_bytes(&data, dest, no_overwrite),
+                archive.ERR_EXISTS
+            ));
+        }
+        case Result.Err(int code): {
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+        }
+    }
+
+    // A fresh non-linked file still overwrites normally.
+    fs.remove_file(dest + "/alias.txt");
+    let result.Result<int, int> single = fs.link_count(dest + "/source.txt");
+    switch (single) {
+        case Result.Ok(int links): { print(links == 1); }
+        case Result.Err(int code): { print("single_count_err"); }
+    }
+    var list.List<uint8> fresh = bytes_of("updated");
+    var archive.ArchiveWriter second = archive.ArchiveWriter.create_zip();
+    print(second.add_file_with_options("source.txt", &fresh, 0, archive.METHOD_STORED).is_ok());
+    let produced_second = second.to_bytes();
+    switch (produced_second) {
+        case Result.Ok(list.List<uint8> raw): {
+            var list.List<uint8> data = raw;
+            var archive.ExtractOptions overwrite = archive.default_extract_options();
+            overwrite.overwrite = true;
+            let result.Result<bool, int> extracted =
+                archive.extract_archive_bytes(&data, dest, overwrite);
+            switch (extracted) {
+                case Result.Ok(bool value): { print(value); }
+                case Result.Err(int code): { print("overwrite_err"); }
+            }
+            print(text_equals(dest + "/source.txt", "updated"));
+        }
+        case Result.Err(int code): { print(false); print(false); }
+    }
+
+    fs.remove_dir_all(dest);
+    print("archive_hardlink_overwrite_ok");
+    return 0;
+}

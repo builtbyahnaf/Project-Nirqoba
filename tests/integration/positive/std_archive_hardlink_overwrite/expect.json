@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "platforms": ["win32"],
+  "cwd": ".",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\narchive_hardlink_overwrite_ok\n"
+}

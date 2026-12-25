@@ -1800,6 +1800,20 @@ int function preflight_extraction(
                         if ((meta.attributes & attribute_readonly()) != 0) {
                             return ERR_IO;
                         }
+                        // Replacing a target that another path hard-links to
+                        // would mutate that other name through the shared
+                        // inode. Refuse rather than silently writing through
+                        // the link; the race with, links created after this
+                        // check remains documented in docs/archive.md.
+                        let result.Result<int, int> links = fs.link_count(target);
+                        switch (links) {
+                            case Result.Ok(int count): {
+                                if (count > 1) {
+                                    return ERR_UNSAFE_PATH;
+                                }
+                            }
+                            case Result.Err(int code): { return ERR_IO; }
+                        }
                         existed = 1;
                     }
                 }
