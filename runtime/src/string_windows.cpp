@@ -211,6 +211,18 @@ void nrq_string_builder_append(void* handle, const char* text) {
     builder->data[builder->length] = '\0';
 }
 
+void nrq_string_builder_append_range(void* handle, const char* text,
+                                     int64_t start, int64_t length) {
+    auto* builder = static_cast<TextBuilder*>(handle);
+    if (!builder || !text || start < 0 || length <= 0) return;
+    const size_t chars = static_cast<size_t>(length);
+    builder_reserve(builder, chars);
+    if (builder->length + chars + 1 > builder->capacity) return;
+    std::memcpy(builder->data + builder->length, text + start, chars);
+    builder->length += chars;
+    builder->data[builder->length] = '\0';
+}
+
 char* nrq_string_builder_build(void* handle) {
     auto* builder = static_cast<TextBuilder*>(handle);
     if (!builder || !builder->data) return own_copy("", 0);

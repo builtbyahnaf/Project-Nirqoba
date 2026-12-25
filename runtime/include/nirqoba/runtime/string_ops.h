@@ -125,6 +125,12 @@ int32_t nrq_string_code_point_at(const char* text, int64_t index);
 // `string_builder.free`.
 void* nrq_string_builder_new(void);
 void nrq_string_builder_append(void* builder, const char* text);
+// Appends `length` bytes starting at `start` directly from `text` without
+// allocating an intermediate slice. The caller guarantees that the range lies
+// within the NUL-terminated bytes of `text`; negative or empty ranges are
+// ignored.
+void nrq_string_builder_append_range(void* builder, const char* text,
+                                     int64_t start, int64_t length);
 char* nrq_string_builder_build(void* builder);
 void nrq_string_builder_free(void* builder);
 
