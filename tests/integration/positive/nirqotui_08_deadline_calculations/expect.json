@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/nirqotui/08_deadline_calculations/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\ntrue\ntrue\nfalse\n9223372036854775807\n9223372036854775807\n0\n0\ntrue\ntrue\ntrue\n",
+  "platforms": ["win32"]
+}

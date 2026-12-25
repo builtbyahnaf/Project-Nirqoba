@@ -1,0 +1,28 @@
+import time;
+
+// Probe 08: overflow-safe monotonic deadline arithmetic.
+int function main() {
+    let int64 now = monotonic_ns();
+    let int64 deadline = deadline_after_ms(100 as int64);
+    print(deadline > now);
+    let int64 remaining = remaining_us(deadline);
+    print(remaining > (0 as int64));
+    print(remaining <= (100000 as int64));
+    print(deadline_expired(now - (1 as int64)));
+    print(deadline_expired(deadline));
+
+    let int64 saturated_us = deadline_after_us(9223372036854775807);
+    let int64 saturated_ms = deadline_after_ms(9223372036854775807);
+    print(saturated_us);
+    print(saturated_ms);
+    print(remaining_us(now - (1000 as int64)));
+    print(remaining_ms(now - (1000 as int64)));
+    print(deadline_after_us(0 as int64) <= monotonic_ns());
+
+    let int64 start = monotonic_ns();
+    sleep_us(2000 as int64);
+    let int64 elapsed = elapsed_us(start);
+    print(elapsed >= (1000 as int64));
+    print(elapsed_ms(start) >= (0 as int64));
+    return 0;
+}
