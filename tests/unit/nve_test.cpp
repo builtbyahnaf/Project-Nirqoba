@@ -1,0 +1,1294 @@
+// NVE 1.159-beta unit tests: integer domain, verification IR, static verifier
+// through Sema, and TIR obligation integrity.
+
+#include "test_harness.h"
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "nirqoba/Diagnostics/DiagnosticEngine.h"
+#include "nirqoba/Diagnostics/SourceLocation.h"
+#include "nirqoba/Frontend/Lexer.h"
+#include "nirqoba/Frontend/Parser.h"
+#include "nirqoba/Frontend/SourceFile.h"
+#include "nirqoba/NVE/IntegerDomain.h"
+#include "nirqoba/NVE/VerificationIR.h"
+#include "nirqoba/Sema/TypeChecker.h"
+#include "nirqoba/TIR/Builder.h"
+#include "nirqoba/TIR/IR.h"
+#include "nirqoba/TIR/Printing.h"
+#include "nirqoba/TIR/Verifier.h"
+
+using namespace nirq;
+using namespace std;
+using namespace nirq::nve;
+
+namespace {
+
+IntType sig(unsigned bits) { return IntType{true, bits}; }
+IntType uns(unsigned bits) { return IntType{false, bits}; }
+
+IntRange constant(IntType type, std::uint64_t raw) {
+  return IntRange::constant(type, raw);
+}
+
+IntRange s64(long long value) {
+  return IntRange::constant(sig(64), static_cast<std::uint64_t>(value));
+}
+
+std::unique_ptr<Program> parse_source(const std::string& code,
+                                      DiagnosticEngine& diag) {
+  SourceFile source("nve_test.nrqba", code);
+  Lexer lexer(source, diag);
+  Parser parser(lexer.tokenize(), diag);
+  return parser.parse_program();
+}
+
+const Diagnostic* find_diagnostic(const DiagnosticEngine& diag,
+                                  const std::string& code) {
+  for (const Diagnostic& diagnostic : diag.diagnostics()) {
+    if (diagnostic.code == code) return &diagnostic;
+  }
+  return nullptr;
+}
+
+bool diagnostic_message_contains(const DiagnosticEngine& diag,
+                                 const std::string& code,
+                                 const std::string& needle) {
+  for (const Diagnostic& diagnostic : diag.diagnostics()) {
+    if (diagnostic.code == code &&
+        diagnostic.message.find(needle) != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
+bool diagnostic_help_contains(const DiagnosticEngine& diag,
+                              const std::string& code,
+                              const std::string& needle) {
+  for (const Diagnostic& diagnostic : diag.diagnostics()) {
+    if (diagnostic.code == code &&
+        diagnostic.help.find(needle) != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
+struct VerifiedProgram {
+  DiagnosticEngine diag;
+  std::unique_ptr<Program> program;
+  bool checked = false;
+};
+
+// Parses and runs Sema (which runs the static verifier) on a program that
+// declares `main`. `body` is the list of additional declarations placed before
+// main, and `main_body` is the body of main.
+void check_program(VerifiedProgram& result, const std::string& source) {
+  result.program = parse_source(source, result.diag);
+  if (result.diag.has_errors() || !result.program) return;
+  TypeChecker checker(result.diag);
+  result.checked = checker.check(*result.program);
+}
+
+std::string wrap_main(const std::string& main_body) {
+  return "int function main() {\n" + main_body + "\n  return 0;\n}\n";
+}
+
+}  // namespace
+
+// ------------------------------------------------------------ integer domain
+
+TEST(NveIntegerDomain, BitHelpersWrapAndExtend) {
+  ASSERT_EQ(mask_for_bits(8), 0xFFULL);
+  ASSERT_EQ(mask_for_bits(64), ~0ULL);
+  ASSERT_EQ(wrap_bits(0x1FFULL, 8), 0xFFULL);
+  ASSERT_EQ(signed_bits(0xFFULL, 8), -1);
+  ASSERT_EQ(signed_bits(0x80ULL, 8), -128);
+  ASSERT_EQ(signed_bits(0x7FULL, 8), 127);
+  ASSERT_EQ(min_bits(sig(8)), 0x80ULL);
+  ASSERT_EQ(max_bits(sig(8)), 0x7FULL);
+  ASSERT_EQ(min_bits(uns(8)), 0ULL);
+  ASSERT_EQ(max_bits(uns(8)), 0xFFULL);
+  ASSERT_EQ(max_bits(sig(64)), 0x7FFFFFFFFFFFFFFFULL);
+  ASSERT_EQ(max_bits(uns(64)), 0xFFFFFFFFFFFFFFFFULL);
+}
+
+TEST(NveIntegerDomain, CompareHonoursSignedness) {
+  ASSERT_EQ(compare_int(0xFFFFFFFFFFFFFFFFULL, 1ULL, sig(64)), -1);
+  ASSERT_EQ(compare_int(0xFFFFFFFFFFFFFFFFULL, 1ULL, uns(64)), 1);
+  ASSERT_EQ(compare_int(0xFFULL, 0ULL, sig(8)), -1);
+  ASSERT_EQ(compare_int(0xFFULL, 0ULL, uns(8)), 1);
+  ASSERT_EQ(compare_int(5, 5, sig(32)), 0);
+}
+
+TEST(NveIntegerDomain, RangeConstructionAndMembership) {
+  IntRange range = IntRange::range(sig(8), 0x10ULL, 0xF0ULL);
+  // Endpoints that are inverted under signed comparison (16 > -16) become Top.
+  ASSERT_TRUE(range.is_top());
+
+  IntRange small = IntRange::range(sig(8), static_cast<std::uint64_t>(-5),
+                                   10);
+  ASSERT_TRUE(small.contains(static_cast<std::uint64_t>(-5)));
+  ASSERT_TRUE(small.contains(0));
+  ASSERT_TRUE(small.contains(10));
+  ASSERT_FALSE(small.contains(11));
+  ASSERT_FALSE(small.contains(static_cast<std::uint64_t>(-6)));
+  ASSERT_FALSE(small.is_full_domain());
+
+  IntRange full = IntRange::full(uns(16));
+  ASSERT_TRUE(full.is_full_domain());
+  ASSERT_TRUE(full.contains(0xFFFF));
+  ASSERT_FALSE(IntRange::top(uns(16)).is_singleton());
+  ASSERT_TRUE(IntRange::bottom(sig(8)).is_bottom());
+}
+
+TEST(NveIntegerDomain, JoinIntersectAndWiden) {
+  IntRange low = IntRange::range(sig(64), 0, 5);
+  IntRange high = IntRange::range(sig(64), 10, 20);
+  ASSERT_TRUE(intersect_ranges(low, high).is_bottom());
+  IntRange joined = join_ranges(low, high);
+  ASSERT_FALSE(joined.is_top());
+  ASSERT_EQ(joined.lo, 0ULL);
+  ASSERT_EQ(joined.hi, 20ULL);
+
+  IntRange middle = IntRange::range(sig(64), 3, 8);
+  IntRange overlap = intersect_ranges(low, middle);
+  ASSERT_EQ(overlap.lo, 3ULL);
+  ASSERT_EQ(overlap.hi, 5ULL);
+
+  ASSERT_TRUE(widen_range(low, overlap).lo == low.lo &&
+              widen_range(low, overlap).hi == low.hi);
+  ASSERT_TRUE(widen_range(overlap, low).is_top());
+  ASSERT_TRUE(widen_range(overlap, high).is_top());
+  ASSERT_TRUE(join_ranges(IntRange::full(sig(8)), constant(sig(8), 1)).is_top());
+}
+
+TEST(NveIntegerDomain, AdditionDetectsSignedAndUnsignedOverflow) {
+  ArithResult exact = add_ranges(s64(10), s64(20));
+  ASSERT_FALSE(exact.wrapped);
+  ASSERT_TRUE(exact.range.is_singleton());
+  ASSERT_EQ(exact.range.lo, 30ULL);
+
+  ArithResult max_plus_one =
+      add_ranges(constant(sig(64), 0x7FFFFFFFFFFFFFFFULL), s64(1));
+  ASSERT_TRUE(max_plus_one.wrapped);
+  ASSERT_TRUE(max_plus_one.range.is_top());
+
+  ArithResult min_minus_one =
+      add_ranges(constant(sig(64), 0x8000000000000000ULL), s64(-1));
+  ASSERT_TRUE(min_minus_one.wrapped);
+
+  ArithResult unsigned_wrap =
+      add_ranges(constant(uns(8), 255), constant(uns(8), 1));
+  ASSERT_TRUE(unsigned_wrap.wrapped);
+  ASSERT_TRUE(unsigned_wrap.range.is_top());
+
+  ArithResult range_sum =
+      add_ranges(IntRange::range(sig(64), 0, 10), IntRange::range(sig(64), 0, 5));
+  ASSERT_FALSE(range_sum.wrapped);
+  ASSERT_EQ(range_sum.range.lo, 0ULL);
+  ASSERT_EQ(range_sum.range.hi, 15ULL);
+
+  ArithResult unknown = add_ranges(IntRange::top(sig(64)), s64(1));
+  ASSERT_TRUE(unknown.wrapped);
+  ASSERT_TRUE(unknown.range.is_top());
+}
+
+TEST(NveIntegerDomain, SubtractionDetectsUnderflow) {
+  ArithResult exact = sub_ranges(s64(10), s64(3));
+  ASSERT_FALSE(exact.wrapped);
+  ASSERT_EQ(exact.range.lo, 7ULL);
+
+  ArithResult zero_minus_one = sub_ranges(s64(0), s64(1));
+  ASSERT_FALSE(zero_minus_one.wrapped);
+  ASSERT_EQ(signed_bits(zero_minus_one.range.lo, 64), -1);
+
+  ArithResult unsigned_underflow =
+      sub_ranges(constant(uns(8), 0), constant(uns(8), 1));
+  ASSERT_TRUE(unsigned_underflow.wrapped);
+
+  ArithResult min_minus_one =
+      sub_ranges(constant(sig(64), 0x8000000000000000ULL), s64(1));
+  ASSERT_TRUE(min_minus_one.wrapped);
+  ASSERT_TRUE(min_minus_one.range.is_top());
+}
+
+TEST(NveIntegerDomain, MultiplicationDetectsOverflow) {
+  ArithResult exact = mul_ranges(s64(6), s64(7));
+  ASSERT_FALSE(exact.wrapped);
+  ASSERT_EQ(exact.range.lo, 42ULL);
+
+  ArithResult negative = mul_ranges(IntRange::range(sig(64),
+                                                    static_cast<std::uint64_t>(-3),
+                                                    static_cast<std::uint64_t>(-2)),
+                                    IntRange::range(sig(64),
+                                                    static_cast<std::uint64_t>(-5),
+                                                    static_cast<std::uint64_t>(-4)));
+  ASSERT_FALSE(negative.wrapped);
+  ASSERT_EQ(signed_bits(negative.range.lo, 64), 8);
+  ASSERT_EQ(signed_bits(negative.range.hi, 64), 15);
+
+  ArithResult overflow =
+      mul_ranges(constant(sig(64), 1ULL << 62), s64(4));
+  ASSERT_TRUE(overflow.wrapped);
+  ASSERT_TRUE(overflow.range.is_top());
+
+  ArithResult unsigned_wrap =
+      mul_ranges(constant(uns(8), 16), constant(uns(8), 16));
+  ASSERT_TRUE(unsigned_wrap.wrapped);
+}
+
+TEST(NveIntegerDomain, DivisionReportsZeroAndMinimumOverflow) {
+  ArithResult exact = div_ranges(s64(10), s64(2));
+  ASSERT_FALSE(exact.div_by_zero);
+  ASSERT_FALSE(exact.wrapped);
+  ASSERT_EQ(exact.range.lo, 5ULL);
+
+  ArithResult by_zero = div_ranges(s64(10), s64(0));
+  ASSERT_TRUE(by_zero.div_by_zero);
+  ASSERT_TRUE(by_zero.range.is_top());
+
+  ArithResult maybe_zero =
+      div_ranges(s64(10), IntRange::range(sig(64), 0, 2));
+  ASSERT_TRUE(maybe_zero.div_by_zero);
+  ASSERT_TRUE(maybe_zero.range.is_top());
+
+  ArithResult unsigned_exact =
+      div_ranges(constant(uns(8), 10), constant(uns(8), 3));
+  ASSERT_FALSE(unsigned_exact.div_by_zero);
+  ASSERT_EQ(unsigned_exact.range.lo, 3ULL);
+
+  ArithResult min_div_minus_one =
+      div_ranges(constant(sig(64), 0x8000000000000000ULL), s64(-1));
+  ASSERT_TRUE(min_div_minus_one.wrapped);
+  ASSERT_TRUE(min_div_minus_one.range.is_top());
+}
+
+TEST(NveIntegerDomain, RemainderHandlesZeroAndConstants) {
+  ArithResult exact = rem_ranges(s64(10), s64(3));
+  ASSERT_FALSE(exact.div_by_zero);
+  ASSERT_EQ(exact.range.lo, 1ULL);
+
+  ArithResult negative = rem_ranges(s64(-7), s64(3));
+  ASSERT_FALSE(negative.div_by_zero);
+  ASSERT_EQ(signed_bits(negative.range.lo, 64), -1);
+
+  ArithResult by_zero = rem_ranges(s64(5), s64(0));
+  ASSERT_TRUE(by_zero.div_by_zero);
+
+  ArithResult min_mod_minus_one =
+      rem_ranges(constant(sig(64), 0x8000000000000000ULL), s64(-1));
+  ASSERT_FALSE(min_mod_minus_one.div_by_zero);
+  ASSERT_EQ(min_mod_minus_one.range.lo, 0ULL);
+
+  ArithResult unsigned_exact =
+      rem_ranges(constant(uns(8), 17), constant(uns(8), 5));
+  ASSERT_EQ(unsigned_exact.range.lo, 2ULL);
+}
+
+TEST(NveIntegerDomain, NegationAndBitwiseNot) {
+  ArithResult negated = negate_range(s64(5));
+  ASSERT_FALSE(negated.wrapped);
+  ASSERT_EQ(signed_bits(negated.range.lo, 64), -5);
+
+  ArithResult min_negated =
+      negate_range(constant(sig(64), 0x8000000000000000ULL));
+  ASSERT_TRUE(min_negated.wrapped);
+  ASSERT_TRUE(min_negated.range.is_top());
+
+  ArithResult complemented = bitwise_not_range(s64(0));
+  ASSERT_EQ(signed_bits(complemented.range.lo, 64), -1);
+
+  ArithResult complement_range = bitwise_not_range(IntRange::range(sig(64), 0, 5));
+  ASSERT_TRUE(complement_range.range.is_top());
+}
+
+TEST(NveIntegerDomain, BitwiseBinaryAndShifts) {
+  ArithResult and_result =
+      bitwise_binary_ranges(constant(uns(8), 0xF0), constant(uns(8), 0x3C), 0);
+  ASSERT_EQ(and_result.range.lo, 0x30ULL);
+  ArithResult or_result =
+      bitwise_binary_ranges(constant(uns(8), 0xF0), constant(uns(8), 0x3C), 1);
+  ASSERT_EQ(or_result.range.lo, 0xFCULL);
+  ArithResult xor_result =
+      bitwise_binary_ranges(constant(uns(8), 0xF0), constant(uns(8), 0x3C), 2);
+  ASSERT_EQ(xor_result.range.lo, 0xCCULL);
+  ASSERT_TRUE(bitwise_binary_ranges(IntRange::range(uns(8), 0, 255),
+                                    constant(uns(8), 1), 0)
+                  .range.is_top());
+
+  ArithResult shift_left = shift_ranges(s64(1), s64(4), true, false);
+  ASSERT_FALSE(shift_left.unsupported);
+  ASSERT_EQ(shift_left.range.lo, 16ULL);
+
+  ArithResult shift_too_far = shift_ranges(s64(1), s64(64), true, false);
+  ASSERT_TRUE(shift_too_far.unsupported);
+  ASSERT_TRUE(shift_too_far.range.is_top());
+
+  ArithResult shift_negative = shift_ranges(s64(1), s64(-1), true, false);
+  ASSERT_TRUE(shift_negative.unsupported);
+
+  ArithResult arithmetic_right =
+      shift_ranges(constant(sig(8), 0x80), constant(sig(8), 1), false, true);
+  ASSERT_EQ(arithmetic_right.range.lo, 0xC0ULL);
+
+  ArithResult logical_right =
+      shift_ranges(constant(uns(8), 0x80), constant(uns(8), 1), false, false);
+  ASSERT_EQ(logical_right.range.lo, 0x40ULL);
+}
+
+TEST(NveIntegerDomain, CastsTruncateWidenAndExtend) {
+  bool truncated = false;
+  IntRange narrow = cast_range(s64(300), uns(8), truncated);
+  ASSERT_TRUE(truncated);
+  ASSERT_TRUE(narrow.is_top());
+
+  truncated = false;
+  IntRange fits = cast_range(s64(100), uns(8), truncated);
+  ASSERT_FALSE(truncated);
+  ASSERT_TRUE(fits.is_singleton());
+  ASSERT_EQ(fits.lo, 100ULL);
+
+  IntRange sign_extended =
+      cast_range(s64(-1), uns(64), truncated);
+  ASSERT_FALSE(truncated);
+  ASSERT_EQ(sign_extended.lo, 0xFFFFFFFFFFFFFFFFULL);
+
+  IntRange widening =
+      cast_range(constant(uns(8), 255), sig(64), truncated);
+  ASSERT_FALSE(truncated);
+  ASSERT_EQ(widening.lo, 255ULL);
+
+  IntRange signed_to_signed =
+      cast_range(constant(sig(8), 0xFF), sig(64), truncated);
+  ASSERT_EQ(signed_bits(signed_to_signed.lo, 64), -1);
+
+  IntRange signed_narrow_inside =
+      cast_range(s64(-10), sig(8), truncated);
+  ASSERT_FALSE(truncated);
+  ASSERT_EQ(signed_bits(signed_narrow_inside.lo, 8), -10);
+
+  IntRange top_cast = cast_range(IntRange::top(sig(64)), uns(8), truncated);
+  ASSERT_TRUE(top_cast.is_top());
+}
+
+TEST(NveIntegerDomain, ComparisonsRespectTypeBounds) {
+  ASSERT_EQ(compare_ranges(2, s64(1), s64(5), sig(64)), Truth::True);
+  ASSERT_EQ(compare_ranges(2, s64(5), s64(1), sig(64)), Truth::False);
+  ASSERT_EQ(compare_ranges(0, s64(5), s64(5), sig(64)), Truth::True);
+  ASSERT_EQ(compare_ranges(0, s64(5), s64(6), sig(64)), Truth::False);
+  ASSERT_EQ(compare_ranges(1, s64(5), s64(6), sig(64)), Truth::True);
+  ASSERT_EQ(compare_ranges(4, s64(5), s64(1), sig(64)), Truth::True);
+  ASSERT_EQ(compare_ranges(5, s64(5), s64(5), sig(64)), Truth::True);
+
+  // An unknown unsigned value is still always >= 0 and <= its maximum.
+  ASSERT_EQ(compare_ranges(5, IntRange::top(uns(64)),
+                           constant(uns(64), 0), uns(64)),
+            Truth::True);
+  ASSERT_EQ(compare_ranges(3, IntRange::top(uns(64)),
+                           constant(uns(64), 0xFFFFFFFFFFFFFFFFULL), uns(64)),
+            Truth::True);
+  // An unknown signed value is not always positive or always negative.
+  ASSERT_EQ(compare_ranges(4, IntRange::top(sig(64)), s64(0), sig(64)),
+            Truth::Unknown);
+  ASSERT_EQ(compare_ranges(2, IntRange::top(sig(64)), s64(0), sig(64)),
+            Truth::Unknown);
+  ASSERT_EQ(compare_ranges(2, s64(-5), s64(-3), sig(64)), Truth::True);
+  ASSERT_EQ(compare_ranges(2, s64(-5), s64(10), sig(64)), Truth::True);
+}
+
+TEST(NveIntegerDomain, BooleanTruthTables) {
+  ASSERT_EQ(truth_not(Truth::True), Truth::False);
+  ASSERT_EQ(truth_not(Truth::False), Truth::True);
+  ASSERT_EQ(truth_not(Truth::Unknown), Truth::Unknown);
+  ASSERT_EQ(truth_and(Truth::False, Truth::Unknown), Truth::False);
+  ASSERT_EQ(truth_and(Truth::True, Truth::Unknown), Truth::Unknown);
+  ASSERT_EQ(truth_and(Truth::True, Truth::True), Truth::True);
+  ASSERT_EQ(truth_or(Truth::True, Truth::Unknown), Truth::True);
+  ASSERT_EQ(truth_or(Truth::False, Truth::Unknown), Truth::Unknown);
+  ASSERT_EQ(truth_or(Truth::False, Truth::False), Truth::False);
+}
+
+// --------------------------------------------------------- verification IR
+
+namespace {
+
+Obligation make_obligation(std::uint64_t id, ProofState state,
+                           const std::string& source) {
+  Obligation obligation;
+  obligation.id = id;
+  obligation.kind = ObligationKind::Assert;
+  obligation.function_symbol = "main";
+  obligation.function_name = "main";
+  obligation.location.file = "test.nrqba";
+  obligation.location.line = 4;
+  obligation.location.column = 21;
+  obligation.location.offset = 42;
+  obligation.location.length = static_cast<std::uint32_t>(source.size());
+  obligation.source_text = source;
+  obligation.type_info = "bool";
+  obligation.control_flow_context = "entry";
+  obligation.state = state;
+  obligation.inferred = "x = 5";
+  obligation.explanation = "explanation text";
+  obligation.guidance = "guidance text";
+  return obligation;
+}
+
+}  // namespace
+
+TEST(NveVerificationIR, ProofStateAndKindNamesRoundTrip) {
+  ASSERT_EQ(proof_state_name(ProofState::Proven), "proven");
+  ASSERT_EQ(proof_state_name(ProofState::Contradicted), "contradicted");
+  ASSERT_EQ(proof_state_name(ProofState::Unproven), "unproven");
+  ASSERT_EQ(proof_state_name(ProofState::Unsupported), "unsupported");
+  ASSERT_EQ(obligation_kind_name(ObligationKind::Require), "require");
+  ASSERT_EQ(obligation_kind_name(ObligationKind::Assert), "assert");
+
+  for (ProofState state :
+       {ProofState::Proven, ProofState::Contradicted, ProofState::Unproven,
+        ProofState::Unsupported}) {
+    ProofState parsed = ProofState::Proven;
+    ASSERT_TRUE(parse_proof_state(proof_state_name(state), parsed));
+    ASSERT_TRUE(parsed == state);
+  }
+  ProofState rejected = ProofState::Proven;
+  ASSERT_FALSE(parse_proof_state("assumed", rejected));
+  ASSERT_FALSE(parse_proof_state("runtime-enforced", rejected));
+
+  ObligationKind kind = ObligationKind::Assert;
+  ASSERT_TRUE(parse_obligation_kind("require", kind));
+  ASSERT_TRUE(kind == ObligationKind::Require);
+  ASSERT_FALSE(parse_obligation_kind("assume", kind));
+}
+
+TEST(NveVerificationIR, FailedObligationDefinition) {
+  Obligation proven = make_obligation(1, ProofState::Proven, "x == 5");
+  ASSERT_FALSE(obligation_failed(proven));
+  for (ProofState state :
+       {ProofState::Contradicted, ProofState::Unproven, ProofState::Unsupported}) {
+    Obligation failed = make_obligation(2, state, "x == 5");
+    ASSERT_TRUE(obligation_failed(failed));
+  }
+}
+
+TEST(NveVerificationIR, ManifestRoundTripPreservesEveryField) {
+  Obligation first = make_obligation(1, ProofState::Proven, "x == 5");
+  first.dependencies = {7, 9};
+  first.reachable = false;
+  Obligation second = make_obligation(2, ProofState::Contradicted,
+                                      "a|b;c\nd \"quoted\" %41");
+  second.kind = ObligationKind::Require;
+  second.failure_category = "contradicted";
+  second.rule = "range_analysis";
+  second.function_symbol = "mod.fn";
+  second.function_name = "fn";
+
+  FunctionVerification verification;
+  verification.function_symbol = "main";
+  verification.function_name = "main";
+  verification.obligations = {first, second};
+
+  const std::string manifest = encode_manifest({verification});
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V1|", 0) == 0);
+  ASSERT_TRUE(manifest.find('\n') == std::string::npos);
+
+  std::vector<Obligation> decoded;
+  ASSERT_TRUE(decode_manifest(manifest, decoded));
+  ASSERT_EQ(decoded.size(), 2u);
+  ASSERT_EQ(decoded[0].id, 1u);
+  ASSERT_EQ(decoded[0].dependencies.size(), 2u);
+  ASSERT_EQ(decoded[0].dependencies[0], 7u);
+  ASSERT_EQ(decoded[0].dependencies[1], 9u);
+  ASSERT_FALSE(decoded[0].reachable);
+  ASSERT_EQ(decoded[1].source_text, second.source_text);
+  ASSERT_EQ(decoded[1].kind, ObligationKind::Require);
+  ASSERT_EQ(decoded[1].state, ProofState::Contradicted);
+  ASSERT_EQ(decoded[1].failure_category, "contradicted");
+  ASSERT_EQ(decoded[1].rule, "range_analysis");
+  ASSERT_EQ(decoded[1].function_symbol, "mod.fn");
+  ASSERT_EQ(decoded[1].location.line, 4u);
+  ASSERT_EQ(decoded[1].location.column, 21u);
+  ASSERT_EQ(decoded[1].explanation, "explanation text");
+  ASSERT_EQ(decoded[1].guidance, "guidance text");
+}
+
+TEST(NveVerificationIR, ManifestIsCanonicalOverFunctionOrder) {
+  FunctionVerification zeta;
+  zeta.function_symbol = "zeta";
+  Obligation zeta_obligation = make_obligation(1, ProofState::Proven, "a == 1");
+  zeta_obligation.function_symbol = "zeta";
+  zeta_obligation.function_name = "zeta";
+  zeta.obligations.push_back(zeta_obligation);
+  FunctionVerification alpha;
+  alpha.function_symbol = "alpha";
+  Obligation alpha_obligation = make_obligation(1, ProofState::Proven, "b == 2");
+  alpha_obligation.function_symbol = "alpha";
+  alpha_obligation.function_name = "alpha";
+  alpha.obligations.push_back(alpha_obligation);
+
+  const std::string forward = encode_manifest({zeta, alpha});
+  const std::string reverse = encode_manifest({alpha, zeta});
+  ASSERT_EQ(forward, reverse);
+  // Sorted by function symbol: alpha's record precedes zeta's.
+  ASSERT_TRUE(forward.find("alpha") < forward.find("zeta"));
+}
+
+TEST(NveVerificationIR, ManifestDetectsTamperingAndMalformedInput) {
+  FunctionVerification verification;
+  verification.function_symbol = "main";
+  verification.obligations.push_back(
+      make_obligation(1, ProofState::Proven, "x == 5"));
+  const std::string manifest = encode_manifest({verification});
+
+  std::string tampered = manifest;
+  const std::size_t position = tampered.find("proven");
+  ASSERT_TRUE(position != std::string::npos);
+  tampered.replace(position, 6, "unprove");
+  std::vector<Obligation> decoded;
+  ASSERT_FALSE(decode_manifest(tampered, decoded));
+
+  ASSERT_FALSE(decode_manifest("NVE-MANIFEST-V0|deadbeef|0", decoded));
+  ASSERT_FALSE(decode_manifest("not a manifest", decoded));
+  ASSERT_FALSE(decode_manifest("", decoded));
+
+  std::vector<Obligation> empty;
+  ASSERT_TRUE(decode_manifest(encode_manifest({}), empty));
+  ASSERT_TRUE(empty.empty());
+}
+
+TEST(NveVerificationIR, CompareManifestsReportsMissingExtraChanged) {
+  FunctionVerification one;
+  one.function_symbol = "main";
+  one.obligations.push_back(make_obligation(1, ProofState::Proven, "x == 5"));
+  const std::string expected = encode_manifest({one});
+
+  std::string difference;
+  ASSERT_TRUE(compare_manifests(expected, expected, difference));
+  ASSERT_TRUE(difference.empty());
+
+  ASSERT_FALSE(compare_manifests(expected, "", difference));
+  ASSERT_TRUE(difference.find("missing") != std::string::npos);
+
+  FunctionVerification two = one;
+  two.obligations.push_back(make_obligation(2, ProofState::Proven, "y == 7"));
+  ASSERT_FALSE(compare_manifests(expected, encode_manifest({two}), difference));
+  ASSERT_TRUE(difference.find("extra") != std::string::npos);
+  ASSERT_FALSE(compare_manifests(encode_manifest({two}), expected, difference));
+  ASSERT_TRUE(difference.find("disappeared") != std::string::npos);
+
+  FunctionVerification changed = one;
+  changed.obligations[0].state = ProofState::Unproven;
+  changed.obligations[0].failure_category = "insufficient_information";
+  ASSERT_FALSE(compare_manifests(expected, encode_manifest({changed}),
+                                 difference));
+  ASSERT_TRUE(difference.find("changed") != std::string::npos);
+
+  // A manifest that looks structurally valid but fails its digest is reported
+  // as malformed rather than silently accepted.
+  std::string corrupt = expected;
+  corrupt[corrupt.size() - 1] =
+      corrupt[corrupt.size() - 1] == '1' ? '0' : '1';
+  ASSERT_FALSE(compare_manifests(expected, corrupt, difference));
+  ASSERT_TRUE(difference.find("digest") != std::string::npos);
+}
+
+TEST(NveVerificationIR, PercentEncodingProtectsDelimiters) {
+  ASSERT_EQ(percent_decode("a%7Cb%3Bc%0Ad"), "a|b;c\nd");
+  ASSERT_EQ(percent_decode("x%2Fy%25z"), "x/y%z");
+  // Malformed escapes are passed through unchanged.
+  ASSERT_EQ(percent_decode("100%"), "100%");
+  ASSERT_EQ(percent_decode("%ZZ"), "%ZZ");
+}
+
+TEST(NveVerificationIR, SummaryCountsEachState) {
+  FunctionVerification verification;
+  verification.function_symbol = "main";
+  verification.obligations.push_back(
+      make_obligation(1, ProofState::Proven, "a"));
+  verification.obligations.push_back(
+      make_obligation(2, ProofState::Proven, "b"));
+  verification.obligations.push_back(
+      make_obligation(3, ProofState::Contradicted, "c"));
+  verification.obligations.push_back(
+      make_obligation(4, ProofState::Unproven, "d"));
+  verification.obligations.push_back(
+      make_obligation(5, ProofState::Unsupported, "e"));
+
+  const VerificationSummary summary = summarize_verifications({verification});
+  ASSERT_EQ(summary.total, 5u);
+  ASSERT_EQ(summary.proven, 2u);
+  ASSERT_EQ(summary.contradicted, 1u);
+  ASSERT_EQ(summary.unproven, 1u);
+  ASSERT_EQ(summary.unsupported, 1u);
+}
+
+// ----------------------------------------------------------- static verifier
+
+TEST(NveStaticVerifier, ProvenObligationRecordedInProgram) {
+  VerifiedProgram result;
+  check_program(result, wrap_main("  int x = 5;\n  verify { assert x == 5; }"));
+  ASSERT_FALSE(result.diag.has_errors());
+  ASSERT_TRUE(result.checked);
+  ASSERT_EQ(result.program->verifications().size(), 1u);
+  const FunctionVerification& verification =
+      result.program->verifications().front();
+  ASSERT_EQ(verification.function_symbol, "main");
+  ASSERT_EQ(verification.obligations.size(), 1u);
+  const Obligation& obligation = verification.obligations.front();
+  ASSERT_TRUE(obligation.state == ProofState::Proven);
+  ASSERT_TRUE(obligation.kind == ObligationKind::Assert);
+  ASSERT_EQ(obligation.id, 1u);
+  ASSERT_EQ(obligation.source_text, "x == 5");
+  ASSERT_EQ(obligation.type_info, "bool");
+  ASSERT_EQ(obligation.control_flow_context, "entry");
+  ASSERT_TRUE(obligation.failure_category.empty());
+  ASSERT_TRUE(obligation.reachable);
+  ASSERT_FALSE(obligation.rule.empty());
+}
+
+TEST(NveStaticVerifier, MultipleClausesKeepStableIdsAndKinds) {
+  VerifiedProgram result;
+  check_program(result, wrap_main(
+                           "  int x = 5;\n"
+                           "  verify { require x > 0; assert x == 5; }"));
+  ASSERT_FALSE(result.diag.has_errors());
+  ASSERT_EQ(result.program->verifications().size(), 1u);
+  const FunctionVerification& verification =
+      result.program->verifications().front();
+  ASSERT_EQ(verification.obligations.size(), 2u);
+  ASSERT_EQ(verification.obligations[0].id, 1u);
+  ASSERT_TRUE(verification.obligations[0].kind == ObligationKind::Require);
+  ASSERT_EQ(verification.obligations[0].source_text, "x > 0");
+  ASSERT_EQ(verification.obligations[1].id, 2u);
+  ASSERT_TRUE(verification.obligations[1].kind == ObligationKind::Assert);
+  ASSERT_EQ(verification.obligations[1].source_text, "x == 5");
+}
+
+TEST(NveStaticVerifier, ContradictedObligationReportsNRQ3051) {
+  VerifiedProgram result;
+  check_program(result, wrap_main("  int x = 5;\n  verify { assert x == 6; }"));
+  ASSERT_TRUE(result.diag.has_errors());
+  const Diagnostic* diagnostic =
+      find_diagnostic(result.diag, diag::kVerifyContradicted);
+  ASSERT_TRUE(diagnostic != nullptr);
+  ASSERT_TRUE(diagnostic->message.find("contradicted") != std::string::npos);
+  ASSERT_TRUE(diagnostic_message_contains(result.diag, diag::kVerifyContradicted,
+                                          "x == 6"));
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyContradicted,
+                                       "proof status: contradicted"));
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyContradicted,
+                                       "failure category: contradicted"));
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyContradicted,
+                                       "inferred: x = 5"));
+  ASSERT_FALSE(diagnostic->suggestion.empty());
+  const Obligation& obligation =
+      result.program->verifications().front().obligations.front();
+  ASSERT_TRUE(obligation.state == ProofState::Contradicted);
+  ASSERT_EQ(obligation.failure_category, "contradicted");
+  ASSERT_FALSE(obligation.explanation.empty());
+  ASSERT_FALSE(obligation.guidance.empty());
+  ASSERT_FALSE(obligation.inferred.empty());
+}
+
+TEST(NveStaticVerifier, UnprovenRequireOnUnknownParameter) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function positive(int x) {\n"
+                "  verify { require x > 0; }\n"
+                "  return x;\n"
+                "}\n" +
+                    wrap_main("  return positive(1);"));
+  ASSERT_TRUE(result.diag.has_errors());
+  ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnproven) != nullptr);
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnproven,
+                                       "proof status: unproven"));
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnproven,
+                                       "failure category: insufficient_information"));
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnproven,
+                                       "x = unknown"));
+  const FunctionVerification* verification =
+      result.program->verification_for("positive");
+  ASSERT_TRUE(verification != nullptr);
+  ASSERT_TRUE(verification->obligations.front().state == ProofState::Unproven);
+  ASSERT_EQ(verification->obligations.front().failure_category,
+            "insufficient_information");
+}
+
+TEST(NveStaticVerifier, UnsupportedExternCallDirectAndThroughVariable) {
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "extern int function external(int x);\n" +
+                      wrap_main("  verify { assert external(5) == 5; }"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnsupported) !=
+                nullptr);
+    ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnsupported,
+                                         "proof status: unsupported"));
+    ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnsupported,
+                                         "failure category: unverified_call"));
+    const Obligation& obligation =
+        result.program->verifications().front().obligations.front();
+    ASSERT_TRUE(obligation.state == ProofState::Unsupported);
+    ASSERT_EQ(obligation.failure_category, "unverified_call");
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "extern int function external(int x);\n" +
+                      wrap_main("  int y = external(5);\n"
+                                "  verify { assert y == 5; }"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnsupported) !=
+                nullptr);
+    // The unsupported origin of `y` survives assignment instead of degrading
+    // into a plain unproven obligation.
+    ASSERT_FALSE(find_diagnostic(result.diag, diag::kVerifyUnproven) != nullptr);
+    ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnsupported,
+                                         "failure category: unverified_call"));
+  }
+}
+
+TEST(NveStaticVerifier, UnsupportedPointerDereferenceAndIndex) {
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main("  var x = 5;\n"
+                                    "  ptr int p = &x;\n"
+                                    "  verify { assert *p == 5; }"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnsupported) !=
+                nullptr);
+    ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnsupported,
+                                         "failure category: unsupported_expression"));
+  }
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main("  int[3] arr = [1, 2, 3];\n"
+                                    "  verify { assert arr[0] == 1; }"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnsupported) !=
+                nullptr);
+    ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnsupported,
+                                         "failure category: unsupported_expression"));
+  }
+}
+
+TEST(NveStaticVerifier, DivisionByZeroCategory) {
+  VerifiedProgram result;
+  check_program(result, wrap_main("  int x = 5;\n"
+                                  "  int y = 0;\n"
+                                  "  verify { assert x / y == 0; }"));
+  ASSERT_TRUE(result.diag.has_errors());
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnproven,
+                                       "failure category: division_by_zero"));
+  const Obligation& obligation =
+      result.program->verifications().front().obligations.front();
+  ASSERT_TRUE(obligation.state == ProofState::Unproven);
+  ASSERT_EQ(obligation.failure_category, "division_by_zero");
+}
+
+TEST(NveStaticVerifier, OverflowCategorySignedAndUnsigned) {
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  int x = 9223372036854775807;\n"
+                             "  verify { assert x + 1 > 0; }"));
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnproven,
+                                         "failure category: overflow"));
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  wrap_main("  uint64 x = 18446744073709551615u64;\n"
+                            "  verify { assert x + 1u64 > 0u64; }"));
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnproven,
+                                         "failure category: overflow"));
+  }
+}
+
+TEST(NveStaticVerifier, SignedMinimumAndUnsignedBoundsAreExact) {
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  wrap_main("  int x = -9223372036854775807 - 1;\n"
+                            "  verify { assert x < 0; }\n"
+                            "  verify { assert x == (-9223372036854775807 - 1); }"));
+    ASSERT_FALSE(result.diag.has_errors());
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  wrap_main("  uint64 x = 18446744073709551615u64;\n"
+                            "  verify { assert x >= 0u64; }"));
+    ASSERT_FALSE(result.diag.has_errors());
+  }
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main("  uint64 x = 18446744073709551615u64;\n"
+                                    "  verify { assert x < 0u64; }"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+  }
+}
+
+TEST(NveStaticVerifier, BranchRefinementAndElseEdge) {
+  VerifiedProgram result;
+  check_program(result, wrap_main(
+                           "  int n = 5;\n"
+                           "  if (n > 0) {\n"
+                           "    verify { assert n > 0; }\n"
+                           "  } else {\n"
+                           "    verify { assert n <= 0; }\n"
+                           "  }"));
+  ASSERT_FALSE(result.diag.has_errors());
+  const FunctionVerification& verification =
+      result.program->verifications().front();
+  ASSERT_EQ(verification.obligations.size(), 2u);
+  ASSERT_TRUE(verification.obligations[0].control_flow_context.find(
+                  "if-then") != std::string::npos);
+  ASSERT_TRUE(verification.obligations[1].control_flow_context.find(
+                  "if-else") != std::string::npos);
+}
+
+TEST(NveStaticVerifier, BranchRefinementWithBooleanOperators) {
+  VerifiedProgram result;
+  check_program(result, wrap_main(
+                           "  int n = 5;\n"
+                           "  if (n > 0 && n < 10) {\n"
+                           "    verify { assert n < 10; }\n"
+                           "  }\n"
+                           "  if (!(n > 0)) {\n"
+                           "    verify { assert n <= 0; }\n"
+                           "  } else {\n"
+                           "    verify { assert n > 0; }\n"
+                           "  }"));
+  ASSERT_FALSE(result.diag.has_errors());
+  ASSERT_EQ(result.program->verifications().front().obligations.size(), 3u);
+}
+
+TEST(NveStaticVerifier, UnreachableBranchIsVacuousButRecorded) {
+  VerifiedProgram result;
+  check_program(result, wrap_main("  int n = 5;\n"
+                                  "  if (n < 0) {\n"
+                                  "    verify { assert n > 100; }\n"
+                                  "  }"));
+  ASSERT_FALSE(result.diag.has_errors());
+  ASSERT_EQ(result.program->verifications().size(), 1u);
+  const Obligation& obligation =
+      result.program->verifications().front().obligations.front();
+  ASSERT_TRUE(obligation.state == ProofState::Proven);
+  ASSERT_FALSE(obligation.reachable);
+}
+
+TEST(NveStaticVerifier, MutationInvalidatesEarlierProof) {
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  var n = 5;\n"
+                             "  verify { assert n > 0; }\n"
+                             "  n = -1;\n"
+                             "  verify { assert n > 0; }"));
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+    const FunctionVerification& verification =
+        result.program->verifications().front();
+    ASSERT_EQ(verification.obligations.size(), 2u);
+    ASSERT_TRUE(verification.obligations[0].state == ProofState::Proven);
+    ASSERT_TRUE(verification.obligations[1].state == ProofState::Contradicted);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  var n = 5;\n"
+                             "  n = 10;\n"
+                             "  verify { assert n == 10; }"));
+    ASSERT_FALSE(result.diag.has_errors());
+  }
+}
+
+TEST(NveStaticVerifier, BranchMergeJoinsValues) {
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function pick(int c) {\n"
+                  "  var n = 0;\n"
+                  "  if (c > 0) { n = 5; } else { n = 5; }\n"
+                  "  verify { assert n == 5; }\n"
+                  "  return n;\n"
+                  "}\n" +
+                      wrap_main("  return pick(1);"));
+    ASSERT_FALSE(result.diag.has_errors());
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function pick(int c) {\n"
+                  "  var n = 0;\n"
+                  "  if (c > 0) { n = 5; } else { n = -5; }\n"
+                  "  verify { assert n == 5; }\n"
+                  "  return n;\n"
+                  "}\n" +
+                      wrap_main("  return pick(1);"));
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnproven) != nullptr);
+  }
+}
+
+TEST(NveStaticVerifier, EarlyReturnRefinesReachablePath) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function f(int x) {\n"
+                "  if (x < 0) {\n"
+                "    return -1;\n"
+                "  }\n"
+                "  verify { assert x >= 0; }\n"
+                "  return x;\n"
+                "}\n" +
+                    wrap_main("  return f(5);"));
+  ASSERT_FALSE(result.diag.has_errors());
+  ASSERT_TRUE(result.program->verification_for("f") != nullptr);
+}
+
+TEST(NveStaticVerifier, LoopGuardRefinesBodyAndBreakRefinesExit) {
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  var n = 5;\n"
+                             "  while (n > 0) {\n"
+                             "    verify { assert n > 0; }\n"
+                             "    n = n - 1;\n"
+                             "  }"));
+    ASSERT_FALSE(result.diag.has_errors());
+    const Obligation& obligation =
+        result.program->verifications().front().obligations.front();
+    ASSERT_TRUE(obligation.control_flow_context.find("while-body") !=
+                std::string::npos);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  var n = 5;\n"
+                             "  while (true) {\n"
+                             "    n = -1;\n"
+                             "    break;\n"
+                             "  }\n"
+                             "  verify { assert n == -1; }"));
+    ASSERT_FALSE(result.diag.has_errors());
+  }
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  var n = 5;\n"
+                             "  while (n > 0) {\n"
+                             "    n = n - 1;\n"
+                             "  }\n"
+                             "  verify { assert n == 0; }"));
+    ASSERT_FALSE(result.diag.has_errors());
+  }
+}
+
+TEST(NveStaticVerifier, LoopWithoutInvariantIsUnprovenNotAssumed) {
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  var i = 0;\n"
+                             "  while (i < 10) {\n"
+                             "    verify { assert i >= 0; }\n"
+                             "    i = i + 1;\n"
+                             "  }"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnproven) != nullptr);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  var sum = 0;\n"
+                             "  for (var i = 0; i < 3; i += 1) {\n"
+                             "    sum += i;\n"
+                             "  }\n"
+                             "  verify { assert sum == 3; }"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnproven) != nullptr);
+  }
+}
+
+TEST(NveStaticVerifier, PureFunctionSummaryProvesCallResults) {
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function double_it(int x) {\n"
+                  "  return x * 2;\n"
+                  "}\n" +
+                      wrap_main("  int n = 5;\n"
+                                "  int y = double_it(n);\n"
+                                "  verify { assert y == 10; }"));
+    ASSERT_FALSE(result.diag.has_errors());
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function add(int a, int b) {\n"
+                  "  return a + b;\n"
+                  "}\n" +
+                      wrap_main("  verify { assert add(2, 3) == 5; }"));
+    ASSERT_FALSE(result.diag.has_errors());
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function opaque(int x) {\n"
+                  "  return x + 1;\n"
+                  "}\n" +
+                      wrap_main("  int y = opaque(5);\n"
+                                "  verify { assert y == 7; }"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+    ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyContradicted,
+                                         "inferred: y = 6"));
+  }
+}
+
+TEST(NveStaticVerifier, ImpureFunctionIsNotSummarized) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function noisy(int x) {\n"
+                "  print(x);\n"
+                "  return x;\n"
+                "}\n" +
+                    wrap_main("  verify { assert noisy(5) == 5; }"));
+  ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnsupported) != nullptr);
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnsupported,
+                                       "failure category: unverified_call"));
+}
+
+TEST(NveStaticVerifier, StringLiteralLengthAndStringVariable) {
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main("  verify { assert \"hello\".length == 5; }"));
+    ASSERT_FALSE(result.diag.has_errors());
+  }
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main("  string s = \"hello\";\n"
+                                    "  verify { assert s.length == 5; }"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnproven) != nullptr);
+  }
+}
+
+TEST(NveStaticVerifier, NonBooleanConditionIsInvalidContext) {
+  VerifiedProgram result;
+  check_program(result, wrap_main("  int n = 5;\n  verify { assert n; }"));
+  ASSERT_TRUE(result.diag.has_errors());
+  ASSERT_TRUE(diagnostic_message_contains(result.diag, diag::kInvalidVerifyContext,
+                                          "must be 'bool'"));
+}
+
+TEST(NveStaticVerifier, VerifyOutsideRuntimeFunctionIsRejected) {
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "comptime int function f(int n) {\n"
+                  "  verify { assert n > 0; }\n"
+                  "  return n;\n"
+                  "}\n" +
+                      wrap_main("  return f(1);"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kInvalidVerifyContext) !=
+                nullptr);
+  }
+  {
+    VerifiedProgram result;
+    result.program = parse_source(
+        "async int function f(int n) {\n"
+        "  verify { assert n > 0; }\n"
+        "  return n;\n"
+        "}\n"
+        "int function main() { return 0; }\n",
+        result.diag);
+    ASSERT_TRUE(result.diag.has_errors());
+    const Diagnostic* diagnostic =
+        find_diagnostic(result.diag, diag::kInvalidVerifyContext);
+    ASSERT_TRUE(diagnostic != nullptr);
+    ASSERT_TRUE(diagnostic->message.find("async") != std::string::npos);
+    // The coroutine transform must not also bury the report under unsupported
+    // async-rewrite diagnostics.
+    ASSERT_FALSE(find_diagnostic(result.diag, diag::kAsyncUnsupported) != nullptr);
+  }
+}
+
+TEST(NveStaticVerifier, UnsupportedClausesUseSingleNRQ2022) {
+  struct Case {
+    std::string clause;
+    std::string expected;
+  };
+  const std::vector<Case> cases = {
+      {"verify { assume n > 0; }", "assume"},
+      {"verify { ensure n > 0; }", "ensure"},
+      {"verify { invariant n > 0; }", "invariant"},
+      {"verify { old(n) > 0; }", "old"},
+      {"verify { reject n > 0; }", "reject"},
+  };
+  for (const Case& entry : cases) {
+    VerifiedProgram result;
+    result.program = parse_source(
+        wrap_main("  int n = 5;\n  " + entry.clause), result.diag);
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kUnsupportedVerifyMode) !=
+                nullptr);
+    ASSERT_TRUE(diagnostic_message_contains(result.diag,
+                                            diag::kUnsupportedVerifyMode,
+                                            entry.expected));
+    ASSERT_FALSE(find_diagnostic(result.diag, diag::kExpectedToken) != nullptr);
+  }
+
+  for (const std::string mode : {"runtime", "hybrid"}) {
+    VerifiedProgram result;
+    result.program = parse_source(
+        wrap_main("  int n = 5;\n  verify " + mode + " { require n > 0; }"),
+        result.diag);
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kUnsupportedVerifyMode) !=
+                nullptr);
+    ASSERT_TRUE(diagnostic_message_contains(result.diag,
+                                            diag::kUnsupportedVerifyMode,
+                                            "verify " + mode));
+    // The unsupported block's contents are skipped, not parsed as statements.
+    ASSERT_FALSE(find_diagnostic(result.diag, diag::kExpectedToken) != nullptr);
+    ASSERT_FALSE(find_diagnostic(result.diag, diag::kUnexpectedToken) != nullptr);
+    ASSERT_FALSE(find_diagnostic(result.diag, diag::kInvalidVerifySyntax) !=
+                 nullptr);
+  }
+}
+
+TEST(NveStaticVerifier, MalformedVerifyBlocksUseNRQ2021) {
+  const std::vector<std::string> snippets = {
+      "verify { }",
+      "verify { assert n > 0 }",
+      "verify { require ; }",
+      "verify { assert n > 0; n = 1; }",
+  };
+  for (const std::string& snippet : snippets) {
+    VerifiedProgram result;
+    result.program = parse_source(
+        wrap_main("  int n = 5;\n  " + snippet), result.diag);
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kInvalidVerifySyntax) !=
+                nullptr);
+  }
+}
+
+TEST(NveStaticVerifier, VerifyStaysContextualKeyword) {
+  VerifiedProgram result;
+  check_program(result, wrap_main("  int verify = 3;\n  return verify;"));
+  ASSERT_FALSE(result.diag.has_errors());
+  ASSERT_TRUE(result.checked);
+}
+
+// -------------------------------------------------------------- TIR integrity
+
+TEST(NveTirIntegrity, ObligationMarkersAndTableSurviveLowering) {
+  DiagnosticEngine diag;
+  auto program = parse_source(
+      wrap_main("  int x = 5;\n"
+                "  verify { require x > 0; assert x == 5; }"),
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*program));
+  ASSERT_FALSE(diag.has_errors());
+
+  TirBuilder builder(diag);
+  auto module = builder.lower(*program);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  ASSERT_FALSE(diag.has_errors());
+
+  const tir::Function* main_function = nullptr;
+  for (const auto& function : module->functions()) {
+    if (function && function->name() == "main") main_function = function.get();
+  }
+  ASSERT_TRUE(main_function != nullptr);
+  ASSERT_TRUE(main_function->verification() != nullptr);
+  ASSERT_EQ(main_function->verification()->obligations.size(), 2u);
+
+  std::size_t markers = 0;
+  for (const tir::Op& op : main_function->operations()) {
+    if (op.kind != tir::OpKind::VerifyObligation) continue;
+    ++markers;
+    ASSERT_TRUE(op.verification_kind == "require" ||
+                op.verification_kind == "assert");
+    ASSERT_TRUE(op.verification_state == "proven");
+    ASSERT_FALSE(op.verification_source.empty());
+  }
+  ASSERT_EQ(markers, 2u);
+
+  const std::string printed = print_tir(*module);
+  ASSERT_TRUE(printed.find("tir.verify_obligation") != std::string::npos);
+  ASSERT_TRUE(printed.find("// nve #1 require state=proven") !=
+              std::string::npos);
+  ASSERT_TRUE(printed.find("expr=\"x > 0\"") != std::string::npos);
+}
+
+TEST(NveTirIntegrity, ChangedTableRecordIsRejectedWithNRQ3053) {
+  DiagnosticEngine diag;
+  auto program =
+      parse_source(wrap_main("  int x = 5;\n  verify { assert x == 5; }"), diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*program));
+  ASSERT_FALSE(diag.has_errors());
+
+  TirBuilder builder(diag);
+  auto module = builder.lower(*program);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_FALSE(diag.has_errors());
+
+  tir::Function* main_function = nullptr;
+  for (auto& function : module->functions()) {
+    if (function && function->name() == "main") main_function = function.get();
+  }
+  ASSERT_TRUE(main_function != nullptr);
+  ASSERT_TRUE(main_function->verification() != nullptr);
+  nve::FunctionVerification altered = *main_function->verification();
+  ASSERT_FALSE(altered.obligations.empty());
+  altered.obligations[0].state = nve::ProofState::Unproven;
+  main_function->set_verification(altered);
+
+  DiagnosticEngine verify_diag;
+  ASSERT_FALSE(verify_tir_module(*module, verify_diag));
+  ASSERT_TRUE(find_diagnostic(verify_diag, "NRQ3053") != nullptr);
+}
+
+TEST(NveTirIntegrity, MissingMarkerIsRejectedWithNRQ3053) {
+  DiagnosticEngine diag;
+  auto program =
+      parse_source(wrap_main("  int x = 5;\n  verify { assert x == 5; }"), diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*program));
+  ASSERT_FALSE(diag.has_errors());
+
+  TirBuilder builder(diag);
+  auto module = builder.lower(*program);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_FALSE(diag.has_errors());
+
+  tir::Function* main_function = nullptr;
+  for (auto& function : module->functions()) {
+    if (function && function->name() == "main") main_function = function.get();
+  }
+  ASSERT_TRUE(main_function != nullptr);
+  auto& operations = main_function->operations();
+  bool removed = false;
+  for (auto it = operations.begin(); it != operations.end(); ++it) {
+    if (it->kind == tir::OpKind::VerifyObligation) {
+      operations.erase(it);
+      removed = true;
+      break;
+    }
+  }
+  ASSERT_TRUE(removed);
+
+  DiagnosticEngine verify_diag;
+  ASSERT_FALSE(verify_tir_module(*module, verify_diag));
+  const Diagnostic* diagnostic = find_diagnostic(verify_diag, "NRQ3053");
+  ASSERT_TRUE(diagnostic != nullptr);
+  ASSERT_TRUE(diagnostic->message.find("no VerifyObligation marker") !=
+              std::string::npos);
+}
