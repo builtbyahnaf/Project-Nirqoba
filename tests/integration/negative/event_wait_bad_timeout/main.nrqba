@@ -1,0 +1,6 @@
+int function main() {
+    let ptr byte handle = event.create(1, 0);
+    let int code = event.wait(handle, "soon");
+    event.destroy(handle);
+    return code;
+}

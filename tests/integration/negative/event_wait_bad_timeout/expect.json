@@ -1,0 +1,8 @@
+{
+  "mode": "build",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "[NRQ3015]",
+    "'event.wait' expects an integer millisecond timeout, got 'string'"
+  ]
+}
