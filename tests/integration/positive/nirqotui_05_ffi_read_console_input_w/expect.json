@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/nirqotui/05_ffi_read_console_input_w/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "1\ntrue\n20\n1\n1\n1\n1\n1\n1\n1\n65\n20013\n1\n",
+  "platforms": ["win32"]
+}

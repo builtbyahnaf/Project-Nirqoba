@@ -1,0 +1,77 @@
+import unicode;
+
+// Win32 INPUT_RECORD layout for KEY_EVENT_RECORD (20 bytes on x64). Nirqoba
+// has no C union type; placing the key fields at their ABI offsets is exact
+// for the KEY_EVENT arm and can be read with ReadConsoleInputW/WriteConsoleInputW.
+@repr(C)
+struct InputRecord {
+    uint16 event_type;
+    uint16 reserved_pad;
+    int32 key_down;
+    uint16 repeat_count;
+    uint16 virtual_key_code;
+    uint16 virtual_scan_code;
+    uint16 unicode_char;
+    uint32 control_key_state;
+}
+
+extern "C" __stdcall ptr void function GetStdHandle(int32 which);
+extern "C" __stdcall int32 function SetStdHandle(int32 which, ptr void handle);
+extern "C" __stdcall int32 function FreeConsole();
+extern "C" __stdcall ptr void function CreateFileW(ptr uint16 path, uint32 access, uint32 share, ptr void security, uint32 disposition, uint32 flags, ptr void template_file);
+extern "C" __stdcall int32 function CloseHandle(ptr void handle);
+extern "C" __stdcall int32 function AllocConsole();
+extern "C" __stdcall int32 function WriteConsoleInputW(ptr void input, ptr InputRecord records, uint32 count, ptr uint32 written);
+extern "C" __stdcall int32 function ReadConsoleInputW(ptr void input, ptr InputRecord records, uint32 length, ptr uint32 read_count);
+
+// Probe 05: real ReadConsoleInputW/WriteConsoleInputW on UTF-16 key events.
+int function main() {
+    let ptr void saved_out = GetStdHandle((0 - 11) as int32);
+    let ptr void saved_err = GetStdHandle((0 - 12) as int32);
+    FreeConsole();
+    let int32 allocated = AllocConsole();
+    var uint16[16] device = [0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16];
+    utf8_to_utf16("CONIN$", &device[0], 16);
+    let ptr void input = CreateFileW(&device[0], 3221225472 as uint32, 3 as uint32, nullptr, 3 as uint32, 0 as uint32, nullptr);
+    SetStdHandle((0 - 11) as int32, saved_out);
+    SetStdHandle((0 - 12) as int32, saved_err);
+    print(allocated);
+    print(input != nullptr);
+    print(sizeof(InputRecord));
+    var InputRecord injected = InputRecord {
+        event_type: 1 as uint16,
+        reserved_pad: 0 as uint16,
+        key_down: 1 as int32,
+        repeat_count: 1 as uint16,
+        virtual_key_code: 65 as uint16,
+        virtual_scan_code: 0 as uint16,
+        unicode_char: 20013 as uint16,
+        control_key_state: 0 as uint32
+    };
+    var uint32 written = 0 as uint32;
+    let int32 wrote = WriteConsoleInputW(input, &injected, 1 as uint32, &written);
+    print(wrote);
+    print(written as int);
+
+    var InputRecord received = InputRecord {
+        event_type: 0 as uint16,
+        reserved_pad: 0 as uint16,
+        key_down: 0 as int32,
+        repeat_count: 0 as uint16,
+        virtual_key_code: 0 as uint16,
+        virtual_scan_code: 0 as uint16,
+        unicode_char: 0 as uint16,
+        control_key_state: 0 as uint32
+    };
+    var uint32 read_count = 0 as uint32;
+    let int32 read_ok = ReadConsoleInputW(input, &received, 1 as uint32, &read_count);
+    print(read_ok);
+    print(read_count as int);
+    print(received.event_type as int);
+    print(received.key_down);
+    print(received.repeat_count as int);
+    print(received.virtual_key_code as int);
+    print(received.unicode_char as int);
+    print(CloseHandle(input));
+    return 0;
+}
