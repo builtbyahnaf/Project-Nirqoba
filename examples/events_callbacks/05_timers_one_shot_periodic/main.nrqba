@@ -1,0 +1,34 @@
+// One-shot and drift-aware repeating timers, explicit deadlines and cleanup.
+int function main() {
+    let int baseline = timer.live_count();
+    let ptr byte one = timer.create(15 * 1000000, 0);
+    print(timer.is_active(one));
+    print(timer.wait(one, 2000));
+    print(timer.is_active(one));
+    print(timer.wait(one, 0));
+
+    let int interval = 10 * 1000000;
+    let ptr byte periodic = timer.create(interval, 1);
+    let int first_deadline = timer.deadline(periodic);
+    int fired = 0;
+    for (int i = 0; i < 3; i = i + 1) {
+        if (timer.wait(periodic, 2000) == 0) {
+            fired = fired + 1;
+        }
+    }
+    let int later_deadline = timer.deadline(periodic);
+    print(fired);
+    // Drift-aware scheduling advances from the previous deadline in whole
+    // intervals, so the phase is preserved.
+    print((later_deadline - first_deadline) % interval == 0);
+    print(timer.is_active(periodic));
+    print(timer.cancel(periodic));
+    print(timer.is_active(periodic));
+    print(timer.wait(periodic, 0));
+
+    timer.destroy(one);
+    timer.destroy(periodic);
+    print(timer.live_count() == baseline);
+    print("timers_one_shot_periodic_ok");
+    return 0;
+}
