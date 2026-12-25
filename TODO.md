@@ -1224,3 +1224,90 @@ Remaining limitations and deferred work (not delivered, or not validated):
   swapchain recreation or device-loss recovery; no non-Windows surface paths,
   software backend, geometry/tessellation/mesh shaders, timestamp calibration,
   or performance benchmark suite.
+
+## Platform model, conditional compilation and cross-compilation (`1.134-beta`) status and limitations
+
+**Status:** implemented and validated on Windows x64 only. Native Linux
+x86_64 validation for `1.134-beta` is deferred and its checklist lives in
+`TODO_FOR_LINUX.md`; no Linux validation is claimed here. The `1.134-beta`
+work is language/compiler/platform only; the separate Nirqoba-Graphics
+repository and the GPU subsystem were not expanded, duplicated or modified.
+
+Implemented scope (Windows x64 validated):
+
+- Target model: target profiles (`portable`/`native`/`explicit`), resolved
+  target and host triples, `TargetPlatform` with OS/arch/ABI/endian/vendor/
+  environment/pointer width, host/target split, `target_is_host`/
+  `target_is_cross`, `nirqoba target` report.
+- Platform builtins: `target_os`, `target_arch`, `target_abi`,
+  `target_triple`, `target_vendor`, `target_environment`, `target_endian`,
+  `target_pointer_bits`, `target_is_host`, `target_is_cross`, `host_os`,
+  `host_arch`, `host_triple`, `has_capability("name")`, folded in Sema,
+  comptime evaluation and TIR lowering.
+- `@cfg(...)`: parse-time predicates `os`, `arch`, `abi`, `endian`,
+  `capability`, `host_os`, `host_arch`, `triple`; combinators `all`, `any`,
+  `not`; multiple `@cfg` combine AND; allowed on imports and top-level
+  declarations in any order with visibility/`@repr(C)`.
+- Capability catalog (14 names), OS-based default sets (Windows 14 incl.
+  `terminal`; Linux 13; other targets `core` only), `--capability=+name`/
+  `-name` overrides in three CLI spellings.
+- Stdlib: `lib/std/platform.nrqba` comptime query wrappers;
+  `lib/std/terminal.nrqba` all declarations gated with
+  `@cfg(capability("terminal"))`.
+- Cross-compilation from Windows x64 to `x86_64-unknown-linux-gnu`:
+  resolution, `check`, IR/LLVM triple/data layout, ELF object emission and
+  capability overrides. Cross-target executable linking is rejected with
+  `NRQ5015` exit 2.
+
+Limitations and deferred work:
+
+- **Linux native validation deferred:** no Linux-host build, unit run,
+  integration run, ELF executable run or runtime benchmark was performed for
+  `1.134-beta`. Historical `1.1-stable` Linux results in
+  `TODO_FOR_LINUX.md` do not validate this milestone. See the `1.134-beta`
+  section of `TODO_FOR_LINUX.md` for the full checklist and future VM
+  commands.
+- **Targets:** Windows x64 is the only validated executable target. Linux
+  targets are supported for compile-time queries/cross object emission as
+  described above, but native Linux linking/execution is unvalidated for
+  `1.134-beta`. macOS, FreeBSD, 32-bit and non-x64 architectures are not
+  supported release targets and are unvalidated.
+- **Cross linking:** the packaged Nirqoba runtime archive is host-built, so
+  cross-target executable builds and `nirqoba run` with a cross target fail
+  with `NRQ5015` (exit 2). Use `--emit=obj`/IR or `check`. There is no cross
+  sysroot, cross linker configuration, execution emulator or Linux runtime
+  archive from Windows; the emitted object keeps the name `main.obj` even
+  when the format is ELF.
+- **`@cfg` scope:** top-level imports and declarations only; no `@cfg` on
+  struct fields, statements, expressions or annotations (`cfg_attr`), and no
+  configuration symbols beyond the target/host/capability predicates.
+  Excluded declarations are still parsed for syntax errors; imports
+  (including conditional ones) must precede the first declaration or
+  `static_assert` (`NRQ2001`).
+- **Capabilities:** the catalog is fixed in the compiler; there are no
+  user-declared capabilities or manifest integration. Default sets are
+  OS-based presets, not per-module audits. Overrides are compile-time
+  contracts only and do not change runtime or linker availability.
+  `terminal` is not claimed on Linux because no POSIX terminal backend is
+  implemented; `lib/std/terminal.nrqba` is currently the only
+  capability-gated stdlib module.
+- **`platform` module and comptime:** `lib/std/platform.nrqba` wrappers are
+  `comptime` functions and cannot be called from runtime code (`NRQ3015`);
+  `has_capability("name")` is not wrapped (except `supports_terminal()`)
+  because it requires a string literal. `path_separator()` and
+  `line_ending()` are compile-time text helpers, not a runtime filesystem
+  abstraction layer.
+- **Builtin diagnostics:** `has_capability` requires a string literal
+  (`NRQ3015` for non-literal, `NRQ3018` for wrong arity, `NRQ3047` for an
+  unknown name). Inside `static_assert`, an unknown capability reports
+  `NRQ3015` ("not a compile-time boolean") instead of `NRQ3047`. Zero-arg
+  platform builtins reject arguments with `NRQ3018`.
+- **CLI:** `nirqoba target` takes no source files; target/capability errors
+  exit 2 with `NRQ5002`; `--target`/`--target-cpu`/`--target-features`
+  require `--target-profile=explicit`, and `portable` rejects them.
+- **Validation scope:** the `1.134-beta` validation is a targeted platform
+  run (platform unit tests, CLI tests, WORA/target-profile fixtures and
+  cross-target IR/object/check fixtures on Windows x64), not a full-suite
+  rerun; see `docs/VERSION_LOG_v2.md` for exact numbers. The pre-existing
+  uncommitted GPU documentation changes in the workspace were left
+  untouched.
