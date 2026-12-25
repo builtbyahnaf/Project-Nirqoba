@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/events_callbacks/05_timers_one_shot_periodic/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "true\n0\nfalse\n1\n3\ntrue\ntrue\ntrue\nfalse\n1\ntrue\ntimers_one_shot_periodic_ok\n",
+  "platforms": ["win32"]
+}
