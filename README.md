@@ -12,9 +12,9 @@
 </p>
 
 <p align="center">
-  <strong>Current Release:</strong> <code>1.1-stable</code> &nbsp;|&nbsp;
+  <strong>Current Release:</strong> <code>1.151-beta</code> &nbsp;|&nbsp;
   <strong>Backend:</strong> MLIR + LLVM 23.1.4 &nbsp;|&nbsp;
-  <strong>Verification:</strong> Windows x64: 992/992 Unit &middot; 1,520/1,520 Integration &amp; Memory-Model; Linux x86_64: 1,010/1,010 Unit &middot; 1,504/1,520 Integration &amp; Memory-Model (16 platform/Vulkan skips)
+  <strong>Verification:</strong> Windows x64: 1,110/1,110 Unit &middot; 59/59 Targeted Integration &middot; 28/28 Cleanup Memory-Model; Linux x86_64 native validation of 1.151-beta deferred (1.1-stable historical: 1,010/1,010 Unit &middot; 1,504/1,520 Integration &amp; Memory-Model, 16 platform/Vulkan skips)
 </p>
 
 <p align="center">
