@@ -530,15 +530,39 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
       symbol == "nrq_future_cancel" || symbol == "nrq_future_is_ready" ||
       symbol == "nrq_future_status" || symbol == "nrq_future_error" ||
       symbol == "nrq_future_wait" || symbol == "nrq_future_get" ||
-      symbol == "nrq_future_then" || symbol == "nrq_future_destroy" ||
+      symbol == "nrq_future_then" || symbol == "nrq_future_then_ctx" ||
+      symbol == "nrq_future_then_owned" || symbol == "nrq_future_clear_then" ||
+      symbol == "nrq_future_destroy" ||
       symbol == "nrq_future_live_count" ||
       symbol == "nrq_cancel_token_create" ||
       symbol == "nrq_cancel_token_cancel" ||
       symbol == "nrq_cancel_token_is_cancelled" ||
       symbol == "nrq_cancel_token_wait" ||
       symbol == "nrq_cancel_token_on_cancel" ||
+      symbol == "nrq_cancel_token_on_cancel_ctx" ||
+      symbol == "nrq_cancel_token_on_cancel_owned" ||
+      symbol == "nrq_cancel_token_clear_on_cancel" ||
       symbol == "nrq_cancel_token_destroy" ||
       symbol == "nrq_cancel_token_live_count" ||
+      symbol == "nrq_event_create" || symbol == "nrq_event_set" ||
+      symbol == "nrq_event_reset" || symbol == "nrq_event_is_set" ||
+      symbol == "nrq_event_wait" || symbol == "nrq_event_wait_cancel" ||
+      symbol == "nrq_event_wait_until" ||
+      symbol == "nrq_event_wait_cancel_until" ||
+      symbol == "nrq_event_wait_any" ||
+      symbol == "nrq_event_wait_any_cancel" ||
+      symbol == "nrq_event_wait_any_until" ||
+      symbol == "nrq_event_wait_any_cancel_until" ||
+      symbol == "nrq_event_wait_all" || symbol == "nrq_event_wait_all_until" ||
+      symbol == "nrq_event_native_handle" || symbol == "nrq_event_destroy" ||
+      symbol == "nrq_event_live_count" ||
+      symbol == "nrq_timer_create" || symbol == "nrq_timer_create_at" ||
+      symbol == "nrq_timer_arm" || symbol == "nrq_timer_cancel" ||
+      symbol == "nrq_timer_is_active" || symbol == "nrq_timer_deadline" ||
+      symbol == "nrq_timer_wait" || symbol == "nrq_timer_wait_cancel" ||
+      symbol == "nrq_timer_wait_until" ||
+      symbol == "nrq_timer_wait_cancel_until" ||
+      symbol == "nrq_timer_destroy" || symbol == "nrq_timer_live_count" ||
       symbol == "nrq_task_spawn_priority" ||
       symbol == "nrq_task_set_priority" || symbol == "nrq_task_priority" ||
       symbol == "nrq_task_set_current_priority" ||
@@ -562,6 +586,14 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
         symbol == "nrq_cancel_token_is_cancelled" ||
         symbol == "nrq_cancel_token_destroy" ||
         symbol == "nrq_cancel_token_live_count" ||
+        symbol == "nrq_event_create" || symbol == "nrq_event_set" ||
+        symbol == "nrq_event_reset" || symbol == "nrq_event_is_set" ||
+        symbol == "nrq_event_native_handle" || symbol == "nrq_event_destroy" ||
+        symbol == "nrq_event_live_count" ||
+        symbol == "nrq_timer_create" || symbol == "nrq_timer_create_at" ||
+        symbol == "nrq_timer_arm" || symbol == "nrq_timer_cancel" ||
+        symbol == "nrq_timer_is_active" || symbol == "nrq_timer_deadline" ||
+        symbol == "nrq_timer_destroy" || symbol == "nrq_timer_live_count" ||
         symbol == "nrq_task_spawn_priority" ||
         symbol == "nrq_task_set_priority" || symbol == "nrq_task_priority" ||
         symbol == "nrq_task_set_current_priority" ||
