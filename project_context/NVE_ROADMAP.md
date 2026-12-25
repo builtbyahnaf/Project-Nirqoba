@@ -2238,3 +2238,36 @@ Build NVE to make that principle practical for real production software.
 
 \*\*Nirqoba should make safe code the path of least resistance, and unsafe execution an explicitly prohibited exception.\*\*
 
+---
+
+# Implementation status (`1.159-beta`)
+
+- **Phase 0 (recon/audit):** complete. Audit findings and the integration map
+  are recorded in [ARCHITECTURE.md](../docs/nve/ARCHITECTURE.md) and
+  [reports/nve-1.159-beta.md](../reports/nve-1.159-beta.md).
+- **Phase 1 (formal semantics and strict syntax):** complete for the strict
+  static subset. `verify { require ...; assert ...; }` is parsed and checked;
+  malformed blocks are `NRQ2021`, unsupported modes/clauses are `NRQ2022`, and
+  invalid contexts/condition types are `NRQ3049`. Semantics are specified in
+  [SEMANTICS.md](../docs/nve/SEMANTICS.md).
+- **Phase 2 (verification IR):** complete. Obligations are recorded from Sema,
+  preserved through TIR tables/markers, MLIR function/module attributes and LLVM
+  named metadata `nirqoba.nve`, and verified with a canonical
+  `NVE-MANIFEST-V1` manifest at every stage (`NRQ3053` on mismatch).
+- **Phase 3 (static verifier):** complete for the conservative supported subset
+  with four proof states (`Proven`, `Contradicted`, `Unproven`, `Unsupported`)
+  and strict compile-time failure for anything not proven. Details, coverage
+  and limitations are in [IMPLEMENTATION_STATUS.md](../docs/nve/IMPLEMENTATION_STATUS.md),
+  [VERIFICATION_MATRIX.md](../docs/nve/VERIFICATION_MATRIX.md) and
+  [THREAT_MODEL.md](../docs/nve/THREAT_MODEL.md).
+- **Deliberately not implemented:** `verify runtime`, `verify hybrid`,
+  contracts, `assume`, `ensure`, `invariant`, `reject`, runtime rejection,
+  provenance/taint tracking, security policies and proof certificates. These
+  remain later NVE phases and are rejected rather than approximated.
+- **Limitations:** conservative handling of parameters/globals, dynamic loops,
+  loop invariants, narrowing casts, nullability refinement, dynamic array/string
+  `.length`, pointers/indexing/aggregates and external/impure calls. Native
+  Linux validation for this milestone is deferred; macOS remains out of scope.
+- **Version label:** `1.159-beta`; see [VERSION_LOG_v2.md](../docs/VERSION_LOG_v2.md)
+  and [TODO_FOR_LINUX.md](../TODO_FOR_LINUX.md).
+
