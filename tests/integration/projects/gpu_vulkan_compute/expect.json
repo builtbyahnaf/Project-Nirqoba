@@ -11,5 +11,5 @@
   ],
   "requires_vulkan": true,
   "expect_exit": 0,
-  "expect_stdout": "gpu_ready\n1\n1\n1\n1\n1\nreflect\n1\n1\n1\n4\n1\n0\n0\n2\n1\n1\n1\nupload\n0\nreadback_initial\n0\n165\nlayout_binding\n0\npipeline_bad_entry\n21\npipeline_bad_push\n1\npipeline_bad_workgroup\n45\nset_update\n0\ndispatch_bad_dims\n1\n45\ndispatch\n0\nreadback_result\n0\n10\n11\n12\n13\n14\n15\n16\n17\nrelease_guards\n7\n7\n7\nfree_set\n0\nrelease_order\n0\n0\n0\n0\n0\ncounts\n0\n0\nshutdown\n0\n1\ncompute_ok\n"
+  "expect_stdout": "gpu_ready\n1\n1\n1\n1\n1\nreflect\n1\n1\n1\n4\n1\n0\n0\n2\n1\n1\n1\nupload\n0\nreadback_initial\n0\n165\nlayout_binding\n0\npipeline_bad_entry\n21\npipeline_bad_push\n1\npipeline_bad_workgroup\n45\nset_update\n0\ndispatch_bad_dims\n1\n45\ndispatch\n0\nreadback_result\n0\n10\n11\n12\n13\n14\n15\n16\n17\nindirect\n0\nindirect_bad_offset\n1\nindirect_bad_usage\n1\nindirect_too_small\n1\nindirect_dispatch\n0\nindirect_readback\n0\n30\n31\n32\n33\n34\n35\n36\n37\nindirect_release\n0\nrelease_guards\n7\n7\n7\nfree_set\n0\nrelease_order\n0\n0\n0\n0\n0\ncounts\n0\n0\nshutdown\n0\n1\ncompute_ok\n"
 }

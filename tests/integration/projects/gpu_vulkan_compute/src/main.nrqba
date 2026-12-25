@@ -293,6 +293,89 @@ int function run_pipeline(
         return 1;
     }
 
+    print("indirect");
+    var GpuHandle indirect_buf = handle_null();
+    switch ((*gpu).create_buffer(BufferDesc {
+        size: 16 as uint64,
+        usage: GPU_BUFFER_USAGE_INDIRECT | GPU_BUFFER_USAGE_TRANSFER_DST,
+        memory_hint: GPU_MEMORY_HOST_VISIBLE
+    })) {
+        case Result.Ok(GpuHandle h): { indirect_buf = h; }
+        case Result.Err(int err): {
+            print("indirect_buffer_err");
+            print(err);
+            return 1;
+        }
+    }
+    var ptr uint8 cmd_data = memory.allocate<uint8>(16);
+    if (cmd_data == nullptr) {
+        return 1;
+    }
+    var int ci = 0;
+    while (ci < 16) {
+        cmd_data[ci] = 0 as uint8;
+        ci = ci + 1;
+    }
+    cmd_data[0] = 8 as uint8;
+    cmd_data[4] = 1 as uint8;
+    cmd_data[8] = 1 as uint8;
+    let int cmd_upload = (*gpu).upload_buffer(indirect_buf, cmd_data, 12);
+    memory.deallocate(cmd_data);
+    print(cmd_upload);
+    if (cmd_upload != 0) {
+        return 1;
+    }
+    var ptr uint8 push2 = memory.allocate<uint8>(4);
+    if (push2 == nullptr) {
+        return 1;
+    }
+    push2[0] = 30 as uint8;
+    push2[1] = 0 as uint8;
+    push2[2] = 0 as uint8;
+    push2[3] = 0 as uint8;
+    print("indirect_bad_offset");
+    print((*gpu).dispatch_compute_indirect(
+        pipeline, set, indirect_buf, 1 as uint64, push2, 4 as uint32));
+    print("indirect_bad_usage");
+    print((*gpu).dispatch_compute_indirect(
+        pipeline, set, buffer, 0 as uint64, push2, 4 as uint32));
+    print("indirect_too_small");
+    print((*gpu).dispatch_compute_indirect(
+        pipeline, set, indirect_buf, 8 as uint64, push2, 4 as uint32));
+    let int indirect_code = (*gpu).dispatch_compute_indirect(
+        pipeline, set, indirect_buf, 0 as uint64, push2, 4 as uint32);
+    memory.deallocate(push2);
+    print("indirect_dispatch");
+    print(indirect_code);
+    if (indirect_code != 0) {
+        return 1;
+    }
+    var ptr uint8 indirect_result = memory.allocate<uint8>(32);
+    if (indirect_result == nullptr) {
+        return 1;
+    }
+    let int indirect_read = (*gpu).readback_buffer(buffer, indirect_result, 32);
+    print("indirect_readback");
+    print(indirect_read);
+    if (indirect_read == 0) {
+        var int ij = 0;
+        while (ij < 8) {
+            let int base = ij * 4;
+            let uint32 value = (indirect_result[base] as uint32)
+                | ((indirect_result[base + 1] as uint32) << (8 as uint32))
+                | ((indirect_result[base + 2] as uint32) << (16 as uint32))
+                | ((indirect_result[base + 3] as uint32) << (24 as uint32));
+            print(value);
+            ij = ij + 1;
+        }
+    }
+    memory.deallocate(indirect_result);
+    if (indirect_read != 0) {
+        return 1;
+    }
+    print("indirect_release");
+    print(bool_status((*gpu).release_resource(indirect_buf)));
+
     print("release_guards");
     print(bool_status((*gpu).release_resource(buffer)));
     print(bool_status((*gpu).release_resource(shader)));

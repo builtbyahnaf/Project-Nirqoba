@@ -425,6 +425,12 @@ type GpuPFN_vkCmdDispatch = ptr fn(
     uint32
 ) -> void;
 
+type GpuPFN_vkCmdDispatchIndirect = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    vulkan_types.VkBuffer,
+    uint64
+) -> void;
+
 type GpuPFN_vkCreateSemaphore = ptr fn(
     vulkan_types.VkDevice,
     ptr vulkan_types.VkSemaphoreCreateInfo,
@@ -954,6 +960,7 @@ public class GpuVkDevice {
     public GpuPFN_vkCmdBindDescriptorSets pfn_cmd_bind_descriptor_sets;
     public GpuPFN_vkCmdPushConstants pfn_cmd_push_constants;
     public GpuPFN_vkCmdDispatch pfn_cmd_dispatch;
+    public GpuPFN_vkCmdDispatchIndirect pfn_cmd_dispatch_indirect;
     public GpuPFN_vkCreateSemaphore pfn_create_semaphore;
     public GpuPFN_vkDestroySemaphore pfn_destroy_semaphore;
     public GpuPFN_vkWaitSemaphores pfn_wait_semaphores;
@@ -1036,6 +1043,7 @@ public class GpuVkDevice {
             pfn_cmd_bind_descriptor_sets: vulkan.vkGetDeviceProcAddr(dev, "vkCmdBindDescriptorSets") as GpuPFN_vkCmdBindDescriptorSets,
             pfn_cmd_push_constants: vulkan.vkGetDeviceProcAddr(dev, "vkCmdPushConstants") as GpuPFN_vkCmdPushConstants,
             pfn_cmd_dispatch: vulkan.vkGetDeviceProcAddr(dev, "vkCmdDispatch") as GpuPFN_vkCmdDispatch,
+            pfn_cmd_dispatch_indirect: vulkan.vkGetDeviceProcAddr(dev, "vkCmdDispatchIndirect") as GpuPFN_vkCmdDispatchIndirect,
             pfn_create_semaphore: vulkan.vkGetDeviceProcAddr(dev, "vkCreateSemaphore") as GpuPFN_vkCreateSemaphore,
             pfn_destroy_semaphore: vulkan.vkGetDeviceProcAddr(dev, "vkDestroySemaphore") as GpuPFN_vkDestroySemaphore,
             pfn_wait_semaphores: vulkan.vkGetDeviceProcAddr(dev, "vkWaitSemaphores") as GpuPFN_vkWaitSemaphores,
@@ -1474,6 +1482,15 @@ public class GpuVkDevice {
         fp(cmd, x, y, z);
     }
 
+    public function cmd_dispatch_indirect(
+        vulkan_types.VkCommandBuffer cmd,
+        vulkan_types.VkBuffer buffer,
+        uint64 offset
+    ) -> void {
+        let GpuPFN_vkCmdDispatchIndirect fp = self.pfn_cmd_dispatch_indirect;
+        fp(cmd, buffer, offset);
+    }
+
     public function create_semaphore(
         borrow ptr vulkan_types.VkSemaphoreCreateInfo info,
         borrow mut ptr vulkan_types.VkSemaphore out_semaphore
@@ -1801,6 +1818,7 @@ public class GpuVkDevice {
             && self.pfn_cmd_bind_descriptor_sets != nullptr
             && self.pfn_cmd_push_constants != nullptr
             && self.pfn_cmd_dispatch != nullptr
+            && self.pfn_cmd_dispatch_indirect != nullptr
             && self.pfn_create_semaphore != nullptr
             && self.pfn_destroy_semaphore != nullptr
             && self.pfn_wait_semaphores != nullptr
@@ -5447,7 +5465,7 @@ public class VulkanGpu {
             has_dynamic_rendering: false,
             supports_compute: has_c,
             supports_instancing: has_g,
-            supports_indirect_dispatch: false,
+            supports_indirect_dispatch: self.vk_device.pfn_cmd_dispatch_indirect != nullptr,
             supports_indirect_draw: false,
             supports_specialization_constants: false,
             supports_timestamps: false,
@@ -8232,6 +8250,143 @@ public class VulkanGpu {
         var uint64 serial = 0 as uint64;
         let int submitted = self.dispatch_compute_async(
             pipeline_handle, set_handle, x, y, z, push_data, push_size, &serial);
+        if (submitted != GPU_OK) {
+            return submitted;
+        }
+        return self.wait_timeline(serial, vulkan_types.VK_WAIT_INFINITE);
+    }
+
+    // Dispatches compute work whose group counts are read on the device from
+    // a VkDispatchIndirectCommand (three uint32 values) stored at `offset` in
+    // a buffer created with GPU_BUFFER_USAGE_INDIRECT. The command's values are
+    // not validated on the CPU; the device limits apply as for direct dispatch.
+    public function dispatch_compute_indirect_async(
+        GpuHandle pipeline_handle,
+        GpuHandle set_handle,
+        GpuHandle buffer_handle,
+        uint64 offset,
+        borrow ptr uint8 push_data,
+        uint32 push_size,
+        borrow mut ptr uint64 out_serial
+    ) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        let int pipeline_status = self.handle_matches_kind(
+            pipeline_handle, GPU_KIND_PIPELINE);
+        if (pipeline_status != GPU_OK) {
+            return pipeline_status;
+        }
+        let int set_status = self.handle_matches_kind(
+            set_handle, GPU_KIND_DESCRIPTOR_SET);
+        if (set_status != GPU_OK) {
+            return set_status;
+        }
+        let int buffer_status = self.handle_matches_kind(
+            buffer_handle, GPU_KIND_BUFFER);
+        if (buffer_status != GPU_OK) {
+            return buffer_status;
+        }
+        let NativeSlot pipeline_slot = self.slots[pipeline_handle.index as int];
+        let NativeSlot set_slot = self.slots[set_handle.index as int];
+        let NativeSlot buffer_slot = self.slots[buffer_handle.index as int];
+        if (!handle_equal(pipeline_slot.layout_handle, set_slot.layout_handle)) {
+            return GPU_ERR_DESCRIPTOR_BINDING;
+        }
+        if ((buffer_slot.usage & GPU_BUFFER_USAGE_INDIRECT) == (0 as uint32)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if ((offset % (4 as uint64)) != (0 as uint64)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (offset > buffer_slot.size || buffer_slot.size - offset < (12 as uint64)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (push_size != pipeline_slot.push_bytes) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        var RingCommand rc = RingCommand {
+            class_index: 0,
+            slot: 0,
+            flat: 0,
+            cmd: nullptr,
+            serial: 0 as uint64
+        };
+        let int begun = self.begin_ring(GPU_QUEUE_COMPUTE, &rc);
+        if (begun != GPU_OK) {
+            return begun;
+        }
+        let int push_alloc_bytes = push_size > (0 as uint32)
+            ? (push_size as int)
+            : 1;
+        var ptr uint8 push_copy = memory.allocate<uint8>(push_alloc_bytes);
+        if (push_copy == nullptr) {
+            return GPU_ERR_OUT_OF_MEMORY;
+        }
+        var int pi = 0;
+        while (pi < (push_size as int)) {
+            push_copy[pi] = push_data[pi];
+            pi = pi + 1;
+        }
+        self.vk_device.cmd_bind_pipeline(
+            rc.cmd, vulkan_types.VK_PIPELINE_BIND_POINT_COMPUTE,
+            pipeline_slot.pipeline);
+        var vulkan_types.VkDescriptorSet bound_set = set_slot.descriptor_set;
+        self.vk_device.cmd_bind_descriptor_sets(
+            rc.cmd, vulkan_types.VK_PIPELINE_BIND_POINT_COMPUTE,
+            pipeline_slot.pipeline_layout, 0 as uint32, 1 as uint32,
+            &bound_set, 0 as uint32, nullptr);
+        if (push_size > (0 as uint32)) {
+            self.vk_device.cmd_push_constants(
+                rc.cmd, pipeline_slot.pipeline_layout,
+                vulkan_types.VK_SHADER_STAGE_COMPUTE_BIT, 0 as uint32,
+                push_size, (push_copy as ptr void));
+        }
+        self.vk_device.cmd_dispatch_indirect(rc.cmd, buffer_slot.buffer, offset);
+        memory.deallocate(push_copy);
+        let uint64 serial = rc.serial;
+        let int pipeline_mark = self.mark_handle_in_use(pipeline_handle, serial);
+        if (pipeline_mark != GPU_OK) {
+            return pipeline_mark;
+        }
+        let int buffer_mark = self.mark_handle_in_use(buffer_handle, serial);
+        if (buffer_mark != GPU_OK) {
+            self.rollback_handle_mark(pipeline_handle, serial);
+            return buffer_mark;
+        }
+        let int set_mark = self.mark_set_references(set_handle, serial);
+        if (set_mark != GPU_OK) {
+            self.rollback_handle_mark(pipeline_handle, serial);
+            self.rollback_handle_mark(buffer_handle, serial);
+            self.rollback_set_references(set_handle, serial);
+            return set_mark;
+        }
+        let int submitted = self.end_ring_submit(&rc);
+        if (submitted != GPU_OK) {
+            self.rollback_handle_mark(pipeline_handle, serial);
+            self.rollback_handle_mark(buffer_handle, serial);
+            self.rollback_set_references(set_handle, serial);
+            return submitted;
+        }
+        (*out_serial) = serial;
+        return GPU_OK;
+    }
+
+    public function dispatch_compute_indirect(
+        GpuHandle pipeline_handle,
+        GpuHandle set_handle,
+        GpuHandle buffer_handle,
+        uint64 offset,
+        borrow ptr uint8 push_data,
+        uint32 push_size
+    ) -> int {
+        var uint64 serial = 0 as uint64;
+        let int submitted = self.dispatch_compute_indirect_async(
+            pipeline_handle, set_handle, buffer_handle, offset,
+            push_data, push_size, &serial);
         if (submitted != GPU_OK) {
             return submitted;
         }
