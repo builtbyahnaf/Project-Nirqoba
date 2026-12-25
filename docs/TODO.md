@@ -1778,6 +1778,125 @@ Limitations and deferred work:
   uncommitted GPU documentation changes in the workspace were left
   untouched.
 
+## Fine-grained conditional compilation and portable module architecture (`1.138-beta`) status and limitations
+
+**Status:** implemented and validated on Windows x64 only. Native Linux
+validation for `1.138-beta` is deferred and its checklist lives in
+`TODO_FOR_LINUX.md`; no Linux validation is claimed here. Historical native
+Linux results for `1.1-stable` and the `1.134-beta` deferred section do not
+validate this milestone. The work is language/compiler/platform only; the
+separate `Nirqoba-Graphics` repository and GPU subsystem were not expanded,
+duplicated or modified, and the pre-existing uncommitted GPU documentation
+changes in the workspace were preserved.
+
+Implemented scope (Windows x64 validated):
+
+- Nested `@cfg`: conditional struct fields, class fields/methods, enum
+  variants, interface methods and associated types, impl members, trait
+  members and nested declarations where the grammar permits. Member
+  annotations combine with visibility in any order; declaration order is
+  preserved. Excluded members are parsed for syntax but omitted from the AST,
+  layout, overload resolution, interface conformance, enum representation
+  and code generation.
+- New `@cfg` predicates: `vendor("...")`, `environment("...")`,
+  `pointer_bits(32|64)` (integer literal), `host_abi("...")` and
+  `config("...")`, composing with existing `os`, `arch`, `abi`, `endian`,
+  `capability`, `host_os`, `host_arch`, `triple` and `all`/`any`/`not`.
+- Configuration symbols: repeatable `--cfg-symbol=<name>` / `--cfg-symbol
+  <name>` for `check`, `build`, `run` and `target`, validated with `NRQ5002`
+  exit 2 on invalid/missing values; `nirqoba target` prints `cfg-symbols: ...`
+  after `capabilities:` only when symbols are present. Symbols never change
+  the target triple, OS, architecture, ABI or capability set.
+- Excluded-member diagnostics: `NRQ2017` for uses of declarations/members
+  excluded for the selected target, naming the qualified name (`Owner.member`),
+  target triple and excluding predicate, deduped per declaration and line.
+- Conflict diagnostics: `NRQ2018` when more than one arm with the same
+  declaration/member name (or method signature key) is active after filtering,
+  naming both predicates and the target triple. Mutually exclusive arms and
+  distinct-shape generic overloads remain valid.
+- Conditional layout/ABI: `@repr(C)` structs with conditional fields get
+  target-specific size/alignment/padding/offsets from only the active fields;
+  conditional enum variants get deterministic representation; layout/lowering
+  uses the selected target's ABI, including cross targets.
+- Portable module overlays: `lib/platform/<selector>/<module>.nrqba`
+  discovered alongside project/search roots; selector components are matched
+  case-insensitively and order-free against target OS/arch/ABI/environment;
+  highest specificity wins, `common` is 0; equal top specificity across
+  distinct files is `NRQ2019`; overlay candidates with no applicable file is
+  `NRQ2020`; overlay cycles use ordinary cycle diagnostics; only the winning
+  file is opened and existing unqualified imports/visibility are preserved.
+- Stdlib: `lib/std/platform.nrqba` adds `current_abi()`, `current_vendor()`,
+  `current_environment()` and `current_endian()` wrappers.
+- Examples: `examples/portable/` is one source tree demonstrating all eight
+  required scenarios (conditional fields, conditional interface/impl,
+  conditional imports, Windows isolation, capability selection, ABI layout,
+  cross-target checking and conflict/missing implementation diagnostics),
+  with `examples/portable/README.md` and runnable diagnostic sources.
+- Tests: extended `tests/unit/cfg_test.cpp`, new
+  `tests/unit/cfg_semantics_test.cpp`, extended `tests/unit/cli_test.cpp`, and
+  new positive/negative integration fixtures listed in
+  `docs/VERSION_LOG_v2.md`.
+
+Missing capabilities and limitations:
+
+- **No statement-level or expression-level `@cfg` and no `cfg_attr`:** the
+  language has no conditional statements, expressions, expressions inside
+  `static_assert`, or conditional annotations on individual attributes or
+  types. Function bodies must parse and type-check as ordinary code once the
+  enclosing function is active. A condition based on a compile-time constant
+  can still fold through ordinary boolean lowering.
+- **No `@cfg` on imports inside functions / nested modules:** imports remain
+  top-level and must precede declarations (`NRQ2001`); conditional imports are
+  top-level only.
+- **Grammar limits on nested constructs:** structs declare fields only (no
+  methods), and struct bodies cannot declare nested types. Conditional
+  methods/associated declarations apply to classes, interfaces, impls and
+  traits; conditional nested types apply at module scope and as interface
+  associated types. Do not force `@cfg` onto unsupported constructs.
+- **`@repr(C)` is top-level-only:** it can combine with `@cfg` on the
+  declaration but cannot be applied conditionally to individual fields or
+  members; field-level `@repr` is not a feature.
+- **Excluded branches are still parsed:** syntax errors in an inactive arm
+  are reported, and unsupported/invalid predicates in an inactive member are
+  still diagnosed. Runtime platform queries do not replace `@cfg` for
+  OS-only declarations because both arms must type-check.
+- **Configuration symbols are presence-only and CLI-only:** `config("...")`
+  tests membership in the invocation's symbol set; there are no typed/string
+  configuration values, no `cfg_attr`, no project manifest configuration, no
+  environment-variable configuration source and no build-script generation.
+  Invalid names are `NRQ2015` in source and `NRQ5002` on the CLI; an unknown
+  valid name is simply false.
+- **Overlay selector limits:** directory selectors match OS, architecture,
+  ABI and environment components only; vendor and pointer width require
+  in-source `@cfg`. Selector matching folds property casing but overlay
+  lookup is not a cross-module interface signature check — a winning overlay
+  is type-checked normally through its import, so contract mismatches surface
+  as ordinary type/member errors in consumers rather than an overlay-specific
+  diagnostic.
+- **Overlay precedence:** named project-module mappings take precedence over
+  `lib/platform` overlays; overlay lookup preempts ordinary referencing-dir and
+  search-path lookup for that module name. Only files under applicable
+  selectors are opened; non-matching target files are not syntax-checked.
+- **No user-defined capabilities:** the 14-name catalog remains compiler-fixed;
+  capability defaults are OS presets and overrides are compile-time contracts
+  only (they do not add/remove linker symbols or probe runtime hardware).
+- **Targets and cross-linking:** Windows x64 is the only validated executable
+  target. Linux x64 cross-target resolution, checking, IR and object emission
+  are validated from Windows x64 only; native Linux validation is deferred.
+  Cross-target executable linking (`NRQ5015`) and execution remain unsupported
+  because the runtime archive is host-built and no cross-linker/sysroot exists.
+  macOS, FreeBSD, 32-bit and non-x64 targets remain unsupported release targets.
+- **Linux gaps:** no native Linux build/test run for `1.138-beta`; no validated
+  POSIX terminal backend (`terminal` remains absent from Linux defaults and
+  `lib/std/terminal.nrqba` stays empty there); no Linux-specific overlay or
+  ABI validation beyond Windows-hosted cross checks.
+- **Graphics boundary:** no graphics-library implementation was added or
+  duplicated; `Nirqoba-Graphics` remains a separate repository.
+- **Validation scope:** targeted unit and integration suites for `1.138-beta`
+  on Windows x64 plus cross-target checks recorded in
+  `docs/VERSION_LOG_v2.md`; not a full-suite rerun. Any native Linux run must
+  use the checklist and future VM commands in `TODO_FOR_LINUX.md`.
+
 ## TUI framework (`NirqoTUI`) requirements and `1.1-stable` limitations (2026-12-25)
 
 **Status:** exploratory audit only; no NirqoTUI implementation exists yet
