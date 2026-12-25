@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nevent_callback_timer_stress_ok\n",
+  "platforms": ["win32"]
+}

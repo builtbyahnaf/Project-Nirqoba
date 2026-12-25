@@ -1,0 +1,95 @@
+// Stress loop across owned callback registrations, manual/auto-reset events
+// and one-shot timers, checking that every temporary handle and callback
+// context is released by the end.
+struct CallbackState {
+    int future_sum;
+    int cancel_calls;
+    int releases;
+}
+
+void function on_future(int value, ptr void context) {
+    var ptr CallbackState state = context as ptr CallbackState;
+    state.future_sum = state.future_sum + value;
+}
+
+void function on_cancel(ptr void context) {
+    var ptr CallbackState state = context as ptr CallbackState;
+    state.cancel_calls = state.cancel_calls + 1;
+}
+
+void function release_state(ptr void context) {
+    var ptr CallbackState state = context as ptr CallbackState;
+    state.releases = state.releases + 1;
+}
+
+int function main() {
+    let int event_baseline = event.live_count();
+    let int timer_baseline = timer.live_count();
+    let int future_baseline = future.live_count();
+    let int cancel_baseline = cancel.live_count();
+    let int rounds = 100;
+
+    var CallbackState state = CallbackState {
+        future_sum: 0,
+        cancel_calls: 0,
+        releases: 0,
+    };
+    let ptr void context = (&state) as ptr void;
+    var int fired = 0;
+
+    for (int i = 0; i < rounds; i = i + 1) {
+        let ptr byte fut = future.create();
+        future.then_owned(fut, on_future, context, release_state);
+        if (!future.complete(fut, i)) {
+            return 10;
+        }
+        future.destroy(fut);
+
+        let ptr byte token = cancel.create();
+        cancel.on_cancel_owned(token, on_cancel, context, release_state);
+        if (!cancel.cancel(token)) {
+            return 11;
+        }
+        cancel.destroy(token);
+
+        let ptr byte manual = event.create(1, 0);
+        if (event.wait(manual, 0) != -1) {
+            return 12;
+        }
+        event.set(manual);
+        if (event.wait(manual, 0) != 0) {
+            return 13;
+        }
+        event.reset(manual);
+        if (event.wait(manual, 0) != -1) {
+            return 14;
+        }
+        event.destroy(manual);
+
+        let ptr byte auto_reset = event.create(0, 1);
+        if (event.wait(auto_reset, 0) != 0) {
+            return 15;
+        }
+        if (event.wait(auto_reset, 0) != -1) {
+            return 16;
+        }
+        event.destroy(auto_reset);
+
+        let ptr byte one = timer.create(1 * 1000000, 0);
+        if (timer.wait(one, 2000) == 0) {
+            fired = fired + 1;
+        }
+        timer.destroy(one);
+    }
+
+    print(fired == rounds);
+    print(state.future_sum == 4950);
+    print(state.cancel_calls == 100);
+    print(state.releases == 200);
+    print(event.live_count() == event_baseline);
+    print(timer.live_count() == timer_baseline);
+    print(future.live_count() == future_baseline);
+    print(cancel.live_count() == cancel_baseline);
+    print("event_callback_timer_stress_ok");
+    return 0;
+}
