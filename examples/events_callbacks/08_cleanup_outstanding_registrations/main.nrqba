@@ -1,0 +1,59 @@
+﻿// Outstanding owned registrations release their context on clear and destroy
+// even when the callback never runs.
+struct FutureState {
+    int calls;
+    int releases;
+}
+
+struct CancelState {
+    int calls;
+    int releases;
+}
+
+void function record_value(int value, ptr void context) {
+    var ptr FutureState state = context as ptr FutureState;
+    state.calls = state.calls + value;
+}
+
+void function release_future(ptr void context) {
+    var ptr FutureState state = context as ptr FutureState;
+    state.releases = state.releases + 1;
+}
+
+void function cancel_mark(ptr void context) {
+    var ptr CancelState state = context as ptr CancelState;
+    state.calls = state.calls + 1;
+}
+
+void function release_cancel(ptr void context) {
+    var ptr CancelState state = context as ptr CancelState;
+    state.releases = state.releases + 1;
+}
+
+int function main() {
+    let int future_baseline = future.live_count();
+    let int cancel_baseline = cancel.live_count();
+    var FutureState future_state = FutureState { calls: 0, releases: 0 };
+    var CancelState cancel_state = CancelState { calls: 0, releases: 0 };
+
+    let ptr byte fut = future.create();
+    future.then_owned(fut, record_value, (&future_state) as ptr void, release_future);
+    print(future_state.releases);
+    print(future.clear_then(fut));
+    print(future_state.releases);
+    future.complete(fut, 9);
+    print(future_state.calls);
+    future.destroy(fut);
+
+    let ptr byte token = cancel.create();
+    cancel.on_cancel_owned(token, cancel_mark, (&cancel_state) as ptr void, release_cancel);
+    print(cancel_state.releases);
+    cancel.destroy(token);
+    print(cancel_state.releases);
+    print(cancel_state.calls);
+
+    print(future.live_count() == future_baseline);
+    print(cancel.live_count() == cancel_baseline);
+    print("cleanup_outstanding_registrations_ok");
+    return 0;
+}
