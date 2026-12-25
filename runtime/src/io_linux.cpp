@@ -272,6 +272,8 @@ void nrq_runtime_shutdown(void) {
     // Retire waiting resources before joining threads: a joinable thread
     // parked in a cancel/future/sync wait is woken first, so shutdown reports a
     // destroyed-waiter fatal error instead of blocking in join forever.
+    nirq::runtime::release_timer_resources(true);
+    nirq::runtime::release_event_resources(true);
     nirq::runtime::release_cancel_resources(true);
     nirq::runtime::release_future_resources(true);
     nirq::runtime::release_mutex_resources(true);
@@ -287,6 +289,8 @@ void nrq_runtime_shutdown(void) {
 extern "C" void nrq_runtime_shutdown_for_exit(void) {
     nirq::runtime::shutdown_scheduler(false);
     nirq::runtime::release_thread_resources(false);
+    nirq::runtime::release_timer_resources(false);
+    nirq::runtime::release_event_resources(false);
     nirq::runtime::release_cancel_resources(false);
     nirq::runtime::release_future_resources(false);
     nirq::runtime::release_file_resources(false);

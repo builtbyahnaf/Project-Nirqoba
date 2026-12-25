@@ -261,6 +261,12 @@ void nrq_runtime_shutdown(void) {
     // shutdown thread waits for it, otherwise join would block forever. Waking
     // a destroyed waiter is a fatal error by contract, so the embedded runtime
     // rejects a live waiter at shutdown deterministically instead of hanging.
+    // Timers and events are retired before cancel tokens: timer waits poll a
+    // cancellation token and event waits borrow the token's native signal, so
+    // waking and draining those waiters first leaves every token idle for the
+    // cancel registry to retire.
+    nirq::runtime::release_timer_resources(true);
+    nirq::runtime::release_event_resources(true);
     nirq::runtime::release_cancel_resources(true);
     nirq::runtime::release_future_resources(true);
     nirq::runtime::release_mutex_resources(true);
@@ -286,6 +292,8 @@ void nrq_runtime_shutdown(void) {
 extern "C" void nrq_runtime_shutdown_for_exit(void) {
     nirq::runtime::shutdown_scheduler(false);
     nirq::runtime::release_thread_resources(false);
+    nirq::runtime::release_timer_resources(false);
+    nirq::runtime::release_event_resources(false);
     nirq::runtime::release_cancel_resources(false);
     nirq::runtime::release_future_resources(false);
     nirq::runtime::release_file_resources(false);
