@@ -1,0 +1,24 @@
+// Compiling for Linux from a Windows host: target predicates read the Linux
+// target while host predicates keep reporting the Windows build machine.
+// host_abi and abi stay distinct, so the msvc target arm is excluded.
+import platform;
+
+static_assert(platform.current_os() == "linux", "target os is linux");
+static_assert(platform.current_abi() == "gnu", "target abi is gnu");
+static_assert(platform.current_vendor() == "unknown", "target vendor");
+static_assert(host_os() == "windows", "host os is windows");
+static_assert(host_arch() == "x86_64", "host arch is x86_64");
+static_assert(platform.is_cross_target(), "compiling across targets");
+
+@cfg(abi("msvc"))
+int function msvc_target_branch() { return 1; }
+
+@cfg(all(host_os("windows"), host_abi("msvc")))
+int function host_branch() { return 2; }
+
+@cfg(abi("gnu"))
+int function gnu_branch() { return 3; }
+
+int function main() {
+    return host_branch() + gnu_branch();
+}

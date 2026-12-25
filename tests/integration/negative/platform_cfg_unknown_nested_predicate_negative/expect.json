@@ -1,0 +1,7 @@
+{
+  "mode": "check",
+  "platforms": ["win32"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2015",
+  "expect_stderr_contains": ["unknown '@cfg' predicate 'windows'"]
+}

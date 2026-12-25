@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "platforms": ["win32"],
+  "args": ["--cfg-symbol=1bad"],
+  "expect_exit": 2,
+  "expect_error_code": "NRQ5002",
+  "expect_stderr_contains": ["invalid configuration symbol '1bad'"]
+}

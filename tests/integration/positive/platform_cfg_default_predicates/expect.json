@@ -1,0 +1,8 @@
+{
+  "mode": "build_and_run",
+  "platforms": ["win32"],
+  "expect_exit": 0,
+  "expect_stdout": "1\n",
+  "expect_ir_contains": ["@msvc_default"],
+  "expect_ir_not_contains": ["@alt_enabled"]
+}

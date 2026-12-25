@@ -1,0 +1,6 @@
+public struct Config {
+    @cfg(windows)
+    public int value;
+}
+
+int function main() { return 0; }

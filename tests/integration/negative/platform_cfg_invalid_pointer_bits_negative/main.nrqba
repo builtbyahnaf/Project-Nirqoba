@@ -1,0 +1,2 @@
+@cfg(pointer_bits("64"))
+int function main() { return 0; }

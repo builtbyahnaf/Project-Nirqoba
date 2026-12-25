@@ -1,0 +1,9 @@
+{
+  "mode": "check",
+  "platforms": ["win32"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2015",
+  "expect_stderr_contains": [
+    "expected an integer literal argument (32 or 64) to '@cfg' predicate 'pointer_bits'"
+  ]
+}

@@ -1,0 +1,19 @@
+// Same source as the default predicate fixture, compiled with
+// `--cfg-symbol=use_alt`: the configured arm replaces the default one without
+// changing the target triple, OS, architecture or ABI.
+@cfg(all(vendor("pc"), environment("msvc"), abi("msvc"), pointer_bits(64), not(config("use_alt"))))
+int function msvc_default() { return 1; }
+
+@cfg(all(config("use_alt"), pointer_bits(64)))
+int function alt_enabled() { return 2; }
+
+@cfg(not(config("use_alt")))
+int function selected_backend() { return msvc_default(); }
+
+@cfg(config("use_alt"))
+int function selected_backend() { return alt_enabled(); }
+
+int function main() {
+    print(selected_backend());
+    return 0;
+}

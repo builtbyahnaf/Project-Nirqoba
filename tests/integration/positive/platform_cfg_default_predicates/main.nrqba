@@ -1,0 +1,18 @@
+// Vendor, environment, ABI, pointer width and configuration symbols combine
+// with `all`/`not`. Without --cfg-symbol=use_alt the default arm is active.
+@cfg(all(vendor("pc"), environment("msvc"), abi("msvc"), pointer_bits(64), not(config("use_alt"))))
+int function msvc_default() { return 1; }
+
+@cfg(all(config("use_alt"), pointer_bits(64)))
+int function alt_enabled() { return 2; }
+
+@cfg(not(config("use_alt")))
+int function selected_backend() { return msvc_default(); }
+
+@cfg(config("use_alt"))
+int function selected_backend() { return alt_enabled(); }
+
+int function main() {
+    print(selected_backend());
+    return 0;
+}

@@ -1,0 +1,9 @@
+{
+  "mode": "build_and_run",
+  "platforms": ["win32"],
+  "args": ["--cfg-symbol=use_alt"],
+  "expect_exit": 0,
+  "expect_stdout": "2\n",
+  "expect_ir_contains": ["@alt_enabled"],
+  "expect_ir_not_contains": ["@msvc_default"]
+}

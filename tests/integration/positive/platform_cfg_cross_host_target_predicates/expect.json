@@ -1,0 +1,12 @@
+{
+  "mode": "build",
+  "platforms": ["win32"],
+  "args": [
+    "--emit=llvm-raw",
+    "--target-profile=explicit",
+    "--target", "x86_64-unknown-linux-gnu"
+  ],
+  "expect_exit": 0,
+  "expect_ir_contains": ["@host_branch", "@gnu_branch"],
+  "expect_ir_not_contains": ["@msvc_target_branch"]
+}
