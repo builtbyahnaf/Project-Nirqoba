@@ -1,0 +1,22 @@
+// Cancelling a structured task and joining it inside its task scope.
+async int function long_sleep() {
+    await task.sleep(5000);
+    return 99;
+}
+
+int function main() {
+    task.configure(2, 2);
+    int status = 0;
+    int result = -1;
+    task_scope {
+        Task<int> handle = launch long_sleep();
+        task.cancel(handle);
+        result = await handle;
+        status = task.status(handle);
+    }
+    print(result);
+    print(status);
+    print(task.active_count());
+    print("task_cancel_join_ok");
+    return 0;
+}
