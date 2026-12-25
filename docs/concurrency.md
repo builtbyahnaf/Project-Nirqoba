@@ -515,11 +515,24 @@ mapping and mutex resources in that order; the OS reclaims skipped handles.
   direct awaited calls by capturing the one-argument resource expression once
   before prepare into a state-machine field, including aliases, call results
   and other complex expressions. Rollback still does not cover indirect
-  wrappers or arbitrary user code that acquires resources internally.
+  wrappers or arbitrary user code that acquires resources internally, and it
+  applies only to the cancellation guard of that await hand-off: once a task
+  resumes holding a lock/permit, releasing it on later cancellation or error
+  paths is the task body's responsibility. The `1.155-beta` audit re-checked
+  the parser's direct-call capture, the cancel guards around prepare/extract,
+  and the runtime rollback entry; no compiler/runtime change was made because
+  inferring arbitrary indirect ownership is not sound in general. Safe
+  workaround: await `mutex.lock`/`semaphore.acquire` directly in the task that
+  will release the resource, do not hide acquisition behind a helper whose
+  ownership hand-off the caller cannot observe, and unlock on every normal and
+  error path after acquisition.
   `1.095-psi` cancels pending async tokens before the rollback handoff status
   check, serializes scheduler first-initialization with shutdown through a
   lifecycle mutex, and prunes cancelled waiters eagerly; see the integration
-  fixture `async_sync_cancel_rollback_complex_resource`.
+  fixtures `async_sync_cancel_handoff_rollback`,
+  `async_sync_cancel_rollback_complex_resource` (aliases and call-result
+  resources), and `async_sync_cancel_guard_before_handoff`, re-run on Windows
+  x64 in `1.155-beta`.
 - **Suspended-coroutine waiter list:** cancellation removes a suspended waiter
   from the awaited token's queue eagerly when the task becomes terminal (via
   the scheduler terminal observer and shared token map/ownership), consuming
@@ -543,8 +556,12 @@ mapping and mutex resources in that order; the OS reclaims skipped handles.
   helping while a group wait blocks, and scheduler shutdown/reinitialization.
 - Integration fixtures: `tests/integration/positive/std_thread_api`,
   `std_sync_api`, `std_atomic_api`, `std_future_api`, `std_cancel_api` and
-  `task_group_api`, plus the `1.147-beta` `callback_*`, `event_*`, `timer_*`
-  and `task_*` fixtures listed in [event-driven.md](event-driven.md).
+  `task_group_api`, the async-sync cancellation rollback fixtures
+  (`async_sync_cancel_handoff_rollback`,
+  `async_sync_cancel_rollback_complex_resource`,
+  `async_sync_cancel_guard_before_handoff`), plus the `1.147-beta`
+  `callback_*`, `event_*`, `timer_*` and `task_*` fixtures listed in
+  [event-driven.md](event-driven.md).
 - Memory model: `tests/memory_model/concurrency_cleanup` leaves live thread,
   future, cancellation, sync and group handles for runtime shutdown.
 
