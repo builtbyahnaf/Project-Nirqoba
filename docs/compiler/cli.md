@@ -1,6 +1,6 @@
 # Nirqoba Compiler CLI Reference
 
-**Current Release:** `1.1-stable`
+**Current Release:** `1.134-beta`
 
 ## Commands
 
@@ -9,10 +9,14 @@ nirqoba build [file.nrqba...] [options]
 nirqoba run   [file.nrqba...] [options] [args...] [-- <args>...]
 nirqoba check [file.nrqba...] [options]
 nirqoba test  [options] [-- <args>...]
+nirqoba target [options]
 nirqoba new   <dir>
 nirqoba version | --version
 nirqoba help [command] | -h | --help
 ```
+
+`nirqoba target` prints the resolved target and host platform without
+compiling a source file (see [Platform and Target Report](#platform-and-target-report)).
 
 ### Key Options (`build` / `run`)
 
@@ -35,6 +39,7 @@ nirqoba help [command] | -h | --help
 | `--target-triple <triple>` | Alias for `--target` (both `--target-triple T` and `--target-triple=T` are accepted). |
 | `--target-cpu <cpu>` | Explicit CPU model or `native`. |
 | `--target-features <f>` | Explicit LLVM target feature string (e.g. `+avx2`). |
+| `--capability=<+\|->name` | Add (`+name`) or remove (`-name`) a compile-time capability for this invocation; repeatable; also accepted as `--capability <spec>` or `--capability + name`/`- name`. Affects `@cfg`, `has_capability(...)`, `platform.supports_terminal()` and `nirqoba target`; does not change the target triple/OS. |
 | `--fast-math` | Allow FP reassociation and FMA contraction. |
 | `--remarks[=mode]` | Print LLVM optimization remarks (`all`, `missed`, or a pass name like `loop-vectorize`). |
 | `--inspect-cdmm` | Print every automated CDMM memory strategy decision to stderr. |
@@ -81,6 +86,59 @@ that rejects the instrumentation LLVM 23 emits. The PGO round-trip fixtures
 `pgo/profile_consumption_branch` and `pgo/profile_consumption_loop` run without
 skips in the Windows x64 and native Linux x86_64 validation for `1.1-stable`.
 
+### Platform and Target Report
+
+`nirqoba target [target options] [--capability ...]` resolves the target
+profile, triple, host triple and capability overrides exactly as `build`
+does, then prints:
+
+```text
+target: x86_64-pc-windows-msvc
+host: x86_64-pc-windows-msvc
+os: windows
+arch: x86_64
+abi: msvc
+endian: little
+pointer-bits: 64
+vendor: pc
+environment: msvc
+target-is-host: yes
+cross-compiling: no
+executable-linking: supported
+link-note: the target matches the host; the host runtime archive links this executable
+capabilities: allocator, async, console, core, environment, ffi, filesystem, memory, network, process, terminal, threading, time, tls
+```
+
+- It accepts `--target-profile`, `--target`/`--target-triple`,
+  `--target-cpu`, `--target-features`, `--native`, `--capability` and
+  `--verbose`; it takes no source files (`NRQ5002` exit 2).
+- Target or capability errors (unsupported triple, malformed override,
+  unknown capability) exit with code 2.
+- Target profiles and platform builtins are documented in
+  [target-model.md](target-model.md), `@cfg` in
+  [conditional-compilation.md](conditional-compilation.md), capabilities in
+  [capability-model.md](capability-model.md), and cross-target limits in
+  [cross-compilation.md](cross-compilation.md).
+
+Cross-target notes:
+
+- `--target` requires `--target-profile=explicit`. Targeting a platform that
+  differs from the host sets `cross-compiling: yes` and
+  `executable-linking: unsupported`.
+- Linking an executable in cross-target mode (including `nirqoba run`) is
+  rejected before compilation with `NRQ5015` and exit code 2; use
+  `--emit=obj` or an IR emit kind, or `nirqoba check`.
+- `--capability` overrides apply in order and are validated against the
+  capability catalog. Removal or addition does not alter the triple, OS,
+  architecture or ABI.
+
+```text
+nirqoba target --target x86_64-unknown-linux-gnu --capability + terminal
+nirqoba check --target-profile=explicit --target x86_64-unknown-linux-gnu main.nrqba
+nirqoba build --emit=obj --target-profile=explicit --target x86_64-unknown-linux-gnu main.nrqba
+nirqoba build --capability=-terminal main.nrqba
+```
+
 ### Argument Forwarding (`run` and `test`)
 
 - `nirqoba run script.nrqba arg1 arg2` forwards positional arguments after the `.nrqba` file to the executable (accessible via `import env; env.args()`).
@@ -91,7 +149,7 @@ skips in the Windows x64 and native Linux x86_64 validation for `1.1-stable`.
 
 Running `nirqoba new <dir>` scaffolds a project containing `Nirqoba.toml`, `src/main.nrqba`, `src/greeting.nrqba`, and `README.md`. Inside a project directory, `nirqoba build`, `nirqoba run`, `nirqoba check`, and `nirqoba test` resolve the project graph automatically.
 
-For ad-hoc multi-file invocations, modules reached through `import` are searched in the importer's directory first, then `--module-path` directories, and then the compiler's `lib/std/`, `lib/win32/`, and `lib/vulkan/` directories (`<exe_dir>/../lib/` in installed packages). For Vulkan builds linking `vulkan-1`, the driver automatically checks `%VULKAN_SDK%\Lib` and falls back to the bundled `lib/vulkan/vulkan-1.lib`.
+For ad-hoc multi-file invocations, modules reached through `import` are searched in the importer's directory first, then `--module-path` directories, and then the compiler's `lib/std/`, `lib/win32/`, and `lib/vulkan/` directories (`<exe_dir>/../lib/` in installed packages). `lib/win32/` is included only when the resolved target OS is Windows, so cross-target builds cannot resolve Win32 modules by accident. For Vulkan builds linking `vulkan-1`, the driver automatically checks `%VULKAN_SDK%\Lib` and falls back to the bundled `lib/vulkan/vulkan-1.lib`.
 
 Path imports support local aliases (`import "path/to/module" as alias;`) to disambiguate colliding filename stems, and companion libraries sharing a filename support `<dir>_<stem>` resolution (`import vulkan_types;`, `import win32_vulkan;`).
 
@@ -107,7 +165,7 @@ Path imports support local aliases (`import "path/to/module" as alias;`) to disa
 
 ### Standard Library Modules, Native Libraries & Built-ins
 
-Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`list`, `hashmap`, `set`, `text_map`, `io`, `process`, `env`, `file`, `fs`, `path`, `glob`, `hash`, `compression`, `archive`, `json`, `tomlsupport`, `text_codec`, `net`, `tls`, `url`, `http`, `font`, `image`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, and `memory.*` are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](../SYNTAX_GUIDELINES.md), [system-programming.md](../system-programming.md), [io.md](../io.md), [serialization.md](../serialization.md), [hashing.md](../hashing.md), [compression.md](../compression.md), [archive.md](../archive.md), [networking.md](../networking.md), [win32-api-reference.md](../win32-api-reference.md), and [vulkan-reference.md](../vulkan-reference.md) for the complete API references.
+Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`platform`, `list`, `hashmap`, `set`, `text_map`, `io`, `process`, `env`, `file`, `fs`, `path`, `glob`, `hash`, `compression`, `archive`, `json`, `tomlsupport`, `text_codec`, `net`, `tls`, `url`, `http`, `font`, `image`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). `platform` provides compile-time platform queries; `terminal` is guarded by `@cfg(capability("terminal"))` and is therefore empty where the capability is absent (see [platform.md](../platform.md)). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, `memory.*`, and the compile-time platform builtins (`target_os()`, `has_capability("...")`, and others) are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](../SYNTAX_GUIDELINES.md), [system-programming.md](../system-programming.md), [io.md](../io.md), [serialization.md](../serialization.md), [platform.md](../platform.md), [hashing.md](../hashing.md), [compression.md](../compression.md), [archive.md](../archive.md), [networking.md](../networking.md), [win32-api-reference.md](../win32-api-reference.md), and [vulkan-reference.md](../vulkan-reference.md) for the complete API references.
 
 ### Exit Codes
 
@@ -115,7 +173,7 @@ Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and ar
 |---|---|
 | `0` | Success |
 | `1` | Compilation or linking failure (diagnostics on stderr) |
-| `2` | Invalid command-line usage |
+| `2` | Invalid command-line usage, including target/capability option errors (`NRQ5002`) and rejection of cross-target executable linking (`NRQ5015`) |
 | `3` | Input / file I/O error |
 | `4` | Environment / toolchain error |
 | `5` | User aborted at a High-severity warning prompt (user-requested cancellation, not a source error; pass `--warning-confirm=never` or answer `Y` to continue) |
