@@ -1125,3 +1125,31 @@ tools for code that must adapt per target without giving up that surface:
 These facilities were validated on Windows x64 for `1.134-beta`. Linux native
 validation is deferred and recorded in `TODO_FOR_LINUX.md`; the historical
 Linux and Windows contract notes in this guide are unchanged.
+
+
+## 7. `1.143-beta` Unicode, FFI, timing, I/O and cleanup foundations
+
+`1.143-beta` added reusable system-programming foundations without turning
+Nirqoba into a TUI framework:
+
+- **Unicode (`import unicode;`)** — strict UTF-8 validation/decode/encode,
+  UTF-16 surrogate-pair support, UAX #29 extended grapheme clusters (Unicode
+  15.1.0, GB3–GB13 including GB9c), terminal display width and safe slicing.
+  See [unicode.md](unicode.md).
+- **Windows FFI/ABI** — `@repr(C)`, `__stdcall`/`__cdecl`, pointers and
+  out-pointers, fixed-width integers, opaque handles, UTF-16 buffers,
+  capture-free callbacks and native `GetLastError` retrieval validated through
+  real compiled Windows x64 probes. See [ffi-abi.md](ffi-abi.md).
+- **Timing (`import time;`)** — monotonic nanosecond clock, high-resolution
+  `sleep_us`, overflow-saturating deadlines, remaining/elapsed helpers and
+  timeout-aware `WaitForSingleObject`-backed handle waits. See
+  [timing.md](timing.md).
+- **I/O ordering** — `Terminal` ANSI helpers now share the unbuffered
+  `io.write_stdout` path; see [io.md](io.md) section 6.
+- **Cleanup** — audited `Drop`/`defer`/ownership guarantees, `Terminal` raw
+  mode rollback and `Drop`, and native handle leak checks. See
+  [cleanup.md](cleanup.md).
+- **Terminal contracts and NirqoTUI** — Windows-only legacy terminal contract
+  and framework boundary in [terminal-contracts.md](terminal-contracts.md) and
+  [nirqotui-integration.md](nirqotui-integration.md). Linux terminal/POSIX
+  backend work remains deferred in [TODO_FOR_LINUX.md](../TODO_FOR_LINUX.md).
