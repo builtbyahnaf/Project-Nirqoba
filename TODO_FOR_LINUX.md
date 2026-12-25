@@ -1134,10 +1134,10 @@ records exactly what must be revalidated before any Linux claim is made.
   and `lib/std/http.nrqba`, and re-run the `std_url_api`, `std_net_api`,
   `std_tls_api`, `std_http_api`, `std_http_security`, `std_http_streaming`,
   `std_http_https`, and `std_networking_cleanup` fixtures.
-- **JSON accessors and mutation hot paths:** `lib/std/json.nrqba` changed in
-  `1.155-beta` (direct bounds/kind checks in `json_at`/`as_int`; inline
-  shrink precondition in `index_remove`, keeping
-  `INDEX_SHRINK_MIN_CAPACITY = 1024`). Validate `std_json_api`,
+- **JSON mutation hot path:** `lib/std/json.nrqba` changed in
+  `1.155-beta` (inline shrink precondition in `index_remove`, keeping
+  `INDEX_SHRINK_MIN_CAPACITY = 1024` and the existing `at`/`as_int` bodies
+  after paired testing rejected accessor inlining). Validate `std_json_api`,
   `std_json_conformance`, `std_json_index_invariants`,
   `std_json_mutation_positions`, `std_json_roundtrip`, and
   `std_json_serialization_checked` natively on Linux, including boundary

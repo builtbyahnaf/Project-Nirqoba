@@ -628,13 +628,7 @@ public class JsonDocument {
     // value; fractional numbers truncate toward zero and fall outside the
     // range become 0 on overflow (use `as_number` for floating-point values).
     public int64 function as_int(int32 id) {
-        // Direct bounds and kind checks keep the common numeric extraction path
-        // free of layered helper calls; this is a benchmarked hot accessor.
-        let int count = self.kinds.len;
-        if (id < (0 as int32) || (id as int) >= count) {
-            return 0 as int64;
-        }
-        if (self.kinds.items[id as int] != JSON_NUMBER) {
+        if (!self.is_number(id)) {
             return 0 as int64;
         }
         if (self.num_is_int.items[id as int]) {
@@ -741,11 +735,7 @@ public class JsonDocument {
     }
 
     public int32 function at(int32 container_id, int32 index) {
-        // Positional access is a hot path: validate the handle locally and
-        // read the flat child slice without an extra valid_id call.
-        let int total = self.kinds.len;
-        if (container_id < (0 as int32) || (container_id as int) >= total ||
-            index < (0 as int32)) {
+        if (!self.valid_id(container_id) || index < (0 as int32)) {
             return JSON_NONE;
         }
         let int32 k = self.kinds.items[container_id as int];
