@@ -1,0 +1,58 @@
+// Local values named `event` and `timer` keep method-call precedence over the
+// builtin namespaces of the same name, while the builtins still resolve where
+// no such local is in scope.
+class LocalEvent {
+    int signal_count;
+
+    void function signal() {
+        self.signal_count = self.signal_count + 1;
+    }
+
+    int function count() {
+        return self.signal_count;
+    }
+}
+
+class LocalTimer {
+    int tick_count;
+
+    void function tick() {
+        self.tick_count = self.tick_count + 1;
+    }
+
+    int function count() {
+        return self.tick_count;
+    }
+}
+
+int function builtin_event_probe() {
+    let ptr byte handle = event.create(1, 0);
+    event.set(handle);
+    let int code = event.wait(handle, 0);
+    event.destroy(handle);
+    return code;
+}
+
+int function builtin_timer_probe() {
+    let ptr byte tick = timer.create(1000 * 1000000, 0);
+    let bool cancelled = timer.cancel(tick);
+    timer.destroy(tick);
+    if (cancelled) {
+        return 1;
+    }
+    return 0;
+}
+
+int function main() {
+    var LocalEvent event = LocalEvent { signal_count: 0 };
+    var LocalTimer timer = LocalTimer { tick_count: 0 };
+    event.signal();
+    event.signal();
+    timer.tick();
+    print(event.count());
+    print(timer.count());
+    print(builtin_event_probe());
+    print(builtin_timer_probe());
+    print("shadowed_event_timer_ok");
+    return 0;
+}
