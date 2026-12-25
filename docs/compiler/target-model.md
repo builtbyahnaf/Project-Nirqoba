@@ -1,8 +1,9 @@
 # Target Model
 
-**Status:** implemented in `1.134-beta` and validated on Windows x64. Native
-Linux x86_64 validation of this design is deferred (see `TODO_FOR_LINUX.md`)
-and no Linux validation is claimed here.
+**Status:** implemented in `1.134-beta`; extended in `1.138-beta` with new
+`@cfg` predicates, configuration symbols and portable platform overlays.
+Validated on Windows x64. Native Linux x86_64 validation of this design is
+deferred (see `TODO_FOR_LINUX.md`) and no Linux validation is claimed here.
 
 Nirqoba keeps three related ideas separate so portable code never has to guess
 what the compiler is doing:
@@ -10,14 +11,20 @@ what the compiler is doing:
 | Concept | Answers | Where it lives |
 |---|---|---|
 | Target configuration | Which triple, CPU and features the backend emits for | `TargetConfiguration` in `compiler/include/nirqoba/Backend/TargetInfo.h` |
-| Target platform | What the program may assume about the target at compile time: OS, architecture, ABI, byte order, pointer width and capabilities | `TargetPlatform` in `compiler/include/nirqoba/Platform/TargetPlatform.h` |
+| Target platform | What the program may assume about the target at compile time: OS, architecture, ABI, byte order, pointer width, triple vendor/environment and capabilities | `TargetPlatform` in `compiler/include/nirqoba/Platform/TargetPlatform.h` |
+| Configuration symbols | Extra compile-time on/off inputs from `--cfg-symbol=<name>` | `TargetPlatform::cfg_symbols`, `@cfg(config("..."))` |
 | Host platform | The machine running the compiler | The `host_*` fields and builtins |
 
-The host is never folded into the target. `os("...")` and `arch("...")` in
-`@cfg(...)` ask about the compilation target; `host_os("...")` and
-`host_arch("...")` ask about the build machine. The platform builtins expose
-the same split (`target_*` versus `host_*`), plus `target_is_host` and
-`target_is_cross` to tell when the two agree.
+The host is never folded into the target. `os("...")`, `arch("...")`,
+`abi("...")`, `endian("...")`, `pointer_bits(64)`, `vendor("...")`,
+`environment("...")` and `triple("...")` in `@cfg(...)` ask about the
+compilation target; `host_os("...")`, `host_arch("...")` and
+`host_abi("...")` ask about the build machine. The platform builtins expose
+the same split for OS, architecture and triple (`target_*` versus
+`host_*`), plus `target_is_host` and `target_is_cross` to tell when the two
+agree. `@cfg(host_abi("..."))` is available in conditional compilation, but
+there is no `host_abi()` runtime builtin. `config("...")` is a separate
+compile-time input that never changes the target identity.
 
 ## Target Profiles
 
@@ -106,9 +113,10 @@ int function main() {
 
 `import platform;` provides `comptime` wrappers over the builtins for
 `const`, `static_assert` and comptime code: `current_os()`, `current_arch()`,
-`is_windows()`, `is_linux()`, `is_host_target()`, `is_cross_target()`,
-`supports_terminal()`, `pointer_bits()`, `path_separator()` and
-`line_ending()`. See [docs/platform.md](../platform.md).
+`current_abi()`, `current_vendor()`, `current_environment()`,
+`current_endian()`, `is_windows()`, `is_linux()`, `is_host_target()`,
+`is_cross_target()`, `supports_terminal()`, `pointer_bits()`,
+`path_separator()` and `line_ending()`. See [docs/platform.md](../platform.md).
 
 ## Inspecting the Resolved Target
 
@@ -133,25 +141,34 @@ link-note: the target matches the host; the host runtime archive links this exec
 capabilities: allocator, async, console, core, environment, ffi, filesystem, memory, network, process, terminal, threading, time, tls
 ```
 
-It accepts the same target flags as `build`/`run`/`check` and the
-`--capability` override, rejects source-file arguments, and exits with code 2
-on target or override errors. `nirqoba help target` lists the options.
+It accepts the same target flags as `build`/`run`/`check`, the
+`--capability` override and repeatable `--cfg-symbol=<name>` options, rejects
+source-file arguments, and exits with code 2 on target, capability, config
+symbol or override errors. When configuration symbols are present, an extra
+line `cfg-symbols: a, b` is printed after `capabilities:`; without symbols
+that line is omitted. `nirqoba help target` lists the options.
 
 ## Relationship to the Pipeline
 
-1. The CLI parses target flags and capability overrides.
+1. The CLI parses target flags, capability overrides and configuration
+   symbols (`--cfg-symbol`).
 2. `resolve_target_configuration()` produces the backend's
    `TargetConfiguration` and optimization options.
-3. `build_target_platform(target, host)` builds the `TargetPlatform`, and
-   capability overrides are applied.
+3. `build_target_platform(target, host)` builds the `TargetPlatform`;
+   capability overrides and configuration symbols are applied.
 4. Cross-target executable builds are rejected (`NRQ5015`, exit 2) unless the
    emit kind is an object or IR stage.
 5. The parser, resolver and type checker all receive the same
    `TargetPlatform`, so `@cfg(...)`, `static_assert`, `const` folding and
-   later lowering agree on one target.
+   later lowering agree on one target for `check`, `build`, `run` and object
+   emission.
 6. The Windows-only `lib/win32` search path is added only when the target OS
    is Windows, so a cross-target build cannot accidentally pull in Win32
    modules.
+7. Before compiling, the pipeline discovers platform overlay directories
+   under `lib/platform/<selector>/` along the module search roots and hands
+   those overlays to the resolver. Module loading uses only the selected
+   target's overlays; see [platform-abstraction.md](platform-abstraction.md).
 
 ## Current Limits
 
@@ -163,3 +180,7 @@ on target or override errors. `nirqoba help target` lists the options.
   supported release targets and cannot be linked.
 - Cross-target builds stop at object or IR emission because the packaged
   runtime archive is host-built.
+- Configuration symbols are per-invocation CLI inputs; there is no project
+  manifest or environment-variable configuration layer.
+- `host_abi()`/`host_abi("...")` report the host ABI; there are no host
+  `endian`, `pointer_bits`, `vendor` or `environment` predicates.
