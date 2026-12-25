@@ -153,6 +153,17 @@ inline constexpr const char* kUnknownCapability = "NRQ3047";
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.
 inline constexpr const char* kUnknownCfgCapability = "NRQ2016";
+// A referenced type, function, field, method or variant only exists under
+// `@cfg(...)` predicates that excluded it for the selected target.
+inline constexpr const char* kNoActiveCfgDeclaration = "NRQ2017";
+// Two or more `@cfg`-guarded declarations with the same name are active for
+// the selected target, so the implementation to use is ambiguous.
+inline constexpr const char* kConflictingCfgDeclaration = "NRQ2018";
+// Two platform implementation directories at the same specificity provide the
+// same module for the selected target.
+inline constexpr const char* kAmbiguousPlatformModule = "NRQ2019";
+// A module has no common or target-specific implementation for the target.
+inline constexpr const char* kMissingPlatformModule = "NRQ2020";
 // High: `module.symbol` qualifies a public symbol that is already reachable
 // without qualification in this module through a whole-module import.
 inline constexpr const char* kRedundantModuleQualification = "NRQ4001";
