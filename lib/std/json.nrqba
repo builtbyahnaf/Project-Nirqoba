@@ -881,7 +881,7 @@ string_owned function parse_raw_string(string src, borrow mut ptr ParseState st)
             // Every skipped byte is printable ASCII or a UTF-8 continuation
             // byte, never a newline, so the byte column advances in one step.
             (*st).col = (*st).col + (((*st).pos - seg_start) as int32);
-            string_builder.append(sb, string.slice(src, seg_start, (*st).pos));
+            string_builder.append_range(sb, src, seg_start, (*st).pos - seg_start);
         }
         if ((*st).pos >= (*st).len) {
             fail_at(st, "unterminated string literal");
@@ -1303,7 +1303,7 @@ void function append_escaped_valid(borrow mut ptr byte sb, string text) {
             i = i + 1;
         }
         if (i > seg_start) {
-            string_builder.append(sb, string.slice(text, seg_start, i));
+            string_builder.append_range(sb, text, seg_start, i - seg_start);
         }
         if (i < len) {
             let char c = text[i];
