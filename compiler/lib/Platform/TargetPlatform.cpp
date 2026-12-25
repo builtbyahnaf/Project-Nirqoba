@@ -198,6 +198,16 @@ bool is_known_capability(string_view name) {
   return false;
 }
 
+string capability_catalog_text() {
+  string text;
+  const vector<string>& catalog = platform_capability_names();
+  for (size_t i = 0; i < catalog.size(); ++i) {
+    if (i != 0) text += ", ";
+    text += catalog[i];
+  }
+  return text;
+}
+
 TargetPlatform build_target_platform(const string& triple,
                                      const string& host_triple) {
   const llvm::Triple target(triple);
@@ -273,12 +283,8 @@ bool apply_capability_overrides(TargetPlatform& platform,
     if (!parse_capability_override(spec, name, add, error) ||
         !is_known_capability(name)) {
       if (error.empty()) {
-        error = "unknown capability '" + name + "'; known capabilities: ";
-        const vector<string>& catalog = platform_capability_names();
-        for (size_t i = 0; i < catalog.size(); ++i) {
-          if (i != 0) error += ", ";
-          error += catalog[i];
-        }
+        error = "unknown capability '" + name + "'; known capabilities: " +
+                capability_catalog_text();
       }
       diagnostics.error(diag::kInvalidCommandLine, SourceLocation{},
                         error);
@@ -344,12 +350,7 @@ bool compute_platform_builtin(string_view name,
   if (is_platform_builtin_with_argument(name)) {
     if (!is_known_capability(string_argument)) {
       error = "unknown capability '" + string_argument +
-              "'; known capabilities: ";
-      const vector<string>& catalog = platform_capability_names();
-      for (size_t i = 0; i < catalog.size(); ++i) {
-        if (i != 0) error += ", ";
-        error += catalog[i];
-      }
+              "'; known capabilities: " + capability_catalog_text();
       return false;
     }
     out = PlatformBuiltinValue{};

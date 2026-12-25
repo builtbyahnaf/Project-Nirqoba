@@ -107,6 +107,18 @@ TEST(PlatformTest, CapabilityCatalogIsSortedAndComplete) {
   ASSERT_FALSE(is_known_capability("gui"));
   for (const string& name : names)
     ASSERT_TRUE(is_known_capability(name));
+
+  // The diagnostic helper lists the same catalog in the same order.
+  string expected;
+  for (size_t i = 0; i < names.size(); ++i) {
+    if (i != 0) expected += ", ";
+    expected += names[i];
+  }
+  ASSERT_EQ(capability_catalog_text(), expected);
+  ASSERT_TRUE(capability_catalog_text().find("core, environment") !=
+              string::npos);
+  ASSERT_TRUE(capability_catalog_text().find("terminal, threading") !=
+              string::npos);
 }
 
 TEST(PlatformTest, CapabilityOverridesAddAndRemove) {

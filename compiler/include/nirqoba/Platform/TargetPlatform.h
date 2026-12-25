@@ -41,6 +41,9 @@ bool parse_target_endian_name(std::string_view name, TargetEndian& out);
 // it is; `core` is always present. Sorted alphabetically.
 const std::vector<std::string>& platform_capability_names();
 bool is_known_capability(std::string_view name);
+// The catalog joined as "allocator, async, ...", reused in every diagnostic
+// that lists known capabilities.
+std::string capability_catalog_text();
 
 // A fully resolved target and host description.
 struct TargetPlatform {

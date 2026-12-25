@@ -1023,14 +1023,9 @@ bool parse_command_line(int argc, const char* const* argv,
         return false;
       }
       if (!is_known_capability(capability_name)) {
-        string message = "unknown capability '" + capability_name +
-                         "'; known capabilities: ";
-        const vector<string>& catalog = platform_capability_names();
-        for (size_t i = 0; i < catalog.size(); ++i) {
-          if (i != 0) message += ", ";
-          message += catalog[i];
-        }
-        error_message = message;
+        error_message = "unknown capability '" + capability_name +
+                        "'; known capabilities: " +
+                        capability_catalog_text();
         return false;
       }
       options.capability_overrides.push_back(move(spec));

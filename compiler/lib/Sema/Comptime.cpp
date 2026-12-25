@@ -3161,13 +3161,9 @@ bool TypeChecker::check_platform_builtin(CallExpr& call) {
     }
     argument = static_cast<const StringLiteralExpr&>(argument_expr).value();
     if (!is_known_capability(argument)) {
-      std::string message =
-          "unknown capability '" + argument + "'; known capabilities: ";
-      const std::vector<std::string>& catalog = platform_capability_names();
-      for (std::size_t i = 0; i < catalog.size(); ++i) {
-        if (i != 0) message += ", ";
-        message += catalog[i];
-      }
+      const std::string message = "unknown capability '" + argument +
+                                  "'; known capabilities: " +
+                                  capability_catalog_text();
       diagnostics_.error(diag::kUnknownCapability, argument_expr.location(),
                          message);
       return false;

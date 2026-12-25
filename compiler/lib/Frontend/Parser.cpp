@@ -2108,13 +2108,9 @@ bool Parser::evaluate_cfg_atom(const Token& name_tok, const Token& arg_tok) {
   const string& value = arg_tok.string_value;
   if (name == "capability") {
     if (!is_known_capability(value)) {
-      string message =
-          "unknown capability '" + value + "'; known capabilities: ";
-      const vector<string>& catalog = platform_capability_names();
-      for (size_t i = 0; i < catalog.size(); ++i) {
-        if (i != 0) message += ", ";
-        message += catalog[i];
-      }
+      const string message = "unknown capability '" + value +
+                             "'; known capabilities: " +
+                             capability_catalog_text();
       error_at(arg_tok, diag::kUnknownCfgCapability, message);
       return false;
     }
