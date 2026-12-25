@@ -1,0 +1,11 @@
+[package]
+name = "gpu_memory_transfer"
+version = "1.129.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "gpu_memory_transfer"
+path = "src/main.nrqba"
+
+[dependencies]
+gpu = { path = "../../lib/gpu" }

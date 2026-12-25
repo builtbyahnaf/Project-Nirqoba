@@ -1,0 +1,165 @@
+// GPU memory and transfer planning example (CPU-only, no GPU required).
+//
+// Exercises the backend-independent planning helpers in `gpu_util` and
+// `gpu_memory`: transfer range validation, mip-chain and staging chunk plans,
+// a memory budget plan built from `GpuMemoryStats`, the first-fit
+// `MemoryPool` suballocator and the deferred `RetirementQueue`.
+// Run from this directory:
+//
+//   nirqoba run
+import result;
+import gpu_types;
+import gpu_util;
+import gpu_memory;
+
+GpuMemoryStats function sample_stats(uint64 used) {
+    return GpuMemoryStats {
+        live_bytes: used,
+        peak_bytes: used,
+        cumulative_bytes: used,
+        freed_bytes: 0 as uint64,
+        live_allocations: 4 as uint32,
+        peak_allocations: 4 as uint32,
+        total_allocations: 4 as uint64,
+        heap_count: 2 as uint32,
+        total_heap_bytes: 8192 as uint64,
+        device_local_heap_bytes: 4096 as uint64,
+        has_driver_budget: true,
+        driver_budget_bytes: 4096 as uint64,
+        driver_usage_bytes: used
+    };
+}
+
+void function print_alloc(result.Result<uint64, int> value) {
+    switch (value) {
+        case Result.Ok(uint64 off): { print(off); }
+        case Result.Err(int err): { print(err); }
+    }
+}
+
+int function main() {
+    print("transfer");
+    print(buffer_copy_range_valid(
+        64 as uint64, 256 as uint64, 512 as uint64));
+    print(buffer_copy_range_valid(
+        64 as uint64, 256 as uint64, 300 as uint64));
+    print(buffer_copy_range_valid(
+        3 as uint64, 64 as uint64, 512 as uint64));
+    print(buffer_fill_range_valid(
+        16 as uint64, 64 as uint64, 256 as uint64));
+    print(image_region_bytes(
+        64 as uint32, 32 as uint32, GPU_FORMAT_RGBA8_UNORM));
+    print(image_buffer_region_valid(
+        64 as uint32, 32 as uint32, GPU_FORMAT_RGBA8_UNORM,
+        0 as uint64, 8192 as uint64));
+
+    print("mip_plan");
+    let MipChainPlan mips = mip_chain_plan(
+        64 as uint32, 64 as uint32, 1 as uint32, 7 as uint32,
+        GPU_FORMAT_RGBA8_UNORM);
+    print(mips.valid ? 1 : 0);
+    print(mips.level_count);
+    print(mips.last_width);
+    print(mips.total_bytes);
+    print(mip_level_bytes(
+        64 as uint32, 64 as uint32, 1 as uint32, 1 as uint32,
+        GPU_FORMAT_RGBA8_UNORM, 6 as uint32));
+
+    print("staging");
+    let StagingPlan staging = staging_plan(
+        1000 as uint64, 256 as uint64, 64 as uint64);
+    print(staging.valid ? 1 : 0);
+    print(staging.chunk_count);
+    print(staging.last_chunk_bytes);
+    print(staging_chunk_offset(staging, 0 as uint32));
+    print(staging_chunk_offset(staging, 3 as uint32));
+    print(staging_chunk_offset(staging, 4 as uint32));
+
+    print("budget");
+    let GpuMemoryStats stats = sample_stats(1000 as uint64);
+    print(memory_stats_consistent(stats) ? 1 : 0);
+    print(memory_stats_budget_bytes(stats));
+    print(memory_stats_used_bytes(stats));
+    print(memory_usage_percent(
+        memory_stats_used_bytes(stats), memory_stats_budget_bytes(stats)));
+    let MemoryBudgetPlan plan = memory_budget_plan_from_stats(
+        stats, 2000 as uint64, 10 as uint32);
+    print(plan.budget_bytes);
+    print(plan.reserved_bytes);
+    print(plan.usable_bytes);
+    print(plan.available_bytes);
+    print(plan.fits ? 1 : 0);
+    let MemoryBudgetPlan too_big = memory_budget_plan_from_stats(
+        stats, 3600 as uint64, 10 as uint32);
+    print(too_big.fits ? 1 : 0);
+    print(too_big.over_budget ? 1 : 0);
+
+    print("pool");
+    switch (MemoryPool.create(1024 as uint64, 64 as uint64, 8)) {
+        case Result.Ok(MemoryPool pool): {
+            print_alloc(pool.allocate(100 as uint64));
+            print_alloc(pool.allocate(256 as uint64));
+            print_alloc(pool.allocate(64 as uint64));
+            let MemoryPoolStats s0 = pool.stats();
+            print(s0.used_bytes);
+            print(s0.free_bytes);
+            print(s0.segment_count);
+            print(s0.active_allocations);
+            print(s0.fragmentation_permille);
+            // Freeing the 256-byte block in the middle leaves free segments
+            // of 256 and 576 bytes; a 600-byte request (aligned to 640) fits
+            // neither, so first-fit fails with GPU_ERR_OUT_OF_MEMORY and the
+            // pool state is unchanged.
+            print(pool.deallocate(128 as uint64, 256 as uint64));
+            print_alloc(pool.allocate(600 as uint64));
+            let MemoryPoolStats s1 = pool.stats();
+            print(s1.used_bytes);
+            print(s1.segment_count);
+            print(s1.fragmentation_permille);
+            // A request larger than any free segment fails without changing
+            // the pool state.
+            switch (pool.allocate(1000 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): {
+                    print("alloc_err");
+                    print(err);
+                }
+            }
+            let MemoryPoolStats s2 = pool.stats();
+            print(s2.failed_allocations);
+            pool.reset();
+            let MemoryPoolStats s3 = pool.stats();
+            print(s3.used_bytes);
+            print(s3.active_allocations);
+            print(s3.segment_count);
+        }
+        case Result.Err(int err): { print(err); return 1; }
+    }
+
+    print("retire");
+    switch (RetirementQueue.create(4)) {
+        case Result.Ok(RetirementQueue queue): {
+            print(queue.enqueue(1 as uint64, 100 as uint64));
+            print(queue.enqueue(2 as uint64, 200 as uint64));
+            print(queue.enqueue(3 as uint64, 50 as uint64));
+            print(queue.pending_count());
+            print(queue.pending_bytes());
+            print(queue.pending_oldest_serial());
+            print(queue.pending_newest_serial());
+            // Reclaiming through serial 2 retires the first two entries.
+            print(queue.reclaim(2 as uint64));
+            print(queue.pending_count());
+            print(queue.pending_bytes());
+            print(queue.reclaimed_count());
+            print(queue.reclaimed_bytes());
+            print(retirement_ready(3 as uint64, 2 as uint64) ? 1 : 0);
+            print(retirement_ready(3 as uint64, 3 as uint64) ? 1 : 0);
+            print(queue.reclaim(10 as uint64));
+            print(queue.empty() ? 1 : 0);
+        }
+        case Result.Err(int err): { print(err); return 1; }
+    }
+
+    print("memory_transfer_example_ok");
+    return 0;
+}
