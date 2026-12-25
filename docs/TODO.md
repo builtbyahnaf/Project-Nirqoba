@@ -3,7 +3,9 @@
 This file records capabilities that are intentionally not complete in the
 current checkout. It was created in V2 Micro-Phase 6 (`1.014-beta`) to record
 the exact portability and validation gaps instead of claiming platform support
-that has not been implemented or tested.
+that has not been implemented or tested. It also includes the Nirqoba
+language and toolchain limitations verified by Altair's Phase 7
+release-candidate integration (see the Altair Phase 7 section below).
 
 ## Compiler and stdlib follow-ups (closed in `1.1-stable`)
 
@@ -263,7 +265,7 @@ remain open or deferred:
   `runtime/src/io_linux.cpp` was updated to mirror the Windows print-path
   changes but was not compiled or tested. Linux configure, build, unit,
   integration, memory-model, stress and runtime-concurrency benchmark runs
-  remain required as listed in [`TODO_FOR_LINUX.md`](TODO_FOR_LINUX.md).
+  remain required as listed in [`TODO_FOR_LINUX.md`](../TODO_FOR_LINUX.md).
   macOS is unsupported and unvalidated.
 - **LNX-01 (Linux process launch race):** `runtime/src/process_linux.cpp`
   still validates an executable with `stat()`/`access(X_OK)` before
@@ -296,7 +298,7 @@ deferred:
   validates a bare executable with `stat()`/`access(X_OK)` and later executes the
   resolved path with `execve()`, leaving a check/exec race when a `PATH`
   directory is writable by another actor. It is confirmed but **not fixed** in
-  `1.091-psi`; see [`TODO_FOR_LINUX.md`](TODO_FOR_LINUX.md).
+  `1.091-psi`; see [`TODO_FOR_LINUX.md`](../TODO_FOR_LINUX.md).
 - **No Linux validation for `1.091-psi`:** source inspection is not parity.
   Linux configure, build, unit, integration, memory-model, stress and benchmark
   runs remain required as listed in `TODO_FOR_LINUX.md`. macOS is unsupported
@@ -502,6 +504,470 @@ manifest-relative lexical path resolution in `examples/altair_toml_loader/`.
 The Altair-side loader, project model, dependency resolution, build graph and
 compiler invocation remain in Altair; the Phase 21 foundation does not check
 that resolved paths exist or construct a build graph.
+
+## Altair Phase 7 language and toolchain limitations (`0.1.39-rc`, 2026-12-25)
+
+This section records the Nirqoba-side limitations verified while bringing
+Altair to its `0.1.39-rc` release candidate. Each entry is a confirmed missing
+or insufficient Nirqoba capability that constrains Altair, recorded with the
+observed reproduction, expected and actual behavior, impact, required fix,
+current mitigation, and acceptance criteria.
+
+- **Verified toolchain:** `Nirqoba version 1.1-stable` (LLVM/MLIR `23.1.4`,
+  variant target `x86_64-pc-windows-msvc`) on Windows x64.
+- **Verified consumer:** Altair `0.1.39-rc` (`scripts/test.ps1`,
+  `scripts/acceptance.ps1`, `scripts/package.ps1`, `scripts/test-install.ps1`,
+  and `scripts/benchmark.ps1` executed against the installed toolchain).
+- **Related records:** Altair records its own consumer-side blockers in its
+  own `docs/TODO.md`; `../TODO_FOR_LINUX.md` records the Linux validation
+  gaps. Entries below are the language/toolchain blockers that require
+  Nirqoba changes, not Altair workarounds.
+
+Status labels follow the Altair missing-capability protocol:
+`BLOCKED: Awaiting Nirqoba implementation` means the capability does not exist
+in a verified form and must not be claimed or silently substituted.
+
+---
+
+### 1. Library artifact emission and reusable compilation units
+
+- **Status:** BLOCKED: Awaiting Nirqoba implementation
+- **Capability name:** Separate compilation to object files and creation of
+  static libraries, shared libraries/DLLs, and import libraries.
+- **Purpose:** Altair must support `output.kind = static-library` and
+  `output.kind = shared-library` and produce linkable library artifacts for
+  real projects, not only whole-program executables.
+- **Observed reproduction and evidence:**
+  - A manifest requesting `output.kind = static-library` or
+    `output.kind = shared-library` is rejected by Altair at planning time with
+    `PLAN004` before any task runs, because the verified backend cannot produce
+    the artifact honestly.
+  - The verified Nirqoba workflow is whole-program: `nirqoba build` compiles
+    and links one executable program. Although `-o` help text mentions an
+    executable or object file path, there is no verified documented contract
+    for emitting an object without linking, creating an archive (`.lib`), or
+    emitting a DLL plus import library.
+  - Attempting to compile and link separate translation units where more than
+    one unit carries `main` fails during linking because each object carries
+    its own entry point; no archive/static-library step is provided to package
+    code independently of an entry point.
+- **Expected behavior:**
+  - A documented compile-to-object mode that emits an object file without
+    requiring or linking `main`.
+  - A documented archive/static-library creation mode producing a standard
+    Windows `.lib` archive usable as a `--link-lib` input.
+  - A documented shared-library/DLL mode producing the DLL and its import
+    library with a stable symbol/export contract.
+  - A documented link step that can consume produced objects/libraries and
+    report missing symbols or libraries with actionable diagnostics.
+- **Actual behavior:** Only whole-program executable emission is verified;
+  library outputs are unsupported and Altair fails fast with `PLAN004` rather
+  than emitting misleading artifacts.
+- **Required API and semantics (minimal complete foundation):**
+  - A way to request object emission (for example an explicit emit/link
+    control such as `--emit=object` or a library target mode) that produces an
+    object file and does not link or require an entry point.
+  - Archive creation and shared-library/import-library emission with
+    deterministic artifact naming and documented output paths.
+  - Documented behavior for runtime initialization, symbol visibility/exports,
+    and linking the resulting libraries into another Nirqoba executable.
+  - Failure to produce a requested library artifact must fail with a clear
+    diagnostic; partial outputs must not be reported as success.
+- **Integration requirements:** Altair's Nirqoba backend will invoke the
+  documented modes and forward library inputs through `linker.libraries` /
+  `linker.options`. Task planning (`PLAN004`) will be relaxed only after the
+  modes are implemented and independently verified.
+- **Validation requirements:** Fixtures that build a static library from
+  multiple sources without a `main`, link it into an executable that calls the
+  exported function, and run the executable; the same for a shared library/DLL
+  including import-library linking; confirm duplicate-symbol and missing-symbol
+  failures report clear diagnostics; confirm artifacts are real libraries, not
+  renamed executables.
+- **Current mitigation:** Altair rejects non-executable output kinds with
+  `PLAN004` and documents the limitation. External prebuilt static/import
+  libraries can still be linked through `linker.libraries` with `--link-lib`.
+- **Affected Altair subsystem:** Planner (`PLAN004`), Nirqoba backend, artifact
+  naming, build model, fingerprinting, acceptance examples.
+- **Dependencies:** Nirqoba compiler/linker driver support for object emission,
+  archive creation, shared-library/DLL emission, and a documented linking
+  contract.
+
+### 2. Library search-directory option in the compiler driver
+
+- **Status:** BLOCKED: Awaiting Nirqoba implementation
+- **Capability name:** A verified compiler flag for specifying library search
+  directories (for example `--link-search-path <dir>`), or documented search
+  behavior for `--link-lib`.
+- **Purpose:** Altair manifests need to link libraries that live in
+  project-relative or absolute directories without embedding raw linker syntax
+  or relying on ambient system paths.
+- **Observed reproduction and evidence:**
+  - Verified compiler flags accept `--link-lib <name>` and `--link-arg <arg>`
+    only; help output documents no library search-directory option.
+  - Altair forwards plain names or separator-containing paths through
+    `linker.libraries` as repeated `--link-lib` arguments and raw entries
+    through `linker.options` as repeated `--link-arg` arguments. It does not
+    invent a search-directory manifest property because no verified compiler
+    flag exists to implement it.
+- **Expected behavior:** A documented, validated option that adds one or more
+  directories to the library search path, forwarded arguments are preserved
+  deterministically, and a missing library reports the searched directories (or
+  at least the unresolved library) clearly.
+- **Actual behavior:** Altair users must pass a full path in `linker.libraries`
+  or raw linker arguments in `linker.options`; there is no first-class
+  search-directory setting.
+- **Required API and semantics (minimal complete foundation):**
+  - A flag such as `--link-search-path <dir>` (naming follows Nirqoba compiler
+    conventions) accepting repeated occurrences, with deterministic ordering
+    and no shell parsing.
+  - A documented diagnostic when a requested library cannot be found, ideally
+    naming the search directories considered.
+  - Documented behavior for relative paths and interaction with existing
+    `--link-lib` resolution.
+- **Integration requirements:** Once verified, Altair will add a dedicated
+  manifest setting (for example `linker.search_paths` or `linker.library_paths`)
+  resolved against the project root, validated, forwarded before libraries,
+  and included in task fingerprints.
+- **Validation requirements:** Tests that link a library from a non-system
+  directory using the search path, verify ordering when multiple directories
+  contain the same library name, and verify missing-library diagnostics when
+  the directory does not contain the library.
+- **Current mitigation:** Full or project-relative library paths in
+  `linker.libraries` and raw `--link-arg` entries through `linker.options`.
+- **Affected Altair subsystem:** Manifest schema/semantics, Nirqoba backend,
+  planner, fingerprinting, documentation.
+- **Dependencies:** Nirqoba compiler driver / linker invocation support.
+
+### 3. Sandboxed script and expression evaluation capability
+
+- **Status:** BLOCKED: Awaiting Nirqoba implementation (for procedural build
+  configuration)
+- **Capability name:** A safe, sandboxed evaluator or capability-restricted
+  execution facility suitable for evaluating untrusted build-manifest logic.
+- **Purpose:** Altair's `build.altair` is strictly declarative: it has no
+  expressions, conditionals, loops, procedures, or imports. Any future
+  procedural build scripting must be honest, deterministic, and safe; Altair
+  cannot substitute an external interpreter or unsafe raw execution, and
+  Nirqoba currently provides no verified sandbox/effect model for evaluating
+  such logic.
+- **Observed reproduction and evidence:**
+  - The `.altair` grammar accepts only declarations, blocks, and literal
+    values. Altair documents the declarative-only design and the exact blocker
+    in its `docs/language/scripting.md`; the supported configuration model is
+    declared profiles (`debug`, `release`, custom), output settings,
+    `compiler.options` / `compiler.module_paths`, and
+    `linker.libraries` / `linker.options`.
+  - Nirqoba `1.1-stable` exposes no verified sandboxed evaluator API, no
+    capability/effect restrictions for untrusted scripts, and no verified
+    execution timeout or process-tree containment that would make running
+    arbitrary build logic safe.
+- **Expected behavior:** Either an embeddable evaluator with deterministic
+  semantics and explicit capability limits (filesystem read/write scope,
+  environment access, process spawning, network denial, resource/time limits,
+  cancellation), or a documented language-level sandbox contract that Altair
+  can rely on without inventing its own unsafe interpreter.
+- **Actual behavior:** Altair remains declarative-only; no fake substitution or
+  external interpreter is used. The absence of this capability is documented
+  instead of claimed.
+- **Required API and semantics (minimal complete foundation):**
+  - A documented sandbox policy for evaluation: allowed filesystem roots
+    (read vs write), environment visibility, process spawning permission,
+    network denial, deterministic output, and resource/time caps.
+  - Explicit error results when a script attempts a disallowed operation;
+    no silent host access.
+  - Deterministic evaluation order and repeatable results suitable for build
+    fingerprinting.
+  - Clear documentation of what a manifest script can and cannot observe.
+- **Integration requirements:** Altair would first extend its own grammar and
+  intermediate representation, then evaluate scripts only through the verified
+  Nirqoba facility while preserving parse/validate/evaluate separation and
+  including every build-affecting evaluated result in task fingerprints.
+- **Validation requirements:** Tests that disallowed filesystem, environment,
+  process, and network operations fail cleanly; deterministic evaluation across
+  repeated runs; timeout/cancellation behavior; no host mutation outside the
+  policy; malformed script diagnostics with locations.
+- **Current mitigation:** Declarative profiles and tool/output settings cover
+  Debug, Release, and custom configurations. Procedural scripting is
+  explicitly unsupported and documented as blocked; no partial evaluator is
+  present in production.
+- **Affected Altair subsystem:** Manifest DSL grammar/frontend, semantic model,
+  planning, fingerprinting, documentation.
+- **Dependencies:** Nirqoba evaluator/interpreter and sandbox/effect model;
+  resource limits and process-tree termination (see items 7 and 8 for related
+  gaps).
+
+### 4. `NRQ3037`: false non-exhaustive match and large-payload enum runtime crash
+
+- **Status:** BLOCKED: Awaiting Nirqoba fix
+- **Capability name:** Correct exhaustiveness checking, matching, and value
+  return for enums whose payloads own large nested aggregates.
+- **Observed reproduction and evidence:**
+  - `tests/loader_test.nrqba` matches
+    `Result<LoadedProject, ProjectLoadError>`. `nirqoba check` reports
+    `error[NRQ3037]: 'match' on enum 'result.Result<loader.LoadedProject, loader.ProjectLoadError>' does not cover Ok; name every variant or add a '_' arm`
+    even though both `Result.Ok` and `Result.Err` arms are present; adding a
+    `_` arm does not suppress the error. `switch` on the same value fails
+    identically.
+  - Matching `Result<ProjectModel, int>` reproduces the defect outside the
+    loader. A local probe shows payload shape matters: a nested composite `W5`
+    (504 bytes) and `W5` plus one `int` (512 bytes) match cleanly, while `W5`
+    plus a `SourceLocation` (528 bytes), `W5` plus eight `int` fields, and
+    `W5` plus `ToolOptions` (560 bytes) report the false `NRQ3037`. Flat `Big`
+    structs with 200 `int` fields and a flat `BigDrop` with `List<int>` plus
+    64 `int` fields (~536 bytes) match cleanly, so the trigger is nested
+    owned-aggregate payload complexity rather than a simple byte threshold.
+  - Replacing `Result` with a non-generic enum
+    `ProjectLoadOutcome { Loaded(LoadedProject), Failed(ProjectLoadError) }`
+    compiles, but the compiled program crashes with an access violation (exit
+    `-1073741819`) as soon as the enum is returned or matched. A minimal local
+    `ProbeOutcome` with a `LoadedProject` payload crashes before any `print`,
+    even when constructing and returning its small `Failed` variant.
+- **Expected behavior:** Exhaustiveness checking recognizes every declared
+  enum variant regardless of payload size, ownership, or aggregate nesting;
+  exhaustive matches compile and missing variants are still rejected; matching,
+  `switch`, and `is` move/borrow/drop large owned payloads exactly once; enum
+  return values with large owned payloads use correct Windows x64 ABI semantics
+  and do not crash.
+- **Actual behavior:** Valid exhaustive matches are rejected with `NRQ3037`,
+  and returning/matching a large owned-payload enum can crash at runtime.
+- **Required fix:** Correct the exhaustiveness checker, pattern-matching
+  lowering, CDMM ownership/drop generation, and large-aggregate return ABI.
+  No new syntax or stdlib API is required.
+- **Integration requirements:** Once fixed and verified, replace the
+  `is Result.Ok(...)` / `is Result.Err(...)` pattern tests in
+  `tests/loader_test.nrqba` with direct `match (load_project(root))` arms and
+  remove workaround notes from Altair. Keep the public loader contract as
+  `Result<LoadedProject, ProjectLoadError>`.
+- **Validation requirements:** Regression tests matching
+  `Result<ProjectModel, int>` and `Result<LoadedProject, ProjectLoadError>`
+  (with and without a `_` arm), the minimal nested `W5`/`W6` probe shapes, and
+  a runtime test returning and matching a non-generic enum with a large owned
+  payload on Windows x64; verify missing-variant negation still reports
+  `NRQ3037`; run `nirqoba check --warnings=all` and Altair's full suite with
+  direct `match` in the loader tests.
+- **Current mitigation:** Altair uses `is Result.Ok(...)` / `is Result.Err(...)`
+  pattern tests in `src/cli/commands.nrqba`, `src/platform/command.nrqba`,
+  `tests/loader_test.nrqba`, and other large-`Result` call sites, and avoids
+  `match`/`switch` on large-payload `Result` values and large non-generic
+  payload enums. The `ProjectLoadOutcome` alternative was tested and rejected
+  because of the runtime crash.
+- **Affected Altair subsystem:** Loader (`src/project/loader.nrqba`), semantic
+  result/model, CLI command handling, loader tests.
+- **Dependencies:** Nirqoba enum exhaustiveness checker, pattern-matching
+  lowering, ownership/drop generation, and Windows x64 aggregate return ABI.
+
+### 5. `NRQ3041`: generic template instantiation convergence limit
+
+- **Status:** BLOCKED: Awaiting Nirqoba fix
+- **Capability name:** Convergent generic template instantiation for
+  standard-library collections of structs with owned fields across
+  multi-module programs.
+- **Observed reproduction and evidence:**
+  - Adding generic `List<ResolvedPath>` operations (`list_push`, `list_len`,
+    `list_get`) inside an imported project module while the full `frontend` +
+    `semantic` import graph is reachable fails with
+    `error[NRQ3041]: template 'list.List' needs more than 128 instantiations; the instantiation does not converge`
+    at `lib/std/collections/list.nrqba:12`, followed by cascading `NRQ3033`
+    ownership errors in `analyze`.
+  - A standalone program using `list_push<Item>` and `list_len<Item>` on an
+    identical owned-field struct compiles and runs, so the failure is
+    graph-dependent rather than a simple per-type restriction. Adding
+    `list_len<int>` in the same module did not trigger it; `list_new<ResolvedPath>`
+    alone is accepted.
+  - Adding `list_*` for a new `List<NewStruct>` element type to the main CLI
+    graph also triggered the failure. The same limit triggers when the semantic
+    analyzer graph and the `hash` module (pulled in by `manifest.load`) are
+    reachable together; a probe importing only `manifest` and `semantic` fails
+    with the same `NRQ3041`, while `manifest_text` + `semantic` compiles.
+- **Expected behavior:** Template instantiation is cached per
+  `(template, type arguments)` across the compilation unit and converges
+  deterministically regardless of import graph or module order. Valid programs
+  do not fail with a fixed instantiation-count cap; cyclic generic references
+  terminate with a precise diagnostic; ownership and `Drop` generation for
+  elements with owned fields remain correct.
+- **Actual behavior:** Multi-module graphs restart or exhaust the 128
+  instantiation budget and reject valid programs with `NRQ3041`.
+- **Required fix:** Fix compiler generic instantiation caching/convergence and
+  ownership/drop generation. No new syntax or stdlib API is required.
+- **Integration requirements:** Once fixed and verified, remove the direct-slot
+  write workaround in `src/project/path_reader.nrqba`, restore normal
+  `list_push<ResolvedPath>` usage and `list_new<ResolvedPath>(0)` preallocation
+  in `src/project/semantic.nrqba`, allow loader fingerprinting to compose
+  `manifest.load` with `semantic.analyze_source`, and revisit flat-column
+  storage only if it preserves public accessors and deterministic behavior.
+- **Validation requirements:** A regression test importing the full analyzer
+  graph and using `list_push`/`list_len`/`list_get` on `List<ResolvedPath>`;
+  a compilation test importing `manifest` and `semantic` together (including
+  `loader.load_project` with fingerprinting); verify
+  `nirqoba check --warnings=all` and all Altair tests pass with workarounds
+  removed.
+- **Current mitigation:** `path_reader.read_path_array` writes directly into a
+  preallocated `List<ResolvedPath>` slot and `semantic.analyze_project`
+  preallocates path lists with `doc.value_count()`. The loader splits
+  `manifest_text` from `manifest.load` and `LoadedProject` carries no
+  fingerprint. Phase 4/5 modules (`TaskTable`, graph adjacency, `BuildPlan`,
+  executor state) use flat parallel columns of `string_owned`/`int`/`bool`/
+  `Diagnostic`. `src/core/command.nrqba` uses fixed `command_count()` /
+  `command_at(index)` lookup instead of `List<CommandInfo>`, and
+  `src/language/ast.nrqba` stores declaration/value kinds as `List<int32>`.
+  Phase 7 added no new `List<NewStruct>` instantiations to the main graph. The
+  main executable graph compiles at 64 `list_*` combinations.
+- **Affected Altair subsystem:** Semantic analysis and path handling, loader and
+  manifest fingerprinting, build task/graph/plan/executor storage, CLI command
+  registry, AST kind columns.
+- **Dependencies:** Nirqoba compiler generic template instantiation,
+  ownership/drop generation, and import-graph reachability.
+
+### 6. Compiler dependency information, machine-readable diagnostics, and target query
+
+- **Status:** BLOCKED: Awaiting Nirqoba implementation
+- **Capability name:** Compiler-emitted dependency information (dep-info /
+  import list), machine-readable diagnostics, and a stable target/capability
+  query API.
+- **Observed reproduction and evidence:**
+  - `nirqoba` remains a whole-program compiler: it emits no dep-info, import
+    list, or machine-readable dependency data.
+  - Altair's compile fingerprint therefore hashes all discovered source files
+    (content identities) plus manifest/plan/compiler/upstream context. This is
+    correct but coarse: editing any discovered source invalidates the Nirqoba
+    compile task. Language-level import tracking is not implemented or claimed.
+  - Because no capability query exists, Altair encodes the verified
+    self-contained flag allowlist for Nirqoba `1.1-stable` in its semantic
+    validator and reports unsupported flags (`SEM014`).
+- **Expected behavior:**
+  - A documented dependency output (for example `--emit=dep-info` or a JSON
+    file list) identifying the exact source and imported module files read for
+    a build, with deterministic paths.
+  - Machine-readable diagnostics (for example `--message-format=json`) with
+    stable codes, locations, and severities.
+  - A stable target/capability query (for example `--print-target-info` or
+    `--print-cfg`) reporting the host target, supported platforms/architectures,
+    and compiler options so tools do not hardcode version-specific flag lists.
+- **Actual behavior:** Dependency information and query APIs are absent; only
+  human-readable console diagnostics and whole-program compilation are
+  available.
+- **Required API and semantics (minimal complete foundation):** The outputs
+  above with documented schemas, deterministic ordering, failure behavior on
+  unwritable outputs, and compatibility guarantees within a release line.
+- **Integration requirements:** Altair's Nirqoba backend will request dep-info
+  during compilation, store the file list in task fingerprints, parse JSON
+  diagnostics for structured reporting, and use target queries instead of
+  hardcoded target tokens where available.
+- **Validation requirements:** Tests that emitted dep-info lists exactly the
+  files read (including transitive imports and module paths), changes to a
+  non-imported file do not invalidate, malformed/missing dep-info fails the
+  build cleanly, JSON diagnostics match exact codes/locations, and target query
+  output matches actual build behavior.
+- **Current mitigation:** Whole-program compile; content hashing of all
+  discovered sources; hardcoded verified flag allowlist for `1.1-stable`.
+- **Affected Altair subsystem:** Nirqoba backend, fingerprinting, incremental
+  execution, semantic option validation, diagnostics rendering.
+- **Dependencies:** Nirqoba compiler driver and diagnostic infrastructure.
+
+### 7. Process timeouts, process-tree termination, and cross-platform process guarantees
+
+- **Status:** BLOCKED: Awaiting Nirqoba implementation
+- **Capability name:** Configurable process timeouts, explicit child process-tree
+  termination, and documented cross-platform process semantics.
+- **Observed reproduction and evidence:**
+  - `lib/std/process.nrqba` provides `Command` (arguments, working directory,
+    environment overrides, stdio configuration, `spawn`, `run`), `Process`
+    (wait, exit status, terminate, stdin/stdout/stderr handling, close),
+    `Output`, and `SpawnError`; Altair wraps this in
+    `src/platform/command.nrqba`.
+  - There is no timeout option (for example `wait_timeout` or a command
+    timeout), no explicit process-tree kill (Windows Job Objects / POSIX
+    process groups), and no documented cross-platform guarantee for process
+    behavior.
+- **Expected behavior:** A hung compiler or child process can be bounded by a
+  configurable timeout; termination can kill the whole child tree deterministically;
+  stdout/stderr capture cannot deadlock on large simultaneous output; handles
+  are fully cleaned up; behavior and limitations are documented on each
+  supported platform.
+- **Actual behavior:** A hung `nirqoba` invocation blocks Altair's sequential
+  executor indefinitely; Altair calls plain `run` and cannot cancel or
+  tree-terminate. This blocks future timeout/cancellation features.
+- **Required API and semantics (minimal complete foundation):**
+  - Timeout-controlled wait/run returning a distinct timed-out result and
+    killing the process tree before return.
+  - Explicit `kill_tree` (or equivalent) with documented platform mechanisms.
+  - Guarantees that no child process remains running after a timed-out or
+    killed call returns, and that pipes/handles are closed.
+- **Integration requirements:** Altair will expose a configurable build/tool
+  timeout in its execution layer, invoke the verified process API, report
+  timed-out tasks distinctly, and never report success for a killed process.
+- **Validation requirements:** Tests for normal timeout expiry, timeout not
+  triggering for fast processes, child-spawns-grandchild tree cleanup,
+  simultaneous large stdout/stderr without deadlock, and deterministic
+  nonzero/failure reporting on each supported platform.
+- **Current mitigation:** Sequential execution with no timeout; Altair relies
+  on the compiler finishing. This is a known limitation, not claimed as
+  supported cancellation.
+- **Affected Altair subsystem:** Command boundary, executor, toolchain backend,
+  diagnostics/exit reporting.
+- **Dependencies:** Nirqoba runtime and stdlib process implementation for
+  Windows Job Objects and POSIX process groups.
+
+### 8. Filesystem atomic replacement and advisory file locking
+
+- **Status:** BLOCKED: Awaiting Nirqoba implementation
+- **Capability name:** Documented atomic file write/replace and advisory
+  cross-process file locking.
+- **Observed reproduction and evidence:**
+  - Nirqoba `1.1-stable` `fs` provides `rename`, `copy_file`, `move_file`,
+    `metadata`, `same_file`, `create_temp_file`/`create_temp_dir`, `walk`, and
+    basic read/write operations, but no documented atomic write/replace
+    primitive and no file locking API.
+  - Altair's `build_state.save_state` writes a `.tmp` sibling and calls
+    `fs.rename`, removing the temp file on failure. This is best-effort
+    atomicity only.
+- **Expected behavior:** A documented atomic replace operation that writes a
+  temporary file in the same directory, flushes/syncs as required, and
+  atomically replaces the destination, with documented Windows and POSIX
+  behavior. Advisory locks (`lock_shared`, `lock_exclusive`, `try_lock`,
+  `unlock`) allow cooperating processes (builds, caches) to coordinate safely.
+- **Actual behavior:** Concurrent Altair processes writing the same project
+  state are not coordinated; the last writer wins, and failed or partial state
+  is rejected by validation on the next load. Crash-time durability guarantees
+  are not documented.
+- **Required API and semantics (minimal complete foundation):**
+  - `write_atomic(path, bytes)` (naming follows stdlib conventions) with
+    same-directory temp creation, sync, atomic rename, cleanup on failure, and
+    explicit typed errors.
+  - Advisory lock API over an opened file or path with shared/exclusive/try
+    semantics, release on close/drop, and documented behavior across processes
+    and platforms.
+  - Guarantees that readers see either the old complete file or the new
+    complete file, never a partial write.
+- **Integration requirements:** Altair will use `write_atomic` for build state
+  (and future caches) and locks around state/cache updates, removing its
+  best-effort temp-plus-rename code once verified.
+- **Validation requirements:** Tests for atomic replacement under simulated
+  write/rename failure, concurrent reader/writer behavior, cross-process lock
+  exclusion and release on process exit, and cleanup of temp files on failure
+  on each supported platform.
+- **Current mitigation:** Altair writes a temporary sibling, renames it, and
+  validates state on load; corrupt or partial state is discarded and rebuilt.
+  Concurrent builds are not coordinated.
+- **Affected Altair subsystem:** Build state persistence, fingerprint/cache
+  files, future package/lockfile writes.
+- **Dependencies:** Nirqoba `fs`/`file` runtime implementation and platform
+  locking primitives (Windows `ReplaceFile`/`MoveFileEx` and file locks; POSIX
+  `rename`/`fsync` and `flock`/`fcntl`).
+
+---
+
+### Relationship to the Altair-side record
+
+Altair's `docs/TODO.md` records these same blockers from the consumer side,
+including the `PLAN004` rejection for non-executable output kinds, the
+declarative-only scripting model, the `is Result.Ok/Err` workaround, flat
+column storage, and best-effort state persistence. When any entry above is
+implemented and independently verified, update this file and Altair's
+`docs/TODO.md` together, remove the corresponding workaround, and add the
+validation coverage listed in the entry.
+
+---
 
 ## TOML typed access and file loading (Micro-Phases 19-20) limitations
 
@@ -1311,3 +1777,218 @@ Limitations and deferred work:
   rerun; see `docs/VERSION_LOG_v2.md` for exact numbers. The pre-existing
   uncommitted GPU documentation changes in the workspace were left
   untouched.
+
+## TUI framework (`NirqoTUI`) requirements and `1.1-stable` limitations (2026-12-25)
+
+**Status:** exploratory audit only; no NirqoTUI implementation exists yet
+(the `NirqoTUI` workspace holds a placeholder `README.md`). This section
+records what the installed `1.1-stable` terminal layer lacks for a smooth,
+multi-color, premium TUI framework, and the framework-side workarounds
+available through FFI.
+
+- **Verified toolchain:** `Nirqoba version 1.1-stable` (LLVM/MLIR `23.1.4`,
+  target `x86_64-pc-windows-msvc`), installed under
+  `C:\Program Files\Nirqoba`.
+- **Pinned scope:** conclusions describe the installed
+  `lib/std/terminal.nrqba` (243 lines). The newer checkout (`1.134-beta`
+  capability-gated terminal module and `platform` module) was not treated
+  as shipped `1.1-stable` behavior.
+- **Method:** source inspection of installed `lib/std/terminal.nrqba`,
+  `lib/std/io.nrqba`, `lib/std/time.nrqba` and the installed docs, plus
+  compiled probes in
+  `C:\Users\USER\AppData\Local\Temp\opencode\nirqotui-audit\` (FFI, text,
+  output ordering, throughput, sleep timing, raw-mode and injected-input
+  console probes).
+- **Verdict:** the language, runtime and FFI are sufficient to build
+  NirqoTUI if it ships its own terminal backend; the shipped
+  `std/terminal` module is insufficient for a TUI-grade framework.
+
+### Verified foundations (not limitations)
+
+- Native compiler produces working executables; Win32 FFI works with
+  `@repr(C)` structs, out-pointers, `__stdcall`, callbacks
+  (`SetConsoleCtrlHandler`) and no extra link flags. Probes reached
+  `GetConsoleScreenBufferInfo`, `ReadConsoleInputW`, `GetConsoleOutputCP`
+  and `SetConsoleOutputCP`, `WaitForSingleObject` and
+  `SetConsoleCtrlHandler`.
+- `io.write_stdout` writes exact bytes and bypasses CRT buffering;
+  `string_builder` (`new`/`append`/`build`) and
+  `string.from_int`/`from_float` work.
+- UTF-8 literals survive intact (`Aé中😀B`: 11 bytes, 5 code points,
+  `text_codec.valid_utf8` true); `text.code_point_count` works.
+- Path dependencies with a `[lib]` manifest entry build and run (a
+  consumer project imported `tuiprobe` from `../dep-lib`). No registry or
+  version-resolution mechanism was found.
+- Throughput with stdout redirected to NUL: a 10,000-byte frame cost about
+  34 µs via `io.write_stdout` and about 76 µs via one `write_ansi`; a
+  small `write_ansi` call cost about 3 µs. These are indicative
+  measurements on one machine, not a console benchmark.
+- Raw mode entered and restored on a real hidden console: input mode
+  `503 -> 1016 -> 503` exactly; `enable_raw_mode` succeeded and
+  `disable_raw_mode` restored the saved mode.
+
+### Critical limitations
+
+- **C1. Input is lossy for all non-ASCII text; surrogate pairs
+  desynchronize the queue.**
+  - Observed on a real hidden console with injected `KEY_EVENT` records:
+    `A` returned `char=65`; `é` (U+00E9) returned `char=130` (CP850 byte);
+    `中` (U+4E2D) returned `char=63` (`?`); `€` (U+20AC) returned `char=63`;
+    lone high surrogate U+D83D produced no event and left the queue empty;
+    lone low surrogate U+DE00 returned `char=63` and left 2 pending records,
+    after which subsequent normal keys arrived one event late until the
+    extra record was drained.
+  - Cause: `poll_key` uses `ReadConsoleInputA` and returns `character()`
+    truncated to the low byte; the console converts input through the
+    active code page instead of delivering UTF-16.
+  - Impact: accented, CJK, emoji and IME input is broken in any TUI text
+    field, and a surrogate pair can leave a backlog that shifts later
+    events.
+  - Required fix (framework-side via FFI): read with `ReadConsoleInputW`,
+    pair UTF-16 surrogates, and keep an own input queue.
+
+- **C2. Resize events are silently discarded.**
+  - Observed: an injected `WINDOW_BUFFER_SIZE_EVENT` was consumed by
+    `poll_key` (`pending 1 -> 0`) and returned `is_present = 0`.
+  - Impact: no resize notification; responsive layout is impossible from
+    the std API.
+  - Fix: handle the record in an own input reader or poll
+    `GetConsoleScreenBufferInfo` via FFI.
+
+- **C3. Key-up events are returned as presses; `repeat_count` is ignored;
+  no blocking wait or timeout.**
+  - Observed: a key-up record returned `present=1, down=0`. `poll_key`
+    only offers non-blocking polling.
+  - Impact: every keystroke yields a phantom event; repeat handling relies
+    on the host record stream; the framework must own the event loop
+    (`WaitForSingleObject(input, timeout)` via FFI plus
+    `time.monotonic_us`).
+  - Secondary source finding: `poll_key` only finds the next key event and
+    ignores all other record types.
+
+- **C4. No safe terminal restore path.**
+  - `Terminal` has no `Drop`, no alternate-screen handling, and no
+    documented panic/exit restoration. Source reading also shows
+    `enable_raw_mode` does not roll back the stdout VT mode if the stdin
+    mode change fails.
+  - Impact: a panic, early return or forced kill can leave the shared
+    console in raw mode and/or styled state.
+  - Fix: an explicit session guard with cleanup on every exit path plus a
+    `SetConsoleCtrlHandler` callback (FFI verified working).
+
+- **C5. The output code page is never set.**
+  - Observed on the audit machine: `GetConsoleOutputCP()` returned 850
+    after creating the terminal; the module never calls
+    `SetConsoleOutputCP`.
+  - Impact: UTF-8 box drawing, icons and wide characters render as
+    mojibake on classic conhost unless the application switches to CP65001
+    or writes through `WriteConsoleW`.
+  - Fix: set CP 65001 for the session (save and restore the original) or
+    use `WriteConsoleW` via FFI.
+
+### High limitations
+
+- **H1. Output ordering breaks when mixing color/move helpers with direct
+  writes.**
+  - Observed with redirected stdout: after
+    `set_fg_rgb(255, 128, 0)` followed by
+    `io.write_stdout("DIRECT_TEXT")` and `flush`, the bytes were
+    `DIRECT_TEXT` followed by `ESC[38;2;255;128;0mESC[0m`.
+  - Cause: `set_fg_rgb`, `set_bg_rgb` and `move_cursor` use CRT-buffered
+    `printf` without flushing; `write_ansi`/`flush` use CRT `fflush`;
+    `io.write_stdout` writes directly.
+  - Impact: the std style helpers cannot safely be combined with batched
+    `io.write_stdout` frames.
+  - Fix: build own SGR strings and emit one frame write; do not mix the
+    two output paths without a flush boundary.
+
+- **H2. Color and style support is truecolor SGR only.**
+  - Only `38;2;r;g;b` and `48;2;r;g;b` are emitted. There is no
+    16-color or 256-color fallback, no `NO_COLOR` or terminal capability
+    detection, no bold/italic/underline/reverse attributes, no hyperlinks,
+    no synchronized output (`ESC[?2026h`/`l`), no alternate screen,
+    cursor-shape or title API.
+  - Impact: "multi-color" exists only as raw truecolor SGR; premium
+    styling and graceful downgrade must be built from scratch.
+  - Fix: an internal style model with depth tiers and one SGR serializer.
+
+- **H3. `time.sleep_ms` is too coarse for 60 fps pacing.**
+  - Observed averages: `sleep_ms(1)` about 15.6 ms (500 iterations),
+    `sleep_ms(8)` about 15.7 ms (100 iterations), `sleep_ms(16)` about
+    30.1 ms (60 iterations).
+  - Impact: a naive `sleep_ms(16)` frame loop runs near 33 fps, and
+    `sleep_ms(8)` has roughly 15 ms jitter.
+  - Fix: a deadline loop using `monotonic_us` with
+    `WaitForSingleObject(input, timeout_ms)` (FFI), optionally with short
+    spin compensation.
+
+- **H4. Windows-only backend.**
+  - All of `terminal.nrqba` uses the Windows Console API; no POSIX/macOS
+    backend exists. The newer `1.134-beta` checkout gates `terminal` on a
+    capability and also states that no POSIX terminal backend is
+    implemented; installed `1.1-stable` has no POSIX path at all.
+  - Impact: cross-platform TUI requires a separate POSIX backend
+    (`termios`/`ioctl` plus an ANSI input parser) behind the same
+    interface.
+
+- **H5. No display-width or grapheme-cluster support in the installed
+  stdlib.**
+  - No East Asian width, combining-mark, ZWJ emoji segmentation or
+    `wcwidth` equivalent was found in the installed `lib/std` or
+    `lib/win32`. `text_codec` provides UTF-8 validity only and
+    `code_point_count` counts code points, not columns. Compiler docs
+    state that frontend columns count UTF-8 bytes and that full grapheme
+    counting is planned for a later phase.
+  - Impact: cell-grid layout, cursor movement and diffing must ship their
+    own width tables and cluster segmentation rules.
+
+### Medium and low limitations
+
+- **M1. No mouse, focus, bracketed paste or escape-sequence parsing.**
+  `poll_key` returns only key events and ignores mouse/window records; no
+  mouse input mode is enabled; there is no key-name table. Arrow/function
+  keys and VT input sequences need own mapping and parsing.
+- **M2. Distribution is source/path dependencies only.** Path
+  dependencies with a `[lib]` entry work, but the `1.1-stable` CLI
+  (`build`, `run`, `check`, `test`, `new`, `version`) exposes no package
+  registry, version resolution or lockfile mechanism.
+- **L1. Unverified or out of scope for this audit:** live 60 fps on a
+  physical console, physical keyboard/IME and ConPTY/Windows Terminal
+  input, and the `nirqoba test` runner semantics were not measured. The
+  console probes used synthetic input records on a hidden real console.
+- **L2. Language ergonomics friction (non-blocking):** explicit numeric
+  casts on literal arguments, `borrow ptr` for non-owning pointer
+  parameters, and `T[N] name = [...]` fixed-array type syntax. None of
+  these blocks the framework design.
+
+### Requirement checklist
+
+| Requirement | `1.1-stable` state | What NirqoTUI must build |
+|---|---|---|
+| Smooth 60 fps, no flicker | Bandwidth is fine; pacing is coarse; no diff, alternate screen or sync output | Cell-buffer diff, single frame write, deadline loop, alternate screen, `ESC[?2026h`/`l` |
+| Multi-color | Truecolor SGR only; unbuffered helpers; no downgrade | Style model, depth tiers (truecolor/256/16/mono), own SGR serializer |
+| Unicode text | Output needs CP65001/`WriteConsoleW`; input is lossy via `ReadConsoleInputA` | `ReadConsoleInputW` plus surrogate handling; width tables and grapheme segmentation |
+| Events | No resize, mouse, paste or focus; key-up and repeats mishandled | Own input loop on `ReadConsoleInputW`, `WaitForSingleObject`, mapping/parser |
+| Clean lifecycle | No `Drop`/panic/exit restoration; partial raw-mode rollback gap | Session guard, ctrl handler, saved-state restore |
+| Cross-platform | None (Windows only) | POSIX backend behind a common interface |
+| Packaging | Local `[lib]` path dependencies only; no registry | Git remote and documented path dependency for now |
+
+### Acceptance criteria for closing these limitations
+
+1. A `NirqoTUI` terminal core over `ReadConsoleInputW` and
+   `WriteConsoleW`/CP65001 output, verified on a real console: non-ASCII
+   input (`é`, `中`, `€`, and an emoji surrogate pair) round-trips as code
+   points; no input records remain after a lone surrogate; key-up is
+   filtered; `repeat_count` is expanded; resize is delivered to the app.
+2. A 60 fps frame loop sustained on a real console using `monotonic_us`
+   plus an input wait timeout, with one batched frame write per frame and
+   no ordering hazard between style and text.
+3. Session cleanup verified across normal exit, panic/error path and
+   Ctrl+C: original input mode, cursor, color, code page and (if enabled)
+   alternate screen are restored.
+4. Color-depth fallback works for truecolor, 256, 16 and monochrome
+   output; width handling is verified for wide CJK, combining marks and
+   emoji clusters.
+5. Cross-platform milestone: a POSIX `termios` plus ANSI backend behind
+   the same terminal interface, if cross-platform support is in scope for
+   the first release.

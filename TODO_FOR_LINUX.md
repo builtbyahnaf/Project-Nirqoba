@@ -96,7 +96,7 @@ The prior native Linux validation for `1.095-psi` (unit `1008/1008`,
 integration/memory-model `1481/1492` with `11` platform/Vulkan skips, stress
 `3/3`, PGO `2/2`) remains in git history; the run above supersedes it for the
 current tree. Linux validation is not a substitute for Windows x64 validation
-of the Windows-only source changed in `1.098-psi` (see `TODO.md`).
+of the Windows-only source changed in `1.098-psi` (see `docs/TODO.md`).
 
 ## Resolved defect: LNX-01
 
