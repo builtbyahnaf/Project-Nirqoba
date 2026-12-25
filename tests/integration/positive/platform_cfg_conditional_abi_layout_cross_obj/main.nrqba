@@ -1,0 +1,22 @@
+// Target-specific @repr(C) layout emitted as an object for a Linux target from
+// a Windows host: only Linux fields contribute to size and alignment.
+@repr(C)
+public struct AbiRecord {
+    public int tag;
+    @cfg(os("windows"))
+    public int handle;
+    @cfg(os("linux"))
+    public int fd;
+    @cfg(os("linux"))
+    public int flags;
+    @cfg(os("windows"))
+    public ptr byte reserved;
+}
+
+static_assert(sizeof(AbiRecord) == 24, "linux record layout is 24 bytes");
+static_assert(alignof(AbiRecord) == 8, "linux record alignment is 8 bytes");
+
+int function main() {
+    let AbiRecord record = AbiRecord { tag: 1, fd: 2, flags: 3 };
+    return record.tag + record.fd + record.flags;
+}
