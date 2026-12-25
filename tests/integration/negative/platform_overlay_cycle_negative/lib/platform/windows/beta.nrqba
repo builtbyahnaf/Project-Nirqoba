@@ -1,0 +1,3 @@
+import alpha;
+
+public int function beta_value() { return alpha.alpha_value(); }

@@ -1,0 +1,3 @@
+import alpha;
+
+int function main() { return 0; }

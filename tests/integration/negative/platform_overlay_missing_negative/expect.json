@@ -1,0 +1,9 @@
+{
+  "mode": "check",
+  "platforms": ["win32"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2020",
+  "expect_stderr_contains": [
+    "module 'missing_backend' has no applicable platform implementation for target 'x86_64-pc-windows-msvc' under lib/platform"
+  ]
+}

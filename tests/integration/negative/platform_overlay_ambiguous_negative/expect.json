@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "platforms": ["win32"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2019",
+  "expect_stderr_contains": [
+    "ambiguous platform implementation for module 'platform_backend'",
+    "'msvc'",
+    "'windows'"
+  ]
+}

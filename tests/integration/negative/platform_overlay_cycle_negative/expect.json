@@ -1,0 +1,7 @@
+{
+  "mode": "check",
+  "platforms": ["win32"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3029",
+  "expect_stderr_contains": ["cyclic module dependency detected"]
+}
