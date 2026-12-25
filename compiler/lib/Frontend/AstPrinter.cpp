@@ -538,6 +538,19 @@ class Printer {
         print_block(scope.body());
         return;
       }
+      case Stmt::Kind::Verify: {
+        const auto& verify = static_cast<const VerifyStmt&>(statement);
+        indent();
+        out_ << "verify\n";
+        ++depth_;
+        for (const VerifyClause& clause : verify.clauses()) {
+          indent();
+          out_ << (clause.kind == VerifyClauseKind::Require ? "require " : "assert ")
+               << expression(*clause.condition) << "\n";
+        }
+        --depth_;
+        return;
+      }
       case Stmt::Kind::Expression: {
         const auto& expression_statement = static_cast<const ExprStmt&>(statement);
         indent();
