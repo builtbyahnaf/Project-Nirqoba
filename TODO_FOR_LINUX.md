@@ -967,3 +967,84 @@ and test results for all portable unit/integration/stress checks, explicit
 platform skips for Windows-only fixtures, and no Linux event/timer validation
 claimed before those results exist. Until then, Linux native validation
 remains deferred exactly as stated above.
+
+---
+
+## `1.151-beta` deferred Linux validation (runtime hardening, HMMM/CDMM performance) (not validated)
+
+### Scope of the `1.151-beta` changes that need Linux validation
+
+- **Opened-handle identity and truncation:** new runtime APIs
+  `nrq_fs_file_same` and `nrq_fs_file_truncate` in
+  `runtime/include/nirqoba/runtime/fs_ops.h`, Windows
+  `runtime/src/fs.cpp`, and Linux source `runtime/src/fs_linux.cpp`; std
+  `File.same_file` / `File.truncate` in `lib/std/fs.nrqba`. The Linux source
+  uses `fstat` (`st_dev`/`st_ino`) and `ftruncate`; it was not compiled or run
+  natively for this milestone. The new unit tests
+  `HandleIdentityDetectsHardLinksAndDistinctFiles` and
+  `HandleTruncateResizesAndPreservesOffset` in
+  `tests/unit/fs_stream_test.cpp` must pass on Linux, including read-only
+  denial and preserved offset.
+- **Handle-safe GZIP same-path flow:**
+  `lib/std/compression.nrqba` opens the destination without `open_truncate`,
+  compares open handles, rejects aliases before truncating, then uses
+  `writer.truncate(0)` before writing. Native Linux validation must cover
+  `std_fs_handle_identity_truncate`,
+  `std_compression_gzip_truncate_existing`, and the existing
+  `std_compression_gzip_same_path_alias` where platform guards apply; aliases,
+  existing longer destinations, missing files and cleanup must behave as
+  documented in `docs/compression.md`.
+- **Direct builder range copy:** compiler/Sema/lowering
+  `string_builder.append_range` plus
+  `nrq_string_builder_append_range` in
+  `runtime/src/string_linux.cpp`; fixture
+  `tests/integration/positive/string_builder_append_range` must compile and
+  pass natively, including invalid/empty ranges and growth across appends.
+- **JSON hot paths and checked serialization:** `lib/std/json.nrqba` changes
+  (slot-table `index_rehash`, `INDEX_SHRINK_MIN_CAPACITY` shrink-to-floor,
+  conservative `may_be_unserializable` hint, one-pass `write_node_strict`,
+  validate-first fallback, parser helpers). Validate
+  `std_json_api`, `std_json_conformance`, `std_json_index_invariants` (2500-key
+  shrink block) and `std_json_serialization_checked` natively, preserving
+  RFC 8259 output, UTF-8 handling and entry order.
+- **HMMM/CDMM performance evidence:** the paired stdlib benchmark record
+  `benchmarks/stdlib_perf/results-1.151-beta-windows-x64.json` is Windows x64
+  only. `docs/memory-model/hmmm-performance.md` and
+  `benchmarks/stdlib_perf/README.md` record observed wins and regressions; no
+  Linux speedup, regression or allocator claim may be inferred from them.
+
+### Required native Linux checks
+
+```sh
+# after a native Linux configure/build of this tree, for example build/linux-1151
+./build/linux-1151/tests/nirqoba_unit_tests FsStreamRuntimeTest
+./build/linux-1151/tests/nirqoba_unit_tests
+
+python3 tests/run_tests.py --compiler build/linux-1151/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 \
+  --filter 'std_fs_handle_identity_truncate|std_compression_gzip_truncate_existing|std_compression_gzip_same_path_alias|string_builder_append_range|std_json_api|std_json_conformance|std_json_index_invariants|std_json_serialization_checked'
+
+# Windows-only fixtures must be reported as explicit skips, not passes.
+# Re-run existing cleanup, archive, process and concurrency filters as
+# regression coverage when the Linux host is available.
+```
+
+If a paired stdlib benchmark is desired on Linux, build with the native
+compiler and run:
+
+```sh
+python3 benchmarks/stdlib_perf/run_paired.py \
+  --baseline-rev 81e6c3b2 --candidate-rev worktree \
+  --sessions 6 --warmup 1 \
+  --out benchmarks/stdlib_perf/results-1.151-beta-linux-x64.json
+```
+
+Record the distribution/kernel, CPU, compiler, CMake/Ninja/Python/LLVM
+versions and exact commit hash; do not reuse the `1.1-stable` Linux run as
+validation for `1.151-beta`. Expected exit criteria: the new handle APIs and
+Linux `append_range` compile and pass native unit/integration fixtures, JSON
+and compression fixtures pass without regressions, Windows-only fixtures are
+explicitly skipped rather than counted as passes, and any benchmark result is
+reported with paired dispersion/win counts and the same acceptance caveats as
+the Windows record. Until then, native Linux validation for `1.151-beta`
+remains deferred.
