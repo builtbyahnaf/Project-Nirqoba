@@ -372,3 +372,229 @@ TEST(FutureTest, DestroyWaitsForImmediateContinuationOnSettledFuture) {
   ASSERT_EQ(nrq_future_live_count(), baseline);
   g_blocking_context.store(nullptr, std::memory_order_release);
 }
+
+namespace {
+struct FutureContextCounts {
+  std::atomic<int> calls{0};
+  std::atomic<int> releases{0};
+  std::atomic<int64_t> observed{-999};
+  int64_t value = 0;
+  void* future = nullptr;
+};
+
+void future_context_continuation(int64_t value, void* context) {
+  auto* state = static_cast<FutureContextCounts*>(context);
+  state->calls.fetch_add(1, std::memory_order_relaxed);
+  state->observed.store(value, std::memory_order_relaxed);
+}
+
+void future_context_release(void* context) {
+  static_cast<FutureContextCounts*>(context)->releases.fetch_add(
+      1, std::memory_order_relaxed);
+}
+
+void future_release_completes(void* context) {
+  auto* state = static_cast<FutureContextCounts*>(context);
+  state->releases.fetch_add(1, std::memory_order_relaxed);
+  if (state->future != nullptr) nrq_future_complete(state->future, 77);
+}
+
+struct BlockingFutureContext {
+  std::atomic<bool> started{false};
+  std::atomic<bool> release{false};
+  std::atomic<bool> finished{false};
+  void* future = nullptr;
+  std::atomic<int32_t> clear_result{-99};
+};
+
+void blocking_future_context_continuation(int64_t, void* context) {
+  auto* state = static_cast<BlockingFutureContext*>(context);
+  state->started.store(true, std::memory_order_release);
+  while (!state->release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  state->finished.store(true, std::memory_order_release);
+}
+
+void self_clearing_future_continuation(int64_t, void* context) {
+  auto* state = static_cast<BlockingFutureContext*>(context);
+  state->clear_result.store(nrq_future_clear_then(state->future),
+                            std::memory_order_release);
+  state->finished.store(true, std::memory_order_release);
+}
+}  // namespace
+
+TEST(FutureTest, BorrowedContextContinuationRunsWithValueAndClearDeregisters) {
+  void* future = nrq_future_create();
+  ASSERT_NE(future, nullptr);
+  FutureContextCounts counts;
+  counts.value = 42;
+  ASSERT_EQ(nrq_future_then_ctx(future, &future_context_continuation, &counts),
+            int32_t{1});
+  ASSERT_EQ(nrq_future_clear_then(future), int32_t{1});
+  ASSERT_EQ(nrq_future_clear_then(future), int32_t{0});
+  ASSERT_EQ(nrq_future_complete(future, 5), int32_t{1});
+  ASSERT_EQ(counts.calls.load(), 0);
+
+  ASSERT_EQ(nrq_future_then_ctx(future, &future_context_continuation, &counts),
+            int32_t{1});
+  // The future is already settled, so the new continuation runs immediately
+  // with the stored value and the borrowed context.
+  ASSERT_EQ(counts.calls.load(), 1);
+  ASSERT_EQ(counts.observed.load(), int64_t{5});
+  ASSERT_EQ(nrq_future_clear_then(future), int32_t{0});
+  nrq_future_destroy(future);
+}
+
+TEST(FutureTest, OwnedContextReleasedExactlyOnceAfterContinuation) {
+  void* future = nrq_future_create();
+  ASSERT_NE(future, nullptr);
+  FutureContextCounts counts;
+  ASSERT_EQ(nrq_future_then_owned(future, &future_context_continuation, &counts,
+                                  &future_context_release),
+            int32_t{1});
+  ASSERT_EQ(counts.releases.load(), 0);
+  ASSERT_EQ(nrq_future_complete(future, 123), int32_t{1});
+  ASSERT_EQ(counts.calls.load(), 1);
+  ASSERT_EQ(counts.observed.load(), int64_t{123});
+  ASSERT_EQ(counts.releases.load(), 1);
+  nrq_future_destroy(future);
+  ASSERT_EQ(counts.releases.load(), 1);
+}
+
+TEST(FutureTest, OwnedContextOnSettledFutureRunsThenReleasesImmediately) {
+  void* future = nrq_future_create();
+  ASSERT_NE(future, nullptr);
+  ASSERT_EQ(nrq_future_complete(future, 8), int32_t{1});
+  FutureContextCounts counts;
+  ASSERT_EQ(nrq_future_then_owned(future, &future_context_continuation, &counts,
+                                  &future_context_release),
+            int32_t{1});
+  ASSERT_EQ(counts.calls.load(), 1);
+  ASSERT_EQ(counts.observed.load(), int64_t{8});
+  ASSERT_EQ(counts.releases.load(), 1);
+  nrq_future_destroy(future);
+  ASSERT_EQ(counts.releases.load(), 1);
+}
+
+TEST(FutureTest, OwnedContextReleasedOnRuntimeShutdownForPendingRegistration) {
+  const int64_t baseline = nrq_future_live_count();
+  void* future = nrq_future_create();
+  ASSERT_NE(future, nullptr);
+  FutureContextCounts counts;
+  ASSERT_EQ(nrq_future_then_owned(future, &future_context_continuation, &counts,
+                                  &future_context_release),
+            int32_t{1});
+  ASSERT_EQ(counts.releases.load(), 0);
+  nrq_runtime_shutdown();
+  ASSERT_EQ(counts.calls.load(), 0);
+  ASSERT_EQ(counts.releases.load(), 1);
+  ASSERT_EQ(nrq_future_live_count(), baseline);
+}
+
+TEST(FutureTest, ClearThenReleasesOwnedContext) {
+  void* future = nrq_future_create();
+  ASSERT_NE(future, nullptr);
+  FutureContextCounts counts;
+  ASSERT_EQ(nrq_future_then_owned(future, &future_context_continuation, &counts,
+                                  &future_context_release),
+            int32_t{1});
+  ASSERT_EQ(nrq_future_clear_then(future), int32_t{1});
+  ASSERT_EQ(counts.releases.load(), 1);
+  ASSERT_EQ(counts.calls.load(), 0);
+  ASSERT_EQ(nrq_future_complete(future, 4), int32_t{1});
+  ASSERT_EQ(counts.calls.load(), 0);
+  nrq_future_destroy(future);
+  ASSERT_EQ(counts.releases.load(), 1);
+}
+
+TEST(FutureTest, ReplacedOwnedContextReleasedBeforeReplacementInstalls) {
+  void* future = nrq_future_create();
+  ASSERT_NE(future, nullptr);
+  FutureContextCounts old_context;
+  FutureContextCounts new_context;
+  ASSERT_EQ(nrq_future_then_owned(future, &future_context_continuation,
+                                  &old_context, &future_context_release),
+            int32_t{1});
+  ASSERT_EQ(nrq_future_then_owned(future, &future_context_continuation,
+                                  &new_context, &future_context_release),
+            int32_t{1});
+  // The replaced owned context is released before the new registration call
+  // returns, and the replaced continuation never runs.
+  ASSERT_EQ(old_context.releases.load(), 1);
+  ASSERT_EQ(old_context.calls.load(), 0);
+  ASSERT_EQ(new_context.releases.load(), 0);
+  ASSERT_EQ(nrq_future_complete(future, 321), int32_t{1});
+  ASSERT_EQ(old_context.calls.load(), 0);
+  ASSERT_EQ(new_context.calls.load(), 1);
+  ASSERT_EQ(new_context.observed.load(), int64_t{321});
+  ASSERT_EQ(new_context.releases.load(), 1);
+  nrq_future_destroy(future);
+  ASSERT_EQ(new_context.releases.load(), 1);
+}
+
+TEST(FutureTest, ReleaseDuringReplacementSettlesFutureAndRunsReplacement) {
+  void* future = nrq_future_create();
+  ASSERT_NE(future, nullptr);
+  FutureContextCounts old_context;
+  old_context.future = future;
+  FutureContextCounts new_context;
+  ASSERT_EQ(nrq_future_then_owned(future, &future_context_continuation,
+                                  &old_context, &future_release_completes),
+            int32_t{1});
+  // Replacing releases old_context; that release completes the future, so the
+  // replacement install observes a settled future and runs immediately.
+  ASSERT_EQ(nrq_future_then_ctx(future, &future_context_continuation,
+                                &new_context),
+            int32_t{1});
+  ASSERT_EQ(old_context.releases.load(), 1);
+  ASSERT_EQ(old_context.calls.load(), 0);
+  ASSERT_EQ(new_context.calls.load(), 1);
+  ASSERT_EQ(new_context.observed.load(), int64_t{77});
+  ASSERT_EQ(nrq_future_status(future), int64_t{NRQ_FUTURE_COMPLETED});
+  nrq_future_destroy(future);
+}
+
+TEST(FutureTest, ClearThenWaitsForContinuationRunningOnAnotherThread) {
+  void* future = nrq_future_create();
+  ASSERT_NE(future, nullptr);
+  BlockingFutureContext state;
+  ASSERT_EQ(nrq_future_then_ctx(future, &blocking_future_context_continuation,
+                                &state),
+            int32_t{1});
+  std::thread completer([&] { nrq_future_complete(future, 9); });
+  while (!state.started.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  std::atomic<bool> cleared{false};
+  std::atomic<int32_t> clear_result{-99};
+  std::thread clearer([&] {
+    clear_result.store(nrq_future_clear_then(future), std::memory_order_release);
+    cleared.store(true, std::memory_order_release);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  ASSERT_TRUE(!cleared.load(std::memory_order_acquire));
+  state.release.store(true, std::memory_order_release);
+  completer.join();
+  clearer.join();
+  ASSERT_TRUE(cleared.load(std::memory_order_acquire));
+  ASSERT_TRUE(state.finished.load(std::memory_order_acquire));
+  // The running continuation had already been claimed, so nothing pending was
+  // removed; the wait was for the borrowed context to become safe to free.
+  ASSERT_EQ(clear_result.load(), int32_t{0});
+  nrq_future_destroy(future);
+}
+
+TEST(FutureTest, ClearThenFromOwnContinuationReturnsZeroWithoutDeadlock) {
+  void* future = nrq_future_create();
+  ASSERT_NE(future, nullptr);
+  BlockingFutureContext state;
+  state.future = future;
+  ASSERT_EQ(nrq_future_then_ctx(future, &self_clearing_future_continuation,
+                                &state),
+            int32_t{1});
+  ASSERT_EQ(nrq_future_complete(future, 3), int32_t{1});
+  ASSERT_TRUE(state.finished.load(std::memory_order_acquire));
+  ASSERT_EQ(state.clear_result.load(), int32_t{0});
+  nrq_future_destroy(future);
+}
