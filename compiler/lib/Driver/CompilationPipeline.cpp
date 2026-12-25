@@ -36,6 +36,7 @@
 #include "nirqoba/Driver/ProcessRunner.h"
 #include "nirqoba/Frontend/AstPrinter.h"
 #include "nirqoba/Lowering/PassPipeline.h"
+#include "nirqoba/Platform/TargetPlatform.h"
 #include "nirqoba/Lowering/RegisterDialects.h"
 #include "nirqoba/Lowering/TirToMlir.h"
 #include "nirqoba/Sema/TypeChecker.h"
@@ -370,6 +371,48 @@ int run_pipeline(const PipelineOptions& options,
     }
   }
 
+  // Target resolution comes before module loading because the target decides
+  // `@cfg(...)` predicates, the compile-time capability set, which search paths
+  // apply and whether an executable can be linked at all.
+  OptimizationOptions backend_options;
+  backend_options.level = options.optimization_level;
+  backend_options.ipo = options.ipo_mode;
+  backend_options.pgo = options.pgo_mode;
+  backend_options.pgo_profile_path = options.pgo_profile_path;
+  backend_options.pgo_cold = options.pgo_cold_mode;
+  backend_options.target_profile = options.target_profile;
+  backend_options.target_triple = options.target_triple;
+  backend_options.target_cpu = options.target_cpu;
+  backend_options.target_features = options.target_features;
+  backend_options.remarks = !options.emit_remarks
+      ? RemarkMode::None
+      : (options.remarks_missed_only ? RemarkMode::Missed
+                                     : RemarkMode::All);
+  backend_options.remark_filter = options.remark_filter;
+
+  TargetConfiguration target_config;
+  if (!resolve_target_configuration(backend_options, target_config,
+                                    diagnostics)) {
+    render_diagnostics(diagnostics, no_sources, render_options_for(options));
+    return 1;
+  }
+
+  TargetPlatform target_platform =
+      build_target_platform(target_config.triple, host_target_triple());
+  if (!apply_capability_overrides(target_platform, options.capability_overrides,
+                                  diagnostics)) {
+    render_diagnostics(diagnostics, no_sources, render_options_for(options));
+    return 2;
+  }
+  if (!target_platform.link_supported && options.emit == EmitKind::Exe) {
+    diagnostics.error(
+        diag::kCrossTargetLinkUnsupported, SourceLocation{},
+        "cannot link an executable for target '" + target_config.triple +
+            "': " + target_platform.link_support_note);
+    render_diagnostics(diagnostics, no_sources, render_options_for(options));
+    return 2;
+  }
+
   // Step 2: build the module graph. The resolver parses every reachable file,
   // reports cycles and missing modules, and returns the modules in dependency
   // order so a consumer is always checked after the module it imports.
@@ -398,9 +441,12 @@ int run_pipeline(const PipelineOptions& options,
       if (fs::is_directory(std_directory)) {
         search_paths.push_back(std_directory);
         search_paths.push_back(std_directory / "collections");
-        const fs::path win32_directory = directory / "lib" / "win32";
-        if (fs::is_directory(win32_directory))
-          search_paths.push_back(win32_directory);
+        // Win32 binding modules are only importable when the target is Windows.
+        if (target_platform.os == TargetOs::Windows) {
+          const fs::path win32_directory = directory / "lib" / "win32";
+          if (fs::is_directory(win32_directory))
+            search_paths.push_back(win32_directory);
+        }
         const fs::path vulkan_directory = directory / "lib" / "vulkan";
         if (fs::is_directory(vulkan_directory))
           search_paths.push_back(vulkan_directory);
@@ -442,9 +488,11 @@ int run_pipeline(const PipelineOptions& options,
       if (fs::is_directory(std_dir, ec)) {
         search_paths.push_back(std_dir);
         search_paths.push_back(std_dir / "collections");
-        const fs::path win32_dir = lib_dir / "win32";
-        if (fs::is_directory(win32_dir, ec))
-          search_paths.push_back(win32_dir);
+        if (target_platform.os == TargetOs::Windows) {
+          const fs::path win32_dir = lib_dir / "win32";
+          if (fs::is_directory(win32_dir, ec))
+            search_paths.push_back(win32_dir);
+        }
         const fs::path vulkan_dir = lib_dir / "vulkan";
         if (fs::is_directory(vulkan_dir, ec))
           search_paths.push_back(vulkan_dir);
@@ -470,6 +518,7 @@ int run_pipeline(const PipelineOptions& options,
   }
 
   ModuleResolver resolver(diagnostics, move(search_paths));
+  resolver.set_target_platform(target_platform);
   // A project's named modules are resolved before any directory is searched,
   // so a path dependency's library is found by the name its manifest gave it.
   for (const ModuleMapping& mapping : options.module_mappings)
@@ -496,6 +545,7 @@ int run_pipeline(const PipelineOptions& options,
 
   // Step 3: semantic analysis across every module.
   TypeChecker checker(diagnostics);
+  checker.set_target_platform(target_platform);
   if (!checker.check_modules(units) || diagnostics.has_errors()) {
     return fail_with(diagnostics, sources, options);
   }
@@ -628,30 +678,8 @@ int run_pipeline(const PipelineOptions& options,
     return fail_with(diagnostics, sources, options);
   }
 
-  // Configure the target before optimizing: target IR analyses drive inline
-  // costs, vector-width selection, and ABI lowering.
-  OptimizationOptions backend_options;
-  backend_options.level = options.optimization_level;
-  backend_options.ipo = options.ipo_mode;
-  backend_options.pgo = options.pgo_mode;
-  backend_options.pgo_profile_path = options.pgo_profile_path;
-  backend_options.pgo_cold = options.pgo_cold_mode;
-  backend_options.target_profile = options.target_profile;
-  backend_options.target_triple = options.target_triple;
-  backend_options.target_cpu = options.target_cpu;
-  backend_options.target_features = options.target_features;
-  backend_options.remarks = !options.emit_remarks
-      ? RemarkMode::None
-      : (options.remarks_missed_only ? RemarkMode::Missed
-                                     : RemarkMode::All);
-  backend_options.remark_filter = options.remark_filter;
-
-  TargetConfiguration target_config;
-  if (!resolve_target_configuration(backend_options, target_config,
-                                    diagnostics)) {
-    return fail_with(diagnostics, sources, options);
-  }
-
+  // The target was resolved before module loading; optimize and emit for the
+  // same configuration the front end was given.
   if (options.emit == EmitKind::LlvmRaw) {
     llvm_module->print(llvm::outs(), nullptr);
     return 0;

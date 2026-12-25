@@ -10,6 +10,7 @@
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Frontend/Ast.h"
 #include "nirqoba/Frontend/SourceFile.h"
+#include "nirqoba/Platform/TargetPlatform.h"
 
 namespace nirq {
 
@@ -39,6 +40,11 @@ class ModuleResolver {
   // resolves to this file before any directory is searched.
   void add_module_mapping(std::string name, std::filesystem::path file) {
     module_mappings_[std::move(name)] = std::move(file);
+  }
+
+  // Sets the target every parsed module evaluates `@cfg(...)` against.
+  void set_target_platform(TargetPlatform platform) {
+    target_platform_ = std::move(platform);
   }
 
   // Discovers and parses all dependencies starting from root files.
@@ -74,6 +80,7 @@ class ModuleResolver {
   std::unordered_map<std::string, std::filesystem::path> resolution_cache_;
 
   DiagnosticEngine& diagnostics_;
+  TargetPlatform target_platform_ = default_target_platform();
   std::vector<std::filesystem::path> search_paths_;
   std::unordered_map<std::string, std::unique_ptr<ModuleUnit>> loaded_modules_;
   std::unordered_map<std::string, std::vector<std::string>> dependency_edges_;

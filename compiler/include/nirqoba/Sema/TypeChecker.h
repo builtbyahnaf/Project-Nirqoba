@@ -11,6 +11,7 @@
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Frontend/Ast.h"
+#include "nirqoba/Platform/TargetPlatform.h"
 #include "nirqoba/Sema/GenericInstantiation.h"
 #include "nirqoba/Sema/SymbolTable.h"
 
@@ -281,6 +282,11 @@ struct AsyncInfo {
 class TypeChecker {
  public:
   explicit TypeChecker(DiagnosticEngine& diagnostics) : diagnostics_(diagnostics) {}
+
+  // Sets the target the platform builtins resolve against while checking.
+  void set_target_platform(TargetPlatform platform) {
+    target_platform_ = std::move(platform);
+  }
 
   bool check(Program& program);
   bool check_modules(const std::vector<std::unique_ptr<ModuleUnit>>& modules);
@@ -870,6 +876,8 @@ class TypeChecker {
   bool is_suppressed_module_qualifier(const std::string& name) const;
 
   DiagnosticEngine& diagnostics_;
+  // Target the platform builtins fold against. Defaults to the host platform.
+  TargetPlatform target_platform_ = default_target_platform();
   SymbolTable symbols_;
   Type current_return_type_;
   // Result types of the `attempt` expressions whose arms are being checked; a

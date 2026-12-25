@@ -130,8 +130,11 @@ string_view phase_for_keyword(TokenKind kind) {
   }
 }
 
-Parser::Parser(vector<Token> tokens, DiagnosticEngine& diagnostics)
-    : tokens_(move(tokens)), diagnostics_(diagnostics) {}
+Parser::Parser(vector<Token> tokens, DiagnosticEngine& diagnostics,
+               TargetPlatform platform)
+    : tokens_(move(tokens)),
+      diagnostics_(diagnostics),
+      target_platform_(move(platform)) {}
 
 const Token& Parser::peek(size_t lookahead) const {
   const size_t index = position_ + lookahead;

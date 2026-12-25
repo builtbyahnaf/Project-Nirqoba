@@ -11,12 +11,14 @@
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Frontend/Ast.h"
 #include "nirqoba/Frontend/Token.h"
+#include "nirqoba/Platform/TargetPlatform.h"
 
 namespace nirq {
 
 class Parser {
  public:
-  Parser(std::vector<Token> tokens, DiagnosticEngine& diagnostics);
+  Parser(std::vector<Token> tokens, DiagnosticEngine& diagnostics,
+         TargetPlatform platform = default_target_platform());
 
   std::unique_ptr<Program> parse_program();
 
@@ -26,6 +28,9 @@ class Parser {
   // their type arguments are known.
   std::unordered_map<std::string, Type> type_aliases_;
   std::unordered_set<std::string> declared_type_aliases_;
+  // Target the module is parsed for. `@cfg(...)` predicates read this, and a
+  // failed predicate excludes the guarded import or declaration before Sema.
+  TargetPlatform target_platform_;
 
   // Token helpers.
   const Token& peek(std::size_t lookahead = 0) const;

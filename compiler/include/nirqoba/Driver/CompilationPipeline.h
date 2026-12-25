@@ -61,6 +61,9 @@ struct PipelineOptions {
   std::string target_triple;
   std::string target_cpu = "generic";
   std::string target_features;
+  // `--capability=+name` / `--capability=-name` overrides for the compile-time
+  // capability set. Applied after the target's default capabilities are built.
+  std::vector<std::string> capability_overrides;
   bool emit_remarks = false;
   bool remarks_missed_only = false;
   std::string remark_filter;
