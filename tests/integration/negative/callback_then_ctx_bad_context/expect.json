@@ -1,0 +1,8 @@
+{
+  "mode": "build",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "[NRQ3015]",
+    "'future.then_ctx' expects a context pointer, got 'int'"
+  ]
+}

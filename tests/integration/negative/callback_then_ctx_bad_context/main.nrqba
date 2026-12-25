@@ -1,0 +1,9 @@
+void function record(int value, ptr void context) {
+}
+
+int function main() {
+    let ptr byte fut = future.create();
+    future.then_ctx(fut, record, 7);
+    future.destroy(fut);
+    return 0;
+}
