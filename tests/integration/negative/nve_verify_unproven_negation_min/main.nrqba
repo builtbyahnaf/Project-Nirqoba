@@ -1,0 +1,5 @@
+int function main() {
+    int x = -9223372036854775807 - 1;
+    verify { assert -x > 0; }
+    return 0;
+}

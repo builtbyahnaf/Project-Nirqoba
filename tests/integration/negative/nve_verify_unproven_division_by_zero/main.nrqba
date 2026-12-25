@@ -1,0 +1,6 @@
+int function main() {
+    int y = 0;
+    int x = 10 / y;
+    verify { assert x == 0; }
+    return 0;
+}

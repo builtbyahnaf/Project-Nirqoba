@@ -1,0 +1,7 @@
+int function main() {
+    int x = 300;
+    verify {
+        assert (x as uint8) == (44 as uint8);
+    }
+    return 0;
+}

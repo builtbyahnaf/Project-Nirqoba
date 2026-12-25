@@ -1,0 +1,6 @@
+// Wrapping is rejected before the algebra can rewrite the expression.
+int function main() {
+    int x = 9223372036854775807;
+    verify { assert x + 1 - 1 == x; }
+    return 0;
+}

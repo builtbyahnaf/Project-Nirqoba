@@ -1,0 +1,5 @@
+int function main() {
+    uint64 x = 18446744073709551615u64;
+    verify { assert x + 1u64 > 0u64; }
+    return 0;
+}
