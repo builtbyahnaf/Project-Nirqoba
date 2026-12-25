@@ -400,7 +400,7 @@ bool ModuleResolver::load_module(const filesystem::path& file_path, bool is_root
     return false;
   }
 
-  Parser parser(move(tokens), diagnostics_, target_platform_);
+  Parser parser(move(tokens), diagnostics_, target_platform_, src->text());
   auto ast = parser.parse_program();
   if (!ast || diagnostics_.has_errors()) {
     failed_sources_.emplace_back(file_path.stem().string(), move(src));
