@@ -1,0 +1,372 @@
+// Instancing and indirect draw example.
+//
+// The vertex shader reads BuiltIn InstanceIndex and shifts each instance of a
+// small triangle sideways, tinting it by instance index. Four instances drawn
+// directly fill columns 8, 24, 40 and 56 of a 64x64 target. A second frame
+// uses a two-command indirect draw buffer (offset 8, stride 24) so instances
+// 0 and 3 appear. Run from this directory:
+//
+//   nirqoba run
+import result;
+import list;
+import fs;
+import gpu_types;
+import gpu_descriptor;
+import gpu_shader;
+import gpu_pipeline;
+import gpu_command;
+import gpu_vulkan;
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+void function put_u32_le(borrow mut ptr uint8 dst, int offset, uint32 value) {
+    dst[offset] = (value & (0xFF as uint32)) as uint8;
+    dst[offset + 1] = ((value >> (8 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 2] = ((value >> (16 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 3] = ((value >> (24 as uint32)) & (0xFF as uint32)) as uint8;
+}
+
+void function put_vertex(
+    borrow mut ptr uint8 dst, int base, uint32 px, uint32 py
+) {
+    put_u32_le(dst, base, px);
+    put_u32_le(dst, base + 4, py);
+    put_u32_le(dst, base + 8, 0x00000000 as uint32);
+    put_u32_le(dst, base + 12, 0x3F800000 as uint32);
+}
+
+int function load_shader(
+    borrow ptr VulkanGpu gpu, string path, borrow mut ptr GpuHandle out
+) {
+    let result.Result<ShaderModule, ShaderDiagnostic> parsed =
+        load_shader_module_file(path);
+    switch (parsed) {
+        case Result.Ok(ShaderModule meta): {
+            let result.Result<list.List<uint8>, int> raw = read_bytes(path);
+            switch (raw) {
+                case Result.Ok(list.List<uint8> bytes): {
+                    var list.List<uint8> shader_bytes = bytes;
+                    switch ((*gpu).create_shader_module(&meta, &shader_bytes)) {
+                        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+                        case Result.Err(int err): { return err; }
+                    }
+                }
+                case Result.Err(int err): { return err; }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): { return diag.code; }
+    }
+    return 1;
+}
+
+int function make_buffer(
+    borrow ptr VulkanGpu gpu, uint64 size, uint32 usage, int hint,
+    borrow mut ptr GpuHandle out
+) {
+    switch ((*gpu).create_buffer(BufferDesc {
+        size: size, usage: usage, memory_hint: hint
+    })) {
+        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+        case Result.Err(int err): { return err; }
+    }
+    return 1;
+}
+
+int function make_image(
+    borrow ptr VulkanGpu gpu, borrow mut ptr GpuHandle out
+) {
+    switch ((*gpu).create_image(ImageDesc {
+        width: 64 as uint32, height: 64 as uint32, depth: 1 as uint32,
+        mip_levels: 1 as uint32, array_layers: 1 as uint32,
+        format: GPU_FORMAT_RGBA8_UNORM,
+        usage: GPU_IMAGE_USAGE_COLOR_ATTACHMENT | GPU_IMAGE_USAGE_TRANSFER_SRC,
+        samples: 1 as uint32
+    })) {
+        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+        case Result.Err(int err): { return err; }
+    }
+    return 1;
+}
+
+int function make_pipeline(
+    borrow ptr VulkanGpu gpu, GpuHandle vs, GpuHandle fs, GpuHandle layout,
+    borrow mut ptr GpuHandle out
+) {
+    var GraphicsPipelineDesc pipe = pipeline_desc_default(vs, fs, layout);
+    var int rc = 0;
+    rc = rc + pipeline_desc_add_binding(&pipe, VertexBindingDesc {
+        binding: 0 as uint32, stride: 16 as uint32,
+        input_rate: GPU_VERTEX_RATE_VERTEX
+    });
+    rc = rc + pipeline_desc_add_attribute(&pipe, VertexAttributeDesc {
+        location: 0 as uint32, binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT, offset: 0 as uint32
+    });
+    rc = rc + pipeline_desc_add_color_target(&pipe, GPU_FORMAT_RGBA8_UNORM);
+    if (rc != 0) { return rc; }
+    switch ((*gpu).create_graphics_pipeline(pipe)) {
+        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+        case Result.Err(int err): { return err; }
+    }
+    return 1;
+}
+
+int function pixel_matches(
+    borrow ptr uint8 pixels, int px, int py,
+    int er, int eg, int eb, int tol
+) {
+    let int off = (py * 64 + px) * 4;
+    let int r = pixels[off] as int;
+    let int g = pixels[off + 1] as int;
+    let int b = pixels[off + 2] as int;
+    let int a = pixels[off + 3] as int;
+    if (r >= er - tol && r <= er + tol
+        && g >= eg - tol && g <= eg + tol
+        && b >= eb - tol && b <= eb + tol
+        && a == 255) {
+        return 1;
+    }
+    return 0;
+}
+
+int function frame_instanced(
+    borrow ptr VulkanGpu gpu, GpuHandle img, GpuHandle pipe, GpuHandle vbuf
+) {
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int slot): {
+            switch (CommandList.create(16)) {
+                case Result.Ok(CommandList list): {
+                    var int rc = 0;
+                    rc = rc + list.begin();
+                    rc = rc + list.begin_offscreen_pass(
+                        img, handle_null(), handle_null(),
+                        0.1 as float, 0.2 as float, 0.3 as float, 1.0 as float,
+                        1.0 as float, CMD_CLEAR_COLOR);
+                    rc = rc + list.bind_graphics_pipeline(pipe);
+                    rc = rc + list.set_viewport(ViewportDesc {
+                        x: 0.0 as float, y: 0.0 as float,
+                        width: 64.0 as float, height: 64.0 as float,
+                        min_depth: 0.0 as float, max_depth: 1.0 as float
+                    });
+                    rc = rc + list.set_scissor(0, 0, 64, 64);
+                    rc = rc + list.bind_vertex_buffer(vbuf, 0 as uint32);
+                    // 3 vertices, 4 instances, firstInstance 0.
+                    rc = rc + list.draw(
+                        3 as uint32, 4 as uint32, 0 as uint32, 0 as uint32);
+                    rc = rc + list.end_pass();
+                    rc = rc + list.end();
+                    rc = rc + (*gpu).execute_command_list(&list);
+                    rc = rc + (*gpu).end_frame();
+                    rc = rc + (*gpu).wait_slot(slot);
+                    rc = rc + list.mark_complete();
+                    return rc;
+                }
+                case Result.Err(int err): { return err; }
+            }
+        }
+        case Result.Err(int err): { return err; }
+    }
+    return 1;
+}
+
+int function frame_indirect(
+    borrow ptr VulkanGpu gpu, GpuHandle img, GpuHandle pipe,
+    GpuHandle vbuf, GpuHandle indirect
+) {
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int slot): {
+            switch (CommandList.create(16)) {
+                case Result.Ok(CommandList list): {
+                    var int rc = 0;
+                    rc = rc + list.begin();
+                    rc = rc + list.begin_offscreen_pass(
+                        img, handle_null(), handle_null(),
+                        0.1 as float, 0.2 as float, 0.3 as float, 1.0 as float,
+                        1.0 as float, CMD_CLEAR_COLOR);
+                    rc = rc + list.bind_graphics_pipeline(pipe);
+                    rc = rc + list.set_viewport(ViewportDesc {
+                        x: 0.0 as float, y: 0.0 as float,
+                        width: 64.0 as float, height: 64.0 as float,
+                        min_depth: 0.0 as float, max_depth: 1.0 as float
+                    });
+                    rc = rc + list.set_scissor(0, 0, 64, 64);
+                    rc = rc + list.bind_vertex_buffer(vbuf, 0 as uint32);
+                    // Two commands starting at byte 8 with a 24-byte stride.
+                    rc = rc + list.draw_indirect(
+                        indirect, 8 as uint64, 2 as uint32, 24 as uint32);
+                    rc = rc + list.end_pass();
+                    rc = rc + list.end();
+                    rc = rc + (*gpu).execute_command_list(&list);
+                    rc = rc + (*gpu).end_frame();
+                    rc = rc + (*gpu).wait_slot(slot);
+                    rc = rc + list.mark_complete();
+                    return rc;
+                }
+                case Result.Err(int err): { return err; }
+            }
+        }
+        case Result.Err(int err): { return err; }
+    }
+    return 1;
+}
+
+int function run_example(borrow ptr VulkanGpu gpu) {
+    var GpuHandle vert = handle_null();
+    var GpuHandle frag = handle_null();
+    let int s0 = load_shader(gpu, "assets/spv/inst.vert.spv", &vert);
+    let int s1 = load_shader(gpu, "assets/spv/pass.frag.spv", &frag);
+    print("shaders");
+    print(s0 + s1);
+    if (s0 + s1 != 0) { return 1; }
+
+    var GpuHandle layout = handle_null();
+    var int layout_rc = 0;
+    switch (DescriptorLayout.create(4)) {
+        case Result.Ok(DescriptorLayout dl): {
+            if (bool_status(dl.add_binding(DescriptorBinding {
+                binding: 0 as uint32, kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+                count: 1 as uint32,
+                stages: GPU_SHADER_VERTEX | GPU_SHADER_FRAGMENT
+            })) != 0) { return 1; }
+            switch ((*gpu).create_descriptor_layout(&dl)) {
+                case Result.Ok(GpuHandle h): { layout = h; }
+                case Result.Err(int err): { layout_rc = layout_rc + err; }
+            }
+        }
+        case Result.Err(int err): { layout_rc = layout_rc + err; }
+    }
+    print("layout");
+    print(layout_rc);
+    if (layout_rc != 0) { return 1; }
+
+    var GpuHandle pipe = handle_null();
+    let int pipe_rc = make_pipeline(gpu, vert, frag, layout, &pipe);
+    print("pipeline");
+    print(pipe_rc);
+    if (pipe_rc != 0) { return 1; }
+
+    let uint32 vb_usage = GPU_BUFFER_USAGE_VERTEX | GPU_BUFFER_USAGE_TRANSFER_DST;
+    let uint32 ind_usage = GPU_BUFFER_USAGE_INDIRECT | GPU_BUFFER_USAGE_TRANSFER_DST;
+    var GpuHandle vbuf = handle_null();
+    var GpuHandle indirect = handle_null();
+    let int b0 = make_buffer(
+        gpu, 48 as uint64, vb_usage, GPU_MEMORY_DEVICE, &vbuf);
+    let int b1 = make_buffer(
+        gpu, 56 as uint64, ind_usage, GPU_MEMORY_HOST_VISIBLE, &indirect);
+    print("buffers");
+    print(b0 + b1);
+    if (b0 + b1 != 0) { return 1; }
+
+    // Triangle vertices: (0, 0.3), (-0.18, -0.3), (0.18, -0.3).
+    var ptr uint8 vd = memory.allocate<uint8>(48);
+    if (vd == nullptr) { return 1; }
+    put_vertex(vd, 0, 0x00000000 as uint32, 0x3E99999A as uint32);
+    put_vertex(vd, 16, 0xBE3851EC as uint32, 0xBE99999A as uint32);
+    put_vertex(vd, 32, 0x3E3851EC as uint32, 0xBE99999A as uint32);
+    let int u0 = (*gpu).upload_buffer(vbuf, vd, 48);
+    memory.deallocate(vd);
+
+    // Indirect buffer: command 1 at byte 8 (1 instance, firstInstance 0),
+    // command 2 at byte 32 (1 instance, firstInstance 3).
+    var ptr uint8 id = memory.allocate<uint8>(56);
+    if (id == nullptr) { return 1; }
+    var int zi = 0;
+    while (zi < 56) { id[zi] = 0 as uint8; zi = zi + 1; }
+    put_u32_le(id, 8, 3 as uint32);
+    put_u32_le(id, 12, 1 as uint32);
+    put_u32_le(id, 32, 3 as uint32);
+    put_u32_le(id, 36, 1 as uint32);
+    put_u32_le(id, 44, 3 as uint32);
+    let int u1 = (*gpu).upload_buffer(indirect, id, 56);
+    memory.deallocate(id);
+    print("uploads");
+    print(u0 + u1);
+    if (u0 + u1 != 0) { return 1; }
+
+    var GpuHandle img_a = handle_null();
+    var GpuHandle img_b = handle_null();
+    let int i0 = make_image(gpu, &img_a);
+    let int i1 = make_image(gpu, &img_b);
+    print("images");
+    print(i0 + i1);
+    if (i0 + i1 != 0) { return 1; }
+
+    print("discovery");
+    let GpuCapabilities caps = (*gpu).capabilities();
+    print(caps.supports_indirect_draw ? 1 : 0);
+
+    let int f0 = frame_instanced(gpu, img_a, pipe, vbuf);
+    print("instanced_frame");
+    print(f0);
+    if (f0 != 0) { return 1; }
+    var ptr uint8 px = memory.allocate<uint8>(16384);
+    if (px == nullptr) { return 1; }
+    var int checks = 0;
+    if ((*gpu).readback_image(img_a, px, 16384) == 0) {
+        // Instance red channels: 0, 64, 128, 191; G=128, B=191.
+        checks = checks + pixel_matches(px, 8, 32, 0, 128, 191, 3);
+        checks = checks + pixel_matches(px, 24, 32, 64, 128, 191, 3);
+        checks = checks + pixel_matches(px, 40, 32, 128, 128, 191, 3);
+        checks = checks + pixel_matches(px, 56, 32, 191, 128, 191, 3);
+    }
+    print("instanced_checks");
+    print(checks);
+
+    let int f1 = frame_indirect(gpu, img_b, pipe, vbuf, indirect);
+    print("indirect_frame");
+    print(f1);
+    if (f1 != 0) { return 1; }
+    var int ind_checks = 0;
+    if ((*gpu).readback_image(img_b, px, 16384) == 0) {
+        // Background clear is (0.1, 0.2, 0.3) -> (26, 51, 77, 255).
+        ind_checks = ind_checks + pixel_matches(px, 8, 32, 0, 128, 191, 3);
+        ind_checks = ind_checks + pixel_matches(px, 24, 32, 26, 51, 77, 6);
+        ind_checks = ind_checks + pixel_matches(px, 40, 32, 26, 51, 77, 6);
+        ind_checks = ind_checks + pixel_matches(px, 56, 32, 191, 128, 191, 3);
+    }
+    print("indirect_checks");
+    print(ind_checks);
+    memory.deallocate(px);
+    if (checks != 4 || ind_checks != 4) { return 1; }
+
+    print("cleanup");
+    let int cleaned = bool_status((*gpu).release_resource(pipe))
+        + bool_status((*gpu).release_resource(vert))
+        + bool_status((*gpu).release_resource(frag))
+        + bool_status((*gpu).release_resource(vbuf))
+        + bool_status((*gpu).release_resource(indirect))
+        + bool_status((*gpu).release_resource(img_a))
+        + bool_status((*gpu).release_resource(img_b))
+        + bool_status((*gpu).release_resource(layout));
+    print(cleaned);
+    print("live");
+    print((*gpu).live_resource_count());
+    if (cleaned != 0 || (*gpu).live_resource_count() != 0) { return 1; }
+    return 0;
+}
+
+int function main() {
+    switch (VulkanGpu.create(64)) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            print(gpu.is_valid() ? 1 : 0);
+            let int status = run_example(&gpu);
+            print("shutdown");
+            print(gpu.shutdown());
+            if (status != 0) { return status; }
+            print("instancing_example_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_unavailable");
+            print(err);
+            return 0;
+        }
+    }
+    return 0;
+}
