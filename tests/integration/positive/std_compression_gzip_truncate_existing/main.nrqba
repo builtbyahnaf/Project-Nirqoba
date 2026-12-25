@@ -1,0 +1,62 @@
+import compression;
+import fs;
+import path;
+import result;
+
+// Compressing over an existing longer destination must reset it through the
+// compared handle before writing, so no stale tail survives the new archive.
+int function main() {
+    let result.Result<string_owned, int> temporary = fs.create_temp_dir("nrqgzipoverwrite-");
+    switch (temporary) {
+        case Result.Ok(string_owned root): {
+            let string_owned source = path.join(root, "source.txt");
+            let string_owned archive = path.join(root, "source.gz");
+            let string_owned restored = path.join(root, "restored.txt");
+            var sb = string_builder.new();
+            var int i = 0;
+            while (i < 200) {
+                string_builder.append(sb, "repeat-payload-0123456789 ");
+                i = i + 1;
+            }
+            let string_owned content = string_builder.build(sb);
+            print(fs.write_text(source, content).is_ok());
+            var stale_builder = string_builder.new();
+            i = 0;
+            while (i < 800) {
+                string_builder.append(stale_builder, "stale");
+                i = i + 1;
+            }
+            let string_owned stale = string_builder.build(stale_builder);
+            print(fs.write_text(archive, stale).is_ok());
+            let result.Result<bool, int> packed =
+                compression.gzip_compress_file(source, archive);
+            switch (packed) {
+                case Result.Ok(bool ok): { print(ok); }
+                case Result.Err(int code): { print(false); }
+            }
+            let result.Result<bool, int> restored_result =
+                compression.gzip_decompress_file(archive, restored);
+            switch (restored_result) {
+                case Result.Ok(bool ok): { print(ok); }
+                case Result.Err(int code): { print(false); }
+            }
+            let result.Result<string_owned, int> text = fs.read_text(restored);
+            switch (text) {
+                case Result.Ok(string_owned value): {
+                    print(value == content);
+                }
+                case Result.Err(int code): { print(false); }
+            }
+            print(fs.remove_dir_all(root).is_ok());
+        }
+        case Result.Err(int code): {
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            print(false);
+            return 1;
+        }
+    }
+    return 0;
+}
