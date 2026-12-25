@@ -1,0 +1,691 @@
+module gpu_memory;
+
+// Backend-independent memory architecture helpers: aligned sizing, budget
+// planning against GpuMemoryStats, fragmentation measurement, a first-fit
+// suballocation pool with coalescing, and a deferred retirement queue keyed by
+// GPU timeline serials. Nothing in this module talks to a device; the Vulkan
+// backend currently allocates one device-memory object per resource, so these
+// planners are provided for callers that want to pre-size pools, batch uploads
+// against a budget, or model deferred reclamation before adopting them.
+
+import result;
+import gpu_types;
+import gpu_util;
+
+// ---------------------------------------------------------------------------
+// Aligned sizing
+// ---------------------------------------------------------------------------
+
+// Returns GPU_OK when alignment is a non-zero power of two.
+public int function memory_validate_alignment(uint64 alignment) {
+    if (!is_power_of_two_u64(alignment)) {
+        return GPU_ERR_INVALID_ARGUMENT;
+    }
+    return GPU_OK;
+}
+
+// Size of an allocation after rounding size up to alignment. Returns 0 for a
+// zero size, invalid alignment, or overflow.
+public uint64 function memory_alloc_size(uint64 size, uint64 alignment) {
+    if (size == (0 as uint64)) {
+        return 0 as uint64;
+    }
+    if (memory_validate_alignment(alignment) != GPU_OK) {
+        return 0 as uint64;
+    }
+    return align_up_u64(size, alignment);
+}
+
+// ---------------------------------------------------------------------------
+// Budget planning
+// ---------------------------------------------------------------------------
+
+public struct MemoryBudgetPlan {
+    public uint64 budget_bytes;
+    public uint64 reserved_bytes;
+    public uint64 usable_bytes;
+    public uint64 used_bytes;
+    public uint64 request_bytes;
+    public uint64 available_bytes;
+    public uint64 projected_peak_bytes;
+    public uint32 reserve_percent;
+    public bool fits;
+    public bool over_budget;
+}
+
+public MemoryBudgetPlan function memory_budget_plan_empty() {
+    return MemoryBudgetPlan {
+        budget_bytes: 0 as uint64,
+        reserved_bytes: 0 as uint64,
+        usable_bytes: 0 as uint64,
+        used_bytes: 0 as uint64,
+        request_bytes: 0 as uint64,
+        available_bytes: 0 as uint64,
+        projected_peak_bytes: 0 as uint64,
+        reserve_percent: 0 as uint32,
+        fits: false,
+        over_budget: false
+    };
+}
+
+// Computes the headroom reserved from a budget. reserve_percent is clamped to
+// 100 and the result never exceeds budget_bytes. The multiplication is split
+// to avoid overflowing uint64 for large heap sizes.
+public uint64 function memory_reserve_for(
+    uint64 budget_bytes, uint32 reserve_percent
+) {
+    var uint32 pct = reserve_percent;
+    if (pct > (100 as uint32)) {
+        pct = 100 as uint32;
+    }
+    if (budget_bytes == (0 as uint64) || pct == (0 as uint32)) {
+        return 0 as uint64;
+    }
+    let uint64 whole = budget_bytes / (100 as uint64);
+    let uint64 rem = budget_bytes % (100 as uint64);
+    let uint64 part = whole * (pct as uint64);
+    let uint64 rem_part = (rem * (pct as uint64)) / (100 as uint64);
+    var uint64 reserved = part + rem_part;
+    if (reserved > budget_bytes) {
+        reserved = budget_bytes;
+    }
+    return reserved;
+}
+
+// Plans whether request_bytes fits inside budget_bytes after keeping
+// reserve_percent of the budget as headroom and accounting for used_bytes.
+// fits requires a non-zero budget, used_bytes within the usable budget, and
+// the request within the remaining available bytes.
+public MemoryBudgetPlan function memory_budget_plan(
+    uint64 budget_bytes,
+    uint64 used_bytes,
+    uint64 request_bytes,
+    uint32 reserve_percent
+) {
+    var uint32 pct = reserve_percent;
+    if (pct > (100 as uint32)) {
+        pct = 100 as uint32;
+    }
+    let uint64 reserved = memory_reserve_for(budget_bytes, pct);
+    let uint64 usable = budget_bytes - reserved;
+    var uint64 available = 0 as uint64;
+    if (used_bytes < usable) {
+        available = usable - used_bytes;
+    }
+    var uint64 projected = GPU_UTIL_UINT64_MAX;
+    if (request_bytes <= GPU_UTIL_UINT64_MAX - used_bytes) {
+        projected = used_bytes + request_bytes;
+    }
+    let bool over = used_bytes > budget_bytes;
+    let bool fits = budget_bytes > (0 as uint64)
+        && used_bytes <= usable
+        && request_bytes <= available;
+    return MemoryBudgetPlan {
+        budget_bytes: budget_bytes,
+        reserved_bytes: reserved,
+        usable_bytes: usable,
+        used_bytes: used_bytes,
+        request_bytes: request_bytes,
+        available_bytes: available,
+        projected_peak_bytes: projected,
+        reserve_percent: pct,
+        fits: fits,
+        over_budget: over
+    };
+}
+
+// Budget figure reported by memory_stats(): the driver budget when available,
+// otherwise the total device-local heap size.
+public uint64 function memory_stats_budget_bytes(GpuMemoryStats stats) {
+    if (stats.has_driver_budget) {
+        return stats.driver_budget_bytes;
+    }
+    return stats.device_local_heap_bytes;
+}
+
+// Usage figure paired with memory_stats_budget_bytes(): the larger of the
+// backend's tracked live device bytes and the driver-reported heap usage when
+// the driver budget extension is active.
+public uint64 function memory_stats_used_bytes(GpuMemoryStats stats) {
+    var uint64 used = stats.live_bytes;
+    if (stats.has_driver_budget && stats.driver_usage_bytes > used) {
+        used = stats.driver_usage_bytes;
+    }
+    return used;
+}
+
+// Builds a budget plan from a backend memory_stats() snapshot.
+public MemoryBudgetPlan function memory_budget_plan_from_stats(
+    GpuMemoryStats stats, uint64 request_bytes, uint32 reserve_percent
+) {
+    return memory_budget_plan(
+        memory_stats_budget_bytes(stats),
+        memory_stats_used_bytes(stats),
+        request_bytes,
+        reserve_percent);
+}
+
+// Whole-percent usage of used_bytes against budget_bytes, clamped to 100.
+// Returns 0 when no budget is known.
+public uint32 function memory_usage_percent(uint64 used_bytes, uint64 budget_bytes) {
+    if (budget_bytes == (0 as uint64)) {
+        return 0 as uint32;
+    }
+    if (used_bytes >= budget_bytes) {
+        return 100 as uint32;
+    }
+    if (used_bytes == (0 as uint64)) {
+        return 0 as uint32;
+    }
+    if (used_bytes <= GPU_UTIL_UINT64_MAX / (100 as uint64)) {
+        return ((used_bytes * (100 as uint64)) / budget_bytes) as uint32;
+    }
+    let uint64 denom = budget_bytes / (100 as uint64);
+    if (denom == (0 as uint64)) {
+        return 100 as uint32;
+    }
+    var uint64 pct = used_bytes / denom;
+    if (pct > (100 as uint64)) {
+        pct = 100 as uint64;
+    }
+    return pct as uint32;
+}
+
+// True when a stats snapshot is internally consistent: balanced byte and
+// allocation counters and peak/total allocation counts that cannot exceed
+// total allocations.
+public bool function memory_stats_consistent(GpuMemoryStats stats) {
+    if (!memory_stats_balanced(stats)) {
+        return false;
+    }
+    if (stats.total_allocations < (stats.live_allocations as uint64)) {
+        return false;
+    }
+    if ((stats.peak_allocations as uint64) > stats.total_allocations) {
+        return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Fragmentation
+// ---------------------------------------------------------------------------
+
+public struct MemoryFragmentation {
+    public uint64 free_bytes;
+    public uint64 largest_free_block;
+    public uint64 wasted_free_bytes;
+    public uint32 fragmentation_permille;
+}
+
+public MemoryFragmentation function memory_fragmentation_empty() {
+    return MemoryFragmentation {
+        free_bytes: 0 as uint64,
+        largest_free_block: 0 as uint64,
+        wasted_free_bytes: 0 as uint64,
+        fragmentation_permille: 0 as uint32
+    };
+}
+
+// scaled ratio part/total in thousandths, guarded against overflow.
+private uint32 function ratio_permille(uint64 part, uint64 total) {
+    if (total == (0 as uint64) || part == (0 as uint64)) {
+        return 0 as uint32;
+    }
+    if (part >= total) {
+        return 1000 as uint32;
+    }
+    let uint64 scale = 1000 as uint64;
+    if (part <= GPU_UTIL_UINT64_MAX / scale) {
+        return ((part * scale) / total) as uint32;
+    }
+    let uint64 denom = total / scale;
+    if (denom == (0 as uint64)) {
+        return 1000 as uint32;
+    }
+    var uint64 value = part / denom;
+    if (value > scale) {
+        value = scale;
+    }
+    return value as uint32;
+}
+
+// Summarizes free-space fragmentation. largest_free_block is clamped to
+// free_bytes; wasted_free_bytes is the free space outside the largest block,
+// and fragmentation_permille is wasted/free in thousandths.
+public MemoryFragmentation function memory_fragmentation(
+    uint64 free_bytes, uint64 largest_free_block
+) {
+    var uint64 largest = largest_free_block;
+    if (largest > free_bytes) {
+        largest = free_bytes;
+    }
+    let uint64 wasted = free_bytes - largest;
+    return MemoryFragmentation {
+        free_bytes: free_bytes,
+        largest_free_block: largest,
+        wasted_free_bytes: wasted,
+        fragmentation_permille: ratio_permille(wasted, free_bytes)
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Suballocation pool
+// ---------------------------------------------------------------------------
+
+struct MemoryPoolBlock {
+    uint64 offset;
+    uint64 size;
+    bool used;
+}
+
+public struct MemoryPoolStats {
+    public uint64 total_bytes;
+    public uint64 alignment;
+    public uint64 used_bytes;
+    public uint64 free_bytes;
+    public uint64 largest_free_block;
+    public int segment_count;
+    public int segment_capacity;
+    public int active_allocations;
+    public int free_segments;
+    public uint64 total_allocations;
+    public uint64 failed_allocations;
+    public uint32 fragmentation_permille;
+}
+
+// First-fit linear suballocator over a single aligned block of memory. Blocks
+// are kept sorted by offset and merged on deallocation. The pool models a
+// future backend suballocation scheme; it never touches a GPU device.
+public class MemoryPool {
+    private owned ptr MemoryPoolBlock blocks;
+    private int capacity;
+    private int count;
+    private uint64 block_bytes;
+    private uint64 alignment;
+    private uint64 used_bytes;
+    private int active_allocations;
+    private uint64 total_allocations;
+    private uint64 failed_allocations;
+
+    public static function create(
+        uint64 block_bytes, uint64 alignment, int max_segments
+    ) -> result.Result<MemoryPool, int> {
+        if (block_bytes == (0 as uint64)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (memory_validate_alignment(alignment) != GPU_OK) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if ((block_bytes % alignment) != (0 as uint64)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        if (max_segments < 1 || max_segments > 4096) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var ptr MemoryPoolBlock block = memory.allocate<MemoryPoolBlock>(
+            sizeof(MemoryPoolBlock) * max_segments);
+        if (block == nullptr) {
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < max_segments) {
+            block[i] = MemoryPoolBlock {
+                offset: 0 as uint64,
+                size: 0 as uint64,
+                used: false
+            };
+            i = i + 1;
+        }
+        block[0] = MemoryPoolBlock {
+            offset: 0 as uint64,
+            size: block_bytes,
+            used: false
+        };
+        return result.ok(MemoryPool {
+            blocks: block,
+            capacity: max_segments,
+            count: 1,
+            block_bytes: block_bytes,
+            alignment: alignment,
+            used_bytes: 0 as uint64,
+            active_allocations: 0,
+            total_allocations: 0 as uint64,
+            failed_allocations: 0 as uint64
+        });
+    }
+
+    public function total_bytes() -> uint64 { return self.block_bytes; }
+    public function alignment() -> uint64 { return self.alignment; }
+    public function used_bytes() -> uint64 { return self.used_bytes; }
+    public function free_bytes() -> uint64 {
+        if (self.used_bytes >= self.block_bytes) {
+            return 0 as uint64;
+        }
+        return self.block_bytes - self.used_bytes;
+    }
+    public function active_allocations() -> int { return self.active_allocations; }
+    public function segment_count() -> int { return self.count; }
+    public function segment_capacity() -> int { return self.capacity; }
+    public function total_allocations() -> uint64 { return self.total_allocations; }
+    public function failed_allocations() -> uint64 { return self.failed_allocations; }
+
+    public function largest_free_block() -> uint64 {
+        var uint64 largest = 0 as uint64;
+        var int i = 0;
+        while (i < self.count) {
+            if (!self.blocks[i].used && self.blocks[i].size > largest) {
+                largest = self.blocks[i].size;
+            }
+            i = i + 1;
+        }
+        return largest;
+    }
+
+    public function fragmentation_permille() -> uint32 {
+        let MemoryFragmentation frag = memory_fragmentation(
+            self.free_bytes(), self.largest_free_block());
+        return frag.fragmentation_permille;
+    }
+
+    // Requests are rounded up to the pool alignment. The returned offset is
+    // the start of the allocated region; pass the same offset and requested
+    // size to deallocate().
+    public function allocate(uint64 size) -> result.Result<uint64, int> {
+        let uint64 need = memory_alloc_size(size, self.alignment);
+        if (need == (0 as uint64) || need > self.block_bytes) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var int index = -1;
+        var int i = 0;
+        while (i < self.count) {
+            if (!self.blocks[i].used && self.blocks[i].size >= need) {
+                index = i;
+                break;
+            }
+            i = i + 1;
+        }
+        if (index < 0) {
+            self.failed_allocations = self.failed_allocations + (1 as uint64);
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        let uint64 offset = self.blocks[index].offset;
+        let uint64 span = self.blocks[index].size;
+        if (span == need) {
+            self.blocks[index].used = true;
+        } else {
+            if (self.count >= self.capacity) {
+                self.failed_allocations = self.failed_allocations + (1 as uint64);
+                return result.err(GPU_ERR_CAPACITY);
+            }
+            var int move = self.count;
+            while (move > index) {
+                self.blocks[move] = self.blocks[move - 1];
+                move = move - 1;
+            }
+            self.blocks[index] = MemoryPoolBlock {
+                offset: offset,
+                size: need,
+                used: true
+            };
+            self.blocks[index + 1] = MemoryPoolBlock {
+                offset: offset + need,
+                size: span - need,
+                used: false
+            };
+            self.count = self.count + 1;
+        }
+        self.used_bytes = self.used_bytes + need;
+        self.active_allocations = self.active_allocations + 1;
+        self.total_allocations = self.total_allocations + (1 as uint64);
+        return result.ok(offset);
+    }
+
+    private function remove_segment(int at) -> void {
+        var int i = at;
+        while (i < self.count - 1) {
+            self.blocks[i] = self.blocks[i + 1];
+            i = i + 1;
+        }
+        self.count = self.count - 1;
+    }
+
+    // Frees the allocation starting at offset whose rounded size matches the
+    // rounded request size. Adjacent free segments are merged.
+    public function deallocate(uint64 offset, uint64 size) -> int {
+        let uint64 need = memory_alloc_size(size, self.alignment);
+        if (need == (0 as uint64)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        var int index = -1;
+        var int i = 0;
+        while (i < self.count) {
+            if (self.blocks[i].used && self.blocks[i].offset == offset) {
+                if (self.blocks[i].size == need) {
+                    index = i;
+                }
+                break;
+            }
+            i = i + 1;
+        }
+        if (index < 0) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        self.blocks[index].used = false;
+        if (self.used_bytes >= self.blocks[index].size) {
+            self.used_bytes = self.used_bytes - self.blocks[index].size;
+        } else {
+            self.used_bytes = 0 as uint64;
+        }
+        if (self.active_allocations > 0) {
+            self.active_allocations = self.active_allocations - 1;
+        }
+        if (index + 1 < self.count && !self.blocks[index + 1].used) {
+            self.blocks[index].size = self.blocks[index].size
+                + self.blocks[index + 1].size;
+            self.remove_segment(index + 1);
+        }
+        if (index > 0 && !self.blocks[index - 1].used) {
+            self.blocks[index - 1].size = self.blocks[index - 1].size
+                + self.blocks[index].size;
+            self.remove_segment(index);
+        }
+        return GPU_OK;
+    }
+
+    // Returns every segment to a single free block. Cumulative counters
+    // (total_allocations, failed_allocations) are preserved.
+    public function reset() -> void {
+        self.blocks[0] = MemoryPoolBlock {
+            offset: 0 as uint64,
+            size: self.block_bytes,
+            used: false
+        };
+        self.count = 1;
+        self.used_bytes = 0 as uint64;
+        self.active_allocations = 0;
+    }
+
+    public function stats() -> MemoryPoolStats {
+        var int free_segments = 0;
+        var int i = 0;
+        while (i < self.count) {
+            if (!self.blocks[i].used) {
+                free_segments = free_segments + 1;
+            }
+            i = i + 1;
+        }
+        let uint64 free_b = self.free_bytes();
+        let uint64 largest = self.largest_free_block();
+        let MemoryFragmentation frag = memory_fragmentation(free_b, largest);
+        return MemoryPoolStats {
+            total_bytes: self.block_bytes,
+            alignment: self.alignment,
+            used_bytes: self.used_bytes,
+            free_bytes: free_b,
+            largest_free_block: largest,
+            segment_count: self.count,
+            segment_capacity: self.capacity,
+            active_allocations: self.active_allocations,
+            free_segments: free_segments,
+            total_allocations: self.total_allocations,
+            failed_allocations: self.failed_allocations,
+            fragmentation_permille: frag.fragmentation_permille
+        };
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Deferred reclamation
+// ---------------------------------------------------------------------------
+
+// True when a resource retired with entry_serial is safe to release once the
+// GPU timeline has completed completed_serial.
+public bool function retirement_ready(
+    uint64 entry_serial, uint64 completed_serial
+) {
+    return entry_serial <= completed_serial;
+}
+
+// FIFO-style retirement list keyed by GPU timeline serials. Entries may be
+// enqueued in any serial order; reclaim() scans and compacts so only entries
+// whose serial is at or below the completed serial are released.
+public class RetirementQueue {
+    private owned ptr uint64 serials;
+    private owned ptr uint64 sizes;
+    private int capacity;
+    private int count;
+    private uint64 retired_count;
+    private uint64 reclaimed_count;
+    private uint64 reclaimed_bytes;
+
+    public static function create(int capacity) -> result.Result<RetirementQueue, int> {
+        if (capacity < 1 || capacity > 4096) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var ptr uint64 serial_block = memory.allocate<uint64>(
+            sizeof(uint64) * capacity);
+        var ptr uint64 size_block = memory.allocate<uint64>(
+            sizeof(uint64) * capacity);
+        if (serial_block == nullptr || size_block == nullptr) {
+            if (serial_block != nullptr) { memory.deallocate(serial_block); }
+            if (size_block != nullptr) { memory.deallocate(size_block); }
+            return result.err(GPU_ERR_OUT_OF_MEMORY);
+        }
+        var int i = 0;
+        while (i < capacity) {
+            serial_block[i] = 0 as uint64;
+            size_block[i] = 0 as uint64;
+            i = i + 1;
+        }
+        return result.ok(RetirementQueue {
+            serials: serial_block,
+            sizes: size_block,
+            capacity: capacity,
+            count: 0,
+            retired_count: 0 as uint64,
+            reclaimed_count: 0 as uint64,
+            reclaimed_bytes: 0 as uint64
+        });
+    }
+
+    public function capacity() -> int { return self.capacity; }
+    public function pending_count() -> int { return self.count; }
+    public function retired_count() -> uint64 { return self.retired_count; }
+    public function reclaimed_count() -> uint64 { return self.reclaimed_count; }
+    public function reclaimed_bytes() -> uint64 { return self.reclaimed_bytes; }
+    public function empty() -> bool { return self.count == 0; }
+
+    public function pending_bytes() -> uint64 {
+        var uint64 total = 0 as uint64;
+        var int i = 0;
+        while (i < self.count) {
+            total = total + self.sizes[i];
+            i = i + 1;
+        }
+        return total;
+    }
+
+    // Bytes still pending after completed_serial is considered done.
+    public function pending_bytes_after(uint64 completed_serial) -> uint64 {
+        var uint64 total = 0 as uint64;
+        var int i = 0;
+        while (i < self.count) {
+            if (self.serials[i] > completed_serial) {
+                total = total + self.sizes[i];
+            }
+            i = i + 1;
+        }
+        return total;
+    }
+
+    public function pending_oldest_serial() -> uint64 {
+        if (self.count == 0) {
+            return 0 as uint64;
+        }
+        var uint64 oldest = self.serials[0];
+        var int i = 1;
+        while (i < self.count) {
+            if (self.serials[i] < oldest) {
+                oldest = self.serials[i];
+            }
+            i = i + 1;
+        }
+        return oldest;
+    }
+
+    public function pending_newest_serial() -> uint64 {
+        if (self.count == 0) {
+            return 0 as uint64;
+        }
+        var uint64 newest = self.serials[0];
+        var int i = 1;
+        while (i < self.count) {
+            if (self.serials[i] > newest) {
+                newest = self.serials[i];
+            }
+            i = i + 1;
+        }
+        return newest;
+    }
+
+    // Records a resource of `bytes` retired at `serial`. Returns GPU_OK,
+    // GPU_ERR_INVALID_ARGUMENT for a zero size, or GPU_ERR_CAPACITY when full.
+    public function enqueue(uint64 serial, uint64 bytes) -> int {
+        if (bytes == (0 as uint64)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (self.count >= self.capacity) {
+            return GPU_ERR_CAPACITY;
+        }
+        self.serials[self.count] = serial;
+        self.sizes[self.count] = bytes;
+        self.count = self.count + 1;
+        self.retired_count = self.retired_count + (1 as uint64);
+        return GPU_OK;
+    }
+
+    // Removes every entry whose serial is <= completed_serial and returns the
+    // total bytes reclaimed.
+    public function reclaim(uint64 completed_serial) -> uint64 {
+        var uint64 freed = 0 as uint64;
+        var int write = 0;
+        var int read = 0;
+        while (read < self.count) {
+            if (self.serials[read] <= completed_serial) {
+                freed = freed + self.sizes[read];
+                self.reclaimed_count = self.reclaimed_count + (1 as uint64);
+            } else {
+                if (write != read) {
+                    self.serials[write] = self.serials[read];
+                    self.sizes[write] = self.sizes[read];
+                }
+                write = write + 1;
+            }
+            read = read + 1;
+        }
+        self.count = write;
+        self.reclaimed_bytes = self.reclaimed_bytes + freed;
+        return freed;
+    }
+}

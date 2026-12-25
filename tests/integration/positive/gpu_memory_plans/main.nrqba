@@ -1,0 +1,624 @@
+import result;
+import gpu_types;
+import gpu_util;
+import gpu_memory;
+
+// CPU test for the backend-independent memory architecture helpers: aligned
+// sizing, budget plans against GpuMemoryStats, fragmentation measurement, the
+// first-fit suballocation pool, and the deferred retirement queue.
+
+GpuMemoryStats function make_stats(
+    uint64 live,
+    uint64 peak,
+    uint64 cumulative,
+    uint64 freed,
+    uint32 live_allocs,
+    uint32 peak_allocs,
+    uint64 total_allocs,
+    uint64 heap_total,
+    uint64 device_local,
+    bool has_driver,
+    uint64 driver_budget,
+    uint64 driver_usage
+) {
+    return GpuMemoryStats {
+        live_bytes: live,
+        peak_bytes: peak,
+        cumulative_bytes: cumulative,
+        freed_bytes: freed,
+        live_allocations: live_allocs,
+        peak_allocations: peak_allocs,
+        total_allocations: total_allocs,
+        heap_count: 2 as uint32,
+        total_heap_bytes: heap_total,
+        device_local_heap_bytes: device_local,
+        has_driver_budget: has_driver,
+        driver_budget_bytes: driver_budget,
+        driver_usage_bytes: driver_usage
+    };
+}
+
+int function main() {
+    print("align");
+    print(memory_validate_alignment(64 as uint64));
+    print(memory_validate_alignment(0 as uint64));
+    print(memory_validate_alignment(48 as uint64));
+    print(memory_validate_alignment(4096 as uint64));
+    print(memory_alloc_size(100 as uint64, 64 as uint64));
+    print(memory_alloc_size(0 as uint64, 64 as uint64));
+    print(memory_alloc_size(64 as uint64, 0 as uint64));
+    print(memory_alloc_size(64 as uint64, 48 as uint64));
+    print(memory_alloc_size(128 as uint64, 1 as uint64));
+    print(memory_alloc_size(
+        GPU_UTIL_UINT64_MAX - (1 as uint64), 16 as uint64));
+
+    print("budget");
+    print(memory_reserve_for(1000 as uint64, 10 as uint32));
+    print(memory_reserve_for(1000 as uint64, 250 as uint32));
+    print(memory_reserve_for(999 as uint64, 10 as uint32));
+    print(memory_reserve_for(1 as uint64, 50 as uint32));
+    print(memory_reserve_for(0 as uint64, 10 as uint32));
+    print(memory_reserve_for(1000 as uint64, 0 as uint32));
+    let MemoryBudgetPlan b0 = memory_budget_plan(
+        1000 as uint64, 300 as uint64, 200 as uint64, 10 as uint32);
+    print(b0.budget_bytes);
+    print(b0.reserved_bytes);
+    print(b0.usable_bytes);
+    print(b0.used_bytes);
+    print(b0.request_bytes);
+    print(b0.available_bytes);
+    print(b0.projected_peak_bytes);
+    print(b0.reserve_percent);
+    print(b0.fits ? 1 : 0);
+    print(b0.over_budget ? 1 : 0);
+    let MemoryBudgetPlan b1 = memory_budget_plan(
+        1000 as uint64, 850 as uint64, 100 as uint64, 10 as uint32);
+    print(b1.available_bytes);
+    print(b1.projected_peak_bytes);
+    print(b1.fits ? 1 : 0);
+    print(b1.over_budget ? 1 : 0);
+    let MemoryBudgetPlan b2 = memory_budget_plan(
+        1000 as uint64, 950 as uint64, 100 as uint64, 10 as uint32);
+    print(b2.usable_bytes);
+    print(b2.available_bytes);
+    print(b2.projected_peak_bytes);
+    print(b2.fits ? 1 : 0);
+    print(b2.over_budget ? 1 : 0);
+    let MemoryBudgetPlan b3 = memory_budget_plan(
+        1000 as uint64, 1200 as uint64, 0 as uint64, 10 as uint32);
+    print(b3.over_budget ? 1 : 0);
+    print(b3.fits ? 1 : 0);
+    print(b3.available_bytes);
+    print(b3.projected_peak_bytes);
+    let MemoryBudgetPlan b4 = memory_budget_plan(
+        1000 as uint64, 300 as uint64, 0 as uint64, 10 as uint32);
+    print(b4.fits ? 1 : 0);
+    print(b4.projected_peak_bytes);
+    let MemoryBudgetPlan b5 = memory_budget_plan(
+        1000 as uint64, 300 as uint64, 700 as uint64, 10 as uint32);
+    print(b5.fits ? 1 : 0);
+    print(b5.available_bytes);
+    let MemoryBudgetPlan b6 = memory_budget_plan(
+        1000 as uint64, 300 as uint64, 600 as uint64, 10 as uint32);
+    print(b6.fits ? 1 : 0);
+    let MemoryBudgetPlan b7 = memory_budget_plan(
+        1000 as uint64, 0 as uint64, 0 as uint64, 250 as uint32);
+    print(b7.reserve_percent);
+    print(b7.reserved_bytes);
+    print(b7.usable_bytes);
+    print(b7.available_bytes);
+    print(b7.fits ? 1 : 0);
+    let MemoryBudgetPlan b8 = memory_budget_plan(
+        1000 as uint64, 10 as uint64, 0 as uint64, 250 as uint32);
+    print(b8.usable_bytes);
+    print(b8.fits ? 1 : 0);
+    print(b8.over_budget ? 1 : 0);
+    let MemoryBudgetPlan b9 = memory_budget_plan(
+        GPU_UTIL_UINT64_MAX,
+        GPU_UTIL_UINT64_MAX - (10 as uint64),
+        100 as uint64, 0 as uint32);
+    print(b9.fits ? 1 : 0);
+    print(b9.available_bytes);
+    print(b9.projected_peak_bytes == GPU_UTIL_UINT64_MAX ? 1 : 0);
+    let MemoryBudgetPlan b10 = memory_budget_plan(
+        0 as uint64, 0 as uint64, 0 as uint64, 10 as uint32);
+    print(b10.budget_bytes);
+    print(b10.reserved_bytes);
+    print(b10.usable_bytes);
+    print(b10.available_bytes);
+    print(b10.projected_peak_bytes);
+    print(b10.fits ? 1 : 0);
+    print(b10.over_budget ? 1 : 0);
+    let MemoryBudgetPlan b_empty = memory_budget_plan_empty();
+    print(b_empty.budget_bytes);
+    print(b_empty.reserve_percent);
+    print(b_empty.fits ? 1 : 0);
+    print(b_empty.over_budget ? 1 : 0);
+
+    print("usage");
+    print(memory_usage_percent(300 as uint64, 1000 as uint64));
+    print(memory_usage_percent(1000 as uint64, 1000 as uint64));
+    print(memory_usage_percent(1200 as uint64, 1000 as uint64));
+    print(memory_usage_percent(0 as uint64, 0 as uint64));
+    print(memory_usage_percent(5 as uint64, 0 as uint64));
+    print(memory_usage_percent(1 as uint64, 3 as uint64));
+    print(memory_usage_percent(2 as uint64, 3 as uint64));
+    print(memory_usage_percent(0 as uint64, 100 as uint64));
+
+    print("stats");
+    let GpuMemoryStats s_ok = make_stats(
+        100 as uint64, 200 as uint64, 150 as uint64, 50 as uint64,
+        1 as uint32, 2 as uint32, 3 as uint64,
+        8000 as uint64, 4000 as uint64, false, 0 as uint64, 0 as uint64);
+    print(memory_stats_budget_bytes(s_ok));
+    print(memory_stats_used_bytes(s_ok));
+    print(memory_stats_consistent(s_ok) ? 1 : 0);
+    print(memory_usage_percent(
+        memory_stats_used_bytes(s_ok), memory_stats_budget_bytes(s_ok)));
+    let MemoryBudgetPlan sp0 = memory_budget_plan_from_stats(
+        s_ok, 3000 as uint64, 0 as uint32);
+    print(sp0.budget_bytes);
+    print(sp0.used_bytes);
+    print(sp0.available_bytes);
+    print(sp0.fits ? 1 : 0);
+    print(sp0.projected_peak_bytes);
+    let MemoryBudgetPlan sp1 = memory_budget_plan_from_stats(
+        s_ok, 4000 as uint64, 0 as uint32);
+    print(sp1.fits ? 1 : 0);
+    let MemoryBudgetPlan sp2 = memory_budget_plan_from_stats(
+        s_ok, 3000 as uint64, 25 as uint32);
+    print(sp2.reserved_bytes);
+    print(sp2.usable_bytes);
+    print(sp2.available_bytes);
+    print(sp2.fits ? 1 : 0);
+    let MemoryBudgetPlan sp3 = memory_budget_plan_from_stats(
+        s_ok, 2900 as uint64, 25 as uint32);
+    print(sp3.fits ? 1 : 0);
+    let GpuMemoryStats s_drv = make_stats(
+        1000 as uint64, 1000 as uint64, 1000 as uint64, 0 as uint64,
+        1 as uint32, 1 as uint32, 1 as uint64,
+        8000 as uint64, 4000 as uint64, true, 4000 as uint64, 3500 as uint64);
+    print(memory_stats_budget_bytes(s_drv));
+    print(memory_stats_used_bytes(s_drv));
+    print(memory_stats_consistent(s_drv) ? 1 : 0);
+    print(memory_usage_percent(
+        memory_stats_used_bytes(s_drv), memory_stats_budget_bytes(s_drv)));
+    let MemoryBudgetPlan dr0 = memory_budget_plan_from_stats(
+        s_drv, 400 as uint64, 0 as uint32);
+    print(dr0.budget_bytes);
+    print(dr0.used_bytes);
+    print(dr0.available_bytes);
+    print(dr0.fits ? 1 : 0);
+    print(dr0.projected_peak_bytes);
+    let MemoryBudgetPlan dr1 = memory_budget_plan_from_stats(
+        s_drv, 600 as uint64, 0 as uint32);
+    print(dr1.fits ? 1 : 0);
+    let GpuMemoryStats s_drv_live = make_stats(
+        1000 as uint64, 1000 as uint64, 1000 as uint64, 0 as uint64,
+        1 as uint32, 1 as uint32, 1 as uint64,
+        8000 as uint64, 4000 as uint64, true, 4000 as uint64, 500 as uint64);
+    print(memory_stats_used_bytes(s_drv_live));
+    let MemoryBudgetPlan dr2 = memory_budget_plan_from_stats(
+        s_drv_live, 2500 as uint64, 0 as uint32);
+    print(dr2.used_bytes);
+    print(dr2.available_bytes);
+    print(dr2.fits ? 1 : 0);
+    print(dr2.projected_peak_bytes);
+    let GpuMemoryStats s_bad = make_stats(
+        100 as uint64, 300 as uint64, 200 as uint64, 50 as uint64,
+        1 as uint32, 2 as uint32, 3 as uint64,
+        8000 as uint64, 4000 as uint64, false, 0 as uint64, 0 as uint64);
+    print(memory_stats_consistent(s_bad) ? 1 : 0);
+    let GpuMemoryStats s_peak_bad = make_stats(
+        100 as uint64, 50 as uint64, 150 as uint64, 50 as uint64,
+        1 as uint32, 2 as uint32, 3 as uint64,
+        8000 as uint64, 4000 as uint64, false, 0 as uint64, 0 as uint64);
+    print(memory_stats_consistent(s_peak_bad) ? 1 : 0);
+    let GpuMemoryStats s_alloc_bad = make_stats(
+        100 as uint64, 200 as uint64, 150 as uint64, 50 as uint64,
+        2 as uint32, 1 as uint32, 3 as uint64,
+        8000 as uint64, 4000 as uint64, false, 0 as uint64, 0 as uint64);
+    print(memory_stats_consistent(s_alloc_bad) ? 1 : 0);
+    let GpuMemoryStats s_total_bad = make_stats(
+        100 as uint64, 200 as uint64, 150 as uint64, 50 as uint64,
+        1 as uint32, 1 as uint32, 0 as uint64,
+        8000 as uint64, 4000 as uint64, false, 0 as uint64, 0 as uint64);
+    print(memory_stats_consistent(s_total_bad) ? 1 : 0);
+    let GpuMemoryStats s_zero_drv = make_stats(
+        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+        0 as uint32, 0 as uint32, 0 as uint64,
+        8000 as uint64, 4000 as uint64, true, 0 as uint64, 0 as uint64);
+    print(memory_stats_budget_bytes(s_zero_drv));
+    print(memory_usage_percent(
+        memory_stats_used_bytes(s_zero_drv), memory_stats_budget_bytes(s_zero_drv)));
+    let MemoryBudgetPlan zd = memory_budget_plan_from_stats(
+        s_zero_drv, 0 as uint64, 0 as uint32);
+    print(zd.fits ? 1 : 0);
+    let GpuMemoryStats s_no_heap = make_stats(
+        0 as uint64, 0 as uint64, 0 as uint64, 0 as uint64,
+        0 as uint32, 0 as uint32, 0 as uint64,
+        8000 as uint64, 0 as uint64, false, 0 as uint64, 0 as uint64);
+    print(memory_stats_budget_bytes(s_no_heap));
+    print(memory_stats_consistent(s_no_heap) ? 1 : 0);
+
+    print("frag");
+    let MemoryFragmentation f0 = memory_fragmentation(0 as uint64, 0 as uint64);
+    print(f0.free_bytes);
+    print(f0.largest_free_block);
+    print(f0.wasted_free_bytes);
+    print(f0.fragmentation_permille);
+    let MemoryFragmentation f1 = memory_fragmentation(
+        100 as uint64, 100 as uint64);
+    print(f1.wasted_free_bytes);
+    print(f1.fragmentation_permille);
+    let MemoryFragmentation f2 = memory_fragmentation(
+        100 as uint64, 25 as uint64);
+    print(f2.wasted_free_bytes);
+    print(f2.fragmentation_permille);
+    let MemoryFragmentation f3 = memory_fragmentation(
+        100 as uint64, 0 as uint64);
+    print(f3.largest_free_block);
+    print(f3.wasted_free_bytes);
+    print(f3.fragmentation_permille);
+    let MemoryFragmentation f4 = memory_fragmentation(
+        100 as uint64, 150 as uint64);
+    print(f4.largest_free_block);
+    print(f4.wasted_free_bytes);
+    print(f4.fragmentation_permille);
+    let MemoryFragmentation f5 = memory_fragmentation(
+        3 as uint64, 0 as uint64);
+    print(f5.fragmentation_permille);
+    let MemoryFragmentation f6 = memory_fragmentation(
+        3 as uint64, 1 as uint64);
+    print(f6.wasted_free_bytes);
+    print(f6.fragmentation_permille);
+    let MemoryFragmentation f_empty = memory_fragmentation_empty();
+    print(f_empty.free_bytes);
+    print(f_empty.largest_free_block);
+    print(f_empty.wasted_free_bytes);
+    print(f_empty.fragmentation_permille);
+
+    print("pool_invalid");
+    switch (MemoryPool.create(0 as uint64, 64 as uint64, 8)) {
+        case Result.Ok(MemoryPool p): { print(0); }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (MemoryPool.create(1024 as uint64, 0 as uint64, 8)) {
+        case Result.Ok(MemoryPool p): { print(0); }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (MemoryPool.create(1024 as uint64, 48 as uint64, 8)) {
+        case Result.Ok(MemoryPool p): { print(0); }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (MemoryPool.create(1024 as uint64, 64 as uint64, 0)) {
+        case Result.Ok(MemoryPool p): { print(0); }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (MemoryPool.create(1024 as uint64, 64 as uint64, 5000)) {
+        case Result.Ok(MemoryPool p): { print(0); }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (MemoryPool.create(100 as uint64, 64 as uint64, 8)) {
+        case Result.Ok(MemoryPool p): { print(0); }
+        case Result.Err(int err): { print(err); }
+    }
+
+    print("pool");
+    switch (MemoryPool.create(1024 as uint64, 64 as uint64, 8)) {
+        case Result.Ok(MemoryPool pool): {
+            let MemoryPoolStats ps0 = pool.stats();
+            print(ps0.total_bytes);
+            print(ps0.alignment);
+            print(ps0.used_bytes);
+            print(ps0.free_bytes);
+            print(ps0.largest_free_block);
+            print(ps0.segment_count);
+            print(ps0.segment_capacity);
+            print(ps0.active_allocations);
+            print(ps0.free_segments);
+            print(ps0.total_allocations);
+            print(ps0.failed_allocations);
+            print(ps0.fragmentation_permille);
+
+            switch (pool.allocate(100 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            let MemoryPoolStats ps1 = pool.stats();
+            print(ps1.used_bytes);
+            print(ps1.free_bytes);
+            print(ps1.largest_free_block);
+            print(ps1.segment_count);
+            print(ps1.active_allocations);
+            print(ps1.free_segments);
+            print(ps1.fragmentation_permille);
+
+            switch (pool.allocate(256 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            let MemoryPoolStats ps2 = pool.stats();
+            print(ps2.used_bytes);
+            print(ps2.free_bytes);
+            print(ps2.largest_free_block);
+            print(ps2.segment_count);
+            print(ps2.active_allocations);
+            print(ps2.free_segments);
+
+            switch (pool.allocate(64 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            let MemoryPoolStats ps3 = pool.stats();
+            print(ps3.used_bytes);
+            print(ps3.free_bytes);
+            print(ps3.largest_free_block);
+            print(ps3.segment_count);
+            print(ps3.active_allocations);
+            print(ps3.free_segments);
+
+            print("pool_free");
+            print(pool.deallocate(128 as uint64, 256 as uint64));
+            let MemoryPoolStats ps4 = pool.stats();
+            print(ps4.used_bytes);
+            print(ps4.free_bytes);
+            print(ps4.largest_free_block);
+            print(ps4.segment_count);
+            print(ps4.active_allocations);
+            print(ps4.free_segments);
+            print(ps4.fragmentation_permille);
+            print(pool.deallocate(0 as uint64, 64 as uint64));
+            print(pool.deallocate(512 as uint64, 64 as uint64));
+            print(pool.deallocate(128 as uint64, 100 as uint64));
+            let MemoryPoolStats ps4b = pool.stats();
+            print(ps4b.used_bytes);
+            print(ps4b.active_allocations);
+            print(pool.deallocate(384 as uint64, 64 as uint64));
+            let MemoryPoolStats ps5 = pool.stats();
+            print(ps5.used_bytes);
+            print(ps5.free_bytes);
+            print(ps5.largest_free_block);
+            print(ps5.segment_count);
+            print(ps5.active_allocations);
+            print(ps5.free_segments);
+            print(ps5.fragmentation_permille);
+            print(pool.deallocate(128 as uint64, 256 as uint64));
+
+            print("pool_more");
+            switch (pool.allocate(600 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            let MemoryPoolStats ps6 = pool.stats();
+            print(ps6.used_bytes);
+            print(ps6.free_bytes);
+            print(ps6.largest_free_block);
+            print(ps6.segment_count);
+            print(ps6.active_allocations);
+            print(ps6.free_segments);
+            switch (pool.allocate(300 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            let MemoryPoolStats ps7 = pool.stats();
+            print(ps7.used_bytes);
+            print(ps7.failed_allocations);
+            print(pool.deallocate(0 as uint64, 100 as uint64));
+            let MemoryPoolStats ps8 = pool.stats();
+            print(ps8.used_bytes);
+            print(ps8.free_bytes);
+            print(ps8.largest_free_block);
+            print(ps8.segment_count);
+            print(ps8.active_allocations);
+            print(ps8.free_segments);
+            print(ps8.fragmentation_permille);
+            switch (pool.allocate(64 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            let MemoryPoolStats ps9 = pool.stats();
+            print(ps9.used_bytes);
+            print(ps9.free_bytes);
+            print(ps9.largest_free_block);
+            print(ps9.segment_count);
+            print(ps9.active_allocations);
+            print(ps9.free_segments);
+            print(ps9.fragmentation_permille);
+            print(ps9.total_allocations);
+            print(ps9.failed_allocations);
+            switch (pool.allocate(1000 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            switch (pool.allocate(0 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            let MemoryPoolStats ps10 = pool.stats();
+            print(ps10.failed_allocations);
+            print(ps10.total_allocations);
+            pool.reset();
+            let MemoryPoolStats ps11 = pool.stats();
+            print(ps11.used_bytes);
+            print(ps11.free_bytes);
+            print(ps11.largest_free_block);
+            print(ps11.segment_count);
+            print(ps11.active_allocations);
+            print(ps11.free_segments);
+            print(ps11.total_allocations);
+            print(ps11.failed_allocations);
+            print(ps11.fragmentation_permille);
+            switch (pool.allocate(1024 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            let MemoryPoolStats ps12 = pool.stats();
+            print(ps12.used_bytes);
+            print(ps12.free_bytes);
+            print(ps12.largest_free_block);
+            print(ps12.active_allocations);
+            print(ps12.free_segments);
+            print(pool.deallocate(0 as uint64, 1024 as uint64));
+            let MemoryPoolStats ps13 = pool.stats();
+            print(ps13.used_bytes);
+            print(ps13.segment_count);
+            print(ps13.free_segments);
+        }
+        case Result.Err(int err): { print(err); }
+    }
+
+    print("pool_capacity");
+    switch (MemoryPool.create(256 as uint64, 16 as uint64, 2)) {
+        case Result.Ok(MemoryPool pool): {
+            switch (pool.allocate(16 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            switch (pool.allocate(16 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            let MemoryPoolStats c0 = pool.stats();
+            print(c0.used_bytes);
+            print(c0.active_allocations);
+            print(c0.segment_count);
+            print(c0.failed_allocations);
+            switch (pool.allocate(240 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            let MemoryPoolStats c1 = pool.stats();
+            print(c1.used_bytes);
+            print(c1.free_bytes);
+            print(c1.largest_free_block);
+            print(c1.active_allocations);
+            print(c1.free_segments);
+            switch (pool.allocate(16 as uint64)) {
+                case Result.Ok(uint64 off): { print(off); }
+                case Result.Err(int err): { print(err); }
+            }
+            let MemoryPoolStats c2 = pool.stats();
+            print(c2.failed_allocations);
+            print(pool.deallocate(0 as uint64, 16 as uint64));
+            let MemoryPoolStats c3 = pool.stats();
+            print(c3.used_bytes);
+            print(c3.free_bytes);
+            print(c3.largest_free_block);
+            print(c3.segment_count);
+            print(c3.active_allocations);
+            print(c3.free_segments);
+            print(pool.deallocate(0 as uint64, 16 as uint64));
+            print(pool.deallocate(16 as uint64, 240 as uint64));
+            let MemoryPoolStats c4 = pool.stats();
+            print(c4.used_bytes);
+            print(c4.free_bytes);
+            print(c4.largest_free_block);
+            print(c4.segment_count);
+            print(c4.active_allocations);
+            print(c4.free_segments);
+            print(c4.fragmentation_permille);
+        }
+        case Result.Err(int err): { print(err); }
+    }
+
+    print("retire_invalid");
+    switch (RetirementQueue.create(0)) {
+        case Result.Ok(RetirementQueue q): { print(0); }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (RetirementQueue.create(5000)) {
+        case Result.Ok(RetirementQueue q): { print(0); }
+        case Result.Err(int err): { print(err); }
+    }
+
+    print("retire");
+    switch (RetirementQueue.create(4)) {
+        case Result.Ok(RetirementQueue q): {
+            print(q.capacity());
+            print(q.pending_count());
+            print(q.pending_bytes());
+            print(q.empty() ? 1 : 0);
+            print(q.pending_oldest_serial());
+            print(q.pending_newest_serial());
+            print(q.retired_count());
+            print(q.reclaimed_count());
+            print(q.reclaimed_bytes());
+            print(q.enqueue(1 as uint64, 100 as uint64));
+            print(q.enqueue(2 as uint64, 200 as uint64));
+            print(q.enqueue(3 as uint64, 50 as uint64));
+            print(q.pending_count());
+            print(q.pending_bytes());
+            print(q.empty() ? 1 : 0);
+            print(q.pending_oldest_serial());
+            print(q.pending_newest_serial());
+            print(q.retired_count());
+            print(q.enqueue(4 as uint64, 0 as uint64));
+            print(q.pending_count());
+            print(q.retired_count());
+            print(q.reclaim(0 as uint64));
+            print(q.pending_count());
+            print(q.reclaim(1 as uint64));
+            print(q.pending_count());
+            print(q.pending_bytes());
+            print(q.pending_oldest_serial());
+            print(q.pending_newest_serial());
+            print(q.reclaimed_count());
+            print(q.reclaimed_bytes());
+            print(q.pending_bytes_after(1 as uint64));
+            print(q.pending_bytes_after(2 as uint64));
+            print(q.pending_bytes_after(3 as uint64));
+            print(retirement_ready(1 as uint64, 1 as uint64) ? 1 : 0);
+            print(retirement_ready(2 as uint64, 1 as uint64) ? 1 : 0);
+            print(retirement_ready(2 as uint64, 2 as uint64) ? 1 : 0);
+            print(retirement_ready(0 as uint64, 0 as uint64) ? 1 : 0);
+            print(q.enqueue(5 as uint64, 75 as uint64));
+            print(q.pending_count());
+            print(q.pending_bytes());
+            print(q.pending_newest_serial());
+            print(q.retired_count());
+            print(q.enqueue(6 as uint64, 10 as uint64));
+            print(q.pending_count());
+            print(q.pending_bytes());
+            print(q.enqueue(7 as uint64, 10 as uint64));
+            print(q.pending_count());
+            print(q.retired_count());
+            print(q.reclaim(3 as uint64));
+            print(q.pending_count());
+            print(q.pending_bytes());
+            print(q.pending_oldest_serial());
+            print(q.pending_newest_serial());
+            print(q.reclaimed_count());
+            print(q.reclaimed_bytes());
+            print(q.reclaim(10 as uint64));
+            print(q.empty() ? 1 : 0);
+            print(q.pending_count());
+            print(q.pending_bytes());
+            print(q.pending_oldest_serial());
+            print(q.pending_newest_serial());
+            print(q.reclaimed_count());
+            print(q.reclaimed_bytes());
+            print(q.reclaim(10 as uint64));
+            print(q.enqueue(10 as uint64, 40 as uint64));
+            print(q.enqueue(5 as uint64, 20 as uint64));
+            print(q.pending_count());
+            print(q.pending_oldest_serial());
+            print(q.pending_newest_serial());
+            print(q.pending_bytes());
+            print(q.reclaim(7 as uint64));
+            print(q.pending_count());
+            print(q.pending_bytes());
+            print(q.pending_oldest_serial());
+            print(q.pending_newest_serial());
+            print(q.reclaim(10 as uint64));
+            print(q.empty() ? 1 : 0);
+            print(q.reclaimed_count());
+            print(q.reclaimed_bytes());
+            print(q.retired_count());
+            print(q.pending_bytes_after(0 as uint64));
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    print("memory_ok");
+    return 0;
+}
