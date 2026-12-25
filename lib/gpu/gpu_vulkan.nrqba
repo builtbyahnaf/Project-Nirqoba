@@ -6001,6 +6001,8 @@ public class VulkanGpu {
         out.blend = (opt & vulkan_types.VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != (0 as uint32);
         out.transfer_src = (opt & vulkan_types.VK_FORMAT_FEATURE_TRANSFER_SRC_BIT) != (0 as uint32);
         out.transfer_dst = (opt & vulkan_types.VK_FORMAT_FEATURE_TRANSFER_DST_BIT) != (0 as uint32);
+        out.blit_src = (opt & vulkan_types.VK_FORMAT_FEATURE_BLIT_SRC_BIT) != (0 as uint32);
+        out.blit_dst = (opt & vulkan_types.VK_FORMAT_FEATURE_BLIT_DST_BIT) != (0 as uint32);
         out.supported = (opt != (0 as uint32)) || (buf != (0 as uint32));
         return out;
     }
@@ -7012,6 +7014,55 @@ public class VulkanGpu {
             &barrier);
     }
 
+    // Records a full-subresource image barrier limited to a mip/layer range.
+    // Layout tracking stays per image (`slots[i].current_layout`); callers are
+    // responsible for keeping subresource layouts consistent before committing.
+    private function record_image_range_barrier(
+        vulkan_types.VkCommandBuffer cmd,
+        NativeSlot image_slot,
+        int32 old_layout,
+        int32 new_layout,
+        uint32 src_stage_mask,
+        uint32 dst_stage_mask,
+        uint32 src_access_mask,
+        uint32 dst_access_mask,
+        uint32 base_mip,
+        uint32 mip_count,
+        uint32 base_layer,
+        uint32 layer_count
+    ) -> void {
+        var vulkan_types.VkImageMemoryBarrier barrier =
+            vulkan_types.VkImageMemoryBarrier {
+                sType: vulkan_types.VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                pNext: nullptr,
+                srcAccessMask: src_access_mask,
+                dstAccessMask: dst_access_mask,
+                oldLayout: old_layout,
+                newLayout: new_layout,
+                srcQueueFamilyIndex: vulkan_types.VK_QUEUE_FAMILY_IGNORED,
+                dstQueueFamilyIndex: vulkan_types.VK_QUEUE_FAMILY_IGNORED,
+                image: image_slot.image,
+                subresourceRange: vulkan_types.VkImageSubresourceRange {
+                    aspectMask: vk_aspect_for_format(image_slot.format as int) as uint32,
+                    baseMipLevel: base_mip,
+                    levelCount: mip_count,
+                    baseArrayLayer: base_layer,
+                    layerCount: layer_count
+                }
+            };
+        self.vk_device.cmd_pipeline_barrier(
+            cmd,
+            src_stage_mask,
+            dst_stage_mask,
+            0 as uint32,
+            0 as uint32,
+            nullptr,
+            0 as uint32,
+            nullptr,
+            1 as uint32,
+            &barrier);
+    }
+
     private function base_image_bytes(NativeSlot slot) -> uint64 {
         let int bpp = format_byte_size(slot.format as int);
         if (bpp <= 0) {
@@ -7248,6 +7299,288 @@ public class VulkanGpu {
         let int copied = self.copy_from_staging(staging, out, byte_count);
         self.destroy_staging(staging);
         return copied;
+    }
+
+    // Reads one subresource mip/layer range of an image to host memory.
+    // The image must have TRANSFER_SRC usage and depth 1; the tracked layout
+    // becomes TRANSFER_SRC on success. `byte_count` must match the exact
+    // size of the requested mips/layers (layers packed back-to-back).
+    public function readback_image_mip(
+        GpuHandle image,
+        uint32 mip_level,
+        uint32 base_layer,
+        uint32 layer_count,
+        borrow mut ptr uint8 out,
+        int byte_count
+    ) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        let int status = self.handle_matches_kind(image, GPU_KIND_IMAGE);
+        if (status != GPU_OK) {
+            return status;
+        }
+        let NativeSlot slot = self.slots[image.index as int];
+        if ((slot.usage & GPU_IMAGE_USAGE_TRANSFER_SRC) == (0 as uint32)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (slot.depth != (1 as uint32)) {
+            return GPU_ERR_UNSUPPORTED;
+        }
+        if (mip_level >= slot.mip_levels) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (base_layer >= slot.array_layers
+            || layer_count == (0 as uint32)
+            || layer_count > slot.array_layers - base_layer) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let int bpp = format_byte_size(slot.format as int);
+        if (bpp <= 0) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let uint32 width = image_mip_dimension(slot.width, mip_level);
+        let uint32 height = image_mip_dimension(slot.height, mip_level);
+        let uint64 expected = (width as uint64) * (height as uint64)
+            * (bpp as uint64) * (layer_count as uint64);
+        if (byte_count <= 0 || (byte_count as uint64) != expected) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (out == nullptr) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        var StagingBuffer staging = StagingBuffer {
+            buffer: nullptr,
+            memory: nullptr,
+            size: 0 as uint64
+        };
+        switch (self.create_staging(
+            byte_count as uint64,
+            vulkan_types.VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+            case Result.Ok(StagingBuffer made): { staging = made; }
+            case Result.Err(int err): { return err; }
+        }
+        var RingCommand rc = RingCommand {
+            class_index: 0,
+            slot: 0,
+            flat: 0,
+            cmd: nullptr,
+            serial: 0 as uint64
+        };
+        let int begun = self.begin_ring(GPU_QUEUE_TRANSFER, &rc);
+        if (begun != GPU_OK) {
+            self.destroy_staging(staging);
+            return begun;
+        }
+        let int32 old_native = slot.current_layout == (GPU_LAYOUT_UNDEFINED as int32)
+            ? vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED
+            : vk_layout_for(slot.current_layout as int);
+        self.record_image_transition(
+            rc.cmd,
+            slot,
+            old_native,
+            vk_layout_for(GPU_LAYOUT_TRANSFER_SRC),
+            vk_stage_mask_for(GPU_STAGE_TOP),
+            vk_stage_mask_for(GPU_STAGE_TRANSFER),
+            0 as uint32,
+            vk_access_mask_for(GPU_ACCESS_TRANSFER_READ));
+        var vulkan_types.VkBufferImageCopy region = vulkan_types.VkBufferImageCopy {
+            bufferOffset: 0 as uint64,
+            bufferRowLength: 0 as uint32,
+            bufferImageHeight: 0 as uint32,
+            imageSubresource: vulkan_types.VkImageSubresourceLayers {
+                aspectMask: vk_copy_aspect_for_format(slot.format as int) as uint32,
+                mipLevel: mip_level,
+                baseArrayLayer: base_layer,
+                layerCount: layer_count
+            },
+            imageOffset: vulkan_types.VkOffset3D {
+                x: 0 as int32,
+                y: 0 as int32,
+                z: 0 as int32
+            },
+            imageExtent: vulkan_types.VkExtent3D {
+                width: width,
+                height: height,
+                depth: 1 as uint32
+            }
+        };
+        self.vk_device.cmd_copy_image_to_buffer(
+            rc.cmd,
+            slot.image,
+            vk_layout_for(GPU_LAYOUT_TRANSFER_SRC),
+            staging.buffer,
+            1 as uint32,
+            &region);
+        let uint64 serial = rc.serial;
+        let int marked = self.mark_handle_in_use(image, serial);
+        if (marked != GPU_OK) {
+            self.destroy_staging(staging);
+            return marked;
+        }
+        let int submitted = self.end_ring_submit(&rc);
+        if (submitted != GPU_OK) {
+            self.rollback_handle_mark(image, serial);
+            self.destroy_staging(staging);
+            return submitted;
+        }
+        let int waited = self.wait_timeline(serial, vulkan_types.VK_WAIT_INFINITE);
+        if (waited != GPU_OK) {
+            self.destroy_staging(staging);
+            return waited;
+        }
+        self.slots[image.index as int].current_layout = GPU_LAYOUT_TRANSFER_SRC as int32;
+        let int copied = self.copy_from_staging(staging, out, byte_count);
+        self.destroy_staging(staging);
+        return copied;
+    }
+
+    // Generates the full mip chain of a single-slice color image with repeated
+    // linear (or nearest, when the format has no linear filtering) blits.
+    // Requires mip_levels > 1 as well as TRANSFER_SRC and TRANSFER_DST usage;
+    // depth images and 3D images are rejected as unsupported. The tracked
+    // layout becomes SHADER_READ_ONLY when the image is also sampled, and
+    // TRANSFER_SRC otherwise. Layer slices (texture arrays and cubemaps) are
+    // filtered independently.
+    public function generate_mipmaps(GpuHandle image) -> int {
+        if (self.shut_down) {
+            return GPU_ERR_INVALID_HANDLE;
+        }
+        if (self.device_lost) {
+            return GPU_ERR_BACKEND;
+        }
+        let int status = self.handle_matches_kind(image, GPU_KIND_IMAGE);
+        if (status != GPU_OK) {
+            return status;
+        }
+        let NativeSlot slot = self.slots[image.index as int];
+        if (slot.mip_levels <= (1 as uint32)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        if (slot.depth > (1 as uint32)) {
+            return GPU_ERR_UNSUPPORTED;
+        }
+        if (format_is_depth(slot.format as int)) {
+            return GPU_ERR_UNSUPPORTED;
+        }
+        if ((slot.usage & GPU_IMAGE_USAGE_TRANSFER_SRC) == (0 as uint32)
+            || (slot.usage & GPU_IMAGE_USAGE_TRANSFER_DST) == (0 as uint32)) {
+            return GPU_ERR_INVALID_ARGUMENT;
+        }
+        let GpuFormatSupport fs = self.format_support(slot.format as int);
+        if (!fs.blit_src || !fs.blit_dst) {
+            return GPU_ERR_UNSUPPORTED;
+        }
+        let int32 filter = fs.linear_filter
+            ? vulkan_types.VK_FILTER_LINEAR
+            : vulkan_types.VK_FILTER_NEAREST;
+        var RingCommand rc = RingCommand {
+            class_index: 0,
+            slot: 0,
+            flat: 0,
+            cmd: nullptr,
+            serial: 0 as uint64
+        };
+        let int begun = self.begin_ring(GPU_QUEUE_TRANSFER, &rc);
+        if (begun != GPU_OK) {
+            return begun;
+        }
+        let int32 old_native = slot.current_layout == (GPU_LAYOUT_UNDEFINED as int32)
+            ? vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED
+            : vk_layout_for(slot.current_layout as int);
+        let int32 transfer_dst = vk_layout_for(GPU_LAYOUT_TRANSFER_DST);
+        let int32 transfer_src = vk_layout_for(GPU_LAYOUT_TRANSFER_SRC);
+        let uint32 transfer_stage = vk_stage_mask_for(GPU_STAGE_TRANSFER);
+        let uint32 transfer_write = vulkan_types.VK_ACCESS_TRANSFER_WRITE_BIT;
+        let uint32 transfer_read = vulkan_types.VK_ACCESS_TRANSFER_READ_BIT;
+        self.record_image_range_barrier(
+            rc.cmd, slot, old_native, transfer_dst,
+            vk_stage_mask_for(GPU_STAGE_TOP), transfer_stage,
+            0 as uint32, transfer_write,
+            0 as uint32, slot.mip_levels, 0 as uint32, slot.array_layers);
+        self.record_image_range_barrier(
+            rc.cmd, slot, transfer_dst, transfer_src,
+            transfer_stage, transfer_stage, transfer_write, transfer_read,
+            0 as uint32, 1 as uint32, 0 as uint32, slot.array_layers);
+        var uint32 level = 1 as uint32;
+        while (level < slot.mip_levels) {
+            let uint32 prev_level = level - (1 as uint32);
+            let uint32 src_w = image_mip_dimension(slot.width, prev_level);
+            let uint32 src_h = image_mip_dimension(slot.height, prev_level);
+            let uint32 dst_w = image_mip_dimension(slot.width, level);
+            let uint32 dst_h = image_mip_dimension(slot.height, level);
+            var vulkan_types.VkImageBlit region = vulkan_types.VkImageBlit {
+                srcSubresource: vulkan_types.VkImageSubresourceLayers {
+                    aspectMask: vk_copy_aspect_for_format(slot.format as int) as uint32,
+                    mipLevel: prev_level,
+                    baseArrayLayer: 0 as uint32,
+                    layerCount: slot.array_layers
+                },
+                srcOffsets0: vulkan_types.VkOffset3D {
+                    x: 0 as int32, y: 0 as int32, z: 0 as int32
+                },
+                srcOffsets1: vulkan_types.VkOffset3D {
+                    x: src_w as int32,
+                    y: src_h as int32,
+                    z: 1 as int32
+                },
+                dstSubresource: vulkan_types.VkImageSubresourceLayers {
+                    aspectMask: vk_copy_aspect_for_format(slot.format as int) as uint32,
+                    mipLevel: level,
+                    baseArrayLayer: 0 as uint32,
+                    layerCount: slot.array_layers
+                },
+                dstOffsets0: vulkan_types.VkOffset3D {
+                    x: 0 as int32, y: 0 as int32, z: 0 as int32
+                },
+                dstOffsets1: vulkan_types.VkOffset3D {
+                    x: dst_w as int32,
+                    y: dst_h as int32,
+                    z: 1 as int32
+                }
+            };
+            self.vk_device.cmd_blit_image(
+                rc.cmd, slot.image, transfer_src, slot.image, transfer_dst,
+                1 as uint32, &region, filter);
+            self.record_image_range_barrier(
+                rc.cmd, slot, transfer_dst, transfer_src,
+                transfer_stage, transfer_stage, transfer_write, transfer_read,
+                level, 1 as uint32, 0 as uint32, slot.array_layers);
+            level = level + (1 as uint32);
+        }
+        var int final_layout = GPU_LAYOUT_TRANSFER_SRC;
+        if ((slot.usage & GPU_IMAGE_USAGE_SAMPLED) != (0 as uint32)) {
+            final_layout = GPU_LAYOUT_SHADER_READ_ONLY;
+            self.record_image_range_barrier(
+                rc.cmd, slot, transfer_src,
+                vk_layout_for(GPU_LAYOUT_SHADER_READ_ONLY),
+                transfer_stage,
+                vk_stage_mask_for(GPU_STAGE_VERTEX)
+                    | vk_stage_mask_for(GPU_STAGE_FRAGMENT)
+                    | vk_stage_mask_for(GPU_STAGE_COMPUTE),
+                transfer_write | transfer_read,
+                vk_access_mask_for(GPU_ACCESS_SHADER_READ),
+                0 as uint32, slot.mip_levels, 0 as uint32, slot.array_layers);
+        }
+        let uint64 serial = rc.serial;
+        let int marked = self.mark_handle_in_use(image, serial);
+        if (marked != GPU_OK) {
+            return marked;
+        }
+        let int submitted = self.end_ring_submit(&rc);
+        if (submitted != GPU_OK) {
+            self.rollback_handle_mark(image, serial);
+            return submitted;
+        }
+        let int waited = self.wait_timeline(serial, vulkan_types.VK_WAIT_INFINITE);
+        if (waited != GPU_OK) {
+            return waited;
+        }
+        self.slots[image.index as int].current_layout = final_layout as int32;
+        return GPU_OK;
     }
 
     private function resolve_barrier_target(
@@ -9380,27 +9713,43 @@ public class VulkanGpu {
         return result.ok(GpuHandle { index: handle.index, generation: handle.generation });
     }
 
-    private function create_view_native(
+    // Creates a VkImageView over an explicit subresource range. A
+    // `view_type_gpu` below zero selects the full-range legacy view type from
+    // the image shape and cube-compatible flag.
+    private function create_view_native_ex(
         vulkan_types.VkImage image,
         int32 image_type,
         int gpu_format,
-        uint32 mip_levels,
-        uint32 array_layers,
+        uint32 base_mip,
+        uint32 mip_count,
+        uint32 base_layer,
+        uint32 layer_count,
+        int view_type_gpu,
         uint32 image_flags,
         borrow mut ptr vulkan_types.VkImageView out_view
     ) -> vulkan_types.VkResult {
         var view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_2D;
-        if (image_type == vulkan_types.VK_IMAGE_TYPE_1D) {
-            view_type = array_layers > (1 as uint32)
+        if (view_type_gpu == GPU_VIEW_TYPE_2D) {
+            view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_2D;
+        } else if (view_type_gpu == GPU_VIEW_TYPE_2D_ARRAY) {
+            view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        } else if (view_type_gpu == GPU_VIEW_TYPE_CUBE) {
+            view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_CUBE;
+        } else if (view_type_gpu == GPU_VIEW_TYPE_CUBE_ARRAY) {
+            view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+        } else if (view_type_gpu == GPU_VIEW_TYPE_3D) {
+            view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_3D;
+        } else if (image_type == vulkan_types.VK_IMAGE_TYPE_1D) {
+            view_type = layer_count > (1 as uint32)
                 ? vulkan_types.VK_IMAGE_VIEW_TYPE_1D_ARRAY
                 : vulkan_types.VK_IMAGE_VIEW_TYPE_1D;
         } else if (image_type == vulkan_types.VK_IMAGE_TYPE_3D) {
             view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_3D;
         } else if ((image_flags & GPU_IMAGE_FLAG_CUBE_COMPATIBLE) != (0 as uint32)) {
-            view_type = array_layers > (6 as uint32)
+            view_type = layer_count > (6 as uint32)
                 ? vulkan_types.VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
                 : vulkan_types.VK_IMAGE_VIEW_TYPE_CUBE;
-        } else if (array_layers > (1 as uint32)) {
+        } else if (layer_count > (1 as uint32)) {
             view_type = vulkan_types.VK_IMAGE_VIEW_TYPE_2D_ARRAY;
         }
         let int32 vk_format = format_to_vulkan(gpu_format) as int32;
@@ -9419,13 +9768,28 @@ public class VulkanGpu {
             },
             subresourceRange: vulkan_types.VkImageSubresourceRange {
                 aspectMask: vk_aspect_for_format(gpu_format) as uint32,
-                baseMipLevel: 0 as uint32,
-                levelCount: mip_levels,
-                baseArrayLayer: 0 as uint32,
-                layerCount: array_layers
+                baseMipLevel: base_mip,
+                levelCount: mip_count,
+                baseArrayLayer: base_layer,
+                layerCount: layer_count
             }
         };
         return self.vk_device.create_image_view(&view_info, out_view);
+    }
+
+    private function create_view_native(
+        vulkan_types.VkImage image,
+        int32 image_type,
+        int gpu_format,
+        uint32 mip_levels,
+        uint32 array_layers,
+        uint32 image_flags,
+        borrow mut ptr vulkan_types.VkImageView out_view
+    ) -> vulkan_types.VkResult {
+        return self.create_view_native_ex(
+            image, image_type, gpu_format,
+            0 as uint32, mip_levels, 0 as uint32, array_layers,
+            -1, image_flags, out_view);
     }
 
     public function create_image(ImageDesc desc) -> result.Result<GpuHandle, int> {
@@ -9656,6 +10020,70 @@ public class VulkanGpu {
         ns.kind = GPU_KIND_IMAGE_VIEW;
         ns.image_view = view;
         ns.image_handle = GpuHandle { index: image.index, generation: image.generation };
+        ns.width = image_slot.width;
+        ns.height = image_slot.height;
+        ns.depth = image_slot.depth;
+        ns.mip_levels = image_slot.mip_levels;
+        ns.array_layers = image_slot.array_layers;
+        ns.format = image_slot.format;
+        ns.self_handle = GpuHandle { index: handle.index, generation: handle.generation };
+        self.slots[handle.index as int] = ns;
+        return result.ok(GpuHandle { index: handle.index, generation: handle.generation });
+    }
+
+    // Creates a typed subresource view. Cube views require an image created
+    // through `create_image_ex` with `GPU_IMAGE_FLAG_CUBE_COMPATIBLE` and a
+    // square 2D shape whose layers are a multiple of six; array views may
+    // select a mip and layer range. Invalid combinations are rejected with
+    // `GPU_ERR_INVALID_ARGUMENT` before any native view is allocated.
+    public function create_image_view_ex(
+        ImageViewDesc desc
+    ) -> result.Result<GpuHandle, int> {
+        if (self.shut_down) {
+            return result.err(GPU_ERR_INVALID_HANDLE);
+        }
+        if (self.device_lost) {
+            return result.err(GPU_ERR_BACKEND);
+        }
+        let int image_status = self.handle_matches_kind(desc.image, GPU_KIND_IMAGE);
+        if (image_status != GPU_OK) {
+            return result.err(image_status);
+        }
+        let NativeSlot image_slot = self.slots[desc.image.index as int];
+        if (!image_view_desc_valid_for_image(
+            desc, image_slot.width, image_slot.height,
+            image_slot.mip_levels, image_slot.array_layers,
+            image_slot.depth, image_slot.image_flags)) {
+            return result.err(GPU_ERR_INVALID_ARGUMENT);
+        }
+        var GpuHandle handle = handle_null();
+        switch (self.registry.create_object(GPU_KIND_IMAGE_VIEW)) {
+            case Result.Ok(GpuHandle made): { handle = made; }
+            case Result.Err(int err): { return result.err(err); }
+        }
+        var image_type = vulkan_types.VK_IMAGE_TYPE_2D;
+        if (image_slot.depth > (1 as uint32)) {
+            image_type = vulkan_types.VK_IMAGE_TYPE_3D;
+        }
+        @Nullable var vulkan_types.VkImageView view = nullptr;
+        let vulkan_types.VkResult made_view = self.create_view_native_ex(
+            image_slot.image, image_type, image_slot.format as int,
+            desc.base_mip, desc.mip_count, desc.base_layer, desc.layer_count,
+            desc.view_type, image_slot.image_flags, &view);
+        if (made_view != vulkan_types.VK_SUCCESS || view == nullptr) {
+            let bool ignored = match self.registry.release(handle) {
+                Result.Ok(bool ok) => ok,
+                Result.Err(int err) => false
+            };
+            return result.err(GPU_ERR_BACKEND);
+        }
+        var NativeSlot ns = zero_native_slot();
+        ns.kind = GPU_KIND_IMAGE_VIEW;
+        ns.image_view = view;
+        ns.image_handle = GpuHandle {
+            index: desc.image.index,
+            generation: desc.image.generation
+        };
         ns.width = image_slot.width;
         ns.height = image_slot.height;
         ns.depth = image_slot.depth;

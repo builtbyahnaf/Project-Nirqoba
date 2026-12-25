@@ -218,6 +218,64 @@ public struct ImageDesc {
     public uint32 samples;
 }
 
+// Image view kinds understood by the backend-independent layer. The
+// backend maps these to VkImageViewType values.
+public const int GPU_VIEW_TYPE_2D = 0;
+public const int GPU_VIEW_TYPE_2D_ARRAY = 1;
+public const int GPU_VIEW_TYPE_CUBE = 2;
+public const int GPU_VIEW_TYPE_CUBE_ARRAY = 3;
+public const int GPU_VIEW_TYPE_3D = 4;
+
+// Explicit subresource view descriptor. `create_image_view_ex` validates the
+// requested view type and mip/layer range against the parent image, including
+// cube-compatible image flags. `mip_count` and `layer_count` must be at least
+// one; `base_mip + mip_count` and `base_layer + layer_count` must fit inside
+// the image's mip levels and array layers.
+public struct ImageViewDesc {
+    public GpuHandle image;
+    public int view_type;
+    public uint32 base_mip;
+    public uint32 mip_count;
+    public uint32 base_layer;
+    public uint32 layer_count;
+}
+
+public ImageViewDesc function image_view_desc_default(GpuHandle image) {
+    return ImageViewDesc {
+        image: image,
+        view_type: GPU_VIEW_TYPE_2D,
+        base_mip: 0 as uint32,
+        mip_count: 1 as uint32,
+        base_layer: 0 as uint32,
+        layer_count: 1 as uint32
+    };
+}
+
+public void function image_view_desc_set_type(
+    borrow mut ptr ImageViewDesc desc,
+    int view_type
+) {
+    (*desc).view_type = view_type;
+}
+
+public void function image_view_desc_set_mips(
+    borrow mut ptr ImageViewDesc desc,
+    uint32 base_mip,
+    uint32 mip_count
+) {
+    (*desc).base_mip = base_mip;
+    (*desc).mip_count = mip_count;
+}
+
+public void function image_view_desc_set_layers(
+    borrow mut ptr ImageViewDesc desc,
+    uint32 base_layer,
+    uint32 layer_count
+) {
+    (*desc).base_layer = base_layer;
+    (*desc).layer_count = layer_count;
+}
+
 public struct SamplerDesc {
     public int min_filter;
     public int mag_filter;
@@ -312,6 +370,8 @@ public struct GpuFormatSupport {
     public bool blend;
     public bool transfer_src;
     public bool transfer_dst;
+    public bool blit_src;
+    public bool blit_dst;
 }
 
 public GpuDeviceLimits function device_limits_minimum() {
@@ -387,7 +447,9 @@ public GpuFormatSupport function format_support_empty(int format) {
         depth_attachment: false,
         blend: false,
         transfer_src: false,
-        transfer_dst: false
+        transfer_dst: false,
+        blit_src: false,
+        blit_dst: false
     };
 }
 
@@ -443,6 +505,16 @@ public uint32 function image_mip_count(uint32 width, uint32 height, uint32 depth
         levels = levels + (1 as uint32);
     }
     return levels;
+}
+
+// Width (or height) of a mip level, clamped to at least 1. Levels at or past
+// the 32-bit shift width also return 1 to avoid undefined shifts.
+public uint32 function image_mip_dimension(uint32 base, uint32 level) {
+    if (base == (0 as uint32)) { return 0 as uint32; }
+    if (level >= (32 as uint32)) { return 1 as uint32; }
+    var uint32 value = base >> level;
+    if (value == (0 as uint32)) { value = 1 as uint32; }
+    return value;
 }
 
 public bool function image_desc_valid_for_limits(ImageDesc desc, GpuDeviceLimits limits) {
@@ -578,6 +650,53 @@ public uint64 function image_byte_size(ImageDesc desc) {
     var uint64 pixels = (desc.width as uint64) * (desc.height as uint64);
     pixels = pixels * (desc.depth as uint64);
     return pixels * (bpp as uint64) * (desc.array_layers as uint64);
+}
+
+// Validates an explicit image view against the parent image's shape and
+// creation flags. Cube and cube-array views require a cube-compatible square
+// 2D image; 3D views require a volume image; mip and layer ranges must fit
+// inside the image.
+public bool function image_view_desc_valid_for_image(
+    ImageViewDesc desc,
+    uint32 width,
+    uint32 height,
+    uint32 mip_levels,
+    uint32 array_layers,
+    uint32 depth,
+    uint32 image_flags
+) {
+    if (desc.mip_count == (0 as uint32) || desc.layer_count == (0 as uint32)) {
+        return false;
+    }
+    if (desc.base_mip >= mip_levels || desc.mip_count > mip_levels - desc.base_mip) {
+        return false;
+    }
+    if (desc.base_layer >= array_layers
+        || desc.layer_count > array_layers - desc.base_layer) {
+        return false;
+    }
+    if (desc.view_type == GPU_VIEW_TYPE_2D) {
+        return depth == (1 as uint32) && desc.layer_count == (1 as uint32);
+    }
+    if (desc.view_type == GPU_VIEW_TYPE_2D_ARRAY) {
+        return depth == (1 as uint32);
+    }
+    if (desc.view_type == GPU_VIEW_TYPE_3D) {
+        return depth > (1 as uint32) && desc.layer_count == (1 as uint32)
+            && desc.base_layer == (0 as uint32);
+    }
+    let bool cube_compatible = (image_flags & GPU_IMAGE_FLAG_CUBE_COMPATIBLE)
+        != (0 as uint32) && depth == (1 as uint32) && width == height;
+    if (desc.view_type == GPU_VIEW_TYPE_CUBE) {
+        return cube_compatible && desc.layer_count == (6 as uint32)
+            && (desc.base_layer % (6 as uint32)) == (0 as uint32);
+    }
+    if (desc.view_type == GPU_VIEW_TYPE_CUBE_ARRAY) {
+        return cube_compatible && desc.layer_count >= (6 as uint32)
+            && (desc.layer_count % (6 as uint32)) == (0 as uint32)
+            && (desc.base_layer % (6 as uint32)) == (0 as uint32);
+    }
+    return false;
 }
 
 public uint32 function format_to_vulkan(int format) {
