@@ -4,6 +4,6 @@
   "expect_error_code": "NRQ2015",
   "expect_stderr_contains": [
     "unknown '@cfg' predicate 'windows'",
-    "expected os, arch, abi, endian, capability, host_os, host_arch, triple, all, any or not"
+    "expected os, arch, abi, endian, capability, config, vendor, environment, pointer_bits, host_os, host_arch, host_abi, triple, all, any or not"
   ]
 }
