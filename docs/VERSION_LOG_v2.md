@@ -160,6 +160,96 @@ or new stress/failure-injection test was added in this milestone. Those items
 remain accepted/deferred/unresolved exactly as recorded, rather than being
 claimed closed.
 
+### Paired benchmark methodology and results
+
+`benchmarks/stdlib_perf/results-1.151-beta-windows-x64.json` records six timed
+sessions after one warmup, alternating baseline and candidate, with matched
+checksums. Baseline is commit `81e6c3b2` (`1.147-beta`) and its `lib/std` tree;
+candidate is the `1.151-beta` worktree. Both benchmark binaries were built by
+the same candidate compiler (`-O2`, `--warnings=none`) with only the stdlib
+module path differing, isolating the stdlib changes plus code-layout effects.
+Shared-host Windows x64 wall-clock timings are observations, not universal
+claims. Acceptance thresholds in `docs/memory-model/hmmm-performance.md`:
+confirmed win = at least 5% median improvement and at least 4/6 session wins;
+confirmed regression = at least 5% median worsening and at most 2/6 wins;
+smaller/split results are flat/noise; checksum mismatch rejects the run.
+
+| Metric | Baseline (µs) | Candidate (µs) | Change | Candidate wins |
+|---|---:|---:|---:|---:|
+| `hash_digest_hex_us` | 2094.0 | 1746.0 | +16.6% | 6/6 |
+| `json_escaped_stringify_us` | 240162.0 | 214143.0 | +10.8% | 5/6 |
+| `json_at_us` | 66.00 | 75.00 | -13.6% | 0/6 |
+| `json_mutation_us` | 19289.0 | 20411.5 | -5.8% | 1/6 |
+| `json_try_stringify_valid_us` | 53000.0 | 53850.0 | -1.6% | 4/6 |
+| `json_try_stringify_invalid_us` | 726.5 | 748.0 | -3.0% | 2/6 |
+| `sha256_blocks_us` | 20248.0 | 20914.0 | -3.3% | 2/6 |
+| `sha256_incremental_us` | 13532.0 | 13801.5 | -2.0% | 3/6 |
+| `sha512_blocks_us` | 12787.0 | 13341.0 | -4.3% | 0/6 |
+| `sha512_incremental_us` | 8470.0 | 8424.5 | +0.5% | 3/6 |
+
+The remaining metrics (`json_array_at_us`, `json_key_at_us`,
+`json_numeric_stringify_us`, `json_small_array_parse_us`,
+`json_small_object_parse_us`, `json_value_at_us`, `json_wide_parse_us`) were
+below the 5% threshold. Confirmed wins are `hash_digest_hex_us` and
+`json_escaped_stringify_us`. Confirmed regressions are `json_at_us` and
+`json_mutation_us`: positional access methods were unchanged, so the access
+regression is most likely whole-module code layout/inlining after adding the
+new JSON paths; mutation now also pays the shared-policy hint update and
+removal shrink check while the 512-entry benchmark object stays at the
+1024-slot floor. Checked serialization and SHA timings are flat/noisy; no
+checked-serialization or SHA speedup is claimed. The digest-to-hex win
+reproduces an earlier observation; no new allocation-throughput, fragmentation,
+peak-memory or multithread-allocator harness was added, and HMMM/CDMM evidence
+also relies on existing `benchmarks/phase5_arena/` and `benchmarks/aor/phase7/`
+baselines.
+
+### Validation and limits
+
+- **Windows x64 build/version (final `1.151-beta` tree):** native MSVC/Ninja
+  build `ninja -C build\msvc-dev nirqoba nirqoba_unit_tests` succeeded;
+  `nirqoba version` and `nirqoba --version` print
+  `Nirqoba version 1.151-beta` with LLVM/MLIR `23.1.4` and variant target
+  `x86_64-pc-windows-msvc`.
+- **Windows x64 full unit suite:** `nirqoba_unit_tests.exe` **1,110/1,110**
+  passed, exit 0, including the new `HandleIdentityDetectsHardLinksAndDistinctFiles`
+  and `HandleTruncateResizesAndPreservesOffset` cases.
+- **Windows x64 targeted integration run:** filter
+  `std_archive|std_compression|std_json|std_hash|std_fs_handle_identity_truncate|string_builder_append_range|std_process|callback_|event_|timer_|std_cancel_api|std_future_api|task_cancel`
+  selected **59**, passed **59**, failed **0**, skipped **0**, exit 0. All new
+  and updated fixtures passed, including `std_fs_handle_identity_truncate`,
+  `std_compression_gzip_truncate_existing`,
+  `std_compression_gzip_same_path_alias`, `string_builder_append_range`,
+  `std_json_index_invariants`, `std_json_serialization_checked`,
+  `std_hash_digest_batching` and `std_json_mutation_positions`.
+- **Windows x64 memory-model cleanup regression selection:** 28 fixtures
+  covering arena payload cleanup, closure captured/cell drops, owning
+  collection drop walk, concurrency cleanup, discarded temporaries, field-move
+  early return/error propagation/conditional overwrite/loop transfer/nested and
+  fixed-array overwrite/generic and large-aggregate guards, propagated
+  result/option/consumed binding, uninitialized partial/nested/user-drop
+  guards, generic owned text/drop order, manual/automatic cleanup, hash
+  context cleanup, archive/compression/io-process/process-stream cleanup:
+  **28 selected, 28 passed, 0 failed, 0 skipped**, exit 0.
+- **Not run / not claimed:** full Windows integration/memory-model suite,
+  repeated stress, PGO, examples, installer rebuild, new synthetic
+  allocation/fragmentation/peak-memory/multithread benchmarks, native Linux
+  build/unit/integration/stress/benchmarks, macOS/FreeBSD/32-bit/non-x64
+  validation. No Linux or macOS performance or correctness claim is inferred
+  from the historical `1.1-stable` run.
+- **Known limits:** the GZIP path removes the check-then-open gap but is not
+  an atomic compare-and-open primitive; the lexical alias precheck still
+  conservatively rejects ASCII case variants on case-sensitive filesystems;
+  missing files still produce the normal open error. The 1024-slot JSON
+  index floor is deliberate. `json_at_us` and `json_mutation_us` regressions
+  remain recorded follow-up limits. SHA partial-block/incremental cost and
+  hardware hashing remain unchanged/deferred. Archive rollback/restore/backup
+  cleanup/duplicate detection/hard-link/concurrent-modification behavior,
+  untrusted extraction limits, F-09 DNS worker behavior, async-sync indirect
+  rollback scope, process cancellation/stdin/termination/capture-pipe/race
+  limits, TIR cleanup limits, QA2-03 and SC-02/SC-03 remain as classified in
+  `docs/TODO.md`. Native Linux validation commands and exit criteria are in
+  the `1.151-beta` section of `TODO_FOR_LINUX.md`.
+
 ## Version 1.147-beta
 
 ### Summary of Changes (since `1.143-beta`)
