@@ -1121,3 +1121,106 @@ Remaining limitations and deferred work (not delivered, or not validated):
 - **Layer boundaries:** no scene engine, editor, renderer/game framework, material
   graph or asset hot-reload pipeline; the render graph remains a planner and
   callers execute/record passes themselves.
+
+## GPU compute, materials and advanced rendering (`1.129-beta`) status and limitations
+
+**Status:** `1.129-beta` builds additively on `1.125-beta` (which remains the
+baseline for the items above). Validated on Windows x64 with an Intel Iris Xe
+only; see `docs/gpu-validation-matrix.md` for the exact fixtures and results,
+`docs/gpu-limitations.md` for the full limitation list, and
+`docs/gpu-compute.md`, `docs/gpu-materials.md`, `docs/gpu-advanced-rendering.md`,
+`docs/gpu-memory-and-transfers.md`, `docs/gpu-shader-pipelines.md`,
+`docs/gpu-execution-and-presentation.md`, `docs/gpu-diagnostics.md`,
+`docs/gpu-examples.md` for the guides.
+
+Delivered and hardware-tested on Windows x64 (Intel Iris Xe): capability/limit
+discovery (`capabilities()`, `device_limits()`, `format_support()` with blit
+flags, `push_constant_limit` from real device limits), compute pipelines with
+specialization overrides and `ComputePipelineCache`, async/indirect compute
+dispatch with device-limit validation, instanced and indirect draws, 4-target
+MRT offscreen passes, D24S8 depth/stencil attachments and clears, per-target
+blend and stencil pipeline state, primitive restart, subresource/cubemap/array
+views, blit-based mipmap generation, `readback_image_mip`, 4× MSAA color+depth
+with single-target resolve, extended transfer ops (fill/clear/copy/blit),
+per-frame-slot timestamp pairs and `read_timestamps`, optional debug labels
+(`VK_EXT_debug_utils`) and device memory statistics/budget
+(`VK_EXT_memory_budget`). CPU-only tested: `gpu_util`, `gpu_memory`,
+`gpu_material` (material library and variant cache), shader dependency
+tracking, interface validation, hot-reload status paths, compute pipeline
+policy, and cache invalidation on shader release. Examples live under
+`examples/gpu_*` (9 standalone projects).
+
+Remaining limitations and deferred work (not delivered, or not validated):
+
+- **MSAA scope:** multisampling is single-color + resolve only. MSAA pipelines
+  require `color_count == 1` (`GPU_ERR_PIPELINE_TARGET` otherwise); resolve is
+  exposed only through `begin_offscreen_pass_resolve(color, resolve, depth, ...)`
+  with matching single-sample resolve format/extents and single mip/layer/depth;
+  swapchain passes, `begin_offscreen_pass` and `begin_offscreen_pass_mrt` do
+  not support samples > 1; legacy `create_image(ImageDesc)` and
+  `pipeline_desc_set_samples` still reject `samples != 1` (`GPU_ERR_UNSUPPORTED`).
+  No multi-target MSAA resolve, depth resolve, per-sample shading controls or
+  sample-position control.
+- **Depth/stencil scope:** `D32_SFLOAT` and `D24_UNORM_S8_UINT` are the
+  supported depth formats; the stencil aspect is cleared/sampled/copied via the
+  combined aspect but buffer/image copies and readbacks use the depth-only
+  aspect; there is no stencil-only readback API. `clear_depth_image` requires
+  `GPU_IMAGE_USAGE_DEPTH_ATTACHMENT` and `GPU_IMAGE_USAGE_TRANSFER_DST`;
+  render-pass depth clears always clear stencil to 0.
+- **Rendering scope:** no dynamic rendering (`has_dynamic_rendering: false`),
+  no secondary command buffers, descriptor set index > 0 is not bound, MRT is
+  capped at 4 color attachments with a shared clear color, and swapchain
+  passes stay color-only. Offscreen attachment layout after a pass remains
+  `COLOR_ATTACHMENT`/`DEPTH_ATTACHMENT`; callers add explicit barriers to
+  sample/copy. The render-pass cache remains fixed at 64 with no eviction;
+  pipeline caches are fixed at 128 with round-robin eviction (not LRU).
+- **Subresources and copies:** `create_image_view_ex`, `generate_mipmaps` and
+  `readback_image_mip` cover subresource/cube/array mip work; `generate_mipmaps`
+  is blit-based, requires `TRANSFER_SRC`/`TRANSFER_DST` and format blit support
+  (`blit_src`/`blit_dst`, else `GPU_ERR_UNSUPPORTED`), and rejects depth and 3D
+  images; `readback_image_mip` rejects depth != 1 (and 3D) as unsupported and
+  requires an exact byte count. Sub-rect and per-layer upload/copy helpers
+  beyond these remain unimplemented.
+- **Graphics pipeline validation depth:** `create_graphics_pipeline` still does
+  not compare shader reflection metadata (bindings, push-constant size) against
+  the layout; `validate_shader_interface` is a CPU-side vertex→fragment
+  interface check only. Compute pipeline creation does check reflected
+  bindings against the descriptor layout.
+- **Compute scope:** `validate_compute_pipeline_shader` evaluates `LocalSize`
+  but not `LocalSizeId`; indirect dispatch counts are not CPU-validated;
+  legacy `create_compute_pipeline` does not take overrides or use the cache
+  (`create_compute_pipeline_with_desc` does both).
+- **Material system is CPU-only:** `gpu_material` provides descriptions,
+  parameters, variant keys, `MaterialLibrary` and `MaterialVariantCache`; there
+  is no backend material creation/binding/draw API. Variants expand to
+  graphics pipeline descriptions created by the caller; the library does not
+  evict when full and the variant cache replaces entries round-robin.
+- **Memory architecture:** the backend allocates one native allocation per
+  resource plus staging buffers and tracks `memory_stats()`; `MemoryPool`,
+  `RetirementQueue`, `MemoryBudgetPlan` and `gpu_util` planners are pure
+  modules not wired into the backend allocator. `GPU_ERR_MEMORY_BUDGET` is
+  defined but not returned by the backend. `has_driver_budget` depends on
+  optional `VK_EXT_memory_budget`; without it driver budget/usage fields are
+  zero. Backend transient resource memory aliasing is still not implemented.
+- **Shader dependencies and hot reload:** `ShaderDependencySet` does not read
+  files at registration; `poll()` re-reads all files and keeps the committed
+  baseline on failure. `ShaderHotReloader` is a caller-side tracker/parser
+  wrapper; rebuilding pipelines from a reloaded module is left to the caller.
+  Pipeline caches are not persisted to disk.
+- **Command/timestamp/debug limits:** fixed command-list capacity (`1..4096`
+  ops, payload `capacity * 128` bytes); at most 4 timestamp pairs per frame
+  slot; timestamps are raw ticks with no nanosecond conversion; debug labels
+  limited to 64 bytes and depth 8 and replay as no-ops without
+  `VK_EXT_debug_utils`; record-time failures leave the list `RECORDING` until
+  `invalidate()`/`reset()`; recorded `CMD_OP_BARRIER` playback rejects queue
+  ownership transfers and differing queues with `GPU_ERR_UNSUPPORTED`.
+- **Validation and environment:** no Vulkan validation layers or SDK, no
+  GPU-assisted validation, no software Vulkan ICD, no hardware fault injection
+  for device/swapchain loss or OOM, and no native Linux x86_64 run; only the
+  Windows x64 Intel Iris Xe device with Vulkan Loader 1.4.313.0 was tested.
+  `glslc`/`glslangValidator` are unavailable; shaders remain SPIR-V inputs.
+- **Platform/deferred:** Windows-only presentation via `VK_KHR_win32_surface`
+  and `gpu_win32` (requires `win32`); single active swapchain; no automatic
+  swapchain recreation or device-loss recovery; no non-Windows surface paths,
+  software backend, geometry/tessellation/mesh shaders, timestamp calibration,
+  or performance benchmark suite.
