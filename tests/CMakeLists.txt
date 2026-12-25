@@ -74,6 +74,7 @@ add_executable(nirqoba_unit_tests
   unit/cli_test.cpp
   unit/optimization_test.cpp
   unit/target_test.cpp
+  unit/platform_test.cpp
   unit/fs_dir_test.cpp
   unit/file_unicode_test.cpp
   unit/time_wallclock_test.cpp

@@ -111,6 +111,9 @@ add_library(nirqoba_compiler_lib STATIC
   lib/Lowering/PassPipeline.cpp
   lib/Lowering/TirToMlir.cpp
 
+  # Platform model (target-aware compilation)
+  lib/Platform/TargetPlatform.cpp
+
   # Backend
   lib/Backend/LLVMEmitter.cpp
   lib/Backend/ObjectEmitter.cpp

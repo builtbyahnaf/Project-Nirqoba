@@ -146,6 +146,13 @@ inline constexpr const char* kClosureCaptureEscape = "NRQ3044";
 inline constexpr const char* kSemanticNestingLimit = "NRQ3045";
 // The verified AST is nested past the TIR builder's recursion bound.
 inline constexpr const char* kLoweringNestingLimit = "NRQ3046";
+// `--capability` or `has_capability("...")` names a capability that is not in
+// the platform capability catalog.
+inline constexpr const char* kUnknownCapability = "NRQ3047";
+// A `@cfg(...)` annotation uses a predicate the language does not define.
+inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
+// A `@cfg(capability("..."))` predicate names a capability outside the catalog.
+inline constexpr const char* kUnknownCfgCapability = "NRQ2016";
 // High: `module.symbol` qualifies a public symbol that is already reachable
 // without qualification in this module through a whole-module import.
 inline constexpr const char* kRedundantModuleQualification = "NRQ4001";
@@ -173,6 +180,9 @@ inline constexpr const char* kMissingEntryPoint = "NRQ5012";
 inline constexpr const char* kDependencyCycle = "NRQ5013";
 // A project test program that exited non-zero.
 inline constexpr const char* kTestFailed = "NRQ5014";
+// An executable was requested for a target that differs from the host; only
+// `--emit=obj` (or LLVM/assembly output) is available for cross targets.
+inline constexpr const char* kCrossTargetLinkUnsupported = "NRQ5015";
 }  // namespace diag
 
 struct Diagnostic {
