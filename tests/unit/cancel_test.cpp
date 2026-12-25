@@ -339,3 +339,176 @@ TEST(CancelTest, CallbackMayDestroyTheTokenBeingCancelled) {
   ASSERT_EQ(g_reentrant_destroys.load(), 1);
   ASSERT_EQ(nrq_cancel_token_live_count(), baseline);
 }
+
+namespace {
+struct ContextCounts {
+  std::atomic<int> calls{0};
+  std::atomic<int> releases{0};
+  std::atomic<int> observed{0};
+  int value = 0;
+  void* token = nullptr;
+};
+
+void context_callback(void* context) {
+  auto* state = static_cast<ContextCounts*>(context);
+  state->calls.fetch_add(1, std::memory_order_relaxed);
+  state->observed.store(state->value, std::memory_order_relaxed);
+}
+
+void context_release(void* context) {
+  static_cast<ContextCounts*>(context)->releases.fetch_add(
+      1, std::memory_order_relaxed);
+}
+
+void release_cancels_token(void* context) {
+  auto* state = static_cast<ContextCounts*>(context);
+  state->releases.fetch_add(1, std::memory_order_relaxed);
+  if (state->token != nullptr) nrq_cancel_token_cancel(state->token);
+}
+}  // namespace
+
+TEST(CancelTest, BorrowedContextCallbackRunsWithContextAndClearDeregisters) {
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  ContextCounts counts;
+  counts.value = 7;
+  nrq_cancel_token_on_cancel_ctx(token, &context_callback, &counts);
+  ASSERT_EQ(nrq_cancel_token_clear_on_cancel(token), int32_t{1});
+  ASSERT_EQ(nrq_cancel_token_clear_on_cancel(token), int32_t{0});
+  ASSERT_EQ(nrq_cancel_token_cancel(token), int32_t{1});
+  ASSERT_EQ(counts.calls.load(), 0);
+
+  // Re-registering and cancelling runs the callback with its borrowed context.
+  nrq_cancel_token_on_cancel_ctx(token, &context_callback, &counts);
+  // Token is already cancelled, so the new registration runs immediately.
+  ASSERT_EQ(counts.calls.load(), 1);
+  ASSERT_EQ(counts.observed.load(), 7);
+  ASSERT_EQ(nrq_cancel_token_clear_on_cancel(token), int32_t{0});
+  nrq_cancel_token_destroy(token);
+}
+
+TEST(CancelTest, OwnedContextReleasedOnDestroyWithoutCancel) {
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  ContextCounts counts;
+  nrq_cancel_token_on_cancel_owned(token, &context_callback, &counts,
+                                   &context_release);
+  ASSERT_EQ(counts.releases.load(), 0);
+  nrq_cancel_token_destroy(token);
+  ASSERT_EQ(counts.calls.load(), 0);
+  ASSERT_EQ(counts.releases.load(), 1);
+}
+
+TEST(CancelTest, OwnedContextReleasedAfterCallbackExactlyOnce) {
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  ContextCounts counts;
+  counts.value = 11;
+  nrq_cancel_token_on_cancel_owned(token, &context_callback, &counts,
+                                   &context_release);
+  ASSERT_EQ(nrq_cancel_token_cancel(token), int32_t{1});
+  ASSERT_EQ(counts.calls.load(), 1);
+  ASSERT_EQ(counts.observed.load(), 11);
+  ASSERT_EQ(counts.releases.load(), 1);
+  nrq_cancel_token_destroy(token);
+  ASSERT_EQ(counts.releases.load(), 1);
+}
+
+TEST(CancelTest, OwnedContextRegisteredOnCancelledTokenRunsThenReleases) {
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  ASSERT_EQ(nrq_cancel_token_cancel(token), int32_t{1});
+  ContextCounts counts;
+  counts.value = 3;
+  nrq_cancel_token_on_cancel_owned(token, &context_callback, &counts,
+                                   &context_release);
+  ASSERT_EQ(counts.calls.load(), 1);
+  ASSERT_EQ(counts.observed.load(), 3);
+  ASSERT_EQ(counts.releases.load(), 1);
+  nrq_cancel_token_destroy(token);
+  ASSERT_EQ(counts.releases.load(), 1);
+}
+
+TEST(CancelTest, ReplacedOwnedContextIsReleasedBeforeReplacementInstalls) {
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  ContextCounts old_context;
+  ContextCounts new_context;
+  new_context.value = 21;
+  nrq_cancel_token_on_cancel_owned(token, &context_callback, &old_context,
+                                   &context_release);
+  nrq_cancel_token_on_cancel_owned(token, &context_callback, &new_context,
+                                   &context_release);
+  // The old owned context is released before the replacement registration call
+  // returns, and before the callback ever runs.
+  ASSERT_EQ(old_context.releases.load(), 1);
+  ASSERT_EQ(old_context.calls.load(), 0);
+  ASSERT_EQ(new_context.releases.load(), 0);
+  ASSERT_EQ(nrq_cancel_token_cancel(token), int32_t{1});
+  ASSERT_EQ(old_context.calls.load(), 0);
+  ASSERT_EQ(new_context.calls.load(), 1);
+  ASSERT_EQ(new_context.observed.load(), 21);
+  ASSERT_EQ(new_context.releases.load(), 1);
+  nrq_cancel_token_destroy(token);
+  ASSERT_EQ(new_context.releases.load(), 1);
+}
+
+TEST(CancelTest, ReleaseDuringReplacementMayCancelAndRunsReplacementImmediately) {
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  ContextCounts old_context;
+  old_context.token = token;
+  ContextCounts new_context;
+  new_context.value = 5;
+  nrq_cancel_token_on_cancel_owned(token, &context_callback, &old_context,
+                                   &release_cancels_token);
+  // Replacing releases old_context; its release cancels the token, so the
+  // replacement registration observes a cancelled token and runs immediately.
+  nrq_cancel_token_on_cancel_ctx(token, &context_callback, &new_context);
+  ASSERT_EQ(old_context.releases.load(), 1);
+  ASSERT_EQ(new_context.calls.load(), 1);
+  ASSERT_EQ(new_context.observed.load(), 5);
+  nrq_cancel_token_destroy(token);
+}
+
+TEST(CancelTest, ClearOnCancelReleasesOwnedContext) {
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  ContextCounts counts;
+  nrq_cancel_token_on_cancel_owned(token, &context_callback, &counts,
+                                   &context_release);
+  ASSERT_EQ(nrq_cancel_token_clear_on_cancel(token), int32_t{1});
+  ASSERT_EQ(counts.releases.load(), 1);
+  ASSERT_EQ(counts.calls.load(), 0);
+  ASSERT_EQ(nrq_cancel_token_cancel(token), int32_t{1});
+  ASSERT_EQ(counts.calls.load(), 0);
+  nrq_cancel_token_destroy(token);
+  ASSERT_EQ(counts.releases.load(), 1);
+}
+
+TEST(CancelTest, ClearOnCancelWaitsForCallbackRunningOnAnotherThread) {
+  void* token = nrq_cancel_token_create();
+  ASSERT_NE(token, nullptr);
+  BlockingCallbackContext state;
+  nrq_cancel_token_on_cancel_ctx(token, &blocking_callback, &state);
+  std::thread canceller([&] { nrq_cancel_token_cancel(token); });
+  while (!state.started.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  std::atomic<bool> cleared{false};
+  std::atomic<int32_t> clear_result{-99};
+  std::thread clearer([&] {
+    clear_result.store(nrq_cancel_token_clear_on_cancel(token),
+                       std::memory_order_release);
+    cleared.store(true, std::memory_order_release);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  ASSERT_TRUE(!cleared.load(std::memory_order_acquire));
+  state.release.store(true, std::memory_order_release);
+  canceller.join();
+  clearer.join();
+  ASSERT_TRUE(cleared.load(std::memory_order_acquire));
+  ASSERT_TRUE(state.finished.load(std::memory_order_acquire));
+  ASSERT_EQ(clear_result.load(), int32_t{0});
+  nrq_cancel_token_destroy(token);
+}
