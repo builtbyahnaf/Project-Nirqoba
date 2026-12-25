@@ -64,6 +64,8 @@ struct PipelineOptions {
   // `--capability=+name` / `--capability=-name` overrides for the compile-time
   // capability set. Applied after the target's default capabilities are built.
   std::vector<std::string> capability_overrides;
+  // `--cfg-symbol=<name>` configuration symbols read by `@cfg(config("..."))`.
+  std::vector<std::string> cfg_symbols;
   bool emit_remarks = false;
   bool remarks_missed_only = false;
   std::string remark_filter;

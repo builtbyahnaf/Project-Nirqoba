@@ -404,6 +404,16 @@ int run_pipeline(const PipelineOptions& options,
     render_diagnostics(diagnostics, no_sources, render_options_for(options));
     return 2;
   }
+  for (const string& symbol : options.cfg_symbols) {
+    string symbol_error;
+    if (!parse_cfg_symbol_name(symbol, symbol_error)) {
+      diagnostics.error(diag::kInvalidCommandLine, SourceLocation{},
+                        symbol_error);
+      render_diagnostics(diagnostics, no_sources, render_options_for(options));
+      return 2;
+    }
+    target_platform.cfg_symbols.insert(symbol);
+  }
   if (!target_platform.link_supported && options.emit == EmitKind::Exe) {
     diagnostics.error(
         diag::kCrossTargetLinkUnsupported, SourceLocation{},
@@ -427,6 +437,7 @@ int run_pipeline(const PipelineOptions& options,
   for (const string& path : options.module_search_paths) {
     search_paths.emplace_back(path);
   }
+  vector<fs::path> platform_overlays;
 
   // The standard library lives beside the program: walk up from each root source
   // until a `lib/std` directory is found. Its modules resolve by their own file
@@ -437,6 +448,12 @@ int run_pipeline(const PipelineOptions& options,
     std::error_code walk_error;
     fs::path directory = fs::absolute(root, walk_error).parent_path();
     for (int depth = 0; depth < 8 && !directory.empty(); ++depth) {
+      const fs::path platform_directory = directory / "lib" / "platform";
+      if (fs::is_directory(platform_directory) &&
+          find(platform_overlays.begin(), platform_overlays.end(),
+               platform_directory) == platform_overlays.end()) {
+        platform_overlays.push_back(platform_directory);
+      }
       const fs::path std_directory = directory / "lib" / "std";
       if (fs::is_directory(std_directory)) {
         search_paths.push_back(std_directory);
@@ -484,6 +501,12 @@ int run_pipeline(const PipelineOptions& options,
     };
     for (const fs::path& lib_dir : bundled_roots) {
       std::error_code ec;
+      const fs::path bundled_platform = lib_dir / "platform";
+      if (fs::is_directory(bundled_platform, ec) &&
+          find(platform_overlays.begin(), platform_overlays.end(),
+               bundled_platform) == platform_overlays.end()) {
+        platform_overlays.push_back(bundled_platform);
+      }
       const fs::path std_dir = lib_dir / "std";
       if (fs::is_directory(std_dir, ec)) {
         search_paths.push_back(std_dir);
@@ -519,6 +542,8 @@ int run_pipeline(const PipelineOptions& options,
 
   ModuleResolver resolver(diagnostics, move(search_paths));
   resolver.set_target_platform(target_platform);
+  for (const fs::path& overlay : platform_overlays)
+    resolver.add_platform_overlay(overlay);
   // A project's named modules are resolved before any directory is searched,
   // so a path dependency's library is found by the name its manifest gave it.
   for (const ModuleMapping& mapping : options.module_mappings)
