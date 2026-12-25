@@ -1,0 +1,14 @@
+{
+  "mode": "build",
+  "args": [
+    "--target-profile=explicit",
+    "--target", "x86_64-unknown-linux-gnu"
+  ],
+  "expect_exit": 2,
+  "expect_error_code": "NRQ5015",
+  "expect_stderr_contains": [
+    "cannot link an executable for target 'x86_64-unknown-linux-gnu'",
+    "cross-target linking is not supported",
+    "use --emit=obj for cross-target compilation"
+  ]
+}

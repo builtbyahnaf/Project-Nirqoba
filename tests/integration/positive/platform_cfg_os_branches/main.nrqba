@@ -1,0 +1,53 @@
+// One name, one active definition: only the declaration whose `@cfg(...)`
+// matches the target is added to the program.
+@cfg(os("windows"))
+string function platform_label() {
+    return "win32";
+}
+
+@cfg(os("linux"))
+string function platform_label() {
+    return "posix";
+}
+
+@cfg(all(os("windows"), arch("x86_64")))
+const int WINDOWS_X64 = 1;
+
+@cfg(any(os("linux"), os("macos")))
+const int NEVER_HERE = 1;
+
+@cfg(not(os("linux")))
+const int NOT_LINUX = 2;
+
+@cfg(host_os("windows"))
+const int HOST_IS_WINDOWS = 3;
+
+@cfg(triple("x86_64-pc-windows-msvc"))
+const int TRIPLE_MATCH = 4;
+
+// Multiple annotations combine with AND.
+@cfg(abi("msvc"))
+@cfg(endian("little"))
+const int ABI_AND_ENDIAN = 5;
+
+// Excluded declarations are parsed but never reach Sema: the Linux path below
+// names a type and function that do not exist on this target yet compiles.
+@cfg(os("linux"))
+struct LinuxOnly {
+    public int fd;
+}
+
+@cfg(os("linux"))
+LinuxOnly function make_linux_only() {
+    return missing_linux_helper(1, 2, 3);
+}
+
+int function main() {
+    print(platform_label());
+    print(WINDOWS_X64);
+    print(NOT_LINUX);
+    print(HOST_IS_WINDOWS);
+    print(TRIPLE_MATCH);
+    print(ABI_AND_ENDIAN);
+    return 0;
+}

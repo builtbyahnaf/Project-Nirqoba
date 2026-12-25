@@ -1,0 +1,18 @@
+{
+  "mode": "raw",
+  "platforms": ["win32"],
+  "args": ["target", "--target", "x86_64-unknown-linux-gnu"],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "target: x86_64-unknown-linux-gnu",
+    "host: x86_64-pc-windows-msvc",
+    "os: linux",
+    "abi: gnu",
+    "target-is-host: no",
+    "cross-compiling: yes",
+    "executable-linking: unsupported",
+    "link-note: cross-target linking is not supported",
+    "capabilities: allocator, async, console, core, environment, ffi, filesystem, memory, network, process, threading, time, tls"
+  ],
+  "expect_stdout_not_contains": ["terminal"]
+}

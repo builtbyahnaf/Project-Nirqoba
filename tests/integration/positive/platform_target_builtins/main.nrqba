@@ -1,0 +1,34 @@
+// Compile-time platform builtins report the resolved target and host.
+static_assert(target_os() == "windows", "target os");
+static_assert(target_arch() == "x86_64", "target arch");
+static_assert(target_abi() == "msvc", "target abi");
+static_assert(target_endian() == "little", "target endian");
+static_assert(target_pointer_bits() == 64, "target pointer width");
+static_assert(target_is_host(), "host build");
+static_assert(!target_is_cross(), "not cross");
+static_assert(target_triple() == "x86_64-pc-windows-msvc", "target triple");
+static_assert(host_os() == "windows", "host os");
+static_assert(host_arch() == "x86_64", "host arch");
+static_assert(host_triple() == "x86_64-pc-windows-msvc", "host triple");
+static_assert(has_capability("terminal"), "terminal capability");
+static_assert(has_capability("filesystem"), "filesystem capability");
+static_assert(target_vendor() == "pc", "vendor");
+static_assert(target_environment() == "msvc", "environment");
+
+const string OS_NAME = target_os();
+const int PTR_BITS = target_pointer_bits();
+
+// Runtime expressions see the same folded values as compile-time checks.
+int function main() {
+    print(OS_NAME);
+    print(target_os());
+    print(target_arch());
+    print(target_abi());
+    print(target_endian());
+    print(PTR_BITS);
+    print(target_is_host());
+    print(target_is_cross());
+    print(has_capability("terminal"));
+    print(host_os());
+    return 0;
+}

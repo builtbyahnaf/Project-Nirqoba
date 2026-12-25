@@ -1,0 +1,20 @@
+// Capability overrides can add a capability to a target that does not claim
+// it by default, without changing its OS identity or target dispatch.
+import platform;
+
+static_assert(target_os() == "linux", "linux target");
+static_assert(target_is_cross(), "cross target");
+static_assert(has_capability("terminal"), "terminal added by override");
+static_assert(platform.supports_terminal(), "platform query follows override");
+static_assert(!platform.is_windows(), "still Linux");
+static_assert(platform.is_linux(), "linux query");
+
+@cfg(capability("terminal"))
+const int ENABLED = 1;
+
+@cfg(not(capability("terminal")))
+const int DISABLED = 2;
+
+int function main() {
+    return 0;
+}

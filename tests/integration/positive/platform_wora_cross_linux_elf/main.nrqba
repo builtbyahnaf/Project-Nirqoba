@@ -1,0 +1,34 @@
+// The same portable source compiles for a different target: `@cfg` selects
+// the Linux declarations, the terminal capability is absent, and the emitted
+// object is an ELF file even though the host is Windows.
+import platform;
+import terminal;
+
+static_assert(platform.is_linux(), "linux target");
+static_assert(platform.is_cross_target(), "cross target");
+static_assert(!platform.supports_terminal(), "no terminal capability");
+static_assert(target_os() == "linux", "target os");
+static_assert(target_arch() == "x86_64", "target arch");
+static_assert(target_abi() == "gnu", "target abi");
+static_assert(has_capability("filesystem"), "filesystem capability");
+static_assert(!has_capability("terminal"), "terminal absent");
+
+@cfg(os("windows"))
+const int WINDOWS_ONLY = 1;
+
+@cfg(os("linux"))
+const int LINUX_ONLY = 7;
+
+@cfg(os("windows"))
+string function greeting() {
+    return "hello from windows";
+}
+
+@cfg(os("linux"))
+string function greeting() {
+    return "hello from linux";
+}
+
+int function main() {
+    return 0;
+}

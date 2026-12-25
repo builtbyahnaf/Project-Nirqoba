@@ -1,0 +1,4 @@
+int function main() {
+    print(target_os("windows"));
+    return 0;
+}

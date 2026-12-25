@@ -1,0 +1,19 @@
+{
+  "mode": "raw",
+  "platforms": ["win32"],
+  "args": ["target"],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "target: x86_64-pc-windows-msvc",
+    "host: x86_64-pc-windows-msvc",
+    "os: windows",
+    "arch: x86_64",
+    "abi: msvc",
+    "endian: little",
+    "pointer-bits: 64",
+    "target-is-host: yes",
+    "cross-compiling: no",
+    "executable-linking: supported",
+    "capabilities: allocator, async, console, core, environment, ffi, filesystem, memory, network, process, terminal, threading, time, tls"
+  ]
+}

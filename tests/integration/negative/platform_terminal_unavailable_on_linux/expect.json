@@ -1,0 +1,11 @@
+{
+  "mode": "build",
+  "args": [
+    "--emit=obj",
+    "--target-profile=explicit",
+    "--target", "x86_64-unknown-linux-gnu"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3011",
+  "expect_stderr_contains": ["call to undeclared function 'Terminal.new'"]
+}

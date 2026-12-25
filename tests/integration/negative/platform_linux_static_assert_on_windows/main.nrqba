@@ -1,0 +1,7 @@
+// This source asserts it is being compiled for Linux; on a Windows target the
+// assertion fails before any code is emitted.
+static_assert(target_os() == "linux", "this source is Linux-only");
+
+int function main() {
+    return 0;
+}

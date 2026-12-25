@@ -1,0 +1,7 @@
+{
+  "mode": "build",
+  "platforms": ["win32"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3015",
+  "expect_stderr_contains": ["static_assert failed: this source is Linux-only"]
+}

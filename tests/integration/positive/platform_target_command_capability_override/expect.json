@@ -1,0 +1,12 @@
+{
+  "mode": "raw",
+  "platforms": ["win32"],
+  "args": ["target", "--capability=-terminal"],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "target: x86_64-pc-windows-msvc",
+    "executable-linking: supported",
+    "capabilities: allocator, async, console, core, environment, ffi, filesystem, memory, network, process, threading, time, tls"
+  ],
+  "expect_stdout_not_contains": ["terminal"]
+}

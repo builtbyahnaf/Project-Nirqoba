@@ -1,0 +1,14 @@
+// Imports excluded by `@cfg` are parsed but never resolved, so a module that
+// does not exist for this target is never loaded.
+@cfg(os("linux"))
+import linux_only_missing_module;
+@cfg(capability("terminal"))
+import terminal;
+
+int function main() {
+    var Terminal term = Terminal.new();
+    let KeyEvent ev = term.poll_key();
+    print(ev.is_present());
+    print("imports_ok");
+    return 0;
+}

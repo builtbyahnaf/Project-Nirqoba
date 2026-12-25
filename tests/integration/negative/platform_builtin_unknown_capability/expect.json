@@ -1,0 +1,9 @@
+{
+  "mode": "build",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3047",
+  "expect_stderr_contains": [
+    "unknown capability 'gpu'",
+    "known capabilities:"
+  ]
+}

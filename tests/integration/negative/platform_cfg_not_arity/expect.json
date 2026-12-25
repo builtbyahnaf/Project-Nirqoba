@@ -1,0 +1,6 @@
+{
+  "mode": "build",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2015",
+  "expect_stderr_contains": ["'not' in '@cfg(...)' takes exactly one predicate"]
+}

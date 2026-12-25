@@ -1,0 +1,6 @@
+{
+  "mode": "build",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3018",
+  "expect_stderr_contains": ["'target_os' takes no arguments"]
+}

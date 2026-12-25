@@ -1,0 +1,33 @@
+// `--capability=-terminal` removes the capability from the compile-time set
+// without changing the target's OS identity.
+import platform;
+
+@cfg(capability("terminal"))
+import terminal;
+
+static_assert(!has_capability("terminal"), "terminal disabled by override");
+static_assert(!platform.supports_terminal(), "platform query follows override");
+static_assert(platform.is_windows(), "still the Windows target");
+static_assert(target_os() == "windows", "target identity unchanged");
+
+@cfg(capability("terminal"))
+const int TERMINAL_ONLY = 1;
+
+@cfg(not(capability("terminal")))
+const int PORTABLE_FALLBACK = 42;
+
+@cfg(capability("terminal"))
+string function surface() {
+    return "terminal";
+}
+
+@cfg(not(capability("terminal")))
+string function surface() {
+    return "fallback";
+}
+
+int function main() {
+    print(surface());
+    print(PORTABLE_FALLBACK);
+    return 0;
+}

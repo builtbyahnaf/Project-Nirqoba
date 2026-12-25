@@ -1,0 +1,5 @@
+int function main() {
+    let string cap = "terminal";
+    print(has_capability(cap));
+    return 0;
+}

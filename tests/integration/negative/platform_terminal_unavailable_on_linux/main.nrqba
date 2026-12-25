@@ -1,0 +1,6 @@
+import terminal;
+
+int function main() {
+    var Terminal term = Terminal.new();
+    return 0;
+}

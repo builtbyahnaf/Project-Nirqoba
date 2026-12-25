@@ -1,0 +1,32 @@
+// The `platform` standard module wraps the platform builtins as comptime
+// functions for `const`, `static_assert`, and comptime function bodies.
+import platform;
+
+static_assert(platform.is_windows(), "host is windows");
+static_assert(platform.current_os() == "windows", "os query");
+static_assert(platform.current_arch() == "x86_64", "arch query");
+static_assert(platform.is_host_target(), "host target");
+static_assert(!platform.is_cross_target(), "not cross");
+static_assert(platform.supports_terminal(), "terminal capability");
+static_assert(platform.pointer_bits() == 64, "pointer width");
+
+const string SEP = platform.path_separator();
+const string EOL = platform.line_ending();
+const string OS = platform.current_os();
+const int BITS = platform.pointer_bits();
+
+comptime int function doubled_pointer_bits() {
+    return platform.pointer_bits() * 2;
+}
+
+static_assert(doubled_pointer_bits() == 128, "comptime wrapper call");
+const int DOUBLE_BITS = doubled_pointer_bits();
+
+int function main() {
+    print(SEP == "\\");
+    print(EOL == "\r\n");
+    print(OS);
+    print(BITS);
+    print(DOUBLE_BITS);
+    return 0;
+}

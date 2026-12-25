@@ -1,0 +1,11 @@
+{
+  "mode": "assembly_check",
+  "args": [
+    "--emit=obj",
+    "--target-profile=explicit",
+    "--target", "x86_64-unknown-linux-gnu"
+  ],
+  "expect_exit": 0,
+  "expect_asm_contains": ["file format elf64-x86-64"],
+  "expect_asm_not_contains": ["file format coff"]
+}

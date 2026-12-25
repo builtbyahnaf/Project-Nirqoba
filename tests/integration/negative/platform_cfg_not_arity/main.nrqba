@@ -1,0 +1,6 @@
+@cfg(not(os("windows"), os("linux")))
+const int X = 1;
+
+int function main() {
+    return 0;
+}

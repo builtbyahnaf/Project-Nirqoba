@@ -1,0 +1,11 @@
+{
+  "mode": "build",
+  "args": [
+    "--emit=obj",
+    "--target-profile=explicit",
+    "--target", "x86_64-unknown-linux-gnu",
+    "--capability=+terminal"
+  ],
+  "expect_exit": 0,
+  "expect_files": ["main.obj"]
+}

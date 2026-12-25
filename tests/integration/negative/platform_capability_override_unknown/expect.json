@@ -1,0 +1,10 @@
+{
+  "mode": "raw",
+  "args": ["target", "--capability=+gpu"],
+  "expect_exit": 2,
+  "expect_error_code": "NRQ5002",
+  "expect_stderr_contains": [
+    "unknown capability 'gpu'",
+    "known capabilities:"
+  ]
+}

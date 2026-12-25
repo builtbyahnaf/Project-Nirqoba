@@ -1,0 +1,4 @@
+int function main() {
+    print(has_capability("gpu"));
+    return 0;
+}
