@@ -78,8 +78,17 @@ struct TargetPlatform {
   // compile-time answer.
   std::set<std::string> capabilities;
 
+  // Compile-time configuration symbols supplied with `--cfg-symbol=<name>`.
+  // They are a separate input from target identity and capabilities, so a
+  // build flag such as `--cfg-symbol=use_simd` never changes what OS, arch or
+  // ABI is selected. `@cfg(config("name"))` reads this set.
+  std::set<std::string> cfg_symbols;
+
   bool has_capability(std::string_view name) const {
     return capabilities.find(std::string(name)) != capabilities.end();
+  }
+  bool has_cfg_symbol(std::string_view name) const {
+    return cfg_symbols.find(std::string(name)) != cfg_symbols.end();
   }
 };
 
@@ -104,6 +113,10 @@ bool apply_capability_overrides(TargetPlatform& platform,
 // for `+name`, false for `-name`. A spec without a leading sign is malformed.
 bool parse_capability_override(std::string_view spec, std::string& name,
                                bool& add, std::string& error);
+
+// Validates a `--cfg-symbol` name: a leading letter or underscore followed by
+// letters, digits and underscores. Sets `error` and returns false otherwise.
+bool parse_cfg_symbol_name(std::string_view name, std::string& error);
 
 // Deterministic multi-line description used by `nirqoba target` and tests.
 std::string format_target_platform(const TargetPlatform& platform);

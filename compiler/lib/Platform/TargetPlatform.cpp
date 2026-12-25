@@ -300,6 +300,24 @@ bool apply_capability_overrides(TargetPlatform& platform,
   return ok;
 }
 
+bool parse_cfg_symbol_name(string_view name, string& error) {
+  if (name.empty()) {
+    error = "empty configuration symbol; expected a name like 'use_simd'";
+    return false;
+  }
+  for (size_t index = 0; index < name.size(); ++index) {
+    const char ch = name[index];
+    const bool letter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+    const bool digit = ch >= '0' && ch <= '9';
+    if (letter || ch == '_' || (index > 0 && digit)) continue;
+    error = "invalid configuration symbol '" + string(name) +
+            "'; expected a name starting with a letter or '_' followed by "
+            "letters, digits or '_'";
+    return false;
+  }
+  return true;
+}
+
 string format_target_platform(const TargetPlatform& platform) {
   ostringstream out;
   out << "target: " << platform.triple << "\n"
@@ -326,6 +344,16 @@ string format_target_platform(const TargetPlatform& platform) {
     first = false;
   }
   out << "\n";
+  if (!platform.cfg_symbols.empty()) {
+    out << "cfg-symbols: ";
+    bool first_symbol = true;
+    for (const string& symbol : platform.cfg_symbols) {
+      if (!first_symbol) out << ", ";
+      out << symbol;
+      first_symbol = false;
+    }
+    out << "\n";
+  }
   return out.str();
 }
 
