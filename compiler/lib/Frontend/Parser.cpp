@@ -2103,6 +2103,167 @@ void desugar_async_functions(Program& program, DiagnosticEngine& diagnostics) {
 
 }  // namespace
 
+bool Parser::evaluate_cfg_atom(const Token& name_tok, const Token& arg_tok) {
+  const string& name = name_tok.text;
+  const string& value = arg_tok.string_value;
+  if (name == "capability") {
+    if (!is_known_capability(value)) {
+      string message =
+          "unknown capability '" + value + "'; known capabilities: ";
+      const vector<string>& catalog = platform_capability_names();
+      for (size_t i = 0; i < catalog.size(); ++i) {
+        if (i != 0) message += ", ";
+        message += catalog[i];
+      }
+      error_at(arg_tok, diag::kUnknownCfgCapability, message);
+      return false;
+    }
+    return target_platform_.has_capability(value);
+  }
+  if (name == "os" || name == "host_os") {
+    TargetOs parsed = TargetOs::Unknown;
+    if (!parse_target_os_name(value, parsed)) {
+      error_at(arg_tok, diag::kInvalidCfgPredicate,
+               "unknown operating system '" + value +
+                   "'; expected windows, linux, macos, freebsd or other");
+      return false;
+    }
+    return (name == "os" ? target_platform_.os : target_platform_.host_os) ==
+           parsed;
+  }
+  if (name == "arch" || name == "host_arch") {
+    TargetArch parsed = TargetArch::Unknown;
+    if (!parse_target_arch_name(value, parsed)) {
+      error_at(arg_tok, diag::kInvalidCfgPredicate,
+               "unknown architecture '" + value +
+                   "'; expected x86_64, aarch64, x86, arm, riscv64 or other");
+      return false;
+    }
+    return (name == "arch" ? target_platform_.arch
+                           : target_platform_.host_arch) == parsed;
+  }
+  if (name == "abi") {
+    TargetAbi parsed = TargetAbi::Unknown;
+    if (!parse_target_abi_name(value, parsed)) {
+      error_at(arg_tok, diag::kInvalidCfgPredicate,
+               "unknown ABI '" + value +
+                   "'; expected msvc, gnu, musl, android, macos or other");
+      return false;
+    }
+    return target_platform_.abi == parsed;
+  }
+  if (name == "endian") {
+    TargetEndian parsed = TargetEndian::Little;
+    if (!parse_target_endian_name(value, parsed)) {
+      error_at(arg_tok, diag::kInvalidCfgPredicate,
+               "unknown byte order '" + value + "'; expected little or big");
+      return false;
+    }
+    return target_platform_.endian == parsed;
+  }
+  if (name == "triple") return target_platform_.triple == value;
+  error_at(name_tok, diag::kInvalidCfgPredicate,
+           "unknown '@cfg' predicate '" + name +
+               "'; expected os, arch, abi, endian, capability, host_os, "
+               "host_arch, triple, all, any or not");
+  return false;
+}
+
+bool Parser::parse_cfg_predicate() {
+  if (!check(TokenKind::Identifier)) {
+    error_at(peek(), diag::kInvalidCfgPredicate,
+             "expected a '@cfg(...)' predicate, found " +
+                 string(describe_token(peek())));
+    if (!check(TokenKind::EndOfFile) && !check(TokenKind::RParen)) advance();
+    return false;
+  }
+  const Token name = advance();
+  if (name.text == "all" || name.text == "any" || name.text == "not") {
+    if (!match(TokenKind::LParen)) {
+      error_at(peek(), diag::kInvalidCfgPredicate,
+               "expected '(' after '" + name.text + "' in '@cfg(...)'");
+      return false;
+    }
+    vector<bool> values;
+    if (check(TokenKind::RParen)) {
+      error_at(peek(), diag::kInvalidCfgPredicate,
+               "'" + name.text +
+                   "' in '@cfg(...)' requires at least one predicate");
+    } else {
+      while (true) {
+        values.push_back(parse_cfg_predicate());
+        if (!match(TokenKind::Comma)) break;
+        if (check(TokenKind::RParen) || check(TokenKind::EndOfFile)) {
+          error_at(peek(), diag::kInvalidCfgPredicate,
+                   "expected a predicate after ',' in '@cfg(" + name.text +
+                       "(...))'");
+          break;
+        }
+      }
+    }
+    if (!match(TokenKind::RParen)) {
+      error_at(peek(), diag::kInvalidCfgPredicate,
+               "expected ')' after '" + name.text +
+                   "' predicates in '@cfg(...)'");
+      while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile))
+        advance();
+      match(TokenKind::RParen);
+    }
+    if (name.text == "not") {
+      if (values.size() > 1) {
+        error_at(name, diag::kInvalidCfgPredicate,
+                 "'not' in '@cfg(...)' takes exactly one predicate");
+      }
+      return values.size() == 1 ? !values.front() : false;
+    }
+    if (name.text == "all") {
+      bool result = true;
+      for (const bool value : values) result = result && value;
+      return result;
+    }
+    bool result = false;
+    for (const bool value : values) result = result || value;
+    return result;
+  }
+  if (!match(TokenKind::LParen)) {
+    error_at(peek(), diag::kInvalidCfgPredicate,
+             "expected '(' after '@cfg' predicate '" + name.text + "'");
+    return false;
+  }
+  if (!check(TokenKind::StringLiteral)) {
+    error_at(peek(), diag::kInvalidCfgPredicate,
+             "expected a string literal argument to '@cfg' predicate '" +
+                 name.text + "'");
+    while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) advance();
+    match(TokenKind::RParen);
+    return false;
+  }
+  const Token argument = advance();
+  if (!match(TokenKind::RParen)) {
+    error_at(peek(), diag::kInvalidCfgPredicate,
+             "expected ')' after the '@cfg' predicate argument");
+  }
+  return evaluate_cfg_atom(name, argument);
+}
+
+bool Parser::parse_cfg_annotation() {
+  advance();  // 'cfg'
+  // Caller checked for '('; consume it here for symmetry with the predicate.
+  if (!match(TokenKind::LParen)) {
+    error_at(peek(), diag::kInvalidCfgPredicate,
+             "expected '(' after '@cfg'");
+    return false;
+  }
+  const bool result = parse_cfg_predicate();
+  if (!match(TokenKind::RParen)) {
+    error_at(peek(), diag::kInvalidCfgPredicate,
+             "expected ')' to close '@cfg(...)'");
+    while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) advance();
+    match(TokenKind::RParen);
+  }
+  return result;
+}
+
 unique_ptr<Program> Parser::parse_program() {
   auto program = make_unique<Program>();
   // `module` must open the file and every `import` must precede the first
@@ -2126,6 +2287,50 @@ unique_ptr<Program> Parser::parse_program() {
       }
       continue;
     }
+    Visibility vis = Visibility::Public;
+    bool repr_c = false;
+    bool cfg_active = true;
+    // Visibility and annotations (`@cfg`, `@repr(C)`) may appear in any order
+    // before an import or a declaration. Every `@cfg` is parsed and evaluated
+    // even after an earlier one failed, so all predicates are validated.
+    while (true) {
+      if (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate)) {
+        vis = match(TokenKind::KwPrivate) ? Visibility::Private
+                                          : Visibility::Public;
+        if (vis == Visibility::Public) advance();
+        continue;
+      }
+      if (check(TokenKind::At)) {
+        advance();  // '@'
+        if (check(TokenKind::Identifier) && peek().text == "cfg" &&
+            peek(1).kind == TokenKind::LParen) {
+          if (!parse_cfg_annotation()) cfg_active = false;
+          continue;
+        }
+        if (check(TokenKind::Identifier) && peek().text == "repr" &&
+            peek(1).kind == TokenKind::LParen) {
+          advance();  // 'repr'
+          advance();  // '('
+          if (check(TokenKind::Identifier) && peek().text == "C") {
+            advance();
+            expect(TokenKind::RParen, "after '@repr(C'");
+            repr_c = true;
+          } else {
+            error_at(peek(), diag::kExpectedToken,
+                     "expected 'C' in '@repr(C)', the only layout annotation");
+            advance();
+          }
+          continue;
+        }
+        error_at(peek(), diag::kExpectedToken,
+                 "expected 'repr(C)' or 'cfg(...)' after '@'");
+        continue;
+      }
+      break;
+    }
+
+    // `@cfg(...) import name;`: an excluded import is parsed for syntax but
+    // never added to the program, so the resolver never loads its module.
     if (check(TokenKind::KwImport)) {
       auto imp = parse_import();
       if (imp) {
@@ -2133,18 +2338,16 @@ unique_ptr<Program> Parser::parse_program() {
           diagnostics_.error(diag::kUnexpectedToken, imp->location(),
                              "import statements must appear before any declaration");
         }
-        program->imports().push_back(move(imp));
+        if (cfg_active) program->imports().push_back(move(imp));
       }
       seen_import = true;
       continue;
     }
 
-    Visibility vis = Visibility::Public;
-    bool has_explicit_vis = false;
-    if (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate)) {
-      vis = match(TokenKind::KwPrivate) ? Visibility::Private : Visibility::Public;
-      if (vis == Visibility::Public) advance();
-      has_explicit_vis = true;
+    if (repr_c && !check(TokenKind::KwStruct)) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected 'struct' after '@repr(C)'");
+      continue;
     }
 
     // `static_assert(condition, "message");`: a module-scope compile-time check.
@@ -2174,7 +2377,7 @@ unique_ptr<Program> Parser::parse_program() {
       decl.message = move(message);
       decl.has_message = has_message;
       decl.location = assert_tok.location;
-      program->static_asserts().push_back(move(decl));
+      if (cfg_active) program->static_asserts().push_back(move(decl));
       continue;
     }
 
@@ -2188,7 +2391,7 @@ unique_ptr<Program> Parser::parse_program() {
       unique_ptr<FunctionDecl> function =
           parse_function(vis, /*external=*/false, /*prototype=*/false,
                          /*member=*/false, /*comptime=*/true);
-      if (function) {
+      if (function && cfg_active) {
         program->functions().push_back(move(function));
       }
       if (position_ == before) advance();
@@ -2202,75 +2405,43 @@ unique_ptr<Program> Parser::parse_program() {
       seen_declaration = true;
       const size_t before = position_;
       unique_ptr<FunctionDecl> function = parse_function(vis, /*external=*/true);
-      if (function) {
+      if (function && cfg_active) {
         program->functions().push_back(move(function));
       }
       if (position_ == before) advance();
       continue;
     }
 
-    // `@repr(C) struct Name { ... }` (with optional `public`/`private` either
-    // before or after `@repr(C)`) pins the declaration's byte layout to the C
-    // ABI's. It is the only annotation the language reads, and it only means
-    // something on a struct, because it describes how fields are laid out.
-    bool repr_c = false;
-    if (check(TokenKind::At)) {
-      const size_t annotation_start = position_;
-      advance();  // '@'
-      if (check(TokenKind::Identifier) && peek().text == "repr" &&
-          peek(1).kind == TokenKind::LParen) {
-        advance();  // 'repr'
-        advance();  // '('
-        if (check(TokenKind::Identifier) && peek().text == "C") {
-          advance();
-          expect(TokenKind::RParen, "after '@repr(C'");
-          repr_c = true;
-        } else {
-          error_at(peek(), diag::kExpectedToken,
-                   "expected 'C' in '@repr(C)', the only layout annotation");
-          advance();
-        }
-      } else {
-        error_at(peek(), diag::kExpectedToken,
-                 "expected 'repr(C)' after '@'");
-        if (position_ == annotation_start) advance();
-      }
-      if (!has_explicit_vis &&
-          (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate))) {
-        vis = match(TokenKind::KwPrivate) ? Visibility::Private : Visibility::Public;
-        if (vis == Visibility::Public) advance();
-        has_explicit_vis = true;
-      }
-      if (!check(TokenKind::KwStruct)) {
-        error_at(peek(), diag::kExpectedToken,
-                 "expected 'struct' after '@repr(C)'");
-        continue;
-      }
-    }
-
+    // `@repr(C) struct Name { ... }` pins the declaration's byte layout to the
+    // C ABI's; `@cfg(...)` guards the declaration for conditional compilation.
+    // A declaration excluded by `@cfg` is parsed completely (so syntax errors
+    // are still reported) but is not added to the program and registers no
+    // parser state that later declarations could observe.
     if (check(TokenKind::KwStruct)) {
       seen_declaration = true;
       unique_ptr<StructDecl> s = parse_struct(vis, repr_c);
-      if (s) program->structs().push_back(move(s));
+      if (s && cfg_active) program->structs().push_back(move(s));
       continue;
     }
     if (check(TokenKind::KwType)) {
       seen_declaration = true;
-      parse_type_alias(vis, *program);
+      parse_type_alias(vis, *program, cfg_active);
       continue;
     }
     if (check(TokenKind::KwEnum)) {
       seen_declaration = true;
       unique_ptr<EnumDecl> e = parse_enum(vis);
-      if (e) program->enums().push_back(move(e));
+      if (e && cfg_active) program->enums().push_back(move(e));
       continue;
     }
     if (check(TokenKind::KwClass)) {
       seen_declaration = true;
       unique_ptr<ClassDecl> c = parse_class(vis);
       if (c) {
-        desugar_class_methods(*c, *program);
-        program->classes().push_back(move(c));
+        if (cfg_active) {
+          desugar_class_methods(*c, *program);
+          program->classes().push_back(move(c));
+        }
       }
       continue;
     }
@@ -2282,7 +2453,7 @@ unique_ptr<Program> Parser::parse_program() {
          peek(1).kind == TokenKind::Less)) {
       seen_declaration = true;
       unique_ptr<ImplDecl> impl = parse_impl(vis);
-      if (impl) {
+      if (impl && cfg_active) {
         desugar_impl_methods(*impl, *program);
         program->impls().push_back(move(impl));
       }
@@ -2291,19 +2462,19 @@ unique_ptr<Program> Parser::parse_program() {
     if (check(TokenKind::KwTrait)) {
       seen_declaration = true;
       unique_ptr<TraitDecl> t = parse_trait(vis);
-      if (t) program->traits().push_back(move(t));
+      if (t && cfg_active) program->traits().push_back(move(t));
       continue;
     }
     if (check(TokenKind::KwInterface)) {
       seen_declaration = true;
       unique_ptr<InterfaceDecl> i = parse_interface(vis);
-      if (i) program->interfaces().push_back(move(i));
+      if (i && cfg_active) program->interfaces().push_back(move(i));
       continue;
     }
     if (check(TokenKind::KwConst)) {
       seen_declaration = true;
-      unique_ptr<ConstDecl> c = parse_const(vis);
-      if (c) program->consts().push_back(move(c));
+      unique_ptr<ConstDecl> c = parse_const(vis, cfg_active);
+      if (c && cfg_active) program->consts().push_back(move(c));
       continue;
     }
     if (check(TokenKind::KwFunction)) {
@@ -2360,7 +2531,7 @@ unique_ptr<Program> Parser::parse_program() {
       seen_declaration = true;
       const size_t before = position_;
       unique_ptr<FunctionDecl> function = parse_function(vis);
-      if (function) {
+      if (function && cfg_active) {
         program->functions().push_back(move(function));
       }
       if (position_ == before) advance();
@@ -2391,7 +2562,7 @@ unique_ptr<ModuleDecl> Parser::parse_module() {
   return make_unique<ModuleDecl>(name_tok.text, kw.location);
 }
 
-unique_ptr<ConstDecl> Parser::parse_const(Visibility visibility) {
+unique_ptr<ConstDecl> Parser::parse_const(Visibility visibility, bool active) {
   const Token kw = advance();  // 'const'
   Type const_type = parse_type_annotation();
   if (!check(TokenKind::Identifier)) {
@@ -2401,7 +2572,7 @@ unique_ptr<ConstDecl> Parser::parse_const(Visibility visibility) {
     return nullptr;
   }
   const Token name_tok = advance();
-  declared_constants_.insert(name_tok.text);
+  if (active) declared_constants_.insert(name_tok.text);
   expect(TokenKind::Equal, "after constant name");
   ExprPtr value = parse_expression();
   expect(TokenKind::Semicolon, "after top-level 'const' declaration");
@@ -2964,7 +3135,8 @@ vector<unique_ptr<FunctionDecl>> Parser::parse_prototype_members(const char* own
   return members;
 }
 
-void Parser::parse_type_alias(Visibility visibility, Program& program) {
+void Parser::parse_type_alias(Visibility visibility, Program& program,
+                              bool active) {
   advance();  // 'type'
   if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken, "expected an alias name after 'type'");
@@ -2983,6 +3155,7 @@ void Parser::parse_type_alias(Visibility visibility, Program& program) {
   const Type target = parse_type_annotation();
   expect(TokenKind::Semicolon, "to close the type alias");
   if (!target.is_valid()) return;
+  if (!active) return;
   if (!declared_type_aliases_.insert(name.text).second) {
     diagnostics_.error(diag::kDuplicateName, name.location,
                        "type alias '" + name.text + "' is declared more than once");

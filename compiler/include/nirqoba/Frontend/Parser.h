@@ -75,6 +75,11 @@ class Parser {
   // Declarations.
   std::unique_ptr<ModuleDecl> parse_module();
   std::unique_ptr<ImportDecl> parse_import();
+  // Conditional compilation: `@cfg(predicate)` is parsed and evaluated against
+  // `target_platform_` before the guarded import or declaration is kept.
+  bool parse_cfg_annotation();
+  bool parse_cfg_predicate();
+  bool evaluate_cfg_atom(const Token& name_tok, const Token& arg_tok);
   std::vector<std::string> parse_type_parameter_list();
   // Function generic parameter lists may mix type parameters with compile-time
   // integer parameters written `const N: int`.
@@ -98,8 +103,12 @@ class Parser {
                                            bool repr_c = false);
   // `type Name = Target;` names a type the module already has. The alias is
   // resolved here, so every annotation that follows sees the target itself.
-  void parse_type_alias(Visibility visibility, Program& program);
-  std::unique_ptr<ConstDecl> parse_const(Visibility visibility = Visibility::Public);
+  // `active` is false when `@cfg(...)` excluded the alias; it is parsed in
+  // full but registers no alias for later declarations.
+  void parse_type_alias(Visibility visibility, Program& program,
+                        bool active = true);
+  std::unique_ptr<ConstDecl> parse_const(Visibility visibility = Visibility::Public,
+                                         bool active = true);
   // `external`: the declaration names a C symbol, so it ends at `;` instead of
   // opening a body.
   // `member`: a class method, written `function name(...) -> Type`; its return
