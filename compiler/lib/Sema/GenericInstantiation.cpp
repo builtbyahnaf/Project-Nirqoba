@@ -722,6 +722,21 @@ StmtPtr clone_statement(const Stmt& source, const Substitution& substitution) {
           location, clone_expression(statement.duration(), substitution),
           clone_block(statement.body(), substitution));
     }
+    case Stmt::Kind::Verify: {
+      const auto& verify = static_cast<const VerifyStmt&>(source);
+      std::vector<VerifyClause> clauses;
+      clauses.reserve(verify.clauses().size());
+      for (const VerifyClause& clause : verify.clauses()) {
+        VerifyClause copy;
+        copy.kind = clause.kind;
+        copy.location = clause.location;
+        copy.condition_location = clause.condition_location;
+        copy.source_text = clause.source_text;
+        copy.condition = clone_expression(*clause.condition, substitution);
+        clauses.push_back(std::move(copy));
+      }
+      return std::make_unique<VerifyStmt>(location, std::move(clauses));
+    }
     case Stmt::Kind::Expression:
       return std::make_unique<ExprStmt>(
           location, clone_expression(static_cast<const ExprStmt&>(source).expr(),
