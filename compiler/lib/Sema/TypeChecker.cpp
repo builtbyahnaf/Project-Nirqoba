@@ -13580,7 +13580,8 @@ bool TypeChecker::bare_callee_is_builtin(const std::string& name) {
          name == "is_integer_type" || name == "is_float_type" ||
          name == "is_bool_type" || name == "is_pointer_type" ||
          name == "is_array_type" || name == "is_struct_type" ||
-         name == "is_enum_type" || name == "is_unsigned_type";
+         name == "is_enum_type" || name == "is_unsigned_type" ||
+         is_platform_builtin_name(name);
 }
 
 std::string TypeChecker::format_type_arguments(
@@ -18362,6 +18363,17 @@ Type TypeChecker::check_call(CallExpr& call) {
     check_static_assert_call(call);
     return Type::void_type();
   }
+  // Platform builtins are compile-time constants describing the target the
+  // module is being compiled for: `target_os()`, `host_os()`,
+  // `has_capability("filesystem")`, and the rest of the catalog. Sema folds
+  // them into a literal so lowering never emits a run-time call.
+  if (call.receiver() == nullptr && is_platform_builtin_name(call.callee())) {
+    if (!check_platform_builtin(call)) return Type::error();
+    const FoldedConstant& folded = call.folded_constant();
+    if (folded.kind == FoldedConstant::Kind::Int) return Type::int_type();
+    if (folded.kind == FoldedConstant::Kind::Bool) return Type::bool_type();
+    return Type::string_type();
+  }
   // Type-introspection builtins are constants: `sizeof(T)`, `alignof(T)`,
   // `type_name(T)`, and the `is_*_type(T)` predicates.
   {
@@ -18390,7 +18402,7 @@ Type TypeChecker::check_call(CallExpr& call) {
         callee == "is_float_type" || callee == "is_bool_type" ||
         callee == "is_pointer_type" || callee == "is_array_type" ||
         callee == "is_struct_type" || callee == "is_enum_type" ||
-        callee == "is_unsigned_type";
+        callee == "is_unsigned_type" || is_platform_builtin_name(callee);
     bool enum_constructor = false;
     if (const std::size_t dot = callee.rfind('.'); dot != std::string::npos) {
       const std::string prefix = callee.substr(0, dot);

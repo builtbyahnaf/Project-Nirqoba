@@ -287,6 +287,7 @@ class TypeChecker {
   void set_target_platform(TargetPlatform platform) {
     target_platform_ = std::move(platform);
   }
+  const TargetPlatform& target_platform() const { return target_platform_; }
 
   bool check(Program& program);
   bool check_modules(const std::vector<std::unique_ptr<ModuleUnit>>& modules);
@@ -1256,6 +1257,7 @@ class TypeChecker {
   // introspection must reject that placeholder instead of measuring it.
   bool introspection_type_known(const Type& type) const;
   bool check_comptime_introspection(CallExpr& call);
+  bool check_platform_builtin(CallExpr& call);
   bool eval_comptime_expression(const Expr& expr, const Type& expected,
                                 FoldedConstant& out, std::string& error);
   StructFieldTable struct_field_table_;

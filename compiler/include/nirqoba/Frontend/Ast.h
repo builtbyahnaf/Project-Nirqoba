@@ -614,6 +614,13 @@ class CallExpr : public Expr {
   }
   const std::string& readonly_method() const { return readonly_method_; }
 
+  // Set when Sema folds a compile-time builtin call (platform queries) into a
+  // literal, so lowering emits the constant instead of a run-time call.
+  const FoldedConstant& folded_constant() const { return folded_constant_; }
+  void set_folded_constant(FoldedConstant value) {
+    folded_constant_ = std::move(value);
+  }
+
  private:
   std::string callee_;
   std::vector<ExprPtr> arguments_;
@@ -639,6 +646,7 @@ class CallExpr : public Expr {
   size_t external_fixed_parameter_count_ = 0;
   std::vector<Type> external_parameter_types_;
   std::vector<bool> external_out_parameters_;
+  FoldedConstant folded_constant_;
 };
 
 // AddressOf and Dereference implement §8.2/§8.3 of the pointer specification:

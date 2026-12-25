@@ -7847,6 +7847,11 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       // `static_assert` was decided during semantic analysis; no run-time
       // instruction remains.
       if (call.callee() == "static_assert") return tir::Value{};
+      // Platform builtins were folded to a literal by Sema; lowering emits the
+      // constant directly instead of calling anything.
+      if (call.folded_constant().is_valid())
+        return lower_folded_constant(call.folded_constant(), call.type(),
+                                     call.location(), function);
       // Type-introspection builtins are constants by construction: the checker
       // resolved the type, so lowering folds the answer into the instruction
       // stream instead of calling anything.

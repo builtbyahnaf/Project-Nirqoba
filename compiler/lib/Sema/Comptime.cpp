@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "nirqoba/Lowering/DataLayout.h"
+#include "nirqoba/Platform/TargetPlatform.h"
 
 namespace nirq {
 
@@ -1673,6 +1674,49 @@ class TypeChecker::ComptimeEvaluator {
                   "compile-time evaluation");
     const std::string& callee = call.callee();
 
+    if (is_platform_builtin_name(callee)) {
+      std::string argument;
+      if (is_platform_builtin_with_argument(callee)) {
+        if (call.arguments().size() != 1)
+          return fail("'" + callee + "' takes one string literal argument");
+        const Expr& argument_expr = *call.arguments()[0];
+        if (argument_expr.kind() != Expr::Kind::StringLiteral)
+          return fail("'" + callee +
+                      "' requires a string literal capability name");
+        argument =
+            static_cast<const StringLiteralExpr&>(argument_expr).value();
+        if (!is_known_capability(argument))
+          return fail("unknown capability '" + argument + "'");
+      } else if (!call.arguments().empty()) {
+        return fail("'" + callee + "' takes no arguments");
+      }
+      PlatformBuiltinValue computed;
+      std::string error;
+      if (!compute_platform_builtin(callee, argument,
+                                    checker_.target_platform(), computed,
+                                    error))
+        return fail(error);
+      out = Value{};
+      switch (computed.kind) {
+        case PlatformBuiltinValue::Kind::Int:
+          out.type = Type::int_type();
+          out.constant.kind = FoldedConstant::Kind::Int;
+          out.constant.int_value = computed.int_value;
+          break;
+        case PlatformBuiltinValue::Kind::Bool:
+          out.type = Type::bool_type();
+          out.constant.kind = FoldedConstant::Kind::Bool;
+          out.constant.bool_value = computed.bool_value;
+          break;
+        case PlatformBuiltinValue::Kind::String:
+          out.type = Type::string_type();
+          out.constant.kind = FoldedConstant::Kind::String;
+          out.constant.string_value = std::move(computed.string_value);
+          break;
+      }
+      return true;
+    }
+
     if (is_introspection_builtin(callee)) {
       if (!call.has_generic_argument())
         return fail("'" + callee + "' requires a type argument");
@@ -3091,6 +3135,73 @@ bool TypeChecker::check_comptime_introspection(CallExpr& call) {
     return false;
   }
   call.set_generic_argument(measured);
+  return true;
+}
+
+bool TypeChecker::check_platform_builtin(CallExpr& call) {
+  const std::string& callee = call.callee();
+  std::string argument;
+  if (is_platform_builtin_with_argument(callee)) {
+    if (call.arguments().size() != 1) {
+      diagnostics_.error(
+          diag::kPrintArity, call.location(),
+          "'" + callee + "' takes one string literal naming a capability, for "
+          "example " + callee + "(\"filesystem\")");
+      for (const ExprPtr& arg : call.arguments())
+        check_expression(const_cast<Expr&>(*arg));
+      return false;
+    }
+    const Expr& argument_expr = *call.arguments()[0];
+    if (argument_expr.kind() != Expr::Kind::StringLiteral) {
+      diagnostics_.error(
+          diag::kTypeMismatch, argument_expr.location(),
+          "'" + callee +
+              "' requires a string literal capability name at compile time");
+      return false;
+    }
+    argument = static_cast<const StringLiteralExpr&>(argument_expr).value();
+    if (!is_known_capability(argument)) {
+      std::string message =
+          "unknown capability '" + argument + "'; known capabilities: ";
+      const std::vector<std::string>& catalog = platform_capability_names();
+      for (std::size_t i = 0; i < catalog.size(); ++i) {
+        if (i != 0) message += ", ";
+        message += catalog[i];
+      }
+      diagnostics_.error(diag::kUnknownCapability, argument_expr.location(),
+                         message);
+      return false;
+    }
+  } else if (!call.arguments().empty()) {
+    diagnostics_.error(diag::kPrintArity, call.location(),
+                       "'" + callee + "' takes no arguments");
+    for (const ExprPtr& arg : call.arguments())
+      check_expression(const_cast<Expr&>(*arg));
+    return false;
+  }
+  PlatformBuiltinValue value;
+  std::string error;
+  if (!compute_platform_builtin(callee, argument, target_platform_, value,
+                                error)) {
+    diagnostics_.error(diag::kUnknownCapability, call.location(), error);
+    return false;
+  }
+  FoldedConstant folded;
+  switch (value.kind) {
+    case PlatformBuiltinValue::Kind::Int:
+      folded.kind = FoldedConstant::Kind::Int;
+      folded.int_value = value.int_value;
+      break;
+    case PlatformBuiltinValue::Kind::Bool:
+      folded.kind = FoldedConstant::Kind::Bool;
+      folded.bool_value = value.bool_value;
+      break;
+    case PlatformBuiltinValue::Kind::String:
+      folded.kind = FoldedConstant::Kind::String;
+      folded.string_value = std::move(value.string_value);
+      break;
+  }
+  call.set_folded_constant(std::move(folded));
   return true;
 }
 
