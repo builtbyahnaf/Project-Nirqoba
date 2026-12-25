@@ -2,7 +2,8 @@
 
 **Status:** implemented guidance for `1.134-beta`, extended for the
 `1.138-beta` nested `@cfg`, configuration-symbol and portable-overlay
-features. Validated on Windows x64. Linux native validation is deferred
+features, and extended in `1.147-beta` with event/timer runtime portability
+notes. Validated on Windows x64. Linux native validation is deferred
 (`TODO_FOR_LINUX.md`); the guidance below is about compile-time portability
 contracts, not a claim that every runtime backend has been revalidated.
 
@@ -283,3 +284,25 @@ covering conditional fields, conditional interfaces/impls, conditional
 imports, overlays, capability selection, cross-target checks and diagnostics.
 Linux validation of the `1.138-beta` compiler changes is tracked in
 `TODO_FOR_LINUX.md`.
+
+## `1.147-beta` Event and Timer Runtime Portability
+
+`event.*` and `timer.*` are portable builtins at the source level: examples and
+fixtures use no platform FFI, and the same Nirqoba programs compile for any
+target. That is a compile-time/source-portability statement, not proof that
+every runtime backend behaves the same yet:
+
+- **Windows x64** has the validated event backend (Win32 kernel events and
+  `WaitForMultipleObjects`) and timer service (portable monotonic C++20 thread).
+- **Linux** currently exposes an explicit unsupported event backend (event
+  creation returns null and waits report `UNSUPPORTED`); timers are portable
+  source but were not natively validated for `1.147-beta`. Do not write code
+  that assumes successful event waits on Linux until the POSIX backend and
+  native validation listed in `TODO_FOR_LINUX.md` are completed.
+
+Guard code that requires working event waits with the appropriate target
+selection and a documented runtime fallback, or keep it in the Windows-only
+part of a facade; check return codes (`nullptr`/`UNSUPPORTED`) rather than
+assuming success. Runtime cancellation-aware waits and cleanup semantics are
+described in [event-driven.md](event-driven.md) and
+[cleanup.md](cleanup.md).
