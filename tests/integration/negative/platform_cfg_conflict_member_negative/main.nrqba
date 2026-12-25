@@ -1,0 +1,9 @@
+public struct Config {
+    public int tag;
+    @cfg(all(os("windows"), pointer_bits(64)))
+    public int value;
+    @cfg(not(os("linux")))
+    public int value;
+}
+
+int function main() { return 0; }

@@ -1,0 +1,10 @@
+{
+  "mode": "check",
+  "platforms": ["win32"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2018",
+  "expect_stderr_contains": [
+    "conflicting @cfg field declarations for 'value'",
+    "both active for target 'x86_64-pc-windows-msvc'"
+  ]
+}

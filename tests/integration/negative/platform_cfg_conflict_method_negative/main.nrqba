@@ -1,0 +1,8 @@
+class PlatformFile {
+    @cfg(os("windows"))
+    public int function open() { return 1; }
+    @cfg(not(os("linux")))
+    public int function open() { return 2; }
+}
+
+int function main() { return 0; }
