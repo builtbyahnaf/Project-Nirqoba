@@ -1,0 +1,1122 @@
+{
+  "name": "stdlib_perf_paired",
+  "generated_at_utc": "2026-12-25T13:23:32.379694+00:00",
+  "compiler": "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe",
+  "platform": "win32",
+  "baseline_rev": "81e6c3b2",
+  "baseline_commit": "81e6c3b24da69e7d1178f62e72520770d584069f",
+  "candidate_rev": "worktree",
+  "candidate_commit": null,
+  "sessions_recorded": 6,
+  "warmup_sessions": 1,
+  "order": "alternating baseline/candidate per session",
+  "checksums": {
+    "hash_digest_hex_checksum": 256000,
+    "json_array_at_checksum": 33521664,
+    "json_at_checksum": 16744448,
+    "json_escaped_stringify_checksum": 1749472,
+    "json_key_at_checksum": 248064,
+    "json_mutation_checksum": 131456,
+    "json_numeric_stringify_checksum": 2207488,
+    "json_small_array_parse_checksum": 170000,
+    "json_small_object_parse_checksum": 110000,
+    "json_try_stringify_invalid_checksum": 6400,
+    "json_try_stringify_valid_checksum": 2207488,
+    "json_value_at_checksum": 0,
+    "json_wide_parse_checksum": 12288,
+    "sha256_blocks_checksum": 768,
+    "sha256_incremental_checksum": 512,
+    "sha512_blocks_checksum": 1536,
+    "sha512_incremental_checksum": 1024
+  },
+  "raw_sessions": [
+    {
+      "session": 0,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": {
+        "json_small_object_parse_us": 42150,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 31418,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 65069,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 70,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 330,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 59,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 69,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 19393,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 74689,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 235871,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 49770,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 687,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 19160,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 12283,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 13567,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 8447,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 1981,
+        "hash_digest_hex_checksum": 256000
+      },
+      "candidate": {
+        "json_small_object_parse_us": 40589,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 33391,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 62399,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 75,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 355,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 60,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 69,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 20634,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 124735,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 210610,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 119287,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 760,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 21187,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 12596,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 13508,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 9481,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 1749,
+        "hash_digest_hex_checksum": 256000
+      }
+    },
+    {
+      "session": 1,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": {
+        "json_small_object_parse_us": 39014,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 32343,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 62562,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 63,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 315,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 59,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 69,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 19908,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 74683,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 241175,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 55356,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 743,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 20422,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 12815,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 12792,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 8493,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 2071,
+        "hash_digest_hex_checksum": 256000
+      },
+      "candidate": {
+        "json_small_object_parse_us": 43645,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 36783,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 61427,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 76,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 330,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 60,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 68,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 19745,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 71168,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 218282,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 54614,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 744,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 20641,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 12905,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 14095,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 8424,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 1737,
+        "hash_digest_hex_checksum": 256000
+      }
+    },
+    {
+      "session": 2,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": {
+        "json_small_object_parse_us": 40659,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 31692,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 62518,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 63,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 314,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 58,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 62,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 19146,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 74961,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 239149,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 53630,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 749,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 20074,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 12759,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 13497,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 8438,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 2129,
+        "hash_digest_hex_checksum": 256000
+      },
+      "candidate": {
+        "json_small_object_parse_us": 41495,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 31918,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 63424,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 75,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 334,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 59,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 68,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 22093,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 77268,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 212790,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 53086,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 752,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 23679,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 15708,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 17275,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 8872,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 1779,
+        "hash_digest_hex_checksum": 256000
+      }
+    },
+    {
+      "session": 3,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": {
+        "json_small_object_parse_us": 39217,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 31240,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 63186,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 69,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 328,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 59,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 73,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 19639,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 68442,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 237726,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 50228,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 687,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 18740,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 12404,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 13229,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 7766,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 1977,
+        "hash_digest_hex_checksum": 256000
+      },
+      "candidate": {
+        "json_small_object_parse_us": 52886,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 44039,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 64291,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 75,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 292,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 59,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 75,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 20330,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 78282,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 241124,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 62904,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 1681,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 35110,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 13467,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 13225,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 8384,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 1742,
+        "hash_digest_hex_checksum": 256000
+      }
+    },
+    {
+      "session": 4,
+      "order": [
+        "baseline",
+        "candidate"
+      ],
+      "baseline": {
+        "json_small_object_parse_us": 38156,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 31359,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 60951,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 69,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 333,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 57,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 62,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 19185,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 72406,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 242039,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 52370,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 730,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 20957,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 12955,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 14212,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 8509,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 2117,
+        "hash_digest_hex_checksum": 256000
+      },
+      "candidate": {
+        "json_small_object_parse_us": 42089,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 32714,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 62905,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 100,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 336,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 82,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 68,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 20493,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 77221,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 212183,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 50164,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 661,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 19133,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 13215,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 14517,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 8425,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 1743,
+        "hash_digest_hex_checksum": 256000
+      }
+    },
+    {
+      "session": 5,
+      "order": [
+        "candidate",
+        "baseline"
+      ],
+      "baseline": {
+        "json_small_object_parse_us": 42039,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 32958,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 61990,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 63,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 305,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 57,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 69,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 18669,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 169409,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 259161,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 135745,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 723,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 20634,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 12932,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 13940,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 8509,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 2138,
+        "hash_digest_hex_checksum": 256000
+      },
+      "candidate": {
+        "json_small_object_parse_us": 40116,
+        "json_small_object_parse_checksum": 110000,
+        "json_small_array_parse_us": 31604,
+        "json_small_array_parse_checksum": 170000,
+        "json_wide_parse_us": 64909,
+        "json_wide_parse_checksum": 12288,
+        "json_at_us": 75,
+        "json_at_checksum": 16744448,
+        "json_key_at_us": 425,
+        "json_key_at_checksum": 248064,
+        "json_value_at_us": 106,
+        "json_value_at_checksum": 0,
+        "json_array_at_us": 68,
+        "json_array_at_checksum": 33521664,
+        "json_mutation_us": 20326,
+        "json_mutation_checksum": 131456,
+        "json_numeric_stringify_us": 79496,
+        "json_numeric_stringify_checksum": 2207488,
+        "json_escaped_stringify_us": 215496,
+        "json_escaped_stringify_checksum": 1749472,
+        "json_try_stringify_valid_us": 48675,
+        "json_try_stringify_valid_checksum": 2207488,
+        "json_try_stringify_invalid_us": 694,
+        "json_try_stringify_invalid_checksum": 6400,
+        "sha256_blocks_us": 19378,
+        "sha256_blocks_checksum": 768,
+        "sha512_blocks_us": 14287,
+        "sha512_blocks_checksum": 1536,
+        "sha256_incremental_us": 13160,
+        "sha256_incremental_checksum": 512,
+        "sha512_incremental_us": 8415,
+        "sha512_incremental_checksum": 1024,
+        "hash_digest_hex_us": 1776,
+        "hash_digest_hex_checksum": 256000
+      }
+    }
+  ],
+  "summary": {
+    "hash_digest_hex_us": {
+      "baseline": {
+        "median": 2094.0,
+        "min": 1977.0,
+        "max": 2138.0,
+        "mean": 2068.8333333333335,
+        "stdev": 73.31689209634207
+      },
+      "candidate": {
+        "median": 1746.0,
+        "min": 1737.0,
+        "max": 1779.0,
+        "mean": 1754.3333333333333,
+        "stdev": 18.37026583004902
+      },
+      "paired_delta_us": {
+        "median": -342.0,
+        "min": -374.0,
+        "max": -232.0,
+        "mean": -314.5,
+        "stdev": 64.13033603529612,
+        "values": [
+          -232.0,
+          -334.0,
+          -350.0,
+          -235.0,
+          -374.0,
+          -362.0
+        ],
+        "wins": 6,
+        "ties": 0,
+        "losses": 0
+      },
+      "speedup": 1.1993127147766323,
+      "improvement_pct_of_baseline_median": 16.6189111747851
+    },
+    "json_array_at_us": {
+      "baseline": {
+        "median": 69.0,
+        "min": 62.0,
+        "max": 73.0,
+        "mean": 67.33333333333333,
+        "stdev": 4.412104562073146
+      },
+      "candidate": {
+        "median": 68.0,
+        "min": 68.0,
+        "max": 75.0,
+        "mean": 69.33333333333333,
+        "stdev": 2.804757862395017
+      },
+      "paired_delta_us": {
+        "median": 1.0,
+        "min": -1.0,
+        "max": 6.0,
+        "mean": 2.0,
+        "stdev": 3.286335345030997,
+        "values": [
+          0.0,
+          -1.0,
+          6.0,
+          2.0,
+          6.0,
+          -1.0
+        ],
+        "wins": 2,
+        "ties": 1,
+        "losses": 3
+      },
+      "speedup": 1.0147058823529411,
+      "improvement_pct_of_baseline_median": 1.4492753623188406
+    },
+    "json_at_us": {
+      "baseline": {
+        "median": 66.0,
+        "min": 63.0,
+        "max": 70.0,
+        "mean": 66.16666666666667,
+        "stdev": 3.488074922742725
+      },
+      "candidate": {
+        "median": 75.0,
+        "min": 75.0,
+        "max": 100.0,
+        "mean": 79.33333333333333,
+        "stdev": 10.132456102380443
+      },
+      "paired_delta_us": {
+        "median": 12.0,
+        "min": 5.0,
+        "max": 31.0,
+        "mean": 13.166666666666666,
+        "stdev": 9.368386556214825,
+        "values": [
+          5.0,
+          13.0,
+          12.0,
+          6.0,
+          31.0,
+          12.0
+        ],
+        "wins": 0,
+        "ties": 0,
+        "losses": 6
+      },
+      "speedup": 0.88,
+      "improvement_pct_of_baseline_median": -13.636363636363635
+    },
+    "json_escaped_stringify_us": {
+      "baseline": {
+        "median": 240162.0,
+        "min": 235871.0,
+        "max": 259161.0,
+        "mean": 242520.16666666666,
+        "stdev": 8455.986575596407
+      },
+      "candidate": {
+        "median": 214143.0,
+        "min": 210610.0,
+        "max": 241124.0,
+        "mean": 218414.16666666666,
+        "stdev": 11451.055853792115
+      },
+      "paired_delta_us": {
+        "median": -25810.0,
+        "min": -43665.0,
+        "max": 3398.0,
+        "mean": -24106.0,
+        "stdev": 15362.085795880714,
+        "values": [
+          -25261.0,
+          -22893.0,
+          -26359.0,
+          3398.0,
+          -29856.0,
+          -43665.0
+        ],
+        "wins": 5,
+        "ties": 0,
+        "losses": 1
+      },
+      "speedup": 1.1215029209453495,
+      "improvement_pct_of_baseline_median": 10.833937092462588
+    },
+    "json_key_at_us": {
+      "baseline": {
+        "median": 321.5,
+        "min": 305.0,
+        "max": 333.0,
+        "mean": 320.8333333333333,
+        "stdev": 11.089033621856625
+      },
+      "candidate": {
+        "median": 335.0,
+        "min": 292.0,
+        "max": 425.0,
+        "mean": 345.3333333333333,
+        "stdev": 44.12557837203572
+      },
+      "paired_delta_us": {
+        "median": 17.5,
+        "min": -36.0,
+        "max": 120.0,
+        "mean": 24.5,
+        "stdev": 51.678815775905704,
+        "values": [
+          25.0,
+          15.0,
+          20.0,
+          -36.0,
+          3.0,
+          120.0
+        ],
+        "wins": 1,
+        "ties": 0,
+        "losses": 5
+      },
+      "speedup": 0.9597014925373134,
+      "improvement_pct_of_baseline_median": -4.199066874027993
+    },
+    "json_mutation_us": {
+      "baseline": {
+        "median": 19289.0,
+        "min": 18669.0,
+        "max": 19908.0,
+        "mean": 19323.333333333332,
+        "stdev": 430.1323827226528
+      },
+      "candidate": {
+        "median": 20411.5,
+        "min": 19745.0,
+        "max": 22093.0,
+        "mean": 20603.5,
+        "stdev": 790.0103163883368
+      },
+      "paired_delta_us": {
+        "median": 1274.5,
+        "min": -163.0,
+        "max": 2947.0,
+        "mean": 1280.1666666666667,
+        "stdev": 1034.64900650736,
+        "values": [
+          1241.0,
+          -163.0,
+          2947.0,
+          691.0,
+          1308.0,
+          1657.0
+        ],
+        "wins": 1,
+        "ties": 0,
+        "losses": 5
+      },
+      "speedup": 0.9450064914386498,
+      "improvement_pct_of_baseline_median": -5.8193789206283375
+    },
+    "json_numeric_stringify_us": {
+      "baseline": {
+        "median": 74686.0,
+        "min": 68442.0,
+        "max": 169409.0,
+        "mean": 89098.33333333333,
+        "stdev": 39421.862450506655
+      },
+      "candidate": {
+        "median": 77775.0,
+        "min": 71168.0,
+        "max": 124735.0,
+        "mean": 84695.0,
+        "stdev": 19826.035932581177
+      },
+      "paired_delta_us": {
+        "median": 3561.0,
+        "min": -89913.0,
+        "max": 50046.0,
+        "mean": -4403.333333333333,
+        "stdev": 46065.82446311654,
+        "values": [
+          50046.0,
+          -3515.0,
+          2307.0,
+          9840.0,
+          4815.0,
+          -89913.0
+        ],
+        "wins": 2,
+        "ties": 0,
+        "losses": 4
+      },
+      "speedup": 0.9602828672452588,
+      "improvement_pct_of_baseline_median": -4.13598264735024
+    },
+    "json_small_array_parse_us": {
+      "baseline": {
+        "median": 31555.0,
+        "min": 31240.0,
+        "max": 32958.0,
+        "mean": 31835.0,
+        "stdev": 677.3672563683604
+      },
+      "candidate": {
+        "median": 33052.5,
+        "min": 31604.0,
+        "max": 44039.0,
+        "mean": 35074.833333333336,
+        "stdev": 4768.547511209956
+      },
+      "paired_delta_us": {
+        "median": 1664.0,
+        "min": -1354.0,
+        "max": 12799.0,
+        "mean": 3239.8333333333335,
+        "stdev": 5062.845579974434,
+        "values": [
+          1973.0,
+          4440.0,
+          226.0,
+          12799.0,
+          1355.0,
+          -1354.0
+        ],
+        "wins": 1,
+        "ties": 0,
+        "losses": 5
+      },
+      "speedup": 0.9546932909764768,
+      "improvement_pct_of_baseline_median": -4.745682142291238
+    },
+    "json_small_object_parse_us": {
+      "baseline": {
+        "median": 39938.0,
+        "min": 38156.0,
+        "max": 42150.0,
+        "mean": 40205.833333333336,
+        "stdev": 1670.0729824371947
+      },
+      "candidate": {
+        "median": 41792.0,
+        "min": 40116.0,
+        "max": 52886.0,
+        "mean": 43470.0,
+        "stdev": 4775.9594638145745
+      },
+      "paired_delta_us": {
+        "median": 2384.5,
+        "min": -1923.0,
+        "max": 13669.0,
+        "mean": 3264.1666666666665,
+        "stdev": 5773.405456631871,
+        "values": [
+          -1561.0,
+          4631.0,
+          836.0,
+          13669.0,
+          3933.0,
+          -1923.0
+        ],
+        "wins": 2,
+        "ties": 0,
+        "losses": 4
+      },
+      "speedup": 0.9556374425727412,
+      "improvement_pct_of_baseline_median": -4.642195402874456
+    },
+    "json_try_stringify_invalid_us": {
+      "baseline": {
+        "median": 726.5,
+        "min": 687.0,
+        "max": 749.0,
+        "mean": 719.8333333333334,
+        "stdev": 27.04379164737568
+      },
+      "candidate": {
+        "median": 748.0,
+        "min": 661.0,
+        "max": 1681.0,
+        "mean": 882.0,
+        "stdev": 393.2973429861941
+      },
+      "paired_delta_us": {
+        "median": 2.0,
+        "min": -69.0,
+        "max": 994.0,
+        "mean": 162.16666666666666,
+        "stdev": 410.1679737213361,
+        "values": [
+          73.0,
+          1.0,
+          3.0,
+          994.0,
+          -69.0,
+          -29.0
+        ],
+        "wins": 2,
+        "ties": 0,
+        "losses": 4
+      },
+      "speedup": 0.9712566844919787,
+      "improvement_pct_of_baseline_median": -2.9593943565037852
+    },
+    "json_try_stringify_valid_us": {
+      "baseline": {
+        "median": 53000.0,
+        "min": 49770.0,
+        "max": 135745.0,
+        "mean": 66183.16666666667,
+        "stdev": 34142.11810896721
+      },
+      "candidate": {
+        "median": 53850.0,
+        "min": 48675.0,
+        "max": 119287.0,
+        "mean": 64788.333333333336,
+        "stdev": 27157.421384709312
+      },
+      "paired_delta_us": {
+        "median": -643.0,
+        "min": -87070.0,
+        "max": 69517.0,
+        "mean": -1394.8333333333333,
+        "stdev": 50136.850201889094,
+        "values": [
+          69517.0,
+          -742.0,
+          -544.0,
+          12676.0,
+          -2206.0,
+          -87070.0
+        ],
+        "wins": 4,
+        "ties": 0,
+        "losses": 2
+      },
+      "speedup": 0.9842154131847726,
+      "improvement_pct_of_baseline_median": -1.6037735849056605
+    },
+    "json_value_at_us": {
+      "baseline": {
+        "median": 58.5,
+        "min": 57.0,
+        "max": 59.0,
+        "mean": 58.166666666666664,
+        "stdev": 0.983192080250175
+      },
+      "candidate": {
+        "median": 60.0,
+        "min": 59.0,
+        "max": 106.0,
+        "mean": 71.0,
+        "stdev": 19.3700800204852
+      },
+      "paired_delta_us": {
+        "median": 1.0,
+        "min": 0.0,
+        "max": 49.0,
+        "mean": 12.833333333333334,
+        "stdev": 20.203135070247555,
+        "values": [
+          1.0,
+          1.0,
+          1.0,
+          0.0,
+          25.0,
+          49.0
+        ],
+        "wins": 0,
+        "ties": 1,
+        "losses": 5
+      },
+      "speedup": 0.975,
+      "improvement_pct_of_baseline_median": -2.564102564102564
+    },
+    "json_wide_parse_us": {
+      "baseline": {
+        "median": 62540.0,
+        "min": 60951.0,
+        "max": 65069.0,
+        "mean": 62712.666666666664,
+        "stdev": 1375.6935220704743
+      },
+      "candidate": {
+        "median": 63164.5,
+        "min": 61427.0,
+        "max": 64909.0,
+        "mean": 63225.833333333336,
+        "stdev": 1267.2244342130823
+      },
+      "paired_delta_us": {
+        "median": 1005.5,
+        "min": -2670.0,
+        "max": 2919.0,
+        "mean": 513.1666666666666,
+        "stdev": 2059.981690857146,
+        "values": [
+          -2670.0,
+          -1135.0,
+          906.0,
+          1105.0,
+          1954.0,
+          2919.0
+        ],
+        "wins": 2,
+        "ties": 0,
+        "losses": 4
+      },
+      "speedup": 0.9901131173364786,
+      "improvement_pct_of_baseline_median": -0.9985609210105533
+    },
+    "sha256_blocks_us": {
+      "baseline": {
+        "median": 20248.0,
+        "min": 18740.0,
+        "max": 20957.0,
+        "mean": 19997.833333333332,
+        "stdev": 871.1528951146673
+      },
+      "candidate": {
+        "median": 20914.0,
+        "min": 19133.0,
+        "max": 35110.0,
+        "mean": 23188.0,
+        "stdev": 6063.42312559498
+      },
+      "paired_delta_us": {
+        "median": 1123.0,
+        "min": -1824.0,
+        "max": 16370.0,
+        "mean": 3190.1666666666665,
+        "stdev": 6767.143368266012,
+        "values": [
+          2027.0,
+          219.0,
+          3605.0,
+          16370.0,
+          -1824.0,
+          -1256.0
+        ],
+        "wins": 2,
+        "ties": 0,
+        "losses": 4
+      },
+      "speedup": 0.9681553026680693,
+      "improvement_pct_of_baseline_median": -3.2892137495061244
+    },
+    "sha256_incremental_us": {
+      "baseline": {
+        "median": 13532.0,
+        "min": 12792.0,
+        "max": 14212.0,
+        "mean": 13539.5,
+        "stdev": 504.06061143477575
+      },
+      "candidate": {
+        "median": 13801.5,
+        "min": 13160.0,
+        "max": 17275.0,
+        "mean": 14296.666666666666,
+        "stdev": 1550.6231865500615
+      },
+      "paired_delta_us": {
+        "median": 150.5,
+        "min": -780.0,
+        "max": 3778.0,
+        "mean": 757.1666666666666,
+        "stdev": 1627.0345314917772,
+        "values": [
+          -59.0,
+          1303.0,
+          3778.0,
+          -4.0,
+          305.0,
+          -780.0
+        ],
+        "wins": 3,
+        "ties": 0,
+        "losses": 3
+      },
+      "speedup": 0.9804731369778648,
+      "improvement_pct_of_baseline_median": -1.9915755246822346
+    },
+    "sha512_blocks_us": {
+      "baseline": {
+        "median": 12787.0,
+        "min": 12283.0,
+        "max": 12955.0,
+        "mean": 12691.333333333334,
+        "stdev": 281.6413795355126
+      },
+      "candidate": {
+        "median": 13341.0,
+        "min": 12596.0,
+        "max": 15708.0,
+        "mean": 13696.333333333334,
+        "stdev": 1141.657333295182
+      },
+      "paired_delta_us": {
+        "median": 688.0,
+        "min": 90.0,
+        "max": 2949.0,
+        "mean": 1005.0,
+        "stdev": 1074.8129139529353,
+        "values": [
+          313.0,
+          90.0,
+          2949.0,
+          1063.0,
+          260.0,
+          1355.0
+        ],
+        "wins": 0,
+        "ties": 0,
+        "losses": 6
+      },
+      "speedup": 0.9584738775204258,
+      "improvement_pct_of_baseline_median": -4.332525220927504
+    },
+    "sha512_incremental_us": {
+      "baseline": {
+        "median": 8470.0,
+        "min": 7766.0,
+        "max": 8509.0,
+        "mean": 8360.333333333334,
+        "stdev": 292.7727218623119
+      },
+      "candidate": {
+        "median": 8424.5,
+        "min": 8384.0,
+        "max": 9481.0,
+        "mean": 8666.833333333334,
+        "stdev": 439.50582097017406
+      },
+      "paired_delta_us": {
+        "median": 182.5,
+        "min": -94.0,
+        "max": 1034.0,
+        "mean": 306.5,
+        "stdev": 468.2810053803165,
+        "values": [
+          1034.0,
+          -69.0,
+          434.0,
+          618.0,
+          -84.0,
+          -94.0
+        ],
+        "wins": 3,
+        "ties": 0,
+        "losses": 3
+      },
+      "speedup": 1.0054009140008309,
+      "improvement_pct_of_baseline_median": 0.5371900826446281
+    }
+  }
+}
