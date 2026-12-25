@@ -1,0 +1,7 @@
+int function main() {
+    int x = 7;
+    verify { assert x * 3 == 21; }
+    print("o2");
+    print(x * 3);
+    return 0;
+}

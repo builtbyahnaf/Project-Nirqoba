@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "-O0"
+  ],
+  "expect_stdout": "o0\n21\n"
+}

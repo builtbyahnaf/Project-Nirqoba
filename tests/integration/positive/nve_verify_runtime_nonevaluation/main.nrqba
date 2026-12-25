@@ -1,0 +1,13 @@
+int function double_it(int v) { return v * 2; }
+
+int function main() {
+    int x = double_it(5);
+    verify {
+        require x == 10;
+        assert x + 1 == 11;
+    }
+    print("before");
+    print(x);
+    print("after");
+    return 0;
+}

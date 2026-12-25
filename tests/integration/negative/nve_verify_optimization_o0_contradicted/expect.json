@@ -1,0 +1,11 @@
+{
+  "mode": "build",
+  "args": [
+    "-O0"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3051",
+  "expect_stderr_contains": [
+    "assert obligation 'x == 6' is contradicted"
+  ]
+}
