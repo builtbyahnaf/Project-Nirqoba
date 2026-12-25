@@ -1,0 +1,25 @@
+// A capability override removing `terminal` also drops a conditional import
+// of the terminal module, so the program compiles without loading it.
+import platform;
+
+@cfg(capability("terminal"))
+import terminal;
+
+static_assert(!has_capability("terminal"), "terminal removed");
+static_assert(platform.is_windows(), "still the Windows target");
+
+@cfg(capability("terminal"))
+string function surface_name() {
+    return "terminal";
+}
+
+@cfg(not(capability("terminal")))
+string function surface_name() {
+    return "portable";
+}
+
+int function main() {
+    print(surface_name());
+    print(has_capability("terminal"));
+    return 0;
+}
