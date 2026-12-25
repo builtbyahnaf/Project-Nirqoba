@@ -1362,6 +1362,9 @@ bool function double_is_finite(double value) {
     return difference == 0.0;
 }
 
+// Writes `node_id` into `sb`, sanitizing non-finite numbers and invalid UTF-8
+// so non-strict serialization always produces valid JSON. Kept separate from
+// the strict traversal so ordinary stringification pays no validation branch.
 void function write_node(
     borrow mut ptr byte sb,
     borrow mut ptr JsonDocument doc,
@@ -1466,7 +1469,127 @@ void function write_node(
     }
 }
 
-// True when every number reachable from `node_id` is finite.
+// Checked traversal used by `try_stringify` for documents that have never held
+// a suspect value: validates numbers and UTF-8 while encoding, so checked
+// serialization makes one pass. Returns false at the first value that cannot
+// be represented as RFC 8259 JSON.
+bool function write_node_strict(
+    borrow mut ptr byte sb,
+    borrow mut ptr JsonDocument doc,
+    int32 node_id,
+    int32 indent,
+    int32 level
+) {
+    let int32 k = (*doc).kind(node_id);
+    if (k == JSON_NULL || k == JSON_NONE) {
+        string_builder.append(sb, "null");
+        return true;
+    }
+    if (k == JSON_BOOL) {
+        if ((*doc).as_bool(node_id)) {
+            string_builder.append(sb, "true");
+        } else {
+            string_builder.append(sb, "false");
+        }
+        return true;
+    }
+    if (k == JSON_NUMBER) {
+        if ((*doc).is_integer(node_id)) {
+            string_builder.append(sb, string.from_int((*doc).as_int(node_id) as int));
+            return true;
+        }
+        let double number = (*doc).as_number(node_id);
+        if (!double_is_finite(number)) {
+            return false;
+        }
+        let string_owned number_text = string.from_float(number);
+        string_builder.append(sb, number_text);
+        return true;
+    }
+    if (k == JSON_STRING) {
+        let string text = (*doc).as_string(node_id);
+        if (!valid_utf8(text)) {
+            return false;
+        }
+        append_escaped_valid(sb, text);
+        return true;
+    }
+    if (k == JSON_ARRAY) {
+        let int32 count = (*doc).len(node_id);
+        if (count == (0 as int32)) {
+            string_builder.append(sb, "[]");
+            return true;
+        }
+        string_builder.append(sb, "[");
+        var int32 cur = (*doc).first_child_of(node_id);
+        var bool first = true;
+        while (cur != JSON_NONE) {
+            if (!first) {
+                string_builder.append(sb, ",");
+            }
+            first = false;
+            if (indent > (0 as int32)) {
+                string_builder.append(sb, "\n");
+                append_indent(sb, (level + (1 as int32)) * indent);
+            }
+            if (!write_node_strict(sb, doc, cur, indent, level + (1 as int32))) {
+                return false;
+            }
+            cur = (*doc).next_sibling_of(cur);
+        }
+        if (indent > (0 as int32)) {
+            string_builder.append(sb, "\n");
+            append_indent(sb, level * indent);
+        }
+        string_builder.append(sb, "]");
+        return true;
+    }
+    if (k == JSON_OBJECT) {
+        let int32 count = (*doc).len(node_id);
+        if (count == (0 as int32)) {
+            string_builder.append(sb, "{}");
+            return true;
+        }
+        string_builder.append(sb, "{");
+        var int32 cur = (*doc).first_child_of(node_id);
+        var bool first = true;
+        while (cur != JSON_NONE) {
+            if (!first) {
+                string_builder.append(sb, ",");
+            }
+            first = false;
+            if (indent > (0 as int32)) {
+                string_builder.append(sb, "\n");
+                append_indent(sb, (level + (1 as int32)) * indent);
+            }
+            let string key = (*doc).entry_key(cur);
+            if (!valid_utf8(key)) {
+                return false;
+            }
+            append_escaped_valid(sb, key);
+            if (indent > (0 as int32)) {
+                string_builder.append(sb, ": ");
+            } else {
+                string_builder.append(sb, ":");
+            }
+            if (!write_node_strict(sb, doc, cur, indent, level + (1 as int32))) {
+                return false;
+            }
+            cur = (*doc).next_sibling_of(cur);
+        }
+        if (indent > (0 as int32)) {
+            string_builder.append(sb, "\n");
+            append_indent(sb, level * indent);
+        }
+        string_builder.append(sb, "}");
+        return true;
+    }
+    return true;
+}
+
+// True when every reachable number is finite and every reachable string and
+// object key is valid UTF-8. Used for documents that have held suspect values
+// so an invalid document fails before any output is built.
 bool function node_is_serializable(borrow mut ptr JsonDocument doc, int32 node_id) {
     let int32 k = (*doc).kind(node_id);
     if (k == JSON_NUMBER && !(*doc).is_integer(node_id)) {
@@ -1494,16 +1617,30 @@ bool function node_is_serializable(borrow mut ptr JsonDocument doc, int32 node_i
 
 // Serializes the document root as compact JSON, rejecting non-finite numbers
 // (NaN and Infinity are not RFC 8259 values) and invalid UTF-8 in strings or
-// keys. Returns `Err` with line 0 and column 0 for either problem.
+// keys. Returns `Err` with line 0 and column 0 for either problem. Clean
+// documents validate while encoding in one traversal; documents that have
+// held suspect values pre-validate so a late invalid node fails without
+// formatting the whole prefix.
 public result.Result<string_owned, JsonError> function try_stringify(borrow mut ptr JsonDocument doc) {
-    if (!node_is_serializable(doc, (*doc).root())) {
+    if ((*doc).may_be_unserializable) {
+        if (!node_is_serializable(doc, (*doc).root())) {
+            return result.err(JsonError {
+                line: 0 as int32,
+                column: 0 as int32,
+                message: "" + "value cannot be represented as valid RFC 8259 JSON"
+            });
+        }
+        return result.ok(stringify(doc));
+    }
+    var sb = string_builder.new();
+    if (!write_node_strict(sb, doc, (*doc).root(), 0 as int32, 0 as int32)) {
         return result.err(JsonError {
             line: 0 as int32,
             column: 0 as int32,
             message: "" + "value cannot be represented as valid RFC 8259 JSON"
         });
     }
-    return result.ok(stringify(doc));
+    return result.ok(string_builder.build(sb));
 }
 
 // Serializes a specific node within `doc` as compact RFC 8259 JSON.
