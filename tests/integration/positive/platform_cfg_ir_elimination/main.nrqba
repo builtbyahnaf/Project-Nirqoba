@@ -1,0 +1,18 @@
+// Capability predicates decide which declarations reach lowering: with
+// `--capability=-terminal` only the portable fallback is emitted.
+@cfg(capability("terminal"))
+int function terminal_surface() { return 1; }
+
+@cfg(not(capability("terminal")))
+int function portable_surface() { return 2; }
+
+@cfg(capability("terminal"))
+int function active_surface() { return terminal_surface(); }
+
+@cfg(not(capability("terminal")))
+int function active_surface() { return portable_surface(); }
+
+int function main() {
+    print(active_surface());
+    return 0;
+}

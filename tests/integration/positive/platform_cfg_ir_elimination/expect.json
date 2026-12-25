@@ -1,0 +1,9 @@
+{
+  "mode": "build_and_run",
+  "platforms": ["win32"],
+  "args": ["--capability=-terminal"],
+  "expect_exit": 0,
+  "expect_stdout": "2\n",
+  "expect_ir_contains": ["@portable_surface", "@active_surface"],
+  "expect_ir_not_contains": ["@terminal_surface"]
+}
