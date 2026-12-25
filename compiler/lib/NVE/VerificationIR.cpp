@@ -1,0 +1,352 @@
+#include "nirqoba/NVE/VerificationIR.h"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
+#include <sstream>
+
+namespace nirq {
+
+namespace nve {
+
+namespace {
+
+constexpr const char* kManifestVersion = "NVE-MANIFEST-V1";
+
+bool is_unreserved(unsigned char c) {
+  return std::isalnum(c) != 0 || c == '_' || c == '.' || c == '-';
+}
+
+std::string percent_encode(const std::string& text) {
+  std::string out;
+  out.reserve(text.size());
+  for (unsigned char c : text) {
+    if (is_unreserved(c)) {
+      out.push_back(static_cast<char>(c));
+    } else {
+      char buffer[4];
+      std::snprintf(buffer, sizeof(buffer), "%%%02X", static_cast<unsigned>(c));
+      out += buffer;
+    }
+  }
+  return out;
+}
+
+int hex_value(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+std::string encode_dependencies(const std::vector<std::uint64_t>& dependencies) {
+  std::string out;
+  for (std::size_t i = 0; i < dependencies.size(); ++i) {
+    if (i > 0) out.push_back(',');
+    out += std::to_string(dependencies[i]);
+  }
+  return out;
+}
+
+bool decode_dependencies(const std::string& text,
+                         std::vector<std::uint64_t>& dependencies) {
+  dependencies.clear();
+  if (text.empty()) return true;
+  std::size_t start = 0;
+  while (start <= text.size()) {
+    const std::size_t comma = text.find(',', start);
+    const std::string piece = text.substr(
+        start, comma == std::string::npos ? std::string::npos : comma - start);
+    if (piece.empty()) return false;
+    for (char c : piece) {
+      if (std::isdigit(static_cast<unsigned char>(c)) == 0) return false;
+    }
+    try {
+      dependencies.push_back(std::stoull(piece));
+    } catch (...) {
+      return false;
+    }
+    if (comma == std::string::npos) break;
+    start = comma + 1;
+  }
+  return true;
+}
+
+std::vector<std::string> split_fields(const std::string& record) {
+  std::vector<std::string> fields;
+  std::size_t start = 0;
+  while (true) {
+    const std::size_t bar = record.find('|', start);
+    if (bar == std::string::npos) {
+      fields.push_back(record.substr(start));
+      break;
+    }
+    fields.push_back(record.substr(start, bar - start));
+    start = bar + 1;
+  }
+  return fields;
+}
+
+}  // namespace
+
+VerificationSummary summarize_verifications(
+    const std::vector<FunctionVerification>& functions) {
+  VerificationSummary summary;
+  for (const FunctionVerification& function : functions) {
+    for (const Obligation& obligation : function.obligations) {
+      ++summary.total;
+      switch (obligation.state) {
+        case ProofState::Proven: ++summary.proven; break;
+        case ProofState::Contradicted: ++summary.contradicted; break;
+        case ProofState::Unproven: ++summary.unproven; break;
+        case ProofState::Unsupported: ++summary.unsupported; break;
+      }
+    }
+  }
+  return summary;
+}
+
+std::string proof_state_name(ProofState state) {
+  switch (state) {
+    case ProofState::Proven: return "proven";
+    case ProofState::Contradicted: return "contradicted";
+    case ProofState::Unproven: return "unproven";
+    case ProofState::Unsupported: return "unsupported";
+  }
+  return "unproven";
+}
+
+std::string obligation_kind_name(ObligationKind kind) {
+  switch (kind) {
+    case ObligationKind::Require: return "require";
+    case ObligationKind::Assert: return "assert";
+  }
+  return "assert";
+}
+
+bool parse_proof_state(const std::string& text, ProofState& state) {
+  if (text == "proven") { state = ProofState::Proven; return true; }
+  if (text == "contradicted") { state = ProofState::Contradicted; return true; }
+  if (text == "unproven") { state = ProofState::Unproven; return true; }
+  if (text == "unsupported") { state = ProofState::Unsupported; return true; }
+  return false;
+}
+
+bool parse_obligation_kind(const std::string& text, ObligationKind& kind) {
+  if (text == "require") { kind = ObligationKind::Require; return true; }
+  if (text == "assert") { kind = ObligationKind::Assert; return true; }
+  return false;
+}
+
+bool obligation_failed(const Obligation& obligation) {
+  return obligation.state != ProofState::Proven;
+}
+
+std::uint64_t fnv1a64(const std::string& text) {
+  std::uint64_t hash = 1469598103934665603ULL;
+  for (unsigned char c : text) {
+    hash ^= static_cast<std::uint64_t>(c);
+    hash *= 1099511628211ULL;
+  }
+  return hash;
+}
+
+std::string percent_decode(const std::string& encoded) {
+  std::string out;
+  out.reserve(encoded.size());
+  for (std::size_t i = 0; i < encoded.size(); ++i) {
+    if (encoded[i] == '%' && i + 2 < encoded.size()) {
+      const int high = hex_value(encoded[i + 1]);
+      const int low = hex_value(encoded[i + 2]);
+      if (high >= 0 && low >= 0) {
+        out.push_back(static_cast<char>((high << 4) | low));
+        i += 2;
+        continue;
+      }
+    }
+    out.push_back(encoded[i]);
+  }
+  return out;
+}
+
+std::string encode_obligation_record(const Obligation& obligation) {
+  std::ostringstream out;
+  out << "O"
+      << "|" << percent_encode(obligation.function_symbol)
+      << "|" << percent_encode(obligation.function_name)
+      << "|" << obligation.id
+      << "|" << obligation_kind_name(obligation.kind)
+      << "|" << proof_state_name(obligation.state)
+      << "|" << percent_encode(obligation.failure_category)
+      << "|" << percent_encode(obligation.rule)
+      << "|" << encode_dependencies(obligation.dependencies)
+      << "|" << percent_encode(obligation.location.file)
+      << "|" << obligation.location.line
+      << "|" << obligation.location.column
+      << "|" << obligation.location.offset
+      << "|" << obligation.location.length
+      << "|" << percent_encode(obligation.source_text)
+      << "|" << percent_encode(obligation.type_info)
+      << "|" << percent_encode(obligation.control_flow_context)
+      << "|" << percent_encode(obligation.inferred)
+      << "|" << percent_encode(obligation.explanation)
+      << "|" << percent_encode(obligation.guidance)
+      << "|" << (obligation.reachable ? "1" : "0");
+  return out.str();
+}
+
+std::string encode_manifest(const std::vector<FunctionVerification>& functions) {
+  // Canonical order: sorted by function symbol, then obligation id. This makes
+  // the manifest independent of insertion order in intermediate stages.
+  std::vector<const Obligation*> obligations;
+  for (const FunctionVerification& function : functions) {
+    for (const Obligation& obligation : function.obligations) {
+      obligations.push_back(&obligation);
+    }
+  }
+  std::stable_sort(obligations.begin(), obligations.end(),
+                   [](const Obligation* lhs, const Obligation* rhs) {
+                     if (lhs->function_symbol != rhs->function_symbol)
+                       return lhs->function_symbol < rhs->function_symbol;
+                     return lhs->id < rhs->id;
+                   });
+  std::string records;
+  for (std::size_t i = 0; i < obligations.size(); ++i) {
+    if (i > 0) records.push_back(';');
+    records += encode_obligation_record(*obligations[i]);
+  }
+  const std::uint64_t digest = fnv1a64(records);
+  char buffer[32];
+  std::snprintf(buffer, sizeof(buffer), "%016llx",
+                static_cast<unsigned long long>(digest));
+  std::string manifest = kManifestVersion;
+  manifest += "|";
+  manifest += buffer;
+  manifest += "|";
+  manifest += std::to_string(obligations.size());
+  if (!records.empty()) {
+    manifest += ";";
+    manifest += records;
+  }
+  return manifest;
+}
+
+bool decode_manifest(const std::string& manifest,
+                     std::vector<Obligation>& obligations) {
+  obligations.clear();
+  const std::string prefix = std::string(kManifestVersion) + "|";
+  if (manifest.compare(0, prefix.size(), prefix) != 0) return false;
+  const std::size_t digest_end = manifest.find('|', prefix.size());
+  if (digest_end == std::string::npos) return false;
+  const std::string digest = manifest.substr(prefix.size(),
+                                             digest_end - prefix.size());
+  const std::size_t count_end = manifest.find(';', digest_end + 1);
+  const std::string count_text =
+      manifest.substr(digest_end + 1,
+                      count_end == std::string::npos
+                          ? std::string::npos
+                          : count_end - digest_end - 1);
+  std::size_t count = 0;
+  try {
+    count = static_cast<std::size_t>(std::stoull(count_text));
+  } catch (...) {
+    return false;
+  }
+  const std::string records =
+      count_end == std::string::npos ? std::string() : manifest.substr(count_end + 1);
+  char expected_digest[32];
+  std::snprintf(expected_digest, sizeof(expected_digest), "%016llx",
+                static_cast<unsigned long long>(fnv1a64(records)));
+  if (digest != expected_digest) return false;
+
+  if (records.empty()) return count == 0;
+  std::size_t start = 0;
+  std::size_t decoded_count = 0;
+  while (start <= records.size()) {
+    const std::size_t semicolon = records.find(';', start);
+    const std::string record = records.substr(
+        start, semicolon == std::string::npos ? std::string::npos : semicolon - start);
+    const std::vector<std::string> fields = split_fields(record);
+    // O + 20 fields = 21 entries.
+    if (fields.size() != 21 || fields[0] != "O") return false;
+    Obligation obligation;
+    obligation.function_symbol = percent_decode(fields[1]);
+    obligation.function_name = percent_decode(fields[2]);
+    try {
+      obligation.id = std::stoull(fields[3]);
+      obligation.location.line = std::stoull(fields[10]);
+      obligation.location.column = std::stoull(fields[11]);
+      obligation.location.offset = std::stoull(fields[12]);
+      obligation.location.length = std::stoull(fields[13]);
+    } catch (...) {
+      return false;
+    }
+    if (!parse_obligation_kind(fields[4], obligation.kind)) return false;
+    if (!parse_proof_state(fields[5], obligation.state)) return false;
+    obligation.failure_category = percent_decode(fields[6]);
+    obligation.rule = percent_decode(fields[7]);
+    if (!decode_dependencies(fields[8], obligation.dependencies)) return false;
+    obligation.location.file = percent_decode(fields[9]);
+    obligation.source_text = percent_decode(fields[14]);
+    obligation.type_info = percent_decode(fields[15]);
+    obligation.control_flow_context = percent_decode(fields[16]);
+    obligation.inferred = percent_decode(fields[17]);
+    obligation.explanation = percent_decode(fields[18]);
+    obligation.guidance = percent_decode(fields[19]);
+    obligation.reachable = fields[20] == "1";
+    if (fields[20] != "0" && fields[20] != "1") return false;
+    obligations.push_back(obligation);
+    ++decoded_count;
+    if (semicolon == std::string::npos) break;
+    start = semicolon + 1;
+  }
+  return decoded_count == count;
+}
+
+bool compare_manifests(const std::string& expected, const std::string& actual,
+                       std::string& difference) {
+  difference.clear();
+  if (expected == actual) return true;
+  if (actual.empty()) {
+    difference = "the verification manifest is missing";
+    return false;
+  }
+  std::vector<Obligation> expected_obligations;
+  std::vector<Obligation> actual_obligations;
+  if (!decode_manifest(expected, expected_obligations)) {
+    difference = "the expected verification manifest cannot be decoded";
+    return false;
+  }
+  if (!decode_manifest(actual, actual_obligations)) {
+    difference = "the emitted verification manifest is malformed or fails its digest";
+    return false;
+  }
+  if (actual_obligations.size() < expected_obligations.size()) {
+    difference = "obligations disappeared: expected " +
+                 std::to_string(expected_obligations.size()) + ", found " +
+                 std::to_string(actual_obligations.size());
+    return false;
+  }
+  if (actual_obligations.size() > expected_obligations.size()) {
+    difference = "unexpected extra obligations: expected " +
+                 std::to_string(expected_obligations.size()) + ", found " +
+                 std::to_string(actual_obligations.size());
+    return false;
+  }
+  for (std::size_t i = 0; i < expected_obligations.size(); ++i) {
+    const std::string expected_record = encode_obligation_record(expected_obligations[i]);
+    const std::string actual_record = encode_obligation_record(actual_obligations[i]);
+    if (expected_record != actual_record) {
+      difference = "obligation " + std::to_string(expected_obligations[i].id) +
+                   " in '" + expected_obligations[i].function_symbol +
+                   "' changed during compilation";
+      return false;
+    }
+  }
+  difference = "verification manifest digest differs";
+  return false;
+}
+
+}  // namespace nve
+
+}  // namespace nirq
