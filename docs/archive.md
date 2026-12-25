@@ -59,6 +59,8 @@ public const int ERR_CHECKSUM = 8;
 public const int ERR_EXISTS = 9;
 public const int ERR_IO = 10;
 public const int ERR_NOT_FOUND = 11;
+// 12: an interrupted extraction journal must be recovered first
+public const int ERR_RECOVERY_REQUIRED = 12;
 
 public const int FORMAT_UNKNOWN = 0;
 public const int FORMAT_ZIP = 1;
@@ -113,6 +115,15 @@ public ExtractOptions function default_extract_options() {
         max_total_size: DEFAULT_MAX_TOTAL_SIZE,
         max_compression_ratio: DEFAULT_MAX_COMPRESSION_RATIO
     };
+}
+
+public struct RecoveryReport {
+    public int removed_files;
+    public int restored_files;
+    public int removed_dirs;
+    public int removed_backups;
+    public bool root_removed;
+    public bool complete;
 }
 ```
 
@@ -199,6 +210,7 @@ switch (opened) {
 | `list_archive_file(path)` | Returns owned `ArchiveInfo` from a file; missing file is `ERR_NOT_FOUND` |
 | `extract_archive_bytes(data, destination, options)` | Lists and extracts archive bytes |
 | `extract_archive_file(archive_path, destination, options)` | Opens and extracts an archive file |
+| `recover_extraction(destination) -> Result<RecoveryReport, int>` | Explicitly recovers an interrupted extraction from `<destination>/nrqba_archive_backup/journal.txt`; missing journal is `ERR_NOT_FOUND` |
 
 ### Errors
 
@@ -215,6 +227,7 @@ switch (opened) {
 | 9 | `ERR_EXISTS` | Destination entry or archive name already exists, overwrite is disabled, or an overwrite target aliases an on-disk name through non-ASCII case folding |
 | 10 | `ERR_IO` | Filesystem open, read, write, metadata, backup or rollback-cleanup failure; readonly target |
 | 11 | `ERR_NOT_FOUND` | Input archive or source path does not exist |
+| 12 | `ERR_RECOVERY_REQUIRED` | A destination holds an unrecovered extraction journal; call `recover_extraction` first |
 
 ## Extraction Safety and Behavior
 
@@ -254,7 +267,10 @@ created:
    are unaffected by this check, and non-existing non-ASCII duplicate targets
    are still caught at the exclusive-create recheck/rollback. This check needs
    directory-listing permission (`fs.list_dir`) on the destination and existing
-   parent directories; a listing failure returns `ERR_IO`.
+   parent directories; a listing failure returns `ERR_IO`. Under
+   `overwrite=true`, an existing file target whose filesystem link count is
+   greater than one is refused with `ERR_UNSAFE_PATH` before any output is
+   written, because truncating it would modify every hard-linked alias.
 8. For every file entry, its declared size and CRC-32 are verified before any
    output is created. Stored payloads are checked in place inside the archive
    buffer; deflate payloads are bounded-inflated and checksummed. TAR entries
@@ -284,19 +300,61 @@ existing reserved directory must be a real directory (reparse points are
 refused), and the source and backup handles are opened once with secure path
 handling; the backup is created exclusively as `backup_<n>.tmp` (the next index
 is tried when an old backup already occupies that name) and receives every byte
-through that same open handle rather than being closed and reopened. Hard-link
-targets are still overwritten through the link because extraction truncates
-the target path's contents. If a later directory or file write fails, newly
-created files and directories are removed in reverse order and every replaced
-file is restored from its backup with a bounded secure copy. Backups and the
-reserved directory are removed after a successful extraction. Any removal,
-restore or backup-cleanup failure makes extraction return `ERR_IO` instead of
-leaving cleanup failures silent. A failed backup copy or open-failure cleanup
-removes its backup and attempts to remove the reserved directory; if removal
-fails, the leftover stays at the known `<destination>/nrqba_archive_backup/`
-path. A failed restore also leaves its backup there for manual recovery, and
-backup-cleanup failure after a successful extraction returns `ERR_IO` while the
-extracted files remain.
+through that same open handle rather than being closed and reopened.
+
+Before any target is created, truncated or replaced, extraction writes the
+complete planned operation list to
+`<destination>/nrqba_archive_backup/journal.txt` and flushes it. The header is
+`nrqba-extract-journal-v1`; `R` records whether the destination root existed,
+`D` records planned directories and whether each existed, and `F` records file
+targets with the reserved `backup_<n>.tmp` leaf for an overwritten target.
+After a backup is fully written, a flushed `K` line (`K<TAB>leaf<TAB>size<TAB>crc`)
+confirms its exact size and CRC-32. Only a confirmed backup authorizes
+truncating the existing target. If a journal is already present, extraction
+returns `ERR_RECOVERY_REQUIRED` without touching output.
+
+If a later directory or file write fails, newly created files and directories
+are removed in reverse order and every replaced file is restored from its
+backup with a bounded secure copy. Backups and the reserved directory are
+removed after a successful extraction; the journal is removed first as the
+success commit point, and any failure to remove it returns `ERR_IO` while
+keeping backups in place. Any removal, restore or backup-cleanup failure makes
+extraction return `ERR_IO` instead of leaving cleanup failures silent. A failed
+backup copy or open-failure cleanup removes its backup and attempts to remove
+the reserved directory; if removal fails, the leftover stays at the known
+`<destination>/nrqba_archive_backup/` path. A failed restore or failed rollback
+leaves the journal and backups there for explicit recovery, and backup-cleanup
+failure after a successful extraction returns `ERR_IO` while the extracted
+files remain.
+
+### Interrupted-extraction recovery
+
+`recover_extraction(destination)` is the explicit cooperative recovery path for
+an extraction interrupted after journal creation (for example by process
+termination, a failed rollback, or power loss). It never runs implicitly.
+Callers must first quiesce other writers to the destination.
+
+Validation is strict: the journal header, record kinds, tab structure,
+confirmed-backup values, duplicate targets and backup leaves, reserved backup
+names, and canonical relative targets are checked. Traversal, absolute paths,
+non-canonical names, duplicate (ASCII case-insensitive) directories or files,
+malformed confirmation lines, unknown records and truncated lines return
+`ERR_MALFORMED` without touching targets. A reparse-point journal, backup root
+or target returns `ERR_UNSAFE_PATH`; a missing journal returns `ERR_NOT_FOUND`;
+journals larger than 8 MiB return `ERR_LIMIT`.
+
+Recovery then processes the plan in reverse order: planned created files are
+removed when still present; confirmed overwritten targets are restored only
+after the backup file's recorded size and CRC-32 are verified; unconfirmed
+overwritten targets are left untouched because the protocol never truncates
+before confirmation; planned created directories are removed. Once all actions
+succeed, the journal is removed first as the commit point, then backups and the
+backup root, and finally the destination root when `R` recorded that extraction
+created it. `RecoveryReport.complete` is true only when every action and cleanup
+succeeded; `root_removed` reports whether the created destination root was
+removed. On any partial failure the journal is retained so recovery can be
+retried, targets whose pre-image cannot be authenticated are left untouched,
+and the report counts only completed actions.
 
 ### Security protections
 
@@ -341,26 +399,39 @@ extracted files remain.
   matching spellings are checked through directory listings rather than full
   Unicode case folding. Spell the archive entry as the existing file is spelled
   on disk when replacement is intended.
-- Rollback backups require read access to the existing target and write access
-  to the system temp directory; either failure returns `ERR_IO` before the
-  target is changed. Failed restore or backup cleanup may leave
-  `backup_<n>.tmp` files in the known destination-local
-  `nrqba_archive_backup/` directory, and backup-cleanup failure after a
-  successful extraction returns `ERR_IO` while the extracted files remain.
-  Backups require read access to the target and create/write access inside the
-  destination root (the system temp directory is no longer used). Restore
-  still reads the backup through a secure path-based copy, so another actor
-  with write access to the destination could change backup bytes before
-  restore; hard-link targets are still overwritten through the link.
-  Overwriting a pre-existing file requires `fs.list_dir` permission on the
-  destination and existing parent directories; listing failure returns
-  `ERR_IO`. Non-existing non-ASCII duplicate targets are caught only at the
-  exclusive-create recheck/rollback. The `Result<bool, int>` API reports a
-  rollback, restore or backup-cleanup failure only as `ERR_IO` (it cannot
-  identify the failed path or return the leftover backup path), and recovery
-  runs only for handled extraction errors, not process termination or power
-  loss. Extract untrusted archives into a fresh destination with
-  `overwrite=false`.
+- Rollback backups require read access to the existing target and create/write
+  access inside the destination root; either failure returns `ERR_IO` before
+  the target is changed. Failed restore or backup cleanup may leave
+  `backup_<n>.tmp` files and/or the journal in the known destination-local
+  `nrqba_archive_backup/` directory. Backup-cleanup failure after a successful
+  extraction returns `ERR_IO` while the extracted files remain; because the
+  journal is removed first, such a failure leaves orphan backups without a
+  recovery journal. Later extractions skip occupied backup names, and the
+  reserved directory's removal keeps reporting `ERR_IO` until leftover files
+  are removed manually. Overwriting a pre-existing file requires `fs.list_dir`
+  permission on the destination and existing parent directories; listing
+  failure returns `ERR_IO`. Non-existing non-ASCII duplicate targets are caught
+  only at the exclusive-create recheck/rollback. The `Result<bool, int>` API
+  reports a rollback, restore or backup-cleanup failure only as `ERR_IO` (it
+  cannot identify the failed path or return the leftover backup path).
+- Hard-link refusal at preflight checks the target's link count before output
+  is written. A link created by another actor after preflight and before the
+  truncation can still cause truncation through the alias; quiesce the
+  destination against concurrent actors when using `overwrite=true`.
+- Interrupted-extraction recovery is cooperative and explicit. The journal is
+  written before targets change and flushed, but there is no atomic rename or
+  directory fsync, so power loss can lose or truncate the journal or backup
+  bytes. Call `recover_extraction(destination)` after process termination or a
+  failed rollback and quiesce other destination writers first; extraction never
+  runs recovery implicitly. A journal and backups changed together by an actor
+  with destination write access pass CRC consistency checks because they are
+  not authenticated; the destination trust boundary still applies. Recovery
+  retries are safe around backup deletion (targets already matching the recorded
+  pre-image are accepted), but a failure to remove the backup root or created
+  destination root after the journal commit reports `complete=false` without a
+  retry journal, and unknown stale files in the reserved directory prevent
+  removing that directory.
+- Extract untrusted archives into a fresh destination with `overwrite=false`.
 - Filesystem metadata restoration is limited to archive metadata reporting.
   Extracted files do not receive archived permissions, ownership or timestamps.
 - Long entry paths are subject to the host operating system's path length
