@@ -76,10 +76,62 @@ class Parser {
   std::unique_ptr<ModuleDecl> parse_module();
   std::unique_ptr<ImportDecl> parse_import();
   // Conditional compilation: `@cfg(predicate)` is parsed and evaluated against
-  // `target_platform_` before the guarded import or declaration is kept.
-  bool parse_cfg_annotation();
+  // `target_platform_` before the guarded import, declaration or member is
+  // kept. `rendered` receives the annotation's canonical source spelling for
+  // diagnostics that explain an inactive or conflicting declaration.
+  bool parse_cfg_annotation(std::string* rendered = nullptr);
   bool parse_cfg_predicate();
   bool evaluate_cfg_atom(const Token& name_tok, const Token& arg_tok);
+  bool evaluate_cfg_pointer_bits(const Token& name_tok, const Token& arg_tok);
+  // One member's leading annotations. `public`/`private` and `@cfg(...)` may
+  // appear in any order; multiple `@cfg` annotations combine with AND, exactly
+  // as they do on top-level declarations.
+  struct MemberAnnotations {
+    Visibility visibility = Visibility::Private;
+    bool cfg_active = true;
+    bool cfg_guarded = false;
+    bool is_static = false;
+    std::string predicates;
+  };
+  // Parses member annotations up to the first token that starts the member
+  // itself. `allow_static` accepts `static` before a class method, and
+  // `allow_visibility` accepts `public`/`private`. Returns false only when a
+  // member-level annotation was malformed (a diagnostic is already reported);
+  // the member is still parsed and then excluded.
+  bool parse_member_annotations(MemberAnnotations& annotations,
+                                bool allow_visibility, bool allow_static,
+                                const char* owner);
+  // Records a declaration dropped by `@cfg(...)` so Sema can report a missing
+  // implementation precisely for the current target.
+  void record_excluded_declaration(Program& program, const char* kind,
+                                   const std::string& name,
+                                   const SourceLocation& location,
+                                   const std::string& predicate);
+  // Conflicting conditional implementations: when two active declarations of
+  // one type or non-generic function name are selected and at least one was
+  // `@cfg`-guarded, reports NRQ2018 with both arms instead of a generic
+  // duplicate-name error. Returns true when the conflict was reported and the
+  // later declaration must be dropped.
+  bool report_cfg_conflict(Program& program, const char* kind,
+                           const std::string& name,
+                           const SourceLocation& location, bool cfg_guarded,
+                           const std::string& predicate,
+                           const std::string& display_name = {});
+  struct CfgDeclarationRecord {
+    std::string kind;
+    std::string display_name;
+    SourceLocation location;
+    std::string predicate;
+    bool cfg_guarded = false;
+  };
+  bool report_cfg_conflict_in(
+      std::unordered_map<std::string, CfgDeclarationRecord>& table,
+      const char* kind, const std::string& name,
+      const SourceLocation& location, bool cfg_guarded,
+      const std::string& predicate, const std::string& display_name = {});
+  std::unordered_map<std::string, CfgDeclarationRecord> active_cfg_types_;
+  std::unordered_map<std::string, CfgDeclarationRecord> active_cfg_functions_;
+  std::unordered_map<std::string, CfgDeclarationRecord> active_cfg_consts_;
   std::vector<std::string> parse_type_parameter_list();
   // Function generic parameter lists may mix type parameters with compile-time
   // integer parameters written `const N: int`.
@@ -100,13 +152,15 @@ class Parser {
                                     std::vector<bool>& generic_argument_order);
   bool generic_argument_starts_value(std::size_t offset) const;
   std::unique_ptr<StructDecl> parse_struct(Visibility visibility = Visibility::Public,
-                                           bool repr_c = false);
+                                           bool repr_c = false,
+                                           Program* program = nullptr);
   // `type Name = Target;` names a type the module already has. The alias is
   // resolved here, so every annotation that follows sees the target itself.
   // `active` is false when `@cfg(...)` excluded the alias; it is parsed in
   // full but registers no alias for later declarations.
   void parse_type_alias(Visibility visibility, Program& program,
-                        bool active = true);
+                        bool active = true, bool cfg_guarded = false,
+                        const std::string& predicate = {});
   std::unique_ptr<ConstDecl> parse_const(Visibility visibility = Visibility::Public,
                                          bool active = true);
   // `external`: the declaration names a C symbol, so it ends at `;` instead of
@@ -134,13 +188,14 @@ class Parser {
   std::size_t skip_type_tokens(std::size_t offset) const;
   // Phase 10 structural primitives. Each builds its node and leaves typing and
   // lowering to Sema, which reports the gap in the meantime.
-  std::unique_ptr<EnumDecl> parse_enum(Visibility visibility);
-  std::unique_ptr<ClassDecl> parse_class(Visibility visibility);
-  std::unique_ptr<TraitDecl> parse_trait(Visibility visibility);
-  std::unique_ptr<InterfaceDecl> parse_interface(Visibility visibility);
-  std::unique_ptr<ImplDecl> parse_impl(Visibility visibility);
+  std::unique_ptr<EnumDecl> parse_enum(Visibility visibility, Program& program);
+  std::unique_ptr<ClassDecl> parse_class(Visibility visibility, Program& program);
+  std::unique_ptr<TraitDecl> parse_trait(Visibility visibility, Program& program);
+  std::unique_ptr<InterfaceDecl> parse_interface(Visibility visibility, Program& program);
+  std::unique_ptr<ImplDecl> parse_impl(Visibility visibility, Program& program);
   // The member list a trait or interface body holds: method signatures only.
-  std::vector<std::unique_ptr<FunctionDecl>> parse_prototype_members(const char* owner);
+  std::vector<std::unique_ptr<FunctionDecl>> parse_prototype_members(
+      const char* owner, Program& program, const std::string& qualified_owner);
   StmtPtr parse_stream_for();
   StmtPtr parse_with_timeout();
   StmtPtr parse_do_while();

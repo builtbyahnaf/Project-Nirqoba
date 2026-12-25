@@ -2103,6 +2103,46 @@ void desugar_async_functions(Program& program, DiagnosticEngine& diagnostics) {
 
 }  // namespace
 
+namespace {
+
+// A triple component such as the vendor or environment is matched exactly.
+// The spelling is checked so a typo like `environment("MSVC")` is a clear
+// predicate error instead of a predicate that is silently false.
+bool is_cfg_triple_component(string_view value) {
+  if (value.empty()) return false;
+  for (const char ch : value) {
+    const bool lower = ch >= 'a' && ch <= 'z';
+    const bool digit = ch >= '0' && ch <= '9';
+    if (!lower && !digit && ch != '_' && ch != '-') return false;
+  }
+  return true;
+}
+
+string cfg_arm_description(const SourceLocation& location,
+                           const string& predicate) {
+  string text;
+  if (!predicate.empty())
+    text = predicate + " at line " + to_string(location.line);
+  else
+    text = "the unconditional declaration at line " + to_string(location.line);
+  return text;
+}
+
+}  // namespace
+
+bool Parser::evaluate_cfg_pointer_bits(const Token& name_tok,
+                                       const Token& arg_tok) {
+  const long long bits = arg_tok.integer_value;
+  if (bits != 32 && bits != 64) {
+    error_at(arg_tok, diag::kInvalidCfgPredicate,
+             "invalid pointer width " + to_string(bits) +
+                 " in '@cfg(pointer_bits(...))'; expected 32 or 64");
+    return false;
+  }
+  (void)name_tok;
+  return target_platform_.pointer_bits == bits;
+}
+
 bool Parser::evaluate_cfg_atom(const Token& name_tok, const Token& arg_tok) {
   const string& name = name_tok.text;
   const string& value = arg_tok.string_value;
@@ -2115,6 +2155,14 @@ bool Parser::evaluate_cfg_atom(const Token& name_tok, const Token& arg_tok) {
       return false;
     }
     return target_platform_.has_capability(value);
+  }
+  if (name == "config") {
+    string symbol_error;
+    if (!parse_cfg_symbol_name(value, symbol_error)) {
+      error_at(arg_tok, diag::kInvalidCfgPredicate, symbol_error);
+      return false;
+    }
+    return target_platform_.has_cfg_symbol(value);
   }
   if (name == "os" || name == "host_os") {
     TargetOs parsed = TargetOs::Unknown;
@@ -2138,7 +2186,7 @@ bool Parser::evaluate_cfg_atom(const Token& name_tok, const Token& arg_tok) {
     return (name == "arch" ? target_platform_.arch
                            : target_platform_.host_arch) == parsed;
   }
-  if (name == "abi") {
+  if (name == "abi" || name == "host_abi") {
     TargetAbi parsed = TargetAbi::Unknown;
     if (!parse_target_abi_name(value, parsed)) {
       error_at(arg_tok, diag::kInvalidCfgPredicate,
@@ -2146,7 +2194,8 @@ bool Parser::evaluate_cfg_atom(const Token& name_tok, const Token& arg_tok) {
                    "'; expected msvc, gnu, musl, android, macos or other");
       return false;
     }
-    return target_platform_.abi == parsed;
+    return (name == "abi" ? target_platform_.abi
+                          : target_platform_.host_abi) == parsed;
   }
   if (name == "endian") {
     TargetEndian parsed = TargetEndian::Little;
@@ -2157,11 +2206,40 @@ bool Parser::evaluate_cfg_atom(const Token& name_tok, const Token& arg_tok) {
     }
     return target_platform_.endian == parsed;
   }
-  if (name == "triple") return target_platform_.triple == value;
+  if (name == "vendor") {
+    if (!is_cfg_triple_component(value)) {
+      error_at(arg_tok, diag::kInvalidCfgPredicate,
+               "invalid target vendor '" + value +
+                   "'; expected a lowercase triple vendor name such as pc or "
+                   "apple");
+      return false;
+    }
+    return target_platform_.vendor == value;
+  }
+  if (name == "environment") {
+    if (!is_cfg_triple_component(value)) {
+      error_at(arg_tok, diag::kInvalidCfgPredicate,
+               "invalid target environment '" + value +
+                   "'; expected a lowercase triple environment name such as "
+                   "msvc, gnu, musl or android");
+      return false;
+    }
+    return target_platform_.environment == value;
+  }
+  if (name == "triple") {
+    if (value.empty()) {
+      error_at(arg_tok, diag::kInvalidCfgPredicate,
+               "empty target triple in '@cfg(triple(...))'; expected a full "
+               "triple such as x86_64-pc-windows-msvc");
+      return false;
+    }
+    return target_platform_.triple == value;
+  }
   error_at(name_tok, diag::kInvalidCfgPredicate,
            "unknown '@cfg' predicate '" + name +
-               "'; expected os, arch, abi, endian, capability, host_os, "
-               "host_arch, triple, all, any or not");
+               "'; expected os, arch, abi, endian, capability, config, "
+               "vendor, environment, pointer_bits, host_os, host_arch, "
+               "host_abi, triple, all, any or not");
   return false;
 }
 
@@ -2221,10 +2299,43 @@ bool Parser::parse_cfg_predicate() {
     for (const bool value : values) result = result || value;
     return result;
   }
+  const bool known_atom =
+      name.text == "os" || name.text == "arch" || name.text == "abi" ||
+      name.text == "endian" || name.text == "capability" ||
+      name.text == "config" || name.text == "vendor" ||
+      name.text == "environment" || name.text == "pointer_bits" ||
+      name.text == "host_os" || name.text == "host_arch" ||
+      name.text == "host_abi" || name.text == "triple";
+  if (!known_atom && !check(TokenKind::LParen)) {
+    error_at(name, diag::kInvalidCfgPredicate,
+             "unknown '@cfg' predicate '" + name.text +
+                 "'; expected os, arch, abi, endian, capability, config, "
+                 "vendor, environment, pointer_bits, host_os, host_arch, "
+                 "host_abi, triple, all, any or not");
+    return false;
+  }
   if (!match(TokenKind::LParen)) {
     error_at(peek(), diag::kInvalidCfgPredicate,
              "expected '(' after '@cfg' predicate '" + name.text + "'");
     return false;
+  }
+  if (name.text == "pointer_bits") {
+    // Pointer width is a number, so this predicate takes an integer literal
+    // and rejects a string spelling with a precise message.
+    if (!check(TokenKind::IntegerLiteral)) {
+      error_at(peek(), diag::kInvalidCfgPredicate,
+               "expected an integer literal argument (32 or 64) to '@cfg' "
+               "predicate 'pointer_bits'");
+      while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) advance();
+      match(TokenKind::RParen);
+      return false;
+    }
+    const Token argument = advance();
+    if (!match(TokenKind::RParen)) {
+      error_at(peek(), diag::kInvalidCfgPredicate,
+               "expected ')' after the '@cfg' predicate argument");
+    }
+    return evaluate_cfg_pointer_bits(name, argument);
   }
   if (!check(TokenKind::StringLiteral)) {
     error_at(peek(), diag::kInvalidCfgPredicate,
@@ -2242,7 +2353,9 @@ bool Parser::parse_cfg_predicate() {
   return evaluate_cfg_atom(name, argument);
 }
 
-bool Parser::parse_cfg_annotation() {
+bool Parser::parse_cfg_annotation(std::string* rendered) {
+  // The caller consumed '@'; position_ currently names the 'cfg' token.
+  const size_t annotation_start = position_ >= 1 ? position_ - 1 : 0;
   advance();  // 'cfg'
   // Caller checked for '('; consume it here for symmetry with the predicate.
   if (!match(TokenKind::LParen)) {
@@ -2257,11 +2370,112 @@ bool Parser::parse_cfg_annotation() {
     while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) advance();
     match(TokenKind::RParen);
   }
+  if (rendered != nullptr) {
+    string text;
+    for (size_t index = annotation_start; index < position_ &&
+                                          index < tokens_.size(); ++index) {
+      text += tokens_[index].text;
+    }
+    *rendered = text;
+  }
   return result;
+}
+
+// Identity of a callable for `@cfg` conflict detection. Overloads of one name
+// are different declarations: two generic templates with different parameter
+// shapes or `where` bounds may coexist. Only declarations with the same shape
+// conflict when two active `@cfg` arms declare them.
+static string function_cfg_key(const FunctionDecl& function) {
+  string key = function.name();
+  if (function.is_generic()) {
+    key += "<";
+    for (const string& parameter : function.type_parameters())
+      key += parameter + ",";
+    for (const GenericValueParameter& parameter : function.value_parameters())
+      key += "const " + parameter.name + ",";
+    key += ">";
+  }
+  for (const TypeBound& bound : function.bounds()) {
+    key += " where " + bound.type_parameter + ":" + bound.trait_name;
+    for (const Type& argument : bound.interface_arguments)
+      key += "," + argument.to_string();
+    for (const auto& binding : bound.associated_bindings)
+      key += "," + binding.first + "=" + binding.second.to_string();
+  }
+  key += "(";
+  for (const Parameter& parameter : function.parameters()) {
+    if (parameter.borrowed) key += parameter.mutable_borrow ? "&mut " : "&";
+    if (parameter.shared) key += "shared ";
+    if (parameter.out) key += "out ";
+    key += parameter.type.to_string() + ",";
+  }
+  key += ")";
+  if (function.is_static()) key += " static";
+  return key;
+}
+
+bool Parser::report_cfg_conflict_in(
+    unordered_map<string, CfgDeclarationRecord>& table, const char* kind,
+    const string& name, const SourceLocation& location, bool cfg_guarded,
+    const string& predicate, const string& display_name) {
+  const string display = display_name.empty() ? name : display_name;
+  const auto found = table.find(name);
+  if (found == table.end()) {
+    table.emplace(name, CfgDeclarationRecord{kind, display, location, predicate,
+                                             cfg_guarded});
+    return false;
+  }
+  const CfgDeclarationRecord& existing = found->second;
+  // Two unconditional declarations keep the existing duplicate diagnostics:
+  // this check exists only to explain conflicting `@cfg` implementations.
+  if (!existing.cfg_guarded && !cfg_guarded) return false;
+  const string message =
+      string("conflicting ") + (string(cfg_guarded || existing.cfg_guarded
+                                           ? "@cfg "
+                                           : "") +
+                                 kind + " declarations for '" + existing.display_name +
+                                 "': " +
+                                 cfg_arm_description(existing.location,
+                                                     existing.predicate) +
+                                 " and " +
+                                 cfg_arm_description(location, predicate) +
+                                 " are both active for target '" +
+                                 target_platform_.triple + "'");
+  diagnostics_.error(diag::kConflictingCfgDeclaration, location, message);
+  return true;
+}
+
+bool Parser::report_cfg_conflict(Program& program, const char* kind,
+                                 const string& name,
+                                 const SourceLocation& location,
+                                 bool cfg_guarded, const string& predicate,
+                                 const string& display_name) {
+  (void)program;
+  const string kind_text(kind);
+  const bool function_like =
+      kind_text == "function" || kind_text == "method" ||
+      kind_text == "comptime function" || kind_text == "extern function";
+  if (kind_text == "const")
+    return report_cfg_conflict_in(active_cfg_consts_, kind, name, location,
+                                  cfg_guarded, predicate, display_name);
+  auto& table = function_like ? active_cfg_functions_ : active_cfg_types_;
+  return report_cfg_conflict_in(table, kind, name, location, cfg_guarded,
+                                predicate, display_name);
+}
+
+void Parser::record_excluded_declaration(Program& program, const char* kind,
+                                         const string& name,
+                                         const SourceLocation& location,
+                                         const string& predicate) {
+  program.excluded_decls().push_back(Program::ExcludedDecl{
+      kind, name, predicate, location});
 }
 
 unique_ptr<Program> Parser::parse_program() {
   auto program = make_unique<Program>();
+  active_cfg_types_.clear();
+  active_cfg_functions_.clear();
+  active_cfg_consts_.clear();
   // `module` must open the file and every `import` must precede the first
   // declaration; both rules keep a module's dependency list readable at a
   // glance instead of scattering it through the file.
@@ -2286,6 +2500,8 @@ unique_ptr<Program> Parser::parse_program() {
     Visibility vis = Visibility::Public;
     bool repr_c = false;
     bool cfg_active = true;
+    bool cfg_guarded = false;
+    string cfg_predicates;
     // Visibility and annotations (`@cfg`, `@repr(C)`) may appear in any order
     // before an import or a declaration. Every `@cfg` is parsed and evaluated
     // even after an earlier one failed, so all predicates are validated.
@@ -2297,12 +2513,18 @@ unique_ptr<Program> Parser::parse_program() {
         continue;
       }
       if (check(TokenKind::At)) {
-        advance();  // '@'
-        if (check(TokenKind::Identifier) && peek().text == "cfg" &&
-            peek(1).kind == TokenKind::LParen) {
-          if (!parse_cfg_annotation()) cfg_active = false;
+        if (peek(1).kind == TokenKind::Identifier && peek(1).text == "cfg" &&
+            peek(2).kind == TokenKind::LParen) {
+          advance();  // '@'
+          string rendered;
+          const bool active = parse_cfg_annotation(&rendered);
+          cfg_guarded = true;
+          if (!active) cfg_active = false;
+          if (!cfg_predicates.empty()) cfg_predicates += " ";
+          cfg_predicates += rendered;
           continue;
         }
+        advance();  // '@'
         if (check(TokenKind::Identifier) && peek().text == "repr" &&
             peek(1).kind == TokenKind::LParen) {
           advance();  // 'repr'
@@ -2387,8 +2609,17 @@ unique_ptr<Program> Parser::parse_program() {
       unique_ptr<FunctionDecl> function =
           parse_function(vis, /*external=*/false, /*prototype=*/false,
                          /*member=*/false, /*comptime=*/true);
-      if (function && cfg_active) {
-        program->functions().push_back(move(function));
+      if (function) {
+        if (!cfg_active) {
+          record_excluded_declaration(*program, "comptime function",
+                                      function->name(), function->location(),
+                                      cfg_predicates);
+        } else if (!report_cfg_conflict(*program, "comptime function",
+                                        function_cfg_key(*function),
+                                        function->location(), cfg_guarded,
+                                        cfg_predicates, function->name())) {
+          program->functions().push_back(move(function));
+        }
       }
       if (position_ == before) advance();
       continue;
@@ -2401,8 +2632,17 @@ unique_ptr<Program> Parser::parse_program() {
       seen_declaration = true;
       const size_t before = position_;
       unique_ptr<FunctionDecl> function = parse_function(vis, /*external=*/true);
-      if (function && cfg_active) {
-        program->functions().push_back(move(function));
+      if (function) {
+        if (!cfg_active) {
+          record_excluded_declaration(*program, "extern function",
+                                      function->name(), function->location(),
+                                      cfg_predicates);
+        } else if (!report_cfg_conflict(*program, "extern function",
+                                        function_cfg_key(*function),
+                                        function->location(), cfg_guarded,
+                                        cfg_predicates, function->name())) {
+          program->functions().push_back(move(function));
+        }
       }
       if (position_ == before) advance();
       continue;
@@ -2415,26 +2655,49 @@ unique_ptr<Program> Parser::parse_program() {
     // parser state that later declarations could observe.
     if (check(TokenKind::KwStruct)) {
       seen_declaration = true;
-      unique_ptr<StructDecl> s = parse_struct(vis, repr_c);
-      if (s && cfg_active) program->structs().push_back(move(s));
+      unique_ptr<StructDecl> s = parse_struct(vis, repr_c, program.get());
+      if (s) {
+        if (!cfg_active) {
+          record_excluded_declaration(*program, "struct", s->name(),
+                                      s->location(), cfg_predicates);
+        } else if (!report_cfg_conflict(*program, "struct", s->name(),
+                                        s->location(), cfg_guarded,
+                                        cfg_predicates)) {
+          program->structs().push_back(move(s));
+        }
+      }
       continue;
     }
     if (check(TokenKind::KwType)) {
       seen_declaration = true;
-      parse_type_alias(vis, *program, cfg_active);
+      parse_type_alias(vis, *program, cfg_active, cfg_guarded, cfg_predicates);
       continue;
     }
     if (check(TokenKind::KwEnum)) {
       seen_declaration = true;
-      unique_ptr<EnumDecl> e = parse_enum(vis);
-      if (e && cfg_active) program->enums().push_back(move(e));
+      unique_ptr<EnumDecl> e = parse_enum(vis, *program);
+      if (e) {
+        if (!cfg_active) {
+          record_excluded_declaration(*program, "enum", e->name(),
+                                      e->location(), cfg_predicates);
+        } else if (!report_cfg_conflict(*program, "enum", e->name(),
+                                        e->location(), cfg_guarded,
+                                        cfg_predicates)) {
+          program->enums().push_back(move(e));
+        }
+      }
       continue;
     }
     if (check(TokenKind::KwClass)) {
       seen_declaration = true;
-      unique_ptr<ClassDecl> c = parse_class(vis);
+      unique_ptr<ClassDecl> c = parse_class(vis, *program);
       if (c) {
-        if (cfg_active) {
+        if (!cfg_active) {
+          record_excluded_declaration(*program, "class", c->name(),
+                                      c->location(), cfg_predicates);
+        } else if (!report_cfg_conflict(*program, "class", c->name(),
+                                        c->location(), cfg_guarded,
+                                        cfg_predicates)) {
           desugar_class_methods(*c, *program);
           program->classes().push_back(move(c));
         }
@@ -2448,29 +2711,62 @@ unique_ptr<Program> Parser::parse_program() {
         (peek(1).kind == TokenKind::Identifier ||
          peek(1).kind == TokenKind::Less)) {
       seen_declaration = true;
-      unique_ptr<ImplDecl> impl = parse_impl(vis);
-      if (impl && cfg_active) {
-        desugar_impl_methods(*impl, *program);
-        program->impls().push_back(move(impl));
+      unique_ptr<ImplDecl> impl = parse_impl(vis, *program);
+      if (impl) {
+        const string impl_name = impl->interface_name() + " for " +
+                                 impl->target_name();
+        if (cfg_active &&
+            !report_cfg_conflict(*program, "impl", impl_name,
+                                 impl->location(), cfg_guarded, cfg_predicates)) {
+          desugar_impl_methods(*impl, *program);
+          program->impls().push_back(move(impl));
+        }
       }
       continue;
     }
     if (check(TokenKind::KwTrait)) {
       seen_declaration = true;
-      unique_ptr<TraitDecl> t = parse_trait(vis);
-      if (t && cfg_active) program->traits().push_back(move(t));
+      unique_ptr<TraitDecl> t = parse_trait(vis, *program);
+      if (t) {
+        if (!cfg_active) {
+          record_excluded_declaration(*program, "trait", t->name(),
+                                      t->location(), cfg_predicates);
+        } else if (!report_cfg_conflict(*program, "trait", t->name(),
+                                        t->location(), cfg_guarded,
+                                        cfg_predicates)) {
+          program->traits().push_back(move(t));
+        }
+      }
       continue;
     }
     if (check(TokenKind::KwInterface)) {
       seen_declaration = true;
-      unique_ptr<InterfaceDecl> i = parse_interface(vis);
-      if (i && cfg_active) program->interfaces().push_back(move(i));
+      unique_ptr<InterfaceDecl> i = parse_interface(vis, *program);
+      if (i) {
+        if (!cfg_active) {
+          record_excluded_declaration(*program, "interface", i->name(),
+                                      i->location(), cfg_predicates);
+        } else if (!report_cfg_conflict(*program, "interface", i->name(),
+                                        i->location(), cfg_guarded,
+                                        cfg_predicates)) {
+          program->interfaces().push_back(move(i));
+        }
+      }
       continue;
     }
     if (check(TokenKind::KwConst)) {
       seen_declaration = true;
       unique_ptr<ConstDecl> c = parse_const(vis, cfg_active);
-      if (c && cfg_active) program->consts().push_back(move(c));
+      if (c) {
+        if (!cfg_active) {
+          record_excluded_declaration(*program, "const", c->name(),
+                                      c->location(), cfg_predicates);
+        } else if (!report_cfg_conflict(*program, "const", c->name(),
+                                        c->location(), cfg_guarded,
+                                        cfg_predicates)) {
+          program->consts().push_back(move(c));
+        }
+      }
       continue;
     }
     if (check(TokenKind::KwFunction)) {
@@ -2527,8 +2823,16 @@ unique_ptr<Program> Parser::parse_program() {
       seen_declaration = true;
       const size_t before = position_;
       unique_ptr<FunctionDecl> function = parse_function(vis);
-      if (function && cfg_active) {
-        program->functions().push_back(move(function));
+      if (function) {
+        if (!cfg_active) {
+          record_excluded_declaration(*program, "function", function->name(),
+                                      function->location(), cfg_predicates);
+        } else if (!report_cfg_conflict(*program, "function",
+                                        function_cfg_key(*function),
+                                        function->location(), cfg_guarded,
+                                        cfg_predicates, function->name())) {
+          program->functions().push_back(move(function));
+        }
       }
       if (position_ == before) advance();
       continue;
@@ -2900,7 +3204,69 @@ void Parser::parse_generic_call_arguments(
   expect(TokenKind::Greater, "after generic call arguments");
 }
 
-unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c) {
+bool Parser::parse_member_annotations(MemberAnnotations& annotations,
+                                      bool allow_visibility, bool allow_static,
+                                      const char* owner) {
+  bool ok = true;
+  while (true) {
+    if (allow_visibility &&
+        (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate))) {
+      if (check(TokenKind::KwPrivate)) {
+        annotations.visibility = Visibility::Private;
+        advance();
+      } else {
+        annotations.visibility = Visibility::Public;
+        advance();
+      }
+      continue;
+    }
+    if (allow_static && check(TokenKind::KwStatic)) {
+      annotations.is_static = true;
+      advance();
+      continue;
+    }
+    if (check(TokenKind::At)) {
+      if (peek(1).kind == TokenKind::Identifier && peek(1).text == "cfg" &&
+          peek(2).kind == TokenKind::LParen) {
+        advance();  // '@'
+        string rendered;
+        const bool active = parse_cfg_annotation(&rendered);
+        annotations.cfg_guarded = true;
+        if (!active) annotations.cfg_active = false;
+        if (!annotations.predicates.empty()) annotations.predicates += " ";
+        annotations.predicates += rendered;
+        continue;
+      }
+      error_at(peek(), diag::kExpectedToken,
+               string("expected '@cfg(...)' before a member of ") + owner);
+      ok = false;
+      // Consume the unsupported annotation so the member it guards is still
+      // parsed, then excluded rather than turned into a cascade of errors.
+      advance();
+      if (check(TokenKind::Identifier)) advance();
+      if (check(TokenKind::LParen)) {
+        int depth = 0;
+        while (!check(TokenKind::EndOfFile)) {
+          if (check(TokenKind::LParen)) ++depth;
+          if (check(TokenKind::RParen)) {
+            --depth;
+            if (depth == 0) {
+              advance();
+              break;
+            }
+          }
+          advance();
+        }
+      }
+      continue;
+    }
+    break;
+  }
+  return ok;
+}
+
+unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c,
+                                           Program* program) {
   const Token struct_tok = advance();  // 'struct'
   if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken, "expected struct name after 'struct'");
@@ -2913,13 +3279,16 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c) 
   expect(TokenKind::LBrace, "to open struct body");
 
   vector<Parameter> fields;
+  unordered_map<string, CfgDeclarationRecord> field_decls;
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
-    // A field is private unless the declaration says otherwise.
-    Visibility field_visibility = Visibility::Private;
-    if (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate)) {
-      field_visibility = check(TokenKind::KwPrivate) ? Visibility::Private
-                                                     : Visibility::Public;
-      advance();
+    const size_t before = position_;
+    // A field is private unless the declaration says otherwise. `@cfg(...)`
+    // may appear in any order with the visibility keyword and combines with
+    // AND across repeated annotations.
+    MemberAnnotations annotations;
+    if (!parse_member_annotations(annotations, /*allow_visibility=*/true,
+                                  /*allow_static=*/false, "struct")) {
+      annotations.cfg_active = false;
     }
     // 17.1: fields use the same ownership qualifier grammar as parameters. `owned`
     // takes an optional resource domain; a borrowed field may also name one.
@@ -2971,9 +3340,22 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c) 
     }
     Token field_name = advance();
     expect(TokenKind::Semicolon, "after struct field declaration");
-    fields.push_back(Parameter{field_name.text, field_type, field_name.location,
-                               borrowed, mutable_borrow, shared, resource_domain,
-                               false, false, field_visibility});
+    if (!annotations.cfg_active) {
+      if (program != nullptr) {
+        record_excluded_declaration(*program, "field",
+                                    name_tok.text + "." + field_name.text,
+                                    field_name.location, annotations.predicates);
+      }
+    } else if (program == nullptr ||
+               !report_cfg_conflict_in(field_decls, "field", field_name.text,
+                                       field_name.location,
+                                       annotations.cfg_guarded,
+                                       annotations.predicates)) {
+      fields.push_back(Parameter{field_name.text, field_type, field_name.location,
+                                 borrowed, mutable_borrow, shared, resource_domain,
+                                 false, false, annotations.visibility});
+    }
+    if (position_ == before) advance();
   }
   expect(TokenKind::RBrace, "to close struct body");
   return make_unique<StructDecl>(name_tok.text, move(fields), struct_tok.location,
@@ -2981,7 +3363,7 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c) 
                                 move(bounds));
 }
 
-unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
+unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility, Program& program) {
   const Token enum_tok = advance();  // 'enum'
   if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken, "expected an enum name after 'enum'");
@@ -2994,7 +3376,14 @@ unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
   expect(TokenKind::LBrace, "to open the enum body");
 
   vector<Enumerator> enumerators;
+  unordered_map<string, CfgDeclarationRecord> variant_decls;
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+    const size_t before = position_;
+    MemberAnnotations annotations;
+    if (!parse_member_annotations(annotations, /*allow_visibility=*/false,
+                                  /*allow_static=*/false, "enum")) {
+      annotations.cfg_active = false;
+    }
     if (!check(TokenKind::Identifier)) {
       error_at(peek(), diag::kExpectedToken,
                "expected an enumerator name, found " + describe_token(peek()));
@@ -3017,9 +3406,20 @@ unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
     } else if (match(TokenKind::Equal)) {
       value = parse_expression();
     }
-    enumerators.push_back(Enumerator{label.text, move(value), move(payload_types),
-                                     has_payload, label.location});
+    if (!annotations.cfg_active) {
+      record_excluded_declaration(program, "enum variant",
+                                  name.text + "." + label.text,
+                                  label.location, annotations.predicates);
+    } else if (!report_cfg_conflict_in(variant_decls, "enum variant",
+                                       label.text, label.location,
+                                       annotations.cfg_guarded,
+                                       annotations.predicates)) {
+      enumerators.push_back(Enumerator{label.text, move(value),
+                                       move(payload_types), has_payload,
+                                       label.location});
+    }
     if (!match(TokenKind::Comma)) break;
+    if (position_ == before) advance();
   }
   expect(TokenKind::RBrace, "to close the enum body");
   return make_unique<EnumDecl>(name.text, move(enumerators), enum_tok.location,
@@ -3028,7 +3428,7 @@ unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility) {
 
 // Fields and methods differ only after the type, so a member is classified by
 // whether the `function` keyword appears before its terminator.
-unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility) {
+unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility, Program& program) {
   const Token class_tok = advance();  // 'class'
   if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken, "expected a class name after 'class'");
@@ -3045,20 +3445,20 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility) {
 
   vector<Parameter> fields;
   vector<unique_ptr<FunctionDecl>> methods;
+  unordered_map<string, CfgDeclarationRecord> field_decls;
+  unordered_map<string, CfgDeclarationRecord> method_decls;
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
     const size_t before = position_;
     // A member is private unless it says otherwise; `public` shares it with
     // other modules and `private` states the default. A `static` method acts
-    // on the class rather than on an instance.
-    Visibility member_visibility = Visibility::Private;
-    if (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate)) {
-      member_visibility = check(TokenKind::KwPrivate) ? Visibility::Private
-                                                     : Visibility::Public;
-      advance();
+    // on the class rather than on an instance. `@cfg(...)` may appear in any
+    // order with the other annotations.
+    MemberAnnotations annotations;
+    if (!parse_member_annotations(annotations, /*allow_visibility=*/true,
+                                  /*allow_static=*/true, "class")) {
+      annotations.cfg_active = false;
     }
-    const bool is_static = check(TokenKind::KwStatic) &&
-                           peek(1).kind == TokenKind::KwFunction;
-    if (is_static) advance();
+    const bool is_static = annotations.is_static;
     bool is_method = false;
     {
       int depth = 0;
@@ -3077,11 +3477,21 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility) {
     }
     if (is_method) {
       unique_ptr<FunctionDecl> method = parse_function(
-          member_visibility, /*external=*/false, /*prototype=*/false,
+          annotations.visibility, /*external=*/false, /*prototype=*/false,
           /*member=*/true);
       if (method) {
         method->set_static(is_static);
-        methods.push_back(move(method));
+        if (!annotations.cfg_active) {
+          record_excluded_declaration(program, "method",
+                                      name.text + "." + method->name(),
+                                      method->location(),
+                                      annotations.predicates);
+        } else if (!report_cfg_conflict_in(
+                       method_decls, "method", function_cfg_key(*method),
+                       method->location(), annotations.cfg_guarded,
+                       annotations.predicates, method->name())) {
+          methods.push_back(move(method));
+        }
       }
     } else {
       if (is_static) {
@@ -3099,10 +3509,21 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility) {
         break;
       }
       const Token field_name = advance();
-      fields.push_back(Parameter{field_name.text, field_type, field_start.location,
-                                 false, false, false, std::string(), false, false,
-                                 member_visibility});
       expect(TokenKind::Semicolon, "after the field declaration");
+      if (!annotations.cfg_active) {
+        record_excluded_declaration(program, "field",
+                                    name.text + "." + field_name.text,
+                                    field_name.location,
+                                    annotations.predicates);
+      } else if (!report_cfg_conflict_in(field_decls, "field", field_name.text,
+                                         field_name.location,
+                                         annotations.cfg_guarded,
+                                         annotations.predicates)) {
+        fields.push_back(Parameter{field_name.text, field_type,
+                                   field_start.location, false, false, false,
+                                   std::string(), false, false,
+                                   annotations.visibility});
+      }
     }
     if (position_ == before) advance();
   }
@@ -3111,14 +3532,32 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility) {
                                 visibility, move(type_parameters), move(bounds));
 }
 
-vector<unique_ptr<FunctionDecl>> Parser::parse_prototype_members(const char* owner) {
+vector<unique_ptr<FunctionDecl>> Parser::parse_prototype_members(
+    const char* owner, Program& program, const string& qualified_owner) {
   vector<unique_ptr<FunctionDecl>> members;
+  unordered_map<string, CfgDeclarationRecord> method_decls;
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
     const size_t before = position_;
+    MemberAnnotations annotations;
+    annotations.visibility = Visibility::Public;
+    if (!parse_member_annotations(annotations, /*allow_visibility=*/false,
+                                  /*allow_static=*/false, owner)) {
+      annotations.cfg_active = false;
+    }
     unique_ptr<FunctionDecl> signature =
         parse_function(Visibility::Public, /*external=*/false, /*prototype=*/true);
     if (signature) {
-      members.push_back(move(signature));
+      if (!annotations.cfg_active) {
+        record_excluded_declaration(program, "method",
+                                    qualified_owner + "." + signature->name(),
+                                    signature->location(),
+                                    annotations.predicates);
+      } else if (!report_cfg_conflict_in(
+                     method_decls, "method", function_cfg_key(*signature),
+                     signature->location(), annotations.cfg_guarded,
+                     annotations.predicates, signature->name())) {
+        members.push_back(move(signature));
+      }
     } else {
       error_at(peek(), diag::kExpectedToken,
                std::string("expected a method signature in the ") + owner + " body, found " +
@@ -3132,7 +3571,8 @@ vector<unique_ptr<FunctionDecl>> Parser::parse_prototype_members(const char* own
 }
 
 void Parser::parse_type_alias(Visibility visibility, Program& program,
-                              bool active) {
+                              bool active, bool cfg_guarded,
+                              const string& predicate) {
   advance();  // 'type'
   if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken, "expected an alias name after 'type'");
@@ -3151,7 +3591,15 @@ void Parser::parse_type_alias(Visibility visibility, Program& program,
   const Type target = parse_type_annotation();
   expect(TokenKind::Semicolon, "to close the type alias");
   if (!target.is_valid()) return;
-  if (!active) return;
+  if (!active) {
+    record_excluded_declaration(program, "type alias", name.text,
+                                name.location, predicate);
+    return;
+  }
+  if (report_cfg_conflict(program, "type alias", name.text, name.location,
+                          cfg_guarded, predicate)) {
+    return;
+  }
   if (!declared_type_aliases_.insert(name.text).second) {
     diagnostics_.error(diag::kDuplicateName, name.location,
                        "type alias '" + name.text + "' is declared more than once");
@@ -3164,7 +3612,7 @@ void Parser::parse_type_alias(Visibility visibility, Program& program,
       name.text, target, name.location, visibility, type_parameters});
 }
 
-unique_ptr<TraitDecl> Parser::parse_trait(Visibility visibility) {
+unique_ptr<TraitDecl> Parser::parse_trait(Visibility visibility, Program& program) {
   const Token trait_tok = advance();  // 'trait'
   if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken, "expected a trait name after 'trait'");
@@ -3173,11 +3621,12 @@ unique_ptr<TraitDecl> Parser::parse_trait(Visibility visibility) {
   }
   const Token name = advance();
   expect(TokenKind::LBrace, "to open the trait body");
-  vector<unique_ptr<FunctionDecl>> methods = parse_prototype_members("trait");
+  vector<unique_ptr<FunctionDecl>> methods =
+      parse_prototype_members("trait", program, name.text);
   return make_unique<TraitDecl>(name.text, move(methods), trait_tok.location, visibility);
 }
 
-unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility) {
+unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility, Program& program) {
   const Token interface_tok = advance();  // 'interface'
   if (!check(TokenKind::Identifier)) {
     error_at(peek(), diag::kExpectedToken, "expected an interface name after 'interface'");
@@ -3216,8 +3665,16 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility) {
   expect(TokenKind::LBrace, "to open the interface body");
   vector<AssociatedTypeDecl> associated_types;
   vector<unique_ptr<FunctionDecl>> methods;
+  unordered_map<string, CfgDeclarationRecord> assoc_decls;
+  unordered_map<string, CfgDeclarationRecord> method_decls;
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
     const size_t before = position_;
+    MemberAnnotations annotations;
+    annotations.visibility = Visibility::Public;
+    if (!parse_member_annotations(annotations, /*allow_visibility=*/false,
+                                  /*allow_static=*/false, "interface")) {
+      annotations.cfg_active = false;
+    }
     if (check(TokenKind::KwType)) {
       const Token type_token = advance();  // 'type'
       if (!check(TokenKind::Identifier)) {
@@ -3227,17 +3684,27 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility) {
       } else {
         const Token member = advance();
         expect(TokenKind::Semicolon, "after the associated type declaration");
-        bool duplicate = false;
-        for (const AssociatedTypeDecl& existing : associated_types)
-          if (existing.name == member.text) duplicate = true;
-        if (duplicate) {
-          diagnostics_.error(diag::kDuplicateName, type_token.location,
-                             "interface '" + name.text +
-                                 "' declares associated type '" + member.text +
-                                 "' more than once");
-        } else {
-          associated_types.push_back(
-              AssociatedTypeDecl{member.text, type_token.location});
+        if (!annotations.cfg_active) {
+          record_excluded_declaration(program, "associated type",
+                                      name.text + "." + member.text,
+                                      type_token.location,
+                                      annotations.predicates);
+        } else if (!report_cfg_conflict_in(assoc_decls, "associated type",
+                                           member.text, type_token.location,
+                                           annotations.cfg_guarded,
+                                           annotations.predicates)) {
+          bool duplicate = false;
+          for (const AssociatedTypeDecl& existing : associated_types)
+            if (existing.name == member.text) duplicate = true;
+          if (duplicate) {
+            diagnostics_.error(diag::kDuplicateName, type_token.location,
+                               "interface '" + name.text +
+                                   "' declares associated type '" + member.text +
+                                   "' more than once");
+          } else {
+            associated_types.push_back(
+                AssociatedTypeDecl{member.text, type_token.location});
+          }
         }
       }
     } else {
@@ -3245,7 +3712,17 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility) {
           Visibility::Public, /*external=*/false, /*prototype=*/true,
           /*member=*/true, /*comptime=*/false, /*allow_body=*/true);
       if (method) {
-        methods.push_back(std::move(method));
+        if (!annotations.cfg_active) {
+          record_excluded_declaration(program, "method",
+                                      name.text + "." + method->name(),
+                                      method->location(),
+                                      annotations.predicates);
+        } else if (!report_cfg_conflict_in(
+                       method_decls, "method", function_cfg_key(*method),
+                       method->location(), annotations.cfg_guarded,
+                       annotations.predicates, method->name())) {
+          methods.push_back(std::move(method));
+        }
       } else {
         error_at(peek(), diag::kExpectedToken,
                  "expected a method signature or 'type' declaration in the interface "
@@ -3265,7 +3742,7 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility) {
 
 // `impl Shape for Circle { ... }`: one type's implementation of one interface.
 // The body holds methods only; state belongs to the type, not to the impl.
-unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
+unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility, Program& program) {
   const Token impl_tok = advance();  // 'impl'
   // `impl<T, U> ...`: the parameters the block introduces are its own, and each
   // method is written against the target's type variables until a concrete
@@ -3336,8 +3813,16 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
   advance();  // '{'
   vector<unique_ptr<FunctionDecl>> methods;
   vector<AssociatedTypeBinding> associated_bindings;
+  unordered_map<string, CfgDeclarationRecord> assoc_decls;
+  unordered_map<string, CfgDeclarationRecord> method_decls;
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
     const size_t before = position_;
+    MemberAnnotations annotations;
+    annotations.visibility = Visibility::Public;
+    if (!parse_member_annotations(annotations, /*allow_visibility=*/false,
+                                  /*allow_static=*/false, "impl")) {
+      annotations.cfg_active = false;
+    }
     if (check(TokenKind::KwType)) {
       const Token type_token = advance();  // 'type'
       if (!check(TokenKind::Identifier)) {
@@ -3361,8 +3846,18 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
           Type binding_type = parse_type_annotation();
           expect(TokenKind::Semicolon,
                  "after the associated type binding 'type " + member.text + "'");
-          associated_bindings.push_back(AssociatedTypeBinding{
-              member.text, std::move(binding_type), type_token.location});
+          if (!annotations.cfg_active) {
+            record_excluded_declaration(program, "associated type",
+                                        target_name.text + "." + member.text,
+                                        type_token.location,
+                                        annotations.predicates);
+          } else if (!report_cfg_conflict_in(assoc_decls, "associated type",
+                                             member.text, type_token.location,
+                                             annotations.cfg_guarded,
+                                             annotations.predicates)) {
+            associated_bindings.push_back(AssociatedTypeBinding{
+                member.text, std::move(binding_type), type_token.location});
+          }
         }
       }
     } else {
@@ -3370,7 +3865,17 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility) {
           parse_function(Visibility::Public, /*external=*/false,
                          /*prototype=*/false, /*member=*/true);
       if (method) {
-        methods.push_back(move(method));
+        if (!annotations.cfg_active) {
+          record_excluded_declaration(program, "method",
+                                      target_name.text + "." + method->name(),
+                                      method->location(),
+                                      annotations.predicates);
+        } else if (!report_cfg_conflict_in(
+                       method_decls, "method", function_cfg_key(*method),
+                       method->location(), annotations.cfg_guarded,
+                       annotations.predicates, method->name())) {
+          methods.push_back(move(method));
+        }
       } else {
         error_at(peek(), diag::kExpectedToken,
                  "expected a method body or associated type binding in the impl "
