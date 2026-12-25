@@ -110,6 +110,8 @@ static void print_command_help(string_view cmd) {
               << "  --native             Shorthand for --target-profile=native\n"
               << "  --capability=<+|->name Override the compile-time capability set\n"
               << "                       (e.g. --capability=-terminal, --capability=+ffi)\n"
+              << "  --cfg-symbol=<name>  Add a compile-time configuration symbol read by\n"
+              << "                       @cfg(config(\"name\")) (repeatable)\n"
               << "  --remarks[=mode]     Print LLVM optimization remarks to stderr;\n"
               << "                       mode is 'all', 'missed', or a pass name\n"
               << "                       (e.g. loop-vectorize)\n"
@@ -150,6 +152,8 @@ static void print_command_help(string_view cmd) {
               << "  --target-features <f> LLVM target feature string\n"
               << "  --native             Shorthand for --target-profile=native\n"
               << "  --capability=<+|->name Override the compile-time capability set\n"
+              << "  --cfg-symbol=<name>  Add a compile-time configuration symbol read by\n"
+              << "                       @cfg(config(\"name\")) (repeatable)\n"
               << "  --remarks[=mode]     Print LLVM optimization remarks to stderr;\n"
               << "                       mode is 'all', 'missed', or a pass name\n"
               << "                       (e.g. loop-vectorize)\n"
@@ -177,6 +181,8 @@ static void print_command_help(string_view cmd) {
               << "  --target-cpu <cpu>   Target CPU model, or 'native'\n"
               << "  --target-features <f> LLVM target feature string\n"
               << "  --capability=<+|->name Override the compile-time capability set\n"
+              << "  --cfg-symbol=<name>  Add a compile-time configuration symbol read by\n"
+              << "                       @cfg(config(\"name\")) (repeatable)\n"
               << "  --debug              Enable relocatable Rust-style diagnostics and TIR locations\n"
               << "  --debug-enabled      Enable relocatable Rust-style diagnostics and TIR locations\n"
               << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
@@ -205,6 +211,8 @@ static void print_command_help(string_view cmd) {
               << "  --target-features <f> LLVM target feature string\n"
               << "  --native             Shorthand for --target-profile=native\n"
               << "  --capability=<+|->name Override the compile-time capability set\n"
+              << "  --cfg-symbol=<name>  Add a compile-time configuration symbol read by\n"
+              << "                       @cfg(config(\"name\")) (repeatable)\n"
               << "  --verbose            Enable verbose output\n";
   } else if (cmd == "new") {
     cout << "Usage: nirqoba new <dir>\n\n"
@@ -528,6 +536,7 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   pipe_opts.target_cpu = options.target_cpu;
   pipe_opts.target_features = options.target_features;
   pipe_opts.capability_overrides = options.capability_overrides;
+  pipe_opts.cfg_symbols = options.cfg_symbols;
   pipe_opts.emit_remarks = options.emit_remarks;
   pipe_opts.remarks_missed_only = options.remarks_missed_only;
   pipe_opts.remark_filter = options.remark_filter;
@@ -571,6 +580,15 @@ static int run_target_command(const CommandLineOptions& options) {
                                   diag)) {
     render_diagnostics(diag, nullptr);
     return 2;
+  }
+  for (const string& symbol : options.cfg_symbols) {
+    string symbol_error;
+    if (!parse_cfg_symbol_name(symbol, symbol_error)) {
+      diag.error(diag::kInvalidCommandLine, SourceLocation{}, symbol_error);
+      render_diagnostics(diag, nullptr);
+      return 2;
+    }
+    platform.cfg_symbols.insert(symbol);
   }
   cout << format_target_platform(platform);
   return 0;
@@ -1029,6 +1047,25 @@ bool parse_command_line(int argc, const char* const* argv,
         return false;
       }
       options.capability_overrides.push_back(move(spec));
+      continue;
+    }
+    if (arg == "--cfg-symbol" || arg.rfind("--cfg-symbol=", 0) == 0) {
+      string symbol;
+      if (arg == "--cfg-symbol") {
+        if (idx >= argc) {
+          error_message = "missing configuration symbol after '--cfg-symbol'";
+          return false;
+        }
+        symbol = argv[idx++];
+      } else {
+        symbol = arg.substr(13);
+      }
+      string symbol_error;
+      if (!parse_cfg_symbol_name(symbol, symbol_error)) {
+        error_message = symbol_error;
+        return false;
+      }
+      options.cfg_symbols.push_back(move(symbol));
       continue;
     }
     if (arg == "--warnings" || arg.rfind("--warnings=", 0) == 0) {

@@ -50,6 +50,10 @@ struct CommandLineOptions {
   // `--capability=+name` / `--capability=-name` overrides for the compile-time
   // capability set of the resolved target.
   std::vector<std::string> capability_overrides;
+  // `--cfg-symbol=<name>` configuration symbols read by `@cfg(config("..."))`.
+  // They are a compile-time input of their own: they never change the target
+  // triple, OS, architecture, ABI or capability set.
+  std::vector<std::string> cfg_symbols;
   // True when the user named a profile (including through --native). The
   // parser uses this to distinguish an inferred profile from a requested one
   // when rejecting contradictory flags.
