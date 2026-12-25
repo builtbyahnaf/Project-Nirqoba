@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/events_callbacks/09_event_coordination_portable/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "0\n0\n0\n0\nevent_coordination_portable_ok\n",
+  "platforms": ["win32"]
+}
