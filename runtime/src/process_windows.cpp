@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdlib>
@@ -86,7 +87,14 @@ struct SpoolFile {
 
 struct Process {
     HANDLE process_handle = nullptr;
+    // Every child is assigned to its own Job Object with
+    // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE so descendants stay contained and can
+    // be terminated together. The handle stays open until the process is
+    // reaped, then closing it kills whatever descendants remain.
+    HANDLE job_handle = nullptr;
     HANDLE stdin_handle = nullptr;
+    HANDLE stdin_stop_event = nullptr;
+    HANDLE stdin_io_event = nullptr;
     HANDLE stdout_handle = nullptr;
     HANDLE stderr_handle = nullptr;
     std::thread stdout_thread;
@@ -341,12 +349,87 @@ bool make_inheritable_copy(HANDLE source, HANDLE& child, bool& owned) {
     return false;
 }
 
+// Piped stdin uses a named pipe whose parent end is opened with
+// FILE_FLAG_OVERLAPPED. That makes a blocked stdin write wait on an event
+// instead of an uninterruptible synchronous WriteFile, so close/reap can stop
+// it without deadlocking on stdin_mutex and timed writes can cancel cleanly.
+// The child end stays a normal synchronous read handle.
+bool create_stdin_pipe(StreamHandle& out, DWORD& error) {
+    static std::atomic<uint64_t> counter{0};
+    error = ERROR_SUCCESS;
+    for (int attempt = 0; attempt < 16; ++attempt) {
+        wchar_t name[128];
+        const uint64_t id = counter.fetch_add(1, std::memory_order_relaxed);
+        if (std::swprintf(name, 128, L"\\\\.\\pipe\\nrqba-stdin-%lu-%llu",
+                          static_cast<unsigned long>(GetCurrentProcessId()),
+                          static_cast<unsigned long long>(id)) < 0) {
+            error = ERROR_GEN_FAILURE;
+            return false;
+        }
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        sa.bInheritHandle = TRUE;
+        HANDLE server = CreateNamedPipeW(
+            name, PIPE_ACCESS_INBOUND,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0,
+            &sa);
+        if (server == INVALID_HANDLE_VALUE || server == nullptr) {
+            error = GetLastError();
+            if (error == ERROR_ACCESS_DENIED || error == ERROR_PIPE_BUSY ||
+                error == ERROR_FILE_EXISTS) {
+                continue;
+            }
+            return false;
+        }
+        HANDLE client = CreateFileW(
+            name, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OVERLAPPED, nullptr);
+        if (client == INVALID_HANDLE_VALUE || client == nullptr) {
+            error = GetLastError();
+            CloseHandle(server);
+            if (error == ERROR_PIPE_BUSY) continue;
+            return false;
+        }
+        // The client open already connected to this listening instance;
+        // ConnectNamedPipe just moves the server end to the connected state.
+        if (!ConnectNamedPipe(server, nullptr)) {
+            const DWORD connect_error = GetLastError();
+            if (connect_error != ERROR_PIPE_CONNECTED) {
+                error = connect_error;
+                CloseHandle(client);
+                CloseHandle(server);
+                return false;
+            }
+        }
+        out.child = server;
+        out.parent = client;
+        out.child_owned = true;
+        return true;
+    }
+    error = ERROR_PIPE_BUSY;
+    return false;
+}
+
+DWORD normalize_stdin_error(DWORD error) {
+    if (error == ERROR_NO_DATA || error == ERROR_PIPE_NOT_CONNECTED ||
+        error == ERROR_BROKEN_PIPE || error == ERROR_OPERATION_ABORTED) {
+        return ERROR_BROKEN_PIPE;
+    }
+    return error;
+}
+
 StreamHandle setup_stream(int32_t mode, bool is_stdin, int32_t which,
                           const std::wstring* output_path, DWORD& error) {
     StreamHandle result;
     error = ERROR_SUCCESS;
     if (mode == 3 && is_stdin) {
         error = ERROR_INVALID_PARAMETER;
+        return result;
+    }
+    if (mode == 1 && is_stdin) {
+        if (!create_stdin_pipe(result, error)) {
+            result = StreamHandle();
+        }
         return result;
     }
     if (mode == 1 || mode == 3) {
@@ -517,22 +600,28 @@ void reader_loop(HANDLE handle, Process* process, bool is_stderr) {
     }
 }
 
-int32_t update_status_locked(Process* process, bool block, bool* running) {
-    *running = false;
-    if (process->exited) return 0;
-    if (process->process_handle == nullptr) {
-        process->exited = true;
-        return 0;
+// Joins one reader thread without an unbounded hang. Normally the child's job
+// close terminates every descendant holding the pipe so ReadFile returns EOF
+// immediately; if an external handle still keeps the pipe open, the pending
+// synchronous read is cancelled and the parent end closed before joining.
+void join_reader_thread(std::thread& thread, bool& started, HANDLE& pipe_handle) {
+    if (!started) return;
+    HANDLE native = static_cast<HANDLE>(thread.native_handle());
+    if (WaitForSingleObject(native, 2000) == WAIT_TIMEOUT) {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+            CancelSynchronousIo(native);
+            close_handle(pipe_handle);
+            if (WaitForSingleObject(native, 2000) != WAIT_TIMEOUT) break;
+        }
     }
-    const DWORD wait_result =
-        WaitForSingleObject(process->process_handle, block ? INFINITE : 0);
-    if (wait_result == WAIT_TIMEOUT) {
-        *running = true;
-        return 0;
-    }
-    if (wait_result == WAIT_FAILED) {
-        return status_from(GetLastError());
-    }
+    thread.join();
+    started = false;
+}
+
+// Reaps a process that has already been signaled. Keeps process_handle open
+// until nrq_process_free so concurrent waiters waiting on the handle are never
+// racing a close; sets `exited` once pipes and reader threads are released.
+int32_t finish_reap_locked(Process* process) {
     DWORD code = 0;
     int32_t result = 0;
     if (GetExitCodeProcess(process->process_handle, &code)) {
@@ -541,27 +630,29 @@ int32_t update_status_locked(Process* process, bool block, bool* running) {
     } else {
         result = status_from(GetLastError());
     }
-    close_handle(process->process_handle);
+    // Terminate any still-running descendants and release the job. Closing a
+    // job with KILL_ON_JOB_CLOSE also kills anything left in it, which closes
+    // inherited write ends so the reader threads observe EOF.
+    if (process->job_handle != nullptr) {
+        TerminateJobObject(process->job_handle, 1);
+        close_handle(process->job_handle);
+    }
+    // Unblock any pending stdin write before taking stdin_mutex: the writer
+    // holds that mutex while waiting on overlapped I/O and releases it as soon
+    // as the stop event is signaled.
+    if (process->stdin_stop_event != nullptr) {
+        SetEvent(process->stdin_stop_event);
+    }
     {
         std::lock_guard<std::mutex> stdin_lock(process->stdin_mutex);
-        if (process->stdin_handle != nullptr) {
-            close_handle(process->stdin_handle);
-        }
+        close_handle(process->stdin_handle);
     }
-    if (process->stdout_thread_started) {
-        process->stdout_thread.join();
-        process->stdout_thread_started = false;
-    }
-    if (process->stderr_thread_started) {
-        process->stderr_thread.join();
-        process->stderr_thread_started = false;
-    }
-    if (process->stdout_handle != nullptr) {
-        close_handle(process->stdout_handle);
-    }
-    if (process->stderr_handle != nullptr) {
-        close_handle(process->stderr_handle);
-    }
+    join_reader_thread(process->stdout_thread, process->stdout_thread_started,
+                       process->stdout_handle);
+    join_reader_thread(process->stderr_thread, process->stderr_thread_started,
+                       process->stderr_handle);
+    close_handle(process->stdout_handle);
+    close_handle(process->stderr_handle);
     process->exited = true;
     return result;
 }
@@ -839,6 +930,33 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
         return status_from(error);
     }
 
+    // One Job Object per child. KILL_ON_JOB_CLOSE guarantees descendants are
+    // cleaned up when the Process releases the job, and lets terminate_tree
+    // kill the whole tree. The child is created suspended so it cannot spawn
+    // anything before it is assigned to the job.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    DWORD job_error = ERROR_SUCCESS;
+    if (job == nullptr) {
+        job_error = GetLastError();
+    } else {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION job_limits{};
+        job_limits.BasicLimitInformation.LimitFlags =
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                     &job_limits, sizeof(job_limits))) {
+            job_error = GetLastError();
+            CloseHandle(job);
+            job = nullptr;
+        }
+    }
+    if (job == nullptr) {
+        DeleteProcThreadAttributeList(attributes);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        return status_from(job_error);
+    }
+
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(STARTUPINFOEXW);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
@@ -852,7 +970,8 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
         command->has_working_dir ? command->working_dir.c_str() : nullptr;
     const BOOL created = CreateProcessW(
         nullptr, mutable_command.data(), nullptr, nullptr, TRUE,
-        CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT,
+        CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |
+            CREATE_SUSPENDED,
         environment_block.data(), working_dir, &startup.StartupInfo, &info);
     const DWORD create_error = created ? ERROR_SUCCESS : GetLastError();
     DeleteProcThreadAttributeList(attributes);
@@ -872,18 +991,45 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
     }
 
     if (!created) {
+        close_handle(job);
         cleanup_stream(stdin_setup);
         cleanup_stream(stdout_setup);
         cleanup_stream(stderr_setup);
         return status_from(create_error);
     }
 
-    Process* process = new (std::nothrow) Process();
-    if (process == nullptr) {
+    if (!AssignProcessToJobObject(job, info.hProcess)) {
+        const DWORD assign_error = GetLastError();
         TerminateProcess(info.hProcess, 1);
         WaitForSingleObject(info.hProcess, INFINITE);
         CloseHandle(info.hProcess);
         CloseHandle(info.hThread);
+        close_handle(job);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        return status_from(assign_error);
+    }
+    if (ResumeThread(info.hThread) == static_cast<DWORD>(-1)) {
+        const DWORD resume_error = GetLastError();
+        TerminateJobObject(job, 1);
+        WaitForSingleObject(info.hProcess, INFINITE);
+        CloseHandle(info.hProcess);
+        CloseHandle(info.hThread);
+        close_handle(job);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        return status_from(resume_error);
+    }
+
+    Process* process = new (std::nothrow) Process();
+    if (process == nullptr) {
+        TerminateJobObject(job, 1);
+        WaitForSingleObject(info.hProcess, INFINITE);
+        CloseHandle(info.hProcess);
+        CloseHandle(info.hThread);
+        close_handle(job);
         cleanup_stream(stdin_setup);
         cleanup_stream(stdout_setup);
         cleanup_stream(stderr_setup);
@@ -891,6 +1037,7 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
     }
     CloseHandle(info.hThread);
     process->process_handle = info.hProcess;
+    process->job_handle = job;
     process->stdin_handle = stdin_setup.parent;
     process->stdout_handle = stdout_setup.parent;
     process->stderr_handle = stderr_setup.parent;
@@ -904,6 +1051,20 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
     stdout_setup.spool = nullptr;
     stderr_setup.spool = nullptr;
 
+    if (process->stdin_handle != nullptr) {
+        process->stdin_stop_event =
+            CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        process->stdin_io_event =
+            CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (process->stdin_stop_event == nullptr ||
+            process->stdin_io_event == nullptr) {
+            const DWORD event_error = GetLastError();
+            nrq_process_close(process);
+            nrq_process_free(process);
+            return status_from(event_error);
+        }
+    }
+
     try {
         if (process->stdout_handle != nullptr) {
             process->stdout_thread = std::thread(
@@ -916,9 +1077,7 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
             process->stderr_thread_started = true;
         }
     } catch (...) {
-        TerminateProcess(process->process_handle, 1);
-        bool running = false;
-        update_status_locked(process, true, &running);
+        nrq_process_close(process);
         nrq_process_free(process);
         return ERROR_NOT_ENOUGH_MEMORY;
     }
@@ -927,12 +1086,43 @@ int32_t nrq_process_spawn(void* handle, void** out_process) {
     return 0;
 }
 
-int32_t nrq_process_wait(void* handle) {
+int32_t nrq_process_wait_timeout(void* handle, int64_t timeout_ms,
+                                 int32_t* out_timed_out) {
+    if (out_timed_out != nullptr) *out_timed_out = 0;
     if (handle == nullptr) return ERROR_INVALID_PARAMETER;
+    if (timeout_ms < -1) return ERROR_INVALID_PARAMETER;
     auto* process = static_cast<Process*>(handle);
+    HANDLE process_handle = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(process->state_mutex);
+        if (process->exited) return 0;
+        process_handle = process->process_handle;
+        if (process_handle == nullptr) {
+            process->exited = true;
+            return 0;
+        }
+    }
+    // Wait outside state_mutex so status/terminate/close from another thread
+    // are never blocked behind a waiting thread. process_handle stays open
+    // until nrq_process_free, so releasing the lock cannot invalidate it.
+    const DWORD wait_ms =
+        timeout_ms < 0
+            ? INFINITE
+            : static_cast<DWORD>(std::min<int64_t>(timeout_ms,
+                                                   static_cast<int64_t>(0x7fffffffu)));
+    const DWORD wait_result = WaitForSingleObject(process_handle, wait_ms);
+    if (wait_result == WAIT_TIMEOUT) {
+        if (out_timed_out != nullptr) *out_timed_out = 1;
+        return 0;
+    }
+    if (wait_result == WAIT_FAILED) return status_from(GetLastError());
     std::lock_guard<std::mutex> lock(process->state_mutex);
-    bool running = false;
-    return update_status_locked(process, true, &running);
+    if (process->exited) return 0;
+    return finish_reap_locked(process);
+}
+
+int32_t nrq_process_wait(void* handle) {
+    return nrq_process_wait_timeout(handle, -1, nullptr);
 }
 
 int32_t nrq_process_status(void* handle, int32_t* out_running,
@@ -944,7 +1134,22 @@ int32_t nrq_process_status(void* handle, int32_t* out_running,
     auto* process = static_cast<Process*>(handle);
     std::lock_guard<std::mutex> lock(process->state_mutex);
     bool running = false;
-    const int32_t status = update_status_locked(process, false, &running);
+    int32_t status = 0;
+    if (!process->exited) {
+        if (process->process_handle == nullptr) {
+            process->exited = true;
+        } else {
+            const DWORD wait_result =
+                WaitForSingleObject(process->process_handle, 0);
+            if (wait_result == WAIT_TIMEOUT) {
+                running = true;
+            } else if (wait_result == WAIT_FAILED) {
+                status = status_from(GetLastError());
+            } else {
+                status = finish_reap_locked(process);
+            }
+        }
+    }
     if (status != 0) return status;
     if (out_running != nullptr) *out_running = running ? 1 : 0;
     if (!running && process->exited) {
@@ -970,46 +1175,192 @@ int32_t nrq_process_terminate(void* handle, int32_t* out_requested) {
     if (wait_result == WAIT_OBJECT_0) return 0;
     if (wait_result == WAIT_FAILED) return status_from(GetLastError());
     if (!TerminateProcess(process->process_handle, 1)) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_ACCESS_DENIED &&
+            WaitForSingleObject(process->process_handle, 0) == WAIT_OBJECT_0) {
+            return 0;
+        }
+        return status_from(error);
+    }
+    if (out_requested != nullptr) *out_requested = 1;
+    return 0;
+}
+
+int32_t nrq_process_terminate_tree(void* handle, int32_t* out_requested) {
+    if (out_requested != nullptr) *out_requested = 0;
+    if (handle == nullptr) return ERROR_INVALID_PARAMETER;
+    auto* process = static_cast<Process*>(handle);
+    std::lock_guard<std::mutex> lock(process->state_mutex);
+    if (process->exited) return 0;
+    if (process->job_handle == nullptr) {
+        // Defensive fallback: every spawned process has a job, but if one is
+        // absent only the direct child can be terminated.
+        if (process->process_handle == nullptr) return 0;
+        if (!TerminateProcess(process->process_handle, 1)) {
+            const DWORD error = GetLastError();
+            if (error == ERROR_ACCESS_DENIED &&
+                WaitForSingleObject(process->process_handle, 0) == WAIT_OBJECT_0) {
+                return 0;
+            }
+            return status_from(error);
+        }
+        if (out_requested != nullptr) *out_requested = 1;
+        return 0;
+    }
+    if (!TerminateJobObject(process->job_handle, 1)) {
         return status_from(GetLastError());
     }
     if (out_requested != nullptr) *out_requested = 1;
     return 0;
 }
 
-int32_t nrq_process_write_stdin(void* handle, const void* data, int64_t len) {
-    if (handle == nullptr || len < 0 || (len > 0 && data == nullptr)) {
+int32_t write_stdin_impl(void* handle, const void* data, int64_t len,
+                         int64_t timeout_ms, int64_t* out_written,
+                         int32_t* out_timed_out) {
+    if (out_written != nullptr) *out_written = 0;
+    if (out_timed_out != nullptr) *out_timed_out = 0;
+    if (handle == nullptr || len < 0 || (len > 0 && data == nullptr) ||
+        timeout_ms < -1) {
         return ERROR_INVALID_PARAMETER;
     }
     auto* process = static_cast<Process*>(handle);
-    // stdin_mutex is separate from state_mutex so a blocked writer never
-    // prevents terminate/status/wait from reaping the child and closing the
-    // pipe, which unblocks the writer.
+    // stdin_mutex is separate from state_mutex so terminate/status/wait never
+    // block behind a writer. While held across a blocked write, the wait below
+    // watches stdin_stop_event, which reap/close signal without taking the
+    // mutex; the writer then cancels its own I/O and releases the mutex.
     std::lock_guard<std::mutex> lock(process->stdin_mutex);
     if (process->stdin_handle == nullptr) return ERROR_INVALID_HANDLE;
+    if (len == 0) return 0;
     const auto* bytes = static_cast<const uint8_t*>(data);
     int64_t total = 0;
+    const auto deadline =
+        timeout_ms >= 0
+            ? std::chrono::steady_clock::now() +
+                  std::chrono::milliseconds(timeout_ms)
+            : std::chrono::steady_clock::time_point::max();
+    HANDLE wait_handles[2] = {process->stdin_io_event,
+                              process->stdin_stop_event};
     while (total < len) {
+        if (WaitForSingleObject(process->stdin_stop_event, 0) ==
+            WAIT_OBJECT_0) {
+            if (out_written != nullptr) *out_written = total;
+            return ERROR_BROKEN_PIPE;
+        }
+        ResetEvent(process->stdin_io_event);
+        OVERLAPPED overlapped{};
+        overlapped.hEvent = process->stdin_io_event;
         const size_t remaining = static_cast<size_t>(len - total);
         const DWORD request =
             static_cast<DWORD>(std::min<size_t>(remaining, 0x7fffffffu));
         DWORD written = 0;
         if (!WriteFile(process->stdin_handle, bytes + total, request, &written,
-                       nullptr)) {
-            DWORD error = GetLastError();
-            if (error == ERROR_NO_DATA || error == ERROR_PIPE_NOT_CONNECTED) {
-                error = ERROR_BROKEN_PIPE;
+                       &overlapped)) {
+            const DWORD error = GetLastError();
+            if (error != ERROR_IO_PENDING) {
+                if (out_written != nullptr) *out_written = total;
+                return status_from(normalize_stdin_error(error));
             }
-            return status_from(error);
+            DWORD wait_ms = INFINITE;
+            if (timeout_ms >= 0) {
+                const auto now = std::chrono::steady_clock::now();
+                if (now >= deadline) {
+                    wait_ms = 0;
+                } else {
+                    const int64_t left_ms =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            deadline - now)
+                            .count();
+                    wait_ms = static_cast<DWORD>(
+                        std::min<int64_t>(left_ms + 1, 0x7fffffffu));
+                }
+            }
+            const DWORD wait_result =
+                WaitForMultipleObjects(2, wait_handles, FALSE, wait_ms);
+            if (wait_result == WAIT_TIMEOUT) {
+                // Cancel this request and always wait for completion before
+                // returning, so the stack buffer is never in flight after the
+                // call. Bytes written by the cancelled request may exceed the
+                // observed count; out_written is a lower bound.
+                CancelIoEx(process->stdin_handle, &overlapped);
+                DWORD ignored = 0;
+                GetOverlappedResult(process->stdin_handle, &overlapped,
+                                    &ignored, TRUE);
+                if (out_written != nullptr) *out_written = total;
+                if (out_timed_out != nullptr) *out_timed_out = 1;
+                return 0;
+            }
+            if (wait_result != WAIT_OBJECT_0 &&
+                wait_result != WAIT_OBJECT_0 + 1) {
+                CancelIoEx(process->stdin_handle, &overlapped);
+                DWORD ignored = 0;
+                GetOverlappedResult(process->stdin_handle, &overlapped,
+                                    &ignored, TRUE);
+                if (out_written != nullptr) *out_written = total;
+                return ERROR_GEN_FAILURE;
+            }
+            const bool stopped =
+                WaitForSingleObject(process->stdin_stop_event, 0) ==
+                WAIT_OBJECT_0;
+            DWORD completed = 0;
+            if (!GetOverlappedResult(process->stdin_handle, &overlapped,
+                                     &completed, FALSE)) {
+                const DWORD result_error = GetLastError();
+                if (result_error == ERROR_IO_INCOMPLETE) {
+                    CancelIoEx(process->stdin_handle, &overlapped);
+                    GetOverlappedResult(process->stdin_handle, &overlapped,
+                                        &completed, TRUE);
+                    if (out_written != nullptr) *out_written = total;
+                    if (stopped) return ERROR_BROKEN_PIPE;
+                    const DWORD cancel_error =
+                        normalize_stdin_error(GetLastError());
+                    return status_from(cancel_error);
+                }
+                if (out_written != nullptr) *out_written = total;
+                if (stopped) return ERROR_BROKEN_PIPE;
+                return status_from(normalize_stdin_error(result_error));
+            }
+            total += static_cast<int64_t>(completed);
+            if (completed == 0) {
+                if (out_written != nullptr) *out_written = total;
+                return ERROR_WRITE_FAULT;
+            }
+            if (stopped) {
+                if (out_written != nullptr) *out_written = total;
+                return ERROR_BROKEN_PIPE;
+            }
+            continue;
         }
-        if (written == 0) return ERROR_WRITE_FAULT;
         total += static_cast<int64_t>(written);
+        if (written == 0) {
+            if (out_written != nullptr) *out_written = total;
+            return ERROR_WRITE_FAULT;
+        }
     }
+    if (out_written != nullptr) *out_written = total;
     return 0;
+}
+
+int32_t nrq_process_write_stdin(void* handle, const void* data, int64_t len) {
+    return write_stdin_impl(handle, data, len, -1, nullptr, nullptr);
+}
+
+int32_t nrq_process_write_stdin_timeout(void* handle, const void* data,
+                                        int64_t len, int64_t timeout_ms,
+                                        int64_t* out_written,
+                                        int32_t* out_timed_out) {
+    return write_stdin_impl(handle, data, len, timeout_ms, out_written,
+                            out_timed_out);
 }
 
 int32_t nrq_process_close_stdin(void* handle) {
     if (handle == nullptr) return ERROR_INVALID_PARAMETER;
     auto* process = static_cast<Process*>(handle);
+    // Signal stop before taking stdin_mutex: a writer holds that mutex while
+    // blocked in overlapped I/O, observes the stop event, cancels its request
+    // and releases the mutex promptly.
+    if (process->stdin_stop_event != nullptr) {
+        SetEvent(process->stdin_stop_event);
+    }
     std::lock_guard<std::mutex> lock(process->stdin_mutex);
     if (process->stdin_handle == nullptr) return 0;
     if (!CloseHandle(process->stdin_handle)) {
@@ -1175,22 +1526,34 @@ void nrq_process_free_bytes(void* data) {
 int32_t nrq_process_close(void* handle) {
     if (handle == nullptr) return ERROR_INVALID_PARAMETER;
     auto* process = static_cast<Process*>(handle);
-    std::lock_guard<std::mutex> lock(process->state_mutex);
-    int32_t result = 0;
-    if (!process->exited) {
-        if (process->process_handle != nullptr) {
+    {
+        std::lock_guard<std::mutex> lock(process->state_mutex);
+        if (process->exited) return 0;
+        // Closing the job terminates every process still in it (including the
+        // direct child) because the job has KILL_ON_JOB_CLOSE, or explicitly
+        // here before waiting. This also releases any descendant that keeps a
+        // capture pipe open.
+        if (process->job_handle != nullptr) {
+            TerminateJobObject(process->job_handle, 1);
+        } else if (process->process_handle != nullptr) {
             TerminateProcess(process->process_handle, 1);
         }
-        bool running = false;
-        result = update_status_locked(process, true, &running);
     }
-    return result;
+    return nrq_process_wait(handle);
 }
 
 void nrq_process_free(void* handle) {
     if (handle == nullptr) return;
     auto* process = static_cast<Process*>(handle);
     nrq_process_close(process);
+    if (process->job_handle != nullptr) {
+        TerminateJobObject(process->job_handle, 1);
+        close_handle(process->job_handle);
+    }
+    close_handle(process->process_handle);
+    close_handle(process->stdin_handle);
+    close_handle(process->stdin_stop_event);
+    close_handle(process->stdin_io_event);
     close_handle(process->stdout_spool.handle);
     close_handle(process->stderr_spool.handle);
     delete process;

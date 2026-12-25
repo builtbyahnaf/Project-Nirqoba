@@ -65,7 +65,15 @@ int32_t nrq_process_spawn(void* command, void** out_process);
 
 // Waits for process exit, reaping the process and draining captured streams.
 // Returns 0 or a Win32 error code. Safe to call repeatedly after exit.
+// Waiting does not hold the internal state lock, so status, terminate and
+// close from another thread proceed concurrently.
 int32_t nrq_process_wait(void* process);
+// Bounded variant of nrq_process_wait. `timeout_ms` < 0 waits indefinitely;
+// 0 polls. On timeout returns 0 with *out_timed_out = 1 without reaping the
+// still-running process. *out_timed_out is 0 when the process exited or was
+// already reaped. Returns ERROR_INVALID_PARAMETER for a timeout below -1.
+int32_t nrq_process_wait_timeout(void* process, int64_t timeout_ms,
+                                 int32_t* out_timed_out);
 
 // Reports whether the process is still running. If out_running is non-null it
 // receives 1 while running or 0 after exit; out_code and out_abnormal are set
@@ -75,15 +83,41 @@ int32_t nrq_process_status(void* process, int32_t* out_running,
                            int64_t* out_code, int32_t* out_abnormal);
 int32_t nrq_process_is_running(void* process);
 
-// Requests termination of a running process (TerminateProcess code 1). If the
-// process already ended, out_requested receives 0 and the call succeeds.
+// Requests termination of the direct child only (TerminateProcess code 1).
+// Descendants remain in the process's Job Object. If the process already
+// ended, out_requested receives 0 and the call succeeds.
 int32_t nrq_process_terminate(void* process, int32_t* out_requested);
+// Requests termination of the whole process tree by terminating the child's
+// Job Object with exit code 1. Every child is created suspended, assigned to
+// a dedicated Job Object with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, then
+// resumed, so processes it starts belong to the same job. Reaping or closing
+// the Process also terminates any remaining descendants before capture
+// readers are joined. out_requested receives 1 when the termination request
+// was issued and 0 when the process was already reaped.
+int32_t nrq_process_terminate_tree(void* process, int32_t* out_requested);
 
 // Writes all `len` bytes to the child's stdin pipe. Fails with
-// ERROR_INVALID_HANDLE (6) when stdin was not configured as a pipe.
+// ERROR_INVALID_HANDLE (6) when stdin was not configured as a pipe. Writes
+// use overlapped I/O and wait on a stop event, so close_stdin(), terminate(),
+// wait(), or close() from another thread unblocks the writer with
+// ERROR_BROKEN_PIPE (109) without waiting for it to finish.
 int32_t nrq_process_write_stdin(void* process, const void* data, int64_t len);
-// Closes the child's stdin pipe so a child reading to EOF can finish.
-// Succeeds as a no-op when no stdin pipe is open.
+// Bounded stdin write. `timeout_ms` < 0 means no timeout; 0 polls. Returns 0
+// when all bytes were accepted (including when *out_timed_out is 1 after a
+// timeout), or a Win32 error code such as ERROR_BROKEN_PIPE (109) when the
+// child closed stdin or the pipe was stopped. *out_written receives the
+// number of bytes the runtime observed as accepted before returning. On
+// timeout the in-flight request is cancelled and awaited before returning;
+// bytes from that cancelled request may still have reached the pipe, so
+// *out_written is a lower bound in that case. *out_timed_out receives 1 only
+// on timeout. The caller keeps `data` valid for the duration of the call.
+int32_t nrq_process_write_stdin_timeout(void* process, const void* data,
+                                        int64_t len, int64_t timeout_ms,
+                                        int64_t* out_written,
+                                        int32_t* out_timed_out);
+// Closes the child's stdin pipe so a child reading to EOF can finish. Any
+// concurrent blocked write is stopped first and fails with
+// ERROR_BROKEN_PIPE. Succeeds as a no-op when no stdin pipe is open.
 int32_t nrq_process_close_stdin(void* process);
 
 // Reads up to `max_bytes` (> 0) from a stream configured with mode 3 into a
@@ -104,9 +138,12 @@ int32_t nrq_process_read_stream(void* process, int32_t stream,
                                 int32_t* out_eof);
 
 // Sets `*out_truncated` to 1 when output on `stream` (1 = stdout, 2 = stderr)
-// exceeded the runtime capture/spool limit and excess bytes were discarded, or
-// 0 otherwise. Returns 0, or ERROR_INVALID_PARAMETER for a null handle/out
-// pointer or a stream other than 1 or 2.
+// exceeded the runtime capture/spool limit (16 MiB per stream) and excess
+// bytes were discarded, or 0 otherwise. Mode 2/3 spool write failures are
+// reported as a Win32 error by nrq_process_read_stream after any buffered
+// bytes are drained; they are not reported as truncation. Returns 0, or
+// ERROR_INVALID_PARAMETER for a null handle/out pointer or a stream other than
+// 1 or 2.
 int32_t nrq_process_stream_truncated(void* process, int32_t stream,
                                      int32_t* out_truncated);
 
