@@ -57,6 +57,8 @@ add_executable(nirqoba_unit_tests
   unit/atomic_test.cpp
   unit/future_test.cpp
   unit/cancel_test.cpp
+  unit/event_test.cpp
+  unit/timer_test.cpp
   unit/channel_test.cpp
   unit/async_sync_test.cpp
   unit/tir_test.cpp
