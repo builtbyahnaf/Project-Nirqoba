@@ -1,8 +1,11 @@
 # Native Resource and Session Cleanup Guarantees
 
-**Status:** audited and validated in `1.143-beta` on Windows x64. This document
-describes existing deterministic ownership/Drop/defer semantics and the small
-reusable gaps closed in this milestone. It does not introduce a new memory model.
+**Status:** audited and validated in `1.143-beta` on Windows x64, and extended
+in `1.147-beta` with explicit callback-context ownership/release plus event and
+timer runtime cleanup, validated on Windows x64 only. This document describes
+existing deterministic ownership/Drop/defer semantics and the reusable runtime
+gaps closed in these milestones. It does not introduce a new memory model.
+Linux native validation remains deferred in `TODO_FOR_LINUX.md`.
 
 ## 1. Existing mechanisms
 
@@ -43,7 +46,8 @@ model.
 | Partial initialization | Yes for owned fields assigned before the exit | `uninit` field tracking plus user `Drop`; see `uninit_user_drop_partial`. |
 | Ownership transfer | Yes | The destination owner becomes responsible; transfer does not trigger premature `Drop`. |
 | Repeated cleanup | Yes when the resource implements idempotent close | `Terminal.disable_raw_mode`, `fs.File.close` and `NativeEvent.close` check/clear state. |
-| Callback lifetime | Caller responsibility | Keep registered callbacks valid for as long as the OS can call them; unregister before discarding the callback. Stateless top-level functions are process-lifetime. |
+| Callback lifetime (arbitrary OS/FFI callbacks) | Caller responsibility | Keep registered callbacks valid for as long as the OS can call them; unregister before discarding the callback. Stateless top-level functions are process-lifetime; OS context slots remain the pattern for stateful Win32 callbacks. |
+| Runtime callback lifetime (`1.147-beta`) | Guaranteed by borrowed/owned registration | `future.then_ctx`/`cancel.on_cancel_ctx` borrow the `ptr void` context: keep it alive until the callback has run or `clear_then`/`clear_on_cancel` has returned (those calls wait for an already-running callback on another thread). `future.then_owned`/`cancel.on_cancel_owned` transfer ownership: the capture-free `release(context)` callback runs exactly once after callback return, replacement, clear, destroy, or immediately when registering on an already-settled future/cancelled token. A replaced owned context is released before the replacement is installed, and the runtime re-checks state afterwards. |
 | Modified system state (console modes, cursor, code page) | `Terminal` restores modes on `Drop` when raw mode is active | Call `disable_raw_mode` explicitly when the restore result must be checked. Cursor/code-page/alternate-screen restoration belongs to NirqoTUI's session guard. |
 
 ## 3. Paths where cleanup is NOT guaranteed
@@ -109,6 +113,47 @@ manager.
   checks a 500-round native event create/drop loop against
   `GetProcessHandleCount`.
 
+## 5b. Runtime callback contexts, events and timers (`1.147-beta`)
+
+The explicit-context callback registrations and the `event.*`/`timer.*`
+builtins add deterministic runtime cleanup without changing `Drop`/ownership
+rules for user values:
+
+- **Owned callback contexts** are released exactly once on every path: after
+  the callback returns, when a pending registration is replaced, when
+  `clear_then`/`clear_on_cancel` removes a pending registration, when a token
+  still holding one is destroyed, or immediately after the callback when
+  registering on an already-settled future/cancelled token. Releasing a
+  replaced registration happens before the replacement is installed, so the
+  release callback may re-enter the future/token; the runtime re-checks state
+  after each release. Borrowed contexts are never released by the runtime.
+- **Clear/destroy waits:** `future.clear_then` and `cancel.clear_on_cancel`
+  wait for a callback already running on another thread before returning.
+  Called from inside their own callback they return `false` without
+  deadlocking. A future continuation must not destroy its own future; a
+  cancellation callback may destroy its own token on its own thread.
+- **Events and timers:** destroying an event with blocked waiters or a timer
+  with an active/blocked waiter is a runtime fatal; wake/finish waiters first.
+  Runtime shutdown handles this deterministically: it marks timers closing and
+  drains timer waiters, then marks events closing and signals every event with
+  waiters until all waiter counts reach zero (so a `wait_all` drain cannot
+  deadlock), then closes handles, then retires cancellation tokens (whose
+  native wait signals are leased by cancellation-aware event waits).
+- **Resource checks:** `event.live_count()`, `timer.live_count()`,
+  `future.live_count()` and `cancel.live_count()` expose live-handle counts for
+  diagnostics and leak checks; the timer service thread is lazily started and
+  joined at runtime shutdown (and by a process-exit guard when a host exits
+  without calling runtime shutdown).
+- **Forced exits:** `system.exit`/`env.exit`, panic/abort, `TerminateProcess`
+  and power loss still cannot run destructors. The non-blocking shutdown path
+  skips a registry held by another thread rather than blocking process exit;
+  the kernel reclaims OS handles, but user cleanup is not guaranteed.
+
+This section covers the runtime registrations only. Arbitrary Win32/FFI
+callbacks still use OS-provided context slots, because mutable module-level
+callback state and general C-callback contexts remain open language/FFI gaps
+recorded in `docs/TODO.md` and `docs/ffi-abi.md`.
+
 ## 6. Validation
 
 Windows x64 validation for `1.143-beta`:
@@ -124,4 +169,20 @@ Windows x64 validation for `1.143-beta`:
   `uninit_user_drop_partial`).
 - Existing `drop_*` integration fixtures continue to cover scope order, early
   return, parameter drop, loop iteration, return transfer and cleanup at O0.
-- Linux signal/cleanup validation is deferred in `TODO_FOR_LINUX.md`.
+
+Windows x64 validation added for `1.147-beta`:
+
+- `CancelTest` **23/23** and `FutureTest` **24/24**, including explicit-context
+  callback ownership, replacement/release ordering, clear/destroy reentrancy
+  and cross-thread completion.
+- `EventTest` **14/14** and `TimerTest` **11/11**, including live counts,
+  destroy-with-waiter fatal behavior, runtime-shutdown drain of wait-any,
+  wait-all and cancellation-aware waits, and timer waiter drain.
+- Integration fixtures `callback_register_deregister`,
+  `callback_context_ownership`, `callback_cleanup_outstanding`,
+  `event_api_basic`, `event_cancel_aware_wait`, `timer_api_basic` and the
+  100-round `event_callback_timer_stress` (owned callbacks, events and
+  one-shot timers with live-count baselines restored) verify cleanup through
+  the Nirqoba-facing builtins.
+- Linux signal/cleanup validation and the POSIX event backend are deferred in
+  `TODO_FOR_LINUX.md`; no Linux validation is claimed for these additions.
