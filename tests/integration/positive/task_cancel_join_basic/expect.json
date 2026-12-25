@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/events_callbacks/06_task_cancel_join/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "0\n3\n0\ntask_cancel_join_ok\n"
+}
