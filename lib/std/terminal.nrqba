@@ -1,19 +1,40 @@
 module terminal;
+import io;
 
-// Windows Console API and ANSI/VT terminal control module.
+// Legacy Windows Console API and ANSI/VT terminal control module.
 //
 // Wraps the native Win32 Console API (`GetStdHandle`, `GetConsoleMode`,
-// `SetConsoleMode`, `GetNumberOfConsoleInputEvents`, `ReadConsoleInputA`,
-// `FlushFileBuffers`) to provide raw-mode toggling, ANSI/24-bit TrueColor
-// sequence emission, and non-blocking keyboard event polling for TUI apps
-// and console games.
+// `SetConsoleMode`, `GetNumberOfConsoleInputEvents`, `ReadConsoleInputA`) to
+// provide raw-mode toggling, ANSI/24-bit TrueColor sequence emission, and
+// non-blocking keyboard event polling for existing console applications.
 //
+// This is a Windows-only backend, not a portable terminal abstraction.
 // Every declaration is guarded by `@cfg(capability("terminal"))`. The
 // capability catalog grants `terminal` only to Windows targets, so on a target
 // that does not claim it (for example Linux) this module is present as an
 // empty module and nothing in it is compiled. `--capability=-terminal` hides
 // it on Windows too; `--capability=+terminal` is an explicit opt-in that
-// includes it elsewhere.
+// includes it elsewhere. Compiling for Linux does not make a POSIX terminal
+// backend available: a POSIX backend is deferred to TODO_FOR_LINUX.md.
+//
+// Output ordering: all ANSI writes go through `io.write_stdout` (the same
+// runtime complete-write path, per-stream mutex and `print` helper used by the
+// rest of the language). No C stdio buffer is involved, so bytes from
+// `Terminal` helpers, `io.write_stdout` and `print` preserve call order.
+// `flush` remains as a compatibility no-op because writes are unbuffered.
+// NirqoTUI owns SGR serialization, frame batching, alternate-screen handling,
+// mouse/focus/paste parsing and the POSIX backend; this module deliberately
+// does not grow those framework features.
+//
+// `Terminal` restores the original console modes from `Drop` (normal scope
+// exit, early return and error propagation) when raw mode is active. Call
+// `disable_raw_mode` explicitly when restoration errors must be observed.
+// Cleanup cannot run after forced process termination.
+//
+// Legacy input limitation: `poll_key` uses `ReadConsoleInputA` and a single
+// `char`, which preserves the historical API but is lossy for non-ASCII
+// characters. New integrations should use FFI with `ReadConsoleInputW` and the
+// Unicode APIs in `std/unicode` (see examples/nirqotui).
 
 // Exact 20-byte Win32 `INPUT_RECORD` layout (KEY_EVENT_RECORD arm).
 @cfg(capability("terminal"))
@@ -39,12 +60,6 @@ extern "C" __stdcall int32 function SetConsoleMode(ptr byte handle, uint32 mode)
 extern "C" __stdcall int32 function GetNumberOfConsoleInputEvents(ptr byte handle, ptr uint32 count);
 @cfg(capability("terminal"))
 extern "C" __stdcall int32 function ReadConsoleInputA(ptr byte handle, ptr WinInputRecord buffer, uint32 length, ptr uint32 events_read);
-@cfg(capability("terminal"))
-extern "C" __stdcall int32 function FlushFileBuffers(ptr byte handle);
-@cfg(capability("terminal"))
-extern "C" __cdecl int32 function printf(ptr byte format, ...);
-@cfg(capability("terminal"))
-extern "C" __cdecl int32 function fflush(int64 stream);
 
 // High-level keyboard event returned by `Terminal.poll_key()`.
 @cfg(capability("terminal"))
@@ -134,6 +149,9 @@ class Terminal {
         if (!self.has_console) {
             return false;
         }
+        if (self.raw_enabled) {
+            return true;
+        }
         // Output: ENABLE_PROCESSED_OUTPUT (0x0001) | ENABLE_VIRTUAL_TERMINAL_PROCESSING (0x0004)
         let uint32 vt_out = self.original_out_mode | (0x0001 as uint32) | (0x0004 as uint32);
         // Input: clear PROCESSED_INPUT (0x0001), LINE_INPUT (0x0002), ECHO_INPUT (0x0004);
@@ -141,20 +159,30 @@ class Terminal {
         let uint32 clear_mask = (0x0001 as uint32) | (0x0002 as uint32) | (0x0004 as uint32);
         let uint32 raw_in = (self.original_in_mode & (~clear_mask)) | (0x0008 as uint32) | (0x0200 as uint32);
         let int32 set_out = SetConsoleMode(self.stdout_handle, vt_out);
-        let int32 set_in = SetConsoleMode(self.stdin_handle, raw_in);
-        if (set_out != (0 as int32) && set_in != (0 as int32)) {
-            self.raw_enabled = true;
-            return true;
+        if (set_out == (0 as int32)) {
+            return false;
         }
-        return false;
+        let int32 set_in = SetConsoleMode(self.stdin_handle, raw_in);
+        if (set_in == (0 as int32)) {
+            // Roll back the output mode changed above so a partially enabled
+            // raw mode never leaves the console in a mixed state.
+            SetConsoleMode(self.stdout_handle, self.original_out_mode);
+            return false;
+        }
+        self.raw_enabled = true;
+        return true;
     }
 
     // Restores the original Win32 console input and output modes captured by
-    // `Terminal.new()`.
+    // `Terminal.new()`. Repeated calls are safe and return true when no raw
+    // mode remains active.
     public bool function disable_raw_mode() {
         if (!self.has_console) {
             self.raw_enabled = false;
             return false;
+        }
+        if (!self.raw_enabled) {
+            return true;
         }
         let int32 restore_out = SetConsoleMode(self.stdout_handle, self.original_out_mode);
         let int32 restore_in = SetConsoleMode(self.stdin_handle, self.original_in_mode);
@@ -162,56 +190,73 @@ class Terminal {
         return (restore_out != (0 as int32)) && (restore_in != (0 as int32));
     }
 
-    // Flushes buffered ANSI/text output to the terminal immediately.
+    // Compatibility no-op: output is written directly through `io.write_stdout`
+    // with no user-space buffer to flush.
     public void function flush() {
-        fflush(0 as int64);
-        if (self.has_console) {
-            FlushFileBuffers(self.stdout_handle);
-        }
     }
 
-    // Writes a raw string or ANSI escape sequence and flushes stdout.
+    // Writes a raw UTF-8 string or ANSI escape sequence through the shared
+    // standard-output path, preserving ordering with `io.write_stdout` and
+    // `print`.
     public void function write_ansi(string seq) {
-        printf("%s", seq);
-        self.flush();
+        write_stdout(seq);
     }
 
     // Clears the entire viewport and moves the cursor to row 1, column 1.
     public void function clear_screen() {
-        printf("\e[2J\e[H");
-        self.flush();
+        write_stdout("\e[2J\e[H");
     }
 
     // Moves the terminal cursor to 1-based `(row, col)`.
     public void function move_cursor(int32 row, int32 col) {
-        printf("\e[%d;%dH", row, col);
+        var sb = string_builder.new();
+        string_builder.append(sb, "\e[");
+        string_builder.append(sb, string.from_int(row as int));
+        string_builder.append(sb, ";");
+        string_builder.append(sb, string.from_int(col as int));
+        string_builder.append(sb, "H");
+        write_stdout(string_builder.build(sb));
     }
 
     // Sets 24-bit TrueColor foreground RGB `(r, g, b)`.
     public void function set_fg_rgb(int32 r, int32 g, int32 b) {
-        printf("\x1b[38;2;%d;%d;%dm", r, g, b);
+        var sb = string_builder.new();
+        string_builder.append(sb, "\x1b[38;2;");
+        string_builder.append(sb, string.from_int(r as int));
+        string_builder.append(sb, ";");
+        string_builder.append(sb, string.from_int(g as int));
+        string_builder.append(sb, ";");
+        string_builder.append(sb, string.from_int(b as int));
+        string_builder.append(sb, "m");
+        write_stdout(string_builder.build(sb));
     }
 
     // Sets 24-bit TrueColor background RGB `(r, g, b)`.
     public void function set_bg_rgb(int32 r, int32 g, int32 b) {
-        printf("\x1b[48;2;%d;%d;%dm", r, g, b);
+        var sb = string_builder.new();
+        string_builder.append(sb, "\x1b[48;2;");
+        string_builder.append(sb, string.from_int(r as int));
+        string_builder.append(sb, ";");
+        string_builder.append(sb, string.from_int(g as int));
+        string_builder.append(sb, ";");
+        string_builder.append(sb, string.from_int(b as int));
+        string_builder.append(sb, "m");
+        write_stdout(string_builder.build(sb));
     }
 
     // Resets all ANSI text attributes and colors to terminal defaults.
     public void function reset_style() {
-        printf("\e[0m");
+        write_stdout("\e[0m");
     }
 
     // Hides the terminal cursor (useful for flicker-free TUI/game rendering).
     public void function hide_cursor() {
-        printf("\e[?25l");
-        self.flush();
+        write_stdout("\e[?25l");
     }
 
     // Restores cursor visibility.
     public void function show_cursor() {
-        printf("\e[?25h");
-        self.flush();
+        write_stdout("\e[?25h");
     }
 
     // Non-blocking keyboard poller. Inspects the Win32 console input queue and
@@ -257,5 +302,20 @@ class Terminal {
             }
         }
         return KeyEvent.empty();
+    }
+}
+
+// Restores console modes on normal scope exit, early return and propagated
+// error paths when raw mode is still active. Forced process termination skips
+// destructors; call `disable_raw_mode` before `system.exit` when restoration
+// matters.
+@cfg(capability("terminal"))
+impl Drop for Terminal {
+    void function drop() {
+        if (self.raw_enabled && self.has_console) {
+            SetConsoleMode(self.stdout_handle, self.original_out_mode);
+            SetConsoleMode(self.stdin_handle, self.original_in_mode);
+            self.raw_enabled = false;
+        }
     }
 }
