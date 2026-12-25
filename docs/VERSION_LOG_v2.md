@@ -12,6 +12,148 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.134-beta
+
+### Summary of Changes (since `1.129-beta`)
+
+Release label `1.129-beta` -> `1.134-beta`. This pass adds WORA and
+platform-aware language architecture: a target/platform model with a
+host/target split, `@cfg(...)` conditional compilation, compile-time platform
+builtins and folding, an explicit capability catalog with `--capability`
+overrides, the `nirqoba target` command, a portable `platform` standard
+module, capability-gated `terminal` declarations, cross-target check/IR/object
+emission, and platform documentation. It is language/compiler/platform only:
+existing language syntax and stdlib modules remain compatible, Windows
+`terminal` behavior is unchanged, and no GPU or Nirqoba-Graphics code was
+added or modified. Windows x64 is the validated target; native Linux
+validation is deferred in `TODO_FOR_LINUX.md` and not claimed here.
+
+### Changes in the release
+
+- **Platform model (`compiler/include/nirqoba/Platform/TargetPlatform.h`,
+  `compiler/lib/Platform/TargetPlatform.cpp`):** `TargetOs`, `TargetArch`,
+  `TargetAbi`, `TargetEndian` with canonical spellings and parsers;
+  `TargetPlatform` carrying target triple/OS/arch/ABI/endian/vendor/
+  environment/pointer width, host triple/OS/arch/ABI, `target_is_host`/
+  `target_is_cross`, `link_supported`/note and the compile-time capability
+  set; `build_target_platform()`, `default_target_platform()`,
+  `format_target_platform()`, capability override parsing/application,
+  `capability_catalog_text()` and the platform builtin table/folding helpers.
+- **Target resolution and driver plumbing
+  (`compiler/lib/Backend/TargetInfo.cpp`,
+  `compiler/lib/Driver/CompilationPipeline.cpp`,
+  `compiler/include/nirqoba/Backend/TargetInfo.h`):** target resolved once
+  before module loading across `portable`/`native`/`explicit` profiles;
+  `TargetPlatform` built from the resolved target triple and
+  `host_target_triple()`; capability overrides applied (failure exit 2);
+  cross-target executable output rejected early with `NRQ5015` exit 2;
+  `lib/win32` search path added only for Windows targets; parser, resolver
+  and type checker all receive the same platform.
+- **`@cfg(...)` conditional compilation (`compiler/lib/Frontend/Parser.cpp`):**
+  parse-time predicates `os`, `arch`, `abi`, `endian`, `capability`,
+  `host_os`, `host_arch`, `triple` (string-literal arguments) and
+  combinators `all`, `any`, `not`; multiple `@cfg` annotations combine with
+  AND; allowed before imports and top-level declarations (functions,
+  comptime functions, structs, enums, traits, `impl`, type aliases, externs,
+  consts, `static_assert`) in any order with visibility and `@repr(C)`;
+  excluded imports are not resolved/loaded; excluded declarations are parsed
+  but not registered/desugared; excluded `static_assert` is not evaluated.
+- **Sema/comptime/TIR platform builtins (`TypeChecker.cpp`, `Comptime.cpp`,
+  `TIR/Builder.cpp`, `Diagnostic.h`):** `target_os`, `target_arch`,
+  `target_abi`, `target_triple`, `target_vendor`, `target_environment`,
+  `target_endian`, `target_pointer_bits`, `target_is_host`, `target_is_cross`,
+  `host_os`, `host_arch`, `host_triple`, and one-argument
+  `has_capability("name")`; folded in `const` initializers, `static_assert`,
+  comptime functions and runtime expressions. New diagnostics:
+  `NRQ2015` invalid cfg predicate, `NRQ2016` unknown cfg capability,
+  `NRQ3047` unknown capability, `NRQ5015` cross-target link unsupported;
+  `NRQ3015`/`NRQ3018` cover non-literal/unknown-capability `static_assert`,
+  argument and arity errors.
+- **CLI (`compiler/include/nirqoba/CLI/CommandLine.h`,
+  `compiler/lib/CLI/Driver.cpp`):** `nirqoba target` command (resolved
+  platform report; rejects source files; exit 2 on target/override errors),
+  `help target`, and repeatable ordered `--capability=<+|->name`,
+  `--capability <spec>`, `--capability + name`/`- name` overrides validated
+  with `NRQ5002` exit 2.
+- **Standard library (`lib/std/platform.nrqba`,
+  `lib/std/terminal.nrqba`):** new `platform` module with 10 `public comptime`
+  wrappers (`current_os`, `current_arch`, `is_windows`, `is_linux`,
+  `is_host_target`, `is_cross_target`, `supports_terminal`, `pointer_bits`,
+  `path_separator`, `line_ending`); all 11 top-level declarations in
+  `terminal` guarded by `@cfg(capability("terminal"))` (empty module on
+  Linux or with `--capability=-terminal`).
+- **Fixtures:** 38 new integration fixtures (20 positive, 18 negative)
+  covering `@cfg` OS/capability/host selection, conditional imports, excluded
+  `static_assert`, IR branch elimination, cross-target check/raw IR/LLVM
+  triple+layout/ELF object, capability overrides and ordering, `target`
+  command output/help/errors, platform builtins and `platform` module
+  queries, plus malformed cfg/builtin/override diagnostics.
+- **Tests:** `tests/unit/platform_test.cpp` (10 tests),
+  `tests/unit/cfg_test.cpp` (25 tests),
+  `tests/unit/platform_builtin_test.cpp` (15 tests), and extended
+  `tests/unit/cli_test.cpp` (23 tests).
+- **Documentation:** new `docs/compiler/target-model.md`,
+  `docs/compiler/conditional-compilation.md`,
+  `docs/compiler/capability-model.md`,
+  `docs/compiler/platform-abstraction.md`,
+  `docs/compiler/cross-compilation.md`,
+  `docs/compiler/windows-support.md`,
+  `docs/compiler/linux-support.md`, `docs/portable-programming.md`,
+  `docs/platform.md`; updated `docs/compiler/cli.md`, `README.md`,
+  `docs/comptime.md`, `docs/imports.md`, `docs/system-programming.md`,
+  `TODO_FOR_LINUX.md`, `TODO.md` and this log.
+
+### Validation and limits
+
+- **Windows x64 (MSVC dev build, Ninja, RelWithDebInfo tree):** `nirqoba`
+  and `nirqoba_unit_tests` built successfully; `nirqoba version` prints
+  `Nirqoba version 1.134-beta`.
+- **Unit tests (Windows x64):** full `nirqoba_unit_tests` run
+  **1044/1044 passed** (0 failed). Targeted platform filters:
+  `PlatformTest` 10/10, `CfgTest` 25/25, `PlatformBuiltinTest` 15/15,
+  `CliTest` 23/23 (**73/73** selected across the four filters).
+- **Integration fixtures (Windows x64):** targeted filter
+  `platform_|target_profile|target_triple` on `tests/run_tests.py` selected
+  **52 of 1471** cases: **52 passed, 0 failed, 0 skipped**. This includes all
+  38 new `1.134-beta` fixtures and 14 existing target-profile/target-triple
+  fixtures. Generated Windows x64 executables from the `build_and_run`
+  fixtures (for example `platform_target_builtins`,
+  `platform_std_module_queries`, `platform_cfg_os_branches`,
+  `platform_cfg_capability_import_gate`, `platform_cfg_ir_elimination`,
+  `platform_cfg_excluded_static_assert`,
+  `platform_cfg_conditional_imports`, `platform_capability_override_sequence`)
+  ran and matched expected stdout/exit codes.
+- **Cross-compilation verified (from the Windows x64 host only, target
+  `x86_64-unknown-linux-gnu`):** `nirqoba target` report
+  (`os: linux`, `abi: gnu`, `cross-compiling: yes`, executable linking
+  unsupported, 13 capabilities without `terminal`, 14 with
+  `--capability=+terminal`); `nirqoba check` with Linux `static_assert`s and
+  `@cfg` selection; `--emit=llvm-raw` selects the Linux declaration and omits
+  the Windows arm; `--emit=llvm` emits
+  `target triple = "x86_64-unknown-linux-gnu"` and Linux data layout;
+  `--emit=obj` writes an ELF64 x86-64 object (`file format elf64-x86-64`,
+  not COFF); `--capability=-terminal` on Windows hides the terminal
+  declarations; cross-target executable linking is rejected with `NRQ5015`
+  exit 2; `target` CLI option errors (`NRQ5002` exit 2) for malformed/missing
+  override, source-file argument and unsupported triple.
+- **Not validated / deferred:** no native Linux x86_64 build, unit run,
+  integration run, ELF executable run or runtime validation was performed for
+  `1.134-beta`; the checklist and future VM commands are recorded in
+  `TODO_FOR_LINUX.md`. Historical `1.1-stable` Linux results do not validate
+  this milestone. No macOS, FreeBSD, 32-bit or non-x64 validation. No
+  cross-target executable linking or execution (runtime archive is
+  host-built); no cross sysroot/linker configuration. The full integration
+  suite was not rerun for this milestone; only the targeted platform filter
+  above was run. Capability overrides are compile-time contracts only;
+  `lib/std/terminal.nrqba` is the only capability-gated stdlib module and has
+  no POSIX backend yet. `@cfg` applies only to top-level imports/declarations.
+  No GPU or Nirqoba-Graphics work was performed; the separate
+  `Nirqoba-Graphics` repository was not duplicated, and the pre-existing
+  uncommitted GPU documentation changes in the workspace were left untouched.
+  See the `1.134-beta` sections of `TODO.md` and `TODO_FOR_LINUX.md`.
+
+---
+
 ## Version 1.129-beta
 
 ### Summary of Changes (since `1.125-beta`)
