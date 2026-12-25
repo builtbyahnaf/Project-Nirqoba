@@ -1,0 +1,314 @@
+module unicode;
+import result;
+
+// Unicode 15.1 text foundations.
+//
+// This module is independent of terminal rendering. It provides strict UTF-8
+// validation and decoding, UTF-8/UTF-16 encoding and decoding into caller
+// buffers, extended grapheme cluster segmentation (UAX #29, Unicode 15.1),
+// and terminal display-column width.
+//
+// Byte length, code-point count, grapheme-cluster count and display width are
+// distinct operations. `codepoint_count` is never a display width.
+//
+// Invalid UTF-8 is an explicit error: `utf8_valid` returns false, decode steps
+// return a negative status, and count/width/slice functions return -1 or an
+// error Result instead of guessing a replacement width.
+
+public const string UNICODE_VERSION = "15.1.0";
+
+extern "C" __cdecl int32 function nrq_unicode_utf8_validate(ptr byte data, int64 len);
+extern "C" __cdecl int32 function nrq_unicode_utf8_next(ptr byte data, int64 len, int64 index, ptr int32 out_cp);
+extern "C" __cdecl int64 function nrq_unicode_utf8_count_codepoints(ptr byte data, int64 len);
+extern "C" __cdecl int32 function nrq_unicode_utf8_encode(uint32 cp, ptr byte out, int32 capacity);
+extern "C" __cdecl int32 function nrq_unicode_utf16_decode(ptr uint16 data, int64 count, int64 index, ptr int32 out_cp);
+extern "C" __cdecl int32 function nrq_unicode_utf16_encode(uint32 cp, ptr uint16 out, int32 capacity);
+extern "C" __cdecl int64 function nrq_unicode_utf16_length(ptr byte data, int64 len);
+extern "C" __cdecl int32 function nrq_unicode_utf8_to_utf16(ptr byte data, int64 len, ptr uint16 out, int32 capacity);
+extern "C" __cdecl int32 function nrq_unicode_utf16_to_utf8(ptr uint16 data, int64 count, ptr byte out, int32 capacity);
+extern "C" __cdecl int64 function nrq_unicode_grapheme_count(ptr byte data, int64 len);
+extern "C" __cdecl int64 function nrq_unicode_grapheme_next(ptr byte data, int64 len, int64 index);
+extern "C" __cdecl int64 function nrq_unicode_grapheme_boundary(ptr byte data, int64 len, int64 cluster_index);
+extern "C" __cdecl int64 function nrq_unicode_codepoint_boundary(ptr byte data, int64 len, int64 codepoint_index);
+extern "C" __cdecl int32 function nrq_unicode_grapheme_width(ptr byte data, int64 len, int64 index);
+extern "C" __cdecl int64 function nrq_unicode_display_width(ptr byte data, int64 len);
+extern "C" __cdecl int32 function nrq_unicode_codepoint_width(uint32 cp);
+
+// Result of decoding one UTF-8 scalar at a byte offset.
+// status: 0 = decoded, 1 = end of text, -1 = invalid sequence,
+// -2 = truncated sequence, -3 = bad argument/index.
+public struct Utf8Decode {
+    public int status;
+    public int codepoint;
+    public int next_index;
+    public int byte_length;
+}
+
+// Result of decoding one UTF-16 scalar at a code-unit offset.
+// status: 0 = decoded, 1 = end of input, -1 = malformed/unpaired surrogate,
+// -2 = truncated high surrogate, -3 = bad argument/index.
+public struct Utf16Decode {
+    public int status;
+    public int codepoint;
+    public int next_index;
+    public int unit_length;
+}
+
+public struct GraphemeInfo {
+    public bool valid;
+    public int start_byte;
+    public int end_byte;
+    public int width;
+    public int cluster_index;
+}
+
+// Byte length of the UTF-8 view. This is always the encoded byte count.
+public int function byte_length(string text) {
+    return text.length;
+}
+
+// True only for well-formed UTF-8 (no overlong forms, surrogates, values above
+// U+10FFFF or truncated sequences).
+public bool function utf8_valid(string text) {
+    return nrq_unicode_utf8_validate(text, text.length as int64) == (1 as int32);
+}
+
+// Number of UTF-8 scalar values, or -1 for invalid UTF-8.
+public int function codepoint_count(string text) {
+    let int64 count = nrq_unicode_utf8_count_codepoints(text, text.length as int64);
+    if (count < (0 as int64) || count > (2147483647 as int64)) {
+        return 0 - 1;
+    }
+    return count as int;
+}
+
+// Decodes the scalar starting at `byte_index`. Invalid input reports a
+// negative status and leaves `next_index` at `byte_index`.
+public Utf8Decode function decode_utf8_at(string text, int byte_index) {
+    var int32 cp = 0 as int32;
+    let int32 step = nrq_unicode_utf8_next(text, text.length as int64, byte_index as int64, &cp);
+    if (step > (0 as int32)) {
+        return Utf8Decode {
+            status: 0,
+            codepoint: cp as int,
+            next_index: byte_index + (step as int),
+            byte_length: step as int
+        };
+    }
+    if (step == (0 as int32)) {
+        return Utf8Decode {
+            status: 1,
+            codepoint: 0,
+            next_index: byte_index,
+            byte_length: 0
+        };
+    }
+    let int status = (step == ((0 as int32) - (2 as int32))) ? (0 - 2) : (0 - 1);
+    return Utf8Decode {
+        status: status,
+        codepoint: 0,
+        next_index: byte_index,
+        byte_length: 0
+    };
+}
+
+// Encodes one scalar value as UTF-8 into `buffer` (capacity in bytes).
+// Returns 1..4 bytes written, -1 for a non-scalar value, -2 for a short buffer.
+public int function encode_utf8_into(int scalar, borrow mut ptr byte buffer, int capacity) {
+    return nrq_unicode_utf8_encode(scalar as uint32, buffer, capacity as int32) as int;
+}
+
+// Number of UTF-16 code units needed for `text`, or -1 for invalid UTF-8.
+public int function utf16_length(string text) {
+    let int64 length = nrq_unicode_utf16_length(text, text.length as int64);
+    if (length < (0 as int64) || length > (2147483647 as int64)) {
+        return 0 - 1;
+    }
+    return length as int;
+}
+
+// Encodes one scalar value as UTF-16 code units into `buffer`.
+// Returns 1 or 2 units written, -1 for a non-scalar value, -2 for a short
+// buffer. Surrogate pairs are written in little-endian code-unit order.
+public int function encode_utf16_into(int scalar, borrow mut ptr uint16 buffer, int capacity_units) {
+    return nrq_unicode_utf16_encode(scalar as uint32, buffer, capacity_units as int32) as int;
+}
+
+// Decodes one UTF-16 scalar at `index`, pairing a high surrogate with the
+// following low surrogate. Unpaired surrogates report -1; a high surrogate at
+// the end reports -2.
+public Utf16Decode function decode_utf16_at(borrow ptr uint16 units, int unit_count, int index) {
+    var int32 cp = 0 as int32;
+    let int32 step = nrq_unicode_utf16_decode(units, unit_count as int64, index as int64, &cp);
+    if (step > (0 as int32)) {
+        return Utf16Decode {
+            status: 0,
+            codepoint: cp as int,
+            next_index: index + (step as int),
+            unit_length: step as int
+        };
+    }
+    if (step == (0 as int32)) {
+        return Utf16Decode {
+            status: 1,
+            codepoint: 0,
+            next_index: index,
+            unit_length: 0
+        };
+    }
+    let int status = (step == ((0 as int32) - (2 as int32))) ? (0 - 2) : (0 - 1);
+    return Utf16Decode {
+        status: status,
+        codepoint: 0,
+        next_index: index,
+        unit_length: 0
+    };
+}
+
+// Converts UTF-8 text into caller-owned UTF-16 code units. Returns units
+// written, -1 for invalid UTF-8, -2 for a short buffer. No NUL is appended.
+public int function utf8_to_utf16(string text, borrow mut ptr uint16 out_units, int capacity_units) {
+    return nrq_unicode_utf8_to_utf16(text, text.length as int64, out_units, capacity_units as int32) as int;
+}
+
+// Converts UTF-16 code units into caller-owned UTF-8 bytes. Returns bytes
+// written, -1 for a malformed surrogate sequence, -2 for a short buffer.
+public int function utf16_to_utf8(borrow ptr uint16 units, int unit_count, borrow mut ptr byte out_bytes, int capacity_bytes) {
+    return nrq_unicode_utf16_to_utf8(units, unit_count as int64, out_bytes, capacity_bytes as int32) as int;
+}
+
+// Number of extended grapheme clusters (UAX #29, Unicode 15.1), or -1 for
+// invalid UTF-8.
+public int function grapheme_count(string text) {
+    let int64 count = nrq_unicode_grapheme_count(text, text.length as int64);
+    if (count < (0 as int64) || count > (2147483647 as int64)) {
+        return 0 - 1;
+    }
+    return count as int;
+}
+
+// Byte offset of the start of grapheme cluster `cluster_index`. The cluster
+// count itself maps to `text.length`. Returns -1 for invalid UTF-8 or an
+// out-of-range index.
+public int function grapheme_boundary(string text, int cluster_index) {
+    let int64 offset = nrq_unicode_grapheme_boundary(text, text.length as int64, cluster_index as int64);
+    if (offset < (0 as int64) || offset > (2147483647 as int64)) {
+        return 0 - 1;
+    }
+    return offset as int;
+}
+
+// Byte offset of the start of code point `codepoint_index`, or -1 when the
+// text is invalid UTF-8 or the index is out of range.
+public int function codepoint_boundary(string text, int codepoint_index) {
+    let int64 offset = nrq_unicode_codepoint_boundary(text, text.length as int64, codepoint_index as int64);
+    if (offset < (0 as int64) || offset > (2147483647 as int64)) {
+        return 0 - 1;
+    }
+    return offset as int;
+}
+
+// Byte offset of the next grapheme cluster boundary after the cluster starting
+// at `byte_index`. Returns -1 for invalid UTF-8 or a non-boundary offset.
+public int function grapheme_next(string text, int byte_index) {
+    let int64 next = nrq_unicode_grapheme_next(text, text.length as int64, byte_index as int64);
+    if (next < (0 as int64) || next > (2147483647 as int64)) {
+        return 0 - 1;
+    }
+    return next as int;
+}
+
+// Display width of the grapheme cluster starting at `byte_index`, or -1 for
+// invalid UTF-8 / a non-boundary offset.
+public int function grapheme_width_at(string text, int byte_index) {
+    return nrq_unicode_grapheme_width(text, text.length as int64, byte_index as int64) as int;
+}
+
+// Information about grapheme cluster `cluster_index`. `valid` is false when
+// the text is invalid UTF-8 or the index is out of range.
+public GraphemeInfo function grapheme_info(string text, int cluster_index) {
+    let int count = grapheme_count(text);
+    if (count < 0 || cluster_index < 0 || cluster_index >= count) {
+        return GraphemeInfo {
+            valid: false,
+            start_byte: 0,
+            end_byte: 0,
+            width: 0,
+            cluster_index: cluster_index
+        };
+    }
+    let int start = grapheme_boundary(text, cluster_index);
+    let int end = grapheme_boundary(text, cluster_index + 1);
+    let int width = grapheme_width_at(text, start);
+    if (start < 0 || end < 0 || width < 0) {
+        return GraphemeInfo {
+            valid: false,
+            start_byte: 0,
+            end_byte: 0,
+            width: 0,
+            cluster_index: cluster_index
+        };
+    }
+    return GraphemeInfo {
+        valid: true,
+        start_byte: start,
+        end_byte: end,
+        width: width,
+        cluster_index: cluster_index
+    };
+}
+
+// Total terminal display-column width, or -1 for invalid UTF-8. Controls and
+// zero-width characters contribute 0; wide East Asian and emoji clusters
+// contribute 2. This is never the same as code-point count for combining,
+// wide or emoji text.
+public int function display_width(string text) {
+    let int64 width = nrq_unicode_display_width(text, text.length as int64);
+    if (width < (0 as int64) || width > (2147483647 as int64)) {
+        return 0 - 1;
+    }
+    return width as int;
+}
+
+// Display width of one scalar value: 0 for controls, combining marks and
+// format characters; 2 for East Asian wide/fullwidth and default emoji
+// presentation; 1 otherwise; -1 for a non-scalar (surrogate or > U+10FFFF).
+public int function codepoint_width(int scalar) {
+    return nrq_unicode_codepoint_width(scalar as uint32) as int;
+}
+
+// Slice by code-point indices without splitting an encoded scalar. Returns
+// Err(1) for invalid UTF-8 and Err(2) for an out-of-range index pair.
+public Result<string_owned, int> function slice_codepoints(string text, int start_index, int end_index) {
+    if (!utf8_valid(text)) {
+        return result.err(1);
+    }
+    let int count = codepoint_count(text);
+    if (start_index < 0 || end_index < start_index || end_index > count) {
+        return result.err(2);
+    }
+    let int start_byte = codepoint_boundary(text, start_index);
+    let int end_byte = codepoint_boundary(text, end_index);
+    if (start_byte < 0 || end_byte < 0) {
+        return result.err(2);
+    }
+    return result.ok(string.slice(text, start_byte, end_byte));
+}
+
+// Slice by extended grapheme-cluster indices without splitting a cluster.
+// Returns Err(1) for invalid UTF-8 and Err(2) for an out-of-range index pair.
+public Result<string_owned, int> function slice_graphemes(string text, int start_cluster, int end_cluster) {
+    if (!utf8_valid(text)) {
+        return result.err(1);
+    }
+    let int count = grapheme_count(text);
+    if (start_cluster < 0 || end_cluster < start_cluster || end_cluster > count) {
+        return result.err(2);
+    }
+    let int start_byte = grapheme_boundary(text, start_cluster);
+    let int end_byte = grapheme_boundary(text, end_cluster);
+    if (start_byte < 0 || end_byte < 0) {
+        return result.err(2);
+    }
+    return result.ok(string.slice(text, start_byte, end_byte));
+}
