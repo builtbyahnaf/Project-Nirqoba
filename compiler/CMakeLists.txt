@@ -96,6 +96,11 @@ add_library(nirqoba_compiler_lib STATIC
   lib/Sema/TypeChecker.cpp
   lib/Sema/Comptime.cpp
 
+  # NVE (verification IR, integer domain, static verifier)
+  lib/NVE/VerificationIR.cpp
+  lib/NVE/IntegerDomain.cpp
+  lib/NVE/StaticVerifier.cpp
+
   # TIR
   lib/TIR/IR.cpp
   lib/TIR/Builder.cpp
