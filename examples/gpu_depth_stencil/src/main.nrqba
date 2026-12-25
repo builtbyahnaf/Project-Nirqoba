@@ -1,0 +1,446 @@
+// Depth/stencil example.
+//
+// Draws a near red triangle and then a far green triangle into a 64x64 color
+// target with a D24_UNORM_S8_UINT depth/stencil attachment. Depth test/write
+// (LESS) keeps the near color where the triangles overlap, and a stencil test
+// (EQUAL, reference 0) only passes because the render pass clears stencil to
+// zero. Color and the 24-bit depth aspect are read back and verified.
+// A second frame clears depth to 0.5 through `clear_depth_image` and verifies
+// the cleared depth values.
+// Run from this directory:
+//
+//   nirqoba run
+import result;
+import list;
+import fs;
+import gpu_types;
+import gpu_descriptor;
+import gpu_shader;
+import gpu_pipeline;
+import gpu_command;
+import gpu_sync;
+import gpu_vulkan;
+
+int function bool_status(result.Result<bool, int> value) {
+    switch (value) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+    return -1;
+}
+
+void function put_u32_le(borrow mut ptr uint8 dst, int offset, uint32 value) {
+    dst[offset] = (value & (0xFF as uint32)) as uint8;
+    dst[offset + 1] = ((value >> (8 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 2] = ((value >> (16 as uint32)) & (0xFF as uint32)) as uint8;
+    dst[offset + 3] = ((value >> (24 as uint32)) & (0xFF as uint32)) as uint8;
+}
+
+uint32 function read_u32_le(borrow ptr uint8 src, int offset) {
+    let uint32 b0 = src[offset] as uint32;
+    let uint32 b1 = (src[offset + 1] as uint32) << (8 as uint32);
+    let uint32 b2 = (src[offset + 2] as uint32) << (16 as uint32);
+    let uint32 b3 = (src[offset + 3] as uint32) << (24 as uint32);
+    return b0 | b1 | b2 | b3;
+}
+
+void function put_vertex(
+    borrow mut ptr uint8 dst, int base,
+    uint32 px, uint32 py, uint32 pz,
+    uint32 cr, uint32 cg, uint32 cb
+) {
+    put_u32_le(dst, base, px);
+    put_u32_le(dst, base + 4, py);
+    put_u32_le(dst, base + 8, pz);
+    put_u32_le(dst, base + 12, 0x3F800000 as uint32);
+    put_u32_le(dst, base + 16, cr);
+    put_u32_le(dst, base + 20, cg);
+    put_u32_le(dst, base + 24, cb);
+    put_u32_le(dst, base + 28, 0x3F800000 as uint32);
+}
+
+SyncBarrier function image_barrier(
+    GpuHandle image, int old_l, int new_l,
+    uint32 src_stage, uint32 dst_stage,
+    uint32 src_access, uint32 dst_access
+) {
+    return SyncBarrier {
+        resource: image, from_step: 0, to_step: 0, image: true,
+        src_stage: src_stage, dst_stage: dst_stage,
+        src_access: src_access, dst_access: dst_access,
+        old_layout: old_l, new_layout: new_l,
+        src_queue: GPU_QUEUE_GRAPHICS, dst_queue: GPU_QUEUE_GRAPHICS,
+        queue_transfer: false, hazard: GPU_HAZARD_NONE
+    };
+}
+
+int function load_shader(
+    borrow ptr VulkanGpu gpu, string path, borrow mut ptr GpuHandle out
+) {
+    let result.Result<ShaderModule, ShaderDiagnostic> parsed =
+        load_shader_module_file(path);
+    switch (parsed) {
+        case Result.Ok(ShaderModule meta): {
+            let result.Result<list.List<uint8>, int> raw = read_bytes(path);
+            switch (raw) {
+                case Result.Ok(list.List<uint8> bytes): {
+                    var list.List<uint8> shader_bytes = bytes;
+                    switch ((*gpu).create_shader_module(&meta, &shader_bytes)) {
+                        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+                        case Result.Err(int err): { return err; }
+                    }
+                }
+                case Result.Err(int err): { return err; }
+            }
+        }
+        case Result.Err(ShaderDiagnostic diag): { return diag.code; }
+    }
+    return 1;
+}
+
+int function make_image(
+    borrow ptr VulkanGpu gpu, int format, uint32 usage, int samples,
+    borrow mut ptr GpuHandle out
+) {
+    switch ((*gpu).create_image(ImageDesc {
+        width: 64 as uint32, height: 64 as uint32, depth: 1 as uint32,
+        mip_levels: 1 as uint32, array_layers: 1 as uint32,
+        format: format, usage: usage, samples: samples as uint32
+    })) {
+        case Result.Ok(GpuHandle h): { (*out) = h; return 0; }
+        case Result.Err(int err): { return err; }
+    }
+    return 1;
+}
+
+int function run_example(borrow ptr VulkanGpu gpu) {
+    var GpuHandle vert = handle_null();
+    var GpuHandle frag = handle_null();
+    let int s0 = load_shader(gpu, "assets/spv/quad.vert.spv", &vert);
+    let int s1 = load_shader(gpu, "assets/spv/quad.frag.spv", &frag);
+    print("shaders");
+    print(s0 + s1);
+    if (s0 + s1 != 0) { return 1; }
+
+    var GpuHandle layout = handle_null();
+    var int layout_rc = 0;
+    switch (DescriptorLayout.create(4)) {
+        case Result.Ok(DescriptorLayout dl): {
+            if (bool_status(dl.add_binding(DescriptorBinding {
+                binding: 0 as uint32, kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+                count: 1 as uint32,
+                stages: GPU_SHADER_VERTEX | GPU_SHADER_FRAGMENT
+            })) != 0) { return 1; }
+            switch ((*gpu).create_descriptor_layout(&dl)) {
+                case Result.Ok(GpuHandle h): { layout = h; }
+                case Result.Err(int err): { layout_rc = layout_rc + err; }
+            }
+        }
+        case Result.Err(int err): { layout_rc = layout_rc + err; }
+    }
+    print("layout");
+    print(layout_rc);
+    if (layout_rc != 0) { return 1; }
+
+    var GpuHandle vbuf = handle_null();
+    var int buf_rc = 0;
+    switch ((*gpu).create_buffer(BufferDesc {
+        size: 192 as uint64,
+        usage: GPU_BUFFER_USAGE_VERTEX | GPU_BUFFER_USAGE_TRANSFER_DST,
+        memory_hint: GPU_MEMORY_DEVICE
+    })) {
+        case Result.Ok(GpuHandle h): { vbuf = h; }
+        case Result.Err(int err): { buf_rc = buf_rc + err; }
+    }
+    print("buffer");
+    print(buf_rc);
+    if (buf_rc != 0) { return 1; }
+
+    var ptr uint8 vb = memory.allocate<uint8>(192);
+    if (vb == nullptr) { return 1; }
+    let uint32 red_r = 0x3F800000 as uint32;
+    let uint32 zero = 0x00000000 as uint32;
+    let uint32 green_g = 0x3F800000 as uint32;
+    let uint32 z_near = 0x3E800000 as uint32;
+    let uint32 z_far = 0x3F4CCCCD as uint32;
+    // Near red triangle, drawn first.
+    put_vertex(vb, 0, 0xBF400000 as uint32, 0xBF400000 as uint32, z_near,
+        red_r, zero, zero);
+    put_vertex(vb, 32, 0x3E800000 as uint32, 0xBF400000 as uint32, z_near,
+        red_r, zero, zero);
+    put_vertex(vb, 64, 0xBE800000 as uint32, 0x3F400000 as uint32, z_near,
+        red_r, zero, zero);
+    // Far green triangle, drawn second.
+    put_vertex(vb, 96, 0xBF000000 as uint32, 0xBF000000 as uint32, z_far,
+        zero, green_g, zero);
+    put_vertex(vb, 128, 0x3F000000 as uint32, 0xBF000000 as uint32, z_far,
+        zero, green_g, zero);
+    put_vertex(vb, 160, 0x00000000 as uint32, 0x3F000000 as uint32, z_far,
+        zero, green_g, zero);
+    let int upload = (*gpu).upload_buffer(vbuf, vb, 192);
+    memory.deallocate(vb);
+    print("upload");
+    print(upload);
+    if (upload != 0) { return 1; }
+
+    var GpuHandle image = handle_null();
+    var GpuHandle depth_image = handle_null();
+    let int i0 = make_image(gpu, GPU_FORMAT_RGBA8_UNORM,
+        GPU_IMAGE_USAGE_COLOR_ATTACHMENT | GPU_IMAGE_USAGE_TRANSFER_SRC,
+        1, &image);
+    let int i1 = make_image(gpu, GPU_FORMAT_D24_UNORM_S8_UINT,
+        GPU_IMAGE_USAGE_DEPTH_ATTACHMENT | GPU_IMAGE_USAGE_TRANSFER_SRC
+        | GPU_IMAGE_USAGE_TRANSFER_DST, 1, &depth_image);
+    print("images");
+    print(i0 + i1);
+    if (i0 + i1 != 0) { return 1; }
+
+    var GraphicsPipelineDesc pipe = pipeline_desc_default(vert, frag, layout);
+    var int pdesc = 0;
+    pdesc = pdesc + pipeline_desc_add_binding(&pipe, VertexBindingDesc {
+        binding: 0 as uint32, stride: 32 as uint32,
+        input_rate: GPU_VERTEX_RATE_VERTEX
+    });
+    pdesc = pdesc + pipeline_desc_add_attribute(&pipe, VertexAttributeDesc {
+        location: 0 as uint32, binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT, offset: 0 as uint32
+    });
+    pdesc = pdesc + pipeline_desc_add_attribute(&pipe, VertexAttributeDesc {
+        location: 1 as uint32, binding: 0 as uint32,
+        format: GPU_FORMAT_RGBA32_SFLOAT, offset: 16 as uint32
+    });
+    pdesc = pdesc + pipeline_desc_add_color_target(
+        &pipe, GPU_FORMAT_RGBA8_UNORM);
+    pdesc = pdesc + pipeline_desc_set_depth_target(
+        &pipe, GPU_FORMAT_D24_UNORM_S8_UINT);
+    pipe.depth_test = true;
+    pipe.depth_write = true;
+    pipe.depth_compare = GPU_COMPARE_LESS;
+    // Stencil test EQUAL against reference 0: fragments only pass when the
+    // render pass cleared the stencil aspect to 0 as requested.
+    var StencilOpState stencil = stencil_op_default();
+    stencil.compare = GPU_COMPARE_EQUAL;
+    stencil.fail_op = GPU_STENCIL_OP_KEEP;
+    stencil.pass_op = GPU_STENCIL_OP_KEEP;
+    stencil.depth_fail_op = GPU_STENCIL_OP_KEEP;
+    stencil.compare_mask = 255 as uint32;
+    stencil.write_mask = 255 as uint32;
+    stencil.reference = 0 as uint32;
+    pdesc = pdesc + pipeline_desc_set_stencil_state(
+        &pipe, true, stencil, stencil);
+    print("pipeline_desc");
+    print(pdesc);
+
+    var GpuHandle pipeline = handle_null();
+    switch ((*gpu).create_graphics_pipeline(pipe)) {
+        case Result.Ok(GpuHandle h): { pipeline = h; }
+        case Result.Err(int err): { print("pipeline_err"); print(err); return 1; }
+    }
+    print("pipeline");
+    print(handle_is_null(pipeline) ? 0 : 1);
+
+    var int frame_slot = 0;
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int chosen): { frame_slot = chosen; }
+        case Result.Err(int err): { print("begin_err"); print(err); return 1; }
+    }
+
+    switch (CommandList.create(16)) {
+        case Result.Ok(CommandList list): {
+            var int rc = 0;
+            rc = rc + list.begin();
+            rc = rc + list.begin_offscreen_pass(
+                image, handle_null(), depth_image,
+                0.0 as float, 0.0 as float, 0.0 as float, 1.0 as float,
+                1.0 as float, CMD_CLEAR_COLOR | CMD_CLEAR_DEPTH);
+            rc = rc + list.bind_graphics_pipeline(pipeline);
+            rc = rc + list.set_viewport(ViewportDesc {
+                x: 0.0 as float, y: 0.0 as float,
+                width: 64.0 as float, height: 64.0 as float,
+                min_depth: 0.0 as float, max_depth: 1.0 as float
+            });
+            rc = rc + list.set_scissor(0, 0, 64, 64);
+            rc = rc + list.bind_vertex_buffer(vbuf, 0 as uint32);
+            rc = rc + list.draw(
+                6 as uint32, 1 as uint32, 0 as uint32, 0 as uint32);
+            rc = rc + list.end_pass();
+            rc = rc + list.end();
+            rc = rc + (*gpu).execute_command_list(&list);
+            rc = rc + (*gpu).end_frame();
+            rc = rc + (*gpu).wait_slot(frame_slot);
+            rc = rc + list.mark_complete();
+            print("frame");
+            print(rc);
+            if (rc != 0) { return 1; }
+        }
+        case Result.Err(int err): { print("list_err"); print(err); return 1; }
+    }
+
+    var ptr uint8 pixels = memory.allocate<uint8>(16384);
+    var ptr uint8 depth_pixels = memory.allocate<uint8>(16384);
+    if (pixels == nullptr || depth_pixels == nullptr) { return 1; }
+    let int read_color = (*gpu).readback_image(image, pixels, 16384);
+    let int read_depth = (*gpu).readback_image(
+        depth_image, depth_pixels, 16384);
+    print("readback");
+    print(read_color + read_depth);
+    if (read_color != 0 || read_depth != 0) {
+        memory.deallocate(pixels);
+        memory.deallocate(depth_pixels);
+        return 1;
+    }
+    var int passed = 0;
+    // Corner keeps the clear color (0, 0, 0, 255).
+    let int corner = (2 * 64 + 2) * 4;
+    if ((pixels[corner] as int) <= 10
+        && (pixels[corner + 1] as int) <= 10
+        && (pixels[corner + 2] as int) <= 10
+        && (pixels[corner + 3] as int) >= 230) {
+        passed = passed + 1;
+    }
+    let int near_only = (32 * 64 + 20) * 4;
+    if ((pixels[near_only] as int) >= 200
+        && (pixels[near_only + 1] as int) <= 60
+        && (pixels[near_only + 2] as int) <= 60) {
+        passed = passed + 1;
+    }
+    // Overlap keeps the near red color over the later far green draw.
+    let int overlap = (32 * 64 + 28) * 4;
+    if ((pixels[overlap] as int) >= 200
+        && (pixels[overlap + 1] as int) <= 60
+        && (pixels[overlap + 2] as int) <= 60) {
+        passed = passed + 1;
+    }
+    let int far_only = (32 * 64 + 36) * 4;
+    if ((pixels[far_only + 1] as int) >= 200
+        && (pixels[far_only] as int) <= 60
+        && (pixels[far_only + 2] as int) <= 60) {
+        passed = passed + 1;
+    }
+    // D24S8 stores depth as a 24-bit normalized unorm: near depth 0.25 is
+    // about 0x3FFFFF, far depth 0.8 about 0xCCCCCC, clear 1.0 is 0xFFFFFF.
+    let uint32 near_depth = read_u32_le(
+        depth_pixels, (32 * 64 + 20) * 4) & (0x00FFFFFF as uint32);
+    if (near_depth > (0x00300000 as uint32)
+        && near_depth < (0x00500000 as uint32)) {
+        passed = passed + 1;
+    }
+    let uint32 far_depth = read_u32_le(
+        depth_pixels, (32 * 64 + 36) * 4) & (0x00FFFFFF as uint32);
+    if (far_depth > (0x00C00000 as uint32)
+        && far_depth < (0x00D00000 as uint32)) {
+        passed = passed + 1;
+    }
+    let uint32 clear_depth = read_u32_le(
+        depth_pixels, (2 * 64 + 2) * 4) & (0x00FFFFFF as uint32);
+    if (clear_depth >= (0x00FFF000 as uint32)) {
+        passed = passed + 1;
+    }
+    print("checks");
+    print(passed);
+    memory.deallocate(pixels);
+    memory.deallocate(depth_pixels);
+    if (passed != 7) { return 1; }
+
+    // Frame 2: the depth image layout is TRANSFER_SRC after readback.
+    // Transition it back to DEPTH_ATTACHMENT, clear depth to 0.5, then read.
+    var int frame2_slot = 0;
+    switch ((*gpu).begin_frame()) {
+        case Result.Ok(int chosen): { frame2_slot = chosen; }
+        case Result.Err(int err): { print("begin2_err"); print(err); return 1; }
+    }
+    switch (CommandList.create(16)) {
+        case Result.Ok(CommandList list): {
+            var int rc = 0;
+            rc = rc + list.begin();
+            rc = rc + list.barrier(image_barrier(
+                depth_image,
+                GPU_LAYOUT_TRANSFER_SRC, GPU_LAYOUT_DEPTH_ATTACHMENT,
+                GPU_STAGE_TOP, GPU_STAGE_TRANSFER,
+                GPU_ACCESS_NONE, GPU_ACCESS_TRANSFER_WRITE));
+            rc = rc + list.clear_depth_image(
+                depth_image, 0.5 as float, 7 as uint32);
+            rc = rc + list.end();
+            rc = rc + (*gpu).execute_command_list(&list);
+            rc = rc + (*gpu).end_frame();
+            rc = rc + (*gpu).wait_slot(frame2_slot);
+            rc = rc + list.mark_complete();
+            print("clear_frame");
+            print(rc);
+            if (rc != 0) { return 1; }
+        }
+        case Result.Err(int err): { print("list2_err"); print(err); return 1; }
+    }
+
+    var ptr uint8 cleared = memory.allocate<uint8>(16384);
+    if (cleared == nullptr) { return 1; }
+    let int clear_code = (*gpu).readback_image(
+        depth_image, cleared, 16384);
+    print("readback_cleared");
+    print(clear_code);
+    if (clear_code != 0) {
+        memory.deallocate(cleared);
+        return 1;
+    }
+    var int cpassed = 0;
+    let uint32 clear_near = read_u32_le(
+        cleared, (32 * 64 + 20) * 4) & (0x00FFFFFF as uint32);
+    let uint32 clear_far = read_u32_le(
+        cleared, (32 * 64 + 36) * 4) & (0x00FFFFFF as uint32);
+    let uint32 clear_corner = read_u32_le(
+        cleared, (2 * 64 + 2) * 4) & (0x00FFFFFF as uint32);
+    // 0.5 clears to about 0x800000 in the 24-bit depth aspect.
+    if (clear_near >= (0x007F0000 as uint32)
+        && clear_near <= (0x00810000 as uint32)) {
+        cpassed = cpassed + 1;
+    }
+    if (clear_far >= (0x007F0000 as uint32)
+        && clear_far <= (0x00810000 as uint32)) {
+        cpassed = cpassed + 1;
+    }
+    if (clear_corner >= (0x007F0000 as uint32)
+        && clear_corner <= (0x00810000 as uint32)) {
+        cpassed = cpassed + 1;
+    }
+    if (clear_near == clear_far && clear_far == clear_corner) {
+        cpassed = cpassed + 1;
+    }
+    print("clear_checks");
+    print(cpassed);
+    memory.deallocate(cleared);
+    if (cpassed != 4) { return 1; }
+
+    print("cleanup");
+    let int cleaned = bool_status((*gpu).release_resource(pipeline))
+        + bool_status((*gpu).release_resource(vbuf))
+        + bool_status((*gpu).release_resource(image))
+        + bool_status((*gpu).release_resource(depth_image))
+        + bool_status((*gpu).release_resource(vert))
+        + bool_status((*gpu).release_resource(frag))
+        + bool_status((*gpu).release_resource(layout));
+    print(cleaned);
+    print("live");
+    print((*gpu).live_resource_count());
+    if (cleaned != 0 || (*gpu).live_resource_count() != 0) { return 1; }
+    return 0;
+}
+
+int function main() {
+    switch (VulkanGpu.create(64)) {
+        case Result.Ok(VulkanGpu gpu): {
+            print("gpu_ready");
+            print(gpu.is_valid() ? 1 : 0);
+            let int status = run_example(&gpu);
+            print("shutdown");
+            print(gpu.shutdown());
+            if (status != 0) { return status; }
+            print("depth_stencil_example_ok");
+        }
+        case Result.Err(int err): {
+            print("gpu_unavailable");
+            print(err);
+            return 0;
+        }
+    }
+    return 0;
+}

@@ -1,0 +1,11 @@
+[package]
+name = "gpu_depth_stencil"
+version = "1.129.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "gpu_depth_stencil"
+path = "src/main.nrqba"
+
+[dependencies]
+gpu = { path = "../../lib/gpu" }
