@@ -401,12 +401,21 @@ Target profiles are resolved once before optimization and recorded as `nrqoba.ta
 - **[docs/vulkan-reference.md](docs/vulkan-reference.md)**: Hardware-accelerated Vulkan 1.x 3D foundation, dynamic loader, swapchain, SPIR-V pipeline, and `math3d` API reference.
 - **GPU layer guides:** [architecture](docs/gpu-architecture.md), [backends](docs/gpu-backends.md), [ownership and lifetime](docs/gpu-ownership-and-lifetime.md), [resources and descriptors](docs/gpu-resources-and-descriptors.md), [render graph](docs/gpu-render-graph.md), and [synchronization](docs/gpu-synchronization.md).
 - **[docs/readiness.md](docs/readiness.md)**: Prerelease readiness status and historical Phase 6 audit.
-- **[docs/compiler/cli.md](docs/compiler/cli.md)**: Full CLI reference, artifact ownership, and diagnostic codes.
+- **[docs/compiler/cli.md](docs/compiler/cli.md)**: Full CLI reference, artifact ownership, and diagnostic codes, including the `target` command and `--capability` overrides added in `1.134-beta`.
+- **[docs/compiler/target-model.md](docs/compiler/target-model.md)**: Target profiles (`portable`/`native`/`explicit`), the `TargetPlatform` model, host/target split, and compile-time platform builtins added in `1.134-beta`.
+- **[docs/compiler/conditional-compilation.md](docs/compiler/conditional-compilation.md)**: `@cfg(...)` predicates, combinators, parse-time exclusion of imports/declarations/`static_assert`, and diagnostics added in `1.134-beta`.
+- **[docs/compiler/capability-model.md](docs/compiler/capability-model.md)**: Compile-time capability catalog, default capability sets, capability-vs-OS identity and `--capability` overrides added in `1.134-beta`.
+- **[docs/compiler/platform-abstraction.md](docs/compiler/platform-abstraction.md)**: Layer boundaries and controlled abstractions for portable and OS-specific code added in `1.134-beta`.
+- **[docs/compiler/cross-compilation.md](docs/compiler/cross-compilation.md)**: Cross-target resolution, checking, IR/object emission verified on Windows x64, and unsupported cross-target linking (`NRQ5015`) added in `1.134-beta`.
+- **[docs/compiler/windows-support.md](docs/compiler/windows-support.md)** and **[docs/compiler/linux-support.md](docs/compiler/linux-support.md)**: Windows x64 support and limitations, and Linux support status with deferred validation for `1.134-beta`.
+- **[docs/portable-programming.md](docs/portable-programming.md)**: Practical guide to compiling portable code with `@cfg`, capabilities and the `platform` module added in `1.134-beta`.
+- **[docs/platform.md](docs/platform.md)**: `platform` standard module compile-time query reference added in `1.134-beta`.
 - **[docs/architecture/00-overview.md](docs/architecture/00-overview.md)**: Compiler pipeline and stage boundaries.
 - **[docs/memory-model/overview.md](docs/memory-model/overview.md)**: CDMM and hybrid memory model specification.
 - **[docs/KNOWN_DEFECTS.md](docs/KNOWN_DEFECTS.md)**: Defect tracker (including resolved `KD-001` and `KD-002`).
 - **[docs/VERSION_LOG_v1.md](docs/VERSION_LOG_v1.md)** and **[docs/VERSION_LOG_v2.md](docs/VERSION_LOG_v2.md)**: Chronological release logs through `1.0-stable` and the Nirqoba V2 releases.
-- **[TODO.md](TODO.md)**: Recorded macOS backend and validation gaps, installer-rebuild validation gap, process output text and Phase 18 process I/O limitations (including unvalidated Linux process/io mirror sources), async sync rollback and waiter-list limits, Phase 20 TOML file-loading/canonical-module/module-resolution validation limits, and networking, concurrency, readonly, pattern-matching, compile-time programming and closure capture/escape limitations.
+- **[TODO.md](TODO.md)**: Recorded macOS backend and validation gaps, installer-rebuild validation gap, process output text and Phase 18 process I/O limitations (including unvalidated Linux process/io mirror sources), async sync rollback and waiter-list limits, Phase 20 TOML file-loading/canonical-module/module-resolution validation limits, and networking, concurrency, readonly, pattern-matching, compile-time programming and closure capture/escape limitations, plus `1.134-beta` platform/conditional-compilation/cross-compilation limits.
+- **[TODO_FOR_LINUX.md](TODO_FOR_LINUX.md)**: Historical native Linux `1.1-stable` validation record and the deferred `1.134-beta` Linux checklist (native build, unit/integration validation, POSIX/terminal backend, capability/cross-target checks and future VM commands).
 
 ---
 
