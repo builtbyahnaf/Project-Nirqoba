@@ -12,6 +12,114 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.151-beta
+
+### Summary of Changes (since `1.147-beta`)
+
+Release label `1.147-beta` -> `1.151-beta`. This milestone hardens justified
+runtime, filesystem, compression, serialization and cleanup limits and records
+the unified HMMM + CDMM performance model with paired before/after stdlib
+measurements. Windows x64 is the only validated target; native Linux validation
+is deferred in `TODO_FOR_LINUX.md`, and macOS remains unsupported and
+unvalidated. HMMM (Hybrid Memory Management Model) is the lifetime policy
+implemented by CDMM, not a second allocator, collector or ownership model. No
+C++, Rust, Python or external-runtime workaround was used for Nirqoba
+functionality; no Altair or Nirqoba-Graphics change was made.
+
+### Changes in the release
+
+- **Opened-handle filesystem identity and truncation
+  (`runtime/include/nirqoba/runtime/fs_ops.h`, `runtime/src/fs.cpp`,
+  `runtime/src/fs_linux.cpp`, `lib/std/fs.nrqba`):** added
+  `nrq_fs_file_same(first, second, out_same)` and
+  `nrq_fs_file_truncate(file, size)` runtime APIs, exposed as std
+  `File.same_file(borrow ptr File)` and `File.truncate(int64)` returning
+  `Result<bool, int>` / `Result<int, int>` as appropriate. Windows uses
+  `GetFileInformationByHandle` for identity and `SetEndOfFile` while preserving
+  the current file offset; invalid handles/arguments and read-only truncation
+  return the underlying Win32 error code. Linux source uses
+  `fstat` (`st_dev`/`st_ino`) and `ftruncate`; it is not natively validated in
+  this milestone. Unit tests `HandleIdentityDetectsHardLinksAndDistinctFiles`
+  and `HandleTruncateResizesAndPreservesOffset` cover same-name, hard-link,
+  distinct-file, null/invalid argument, shrink, grow-to-zero-tail, preserved
+  offset and read-only denial, with `std_fs_handle_identity_truncate` covering
+  the std wrapper.
+- **Handle-safe GZIP overwrite of an existing destination
+  (`lib/std/compression.nrqba`):** `gzip_compress_file_with_buffer` now opens
+  the destination with `open_read() | open_write() | open_create()` (never
+  `open_truncate`), compares the already-open reader and writer handles with
+  `File.same_file`, rejects the alias with the destination untouched, and only
+  then truncates through the compared writer with `writer.truncate(0)` before
+  writing. The lexical absolute-path precheck remains for early user-facing
+  rejection, and the path-level identity precheck was removed. New fixture
+  `std_compression_gzip_truncate_existing` verifies that a shorter compressed
+  payload overwrites a longer stale destination without leaving a tail; the
+  existing same-path-alias fixture still passes. This removes the
+  check-then-open gap for the existing-destination overwrite path, not a claim
+  of an atomic compare-and-open primitive or general filesystem transaction.
+- **Direct string-builder range append
+  (`compiler/lib/Sema/TypeChecker.cpp`,
+  `compiler/lib/Lowering/TirToMlir.cpp`,
+  `runtime/include/nirqoba/runtime/string_ops.h`,
+  `runtime/src/string_windows.cpp`, `runtime/src/string_linux.cpp`):** added
+  compiler/runtime builtin
+  `string_builder.append_range(builder, text, start, length)` backed by
+  `nrq_string_builder_append_range`. It reserves and copies bytes directly
+  into the builder without allocating an intermediate slice; the caller
+  guarantees the range lies within the string, while the runtime ignores null
+  builders/text, negative start and non-positive length and does not perform
+  an extra `strlen` scan. Fixture `string_builder_append_range` covers valid
+  segments, zero/negative lengths, negative start and growth across appends.
+- **JSON index growth/shrink (`lib/std/json.nrqba`):** extracted slot-table
+  `index_rehash(new_capacity)` for growth and shrink so only occupied slots
+  are moved and order is preserved; growth and shrink now share it. Added
+  `INDEX_SHRINK_MIN_CAPACITY = 1024`: tables at or below 1024 slots are never
+  shrunk, while larger tables shrink when live entries fall to
+  `capacity / 64`, targeting the smallest power of two at least
+  `max(1024, index_used * 2)`. Removals invoke the shrink check. The
+  `std_json_index_invariants` fixture now populates 2500 keys, removes 2490
+  and checks preserved order, lookups and serialization, exercising the
+  large-index shrink-to-floor path.
+- **JSON checked serialization (`lib/std/json.nrqba`):** added a conservative
+  `may_be_unserializable` document hint set by public `make_string`,
+  `make_string_owned`, `object_set`, `object_set_owned` and non-finite
+  `make_number` without scanning text; parser-internal
+  `make_parsed_string`/`object_set_owned_parsed` leave it clear because the
+  full input was already validated as UTF-8. `try_stringify` uses a fused
+  strict encode/validate traversal (`write_node_strict`) for clean documents
+  and validates first for flagged documents so a late invalid value fails
+  before any formatted prefix is produced. `write_node` remains the unchecked
+  formatting path. Fixture `std_json_serialization_checked` gained its
+  missing `expect.json` and exercises valid/invalid documents.
+- **JSON segment copying (`lib/std/json.nrqba`):** escaped-string output and
+  parser plain segments now copy directly from source text with
+  `string_builder.append_range` instead of creating an intermediate slice per
+  segment.
+- **HMMM + CDMM performance model
+  (`docs/memory-model/hmmm-performance.md`,
+  `docs/memory-model/overview.md`):** documents HMMM as the system lifetime
+  policy implemented by CDMM, the deterministic-ownership default, CDMM
+  allocation substrate, selective GC compatibility, allocation/lifetime
+  policies, strategy-selection rules, compiler/runtime responsibilities,
+  ownership/cleanup/GC interaction, existing benchmark evidence and the paired
+  acceptance thresholds. No per-element runtime guards, hidden copies, hidden
+  allocation headers or refcounts were added where static ownership suffices.
+- **Documentation and evidence:** updated `docs/compression.md`,
+  `docs/serialization.md`, `docs/hashing.md`, `docs/cleanup.md` (§5a TIR
+  cleanup audit), `docs/TODO.md` (historical note plus complete
+  `1.151-beta` classification table and evidence), `TODO_FOR_LINUX.md`
+  (deferred native Linux checklist), `benchmarks/stdlib_perf/README.md`, new
+  `benchmarks/stdlib_perf/results-1.151-beta-windows-x64.json`, and this
+  release log. Historical TODO entries were preserved rather than deleted.
+- **Adjacent fixture enablement:** added missing `expect.json` files for
+  pre-existing `std_hash_digest_batching` and `std_json_mutation_positions`
+  fixtures after verifying their `0` + `_ok` output contracts, so the targeted
+  integration filter runs them instead of reporting missing-expectation
+  fixture errors.
+- **Release metadata (`CMakeLists.txt`, `README.md`):** version label bumped to
+  `1.151-beta`; README current-release/verification line, release paragraph,
+  release table row and documentation links updated.
+
 ## Version 1.147-beta
 
 ### Summary of Changes (since `1.143-beta`)
