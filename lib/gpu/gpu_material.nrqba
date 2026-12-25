@@ -48,7 +48,7 @@ public struct MaterialParameter {
     public uint32 size;
 }
 
-public struct MaterialDesc {
+public struct GpuMaterialDesc {
     public uint64 name_hash;
     public int name_length;
     public GraphicsPipelineDesc pipeline;
@@ -152,14 +152,14 @@ public bool function material_param_valid(MaterialParameter param) {
     return true;
 }
 
-public MaterialDesc function material_desc_default(
+public GpuMaterialDesc function material_desc_default(
     string name,
     GpuHandle vertex_shader,
     GpuHandle fragment_shader,
     GpuHandle pipeline_layout
 ) {
     let MaterialParameter zp = material_param_empty();
-    return MaterialDesc {
+    return GpuMaterialDesc {
         name_hash: shader_hash_text(name),
         name_length: name.length,
         pipeline: pipeline_desc_default(vertex_shader, fragment_shader, pipeline_layout),
@@ -169,7 +169,7 @@ public MaterialDesc function material_desc_default(
     };
 }
 
-public bool function material_desc_name_matches(MaterialDesc desc, string name) {
+public bool function material_desc_name_matches(GpuMaterialDesc desc, string name) {
     return desc.name_length == name.length
         && desc.name_hash == shader_hash_text(name);
 }
@@ -178,7 +178,7 @@ public bool function material_desc_name_matches(MaterialDesc desc, string name) 
 // parameter table, and layouts beyond `GPU_MATERIAL_MAX_PARAM_BYTES` are
 // rejected with `GPU_ERR_MATERIAL` or `GPU_ERR_CAPACITY`.
 public int function material_desc_add_param(
-    borrow mut ptr MaterialDesc desc, MaterialParameter param
+    borrow mut ptr GpuMaterialDesc desc, MaterialParameter param
 ) {
     if (!material_param_valid(param)) {
         return GPU_ERR_INVALID_ARGUMENT;
@@ -217,7 +217,7 @@ public int function material_desc_add_param(
 }
 
 public int function material_desc_find_param(
-    MaterialDesc desc, uint64 name_hash, int name_length
+    GpuMaterialDesc desc, uint64 name_hash, int name_length
 ) {
     var int i = 0;
     while (i < (desc.param_count as int)) {
@@ -231,7 +231,7 @@ public int function material_desc_find_param(
 }
 
 public result.Result<MaterialParameter, int> function material_desc_param_at(
-    MaterialDesc desc, int index
+    GpuMaterialDesc desc, int index
 ) {
     if (index < 0 || index >= (desc.param_count as int)) {
         return result.err(GPU_ERR_INVALID_ARGUMENT);
@@ -241,7 +241,7 @@ public result.Result<MaterialParameter, int> function material_desc_param_at(
 
 // Returns the packed byte offset of a named parameter, or -1 when absent.
 public int function material_desc_param_offset(
-    MaterialDesc desc, uint64 name_hash, int name_length
+    GpuMaterialDesc desc, uint64 name_hash, int name_length
 ) {
     let int index = material_desc_find_param(desc, name_hash, name_length);
     if (index < 0) {
@@ -253,7 +253,7 @@ public int function material_desc_param_offset(
 // Validates the pipeline description first (propagating `GPU_ERR_PIPELINE_*`
 // codes) and then the material name, parameter packing, duplicate names, and
 // total parameter bytes (`GPU_ERR_MATERIAL`).
-public int function validate_material_desc(MaterialDesc desc) {
+public int function validate_material_desc(GpuMaterialDesc desc) {
     if (desc.name_length <= 0) {
         return GPU_ERR_MATERIAL;
     }
@@ -309,7 +309,7 @@ uint64 function material_param_mix(uint64 state, MaterialParameter param) {
 
 // Deterministic 64-bit fingerprint covering the material name, packed
 // parameter layout, and the underlying pipeline description.
-public uint64 function material_desc_fingerprint(MaterialDesc desc) {
+public uint64 function material_desc_fingerprint(GpuMaterialDesc desc) {
     var uint64 h = 1469598103934665603 as uint64;
     h = material_mix(h, desc.name_hash);
     h = material_mix(h, desc.name_length as uint64);
@@ -327,7 +327,7 @@ public uint64 function material_desc_fingerprint(MaterialDesc desc) {
     return h;
 }
 
-public bool function material_desc_equal(MaterialDesc a, MaterialDesc b) {
+public bool function material_desc_equal(GpuMaterialDesc a, GpuMaterialDesc b) {
     if (a.name_hash != b.name_hash || a.name_length != b.name_length) {
         return false;
     }
@@ -436,7 +436,7 @@ public result.Result<bool, ShaderDiagnostic> function validate_material_shaders(
 // `validate_material_shaders`. A material-description failure is reported with
 // detail 12 and the underlying validation code.
 public result.Result<bool, ShaderDiagnostic> function validate_material_with_shaders(
-    MaterialDesc desc,
+    GpuMaterialDesc desc,
     borrow ptr DescriptorLayout layout,
     borrow ptr ShaderModule vertex,
     borrow ptr ShaderModule fragment
@@ -655,22 +655,22 @@ public GraphicsPipelineDesc function material_variant_key_apply(
 }
 
 public GraphicsPipelineDesc function material_variant_pipeline(
-    MaterialDesc material, MaterialVariantKey key
+    GpuMaterialDesc material, MaterialVariantKey key
 ) {
     return material_variant_key_apply(key, material.pipeline);
 }
 
-public MaterialDesc function material_variant_desc(
-    MaterialDesc material, MaterialVariantKey key
+public GpuMaterialDesc function material_variant_desc(
+    GpuMaterialDesc material, MaterialVariantKey key
 ) {
-    var MaterialDesc out_desc = material;
+    var GpuMaterialDesc out_desc = material;
     out_desc.pipeline = material_variant_key_apply(key, material.pipeline);
     return out_desc;
 }
 
 // Validates the variant key and the pipeline emitted for that variant.
 public int function material_variant_validate(
-    MaterialDesc material, MaterialVariantKey key
+    GpuMaterialDesc material, MaterialVariantKey key
 ) {
     if (!material_variant_key_valid(key)) {
         return GPU_ERR_MATERIAL;
@@ -679,7 +679,7 @@ public int function material_variant_validate(
 }
 
 public uint64 function material_variant_fingerprint(
-    MaterialDesc material, MaterialVariantKey key
+    GpuMaterialDesc material, MaterialVariantKey key
 ) {
     return material_desc_fingerprint(material_variant_desc(material, key));
 }

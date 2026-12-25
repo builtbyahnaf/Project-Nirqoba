@@ -87,7 +87,7 @@ int function check_shader_pair(
 }
 
 int function check_full_material(
-    MaterialDesc material,
+    GpuMaterialDesc material,
     borrow ptr DescriptorLayout layout,
     string tag,
     string vs_path,
@@ -317,7 +317,7 @@ int function run_material_checks(borrow ptr DescriptorLayout layout) {
     print(material_param_equal(pf, pi) ? 1 : 0);
 
     print("material");
-    var MaterialDesc m = material_desc_default("standard", vs, fs, pipe_layout);
+    var GpuMaterialDesc m = material_desc_default("standard", vs, fs, pipe_layout);
     print(validate_material_desc(m));
     print(pipeline_desc_add_color_target(&m.pipeline, GPU_FORMAT_RGBA8_UNORM));
     print(validate_material_desc(m));
@@ -391,7 +391,7 @@ int function run_material_checks(borrow ptr DescriptorLayout layout) {
     print(material_desc_find_param(m, p8.name_hash, 2));
 
     print("invalid");
-    var MaterialDesc bad = m;
+    var GpuMaterialDesc bad = m;
     bad.name_length = 0;
     print(validate_material_desc(bad));
     bad = m;
@@ -425,23 +425,23 @@ int function run_material_checks(borrow ptr DescriptorLayout layout) {
     bad.pipeline.targets.depth_format = GPU_FORMAT_D32_SFLOAT;
     bad.pipeline.depth_test = true;
     print(validate_material_desc(bad));
-    let MaterialDesc unnamed = material_desc_default("", vs, fs, pipe_layout);
+    let GpuMaterialDesc unnamed = material_desc_default("", vs, fs, pipe_layout);
     print(validate_material_desc(unnamed));
 
     print("identity");
-    let MaterialDesc m_copy = m;
+    let GpuMaterialDesc m_copy = m;
     print(material_desc_equal(m, m_copy) ? 1 : 0);
     print(material_desc_fingerprint(m) == material_desc_fingerprint(m_copy) ? 1 : 0);
     print(material_desc_fingerprint(m) == (0 as uint64) ? 1 : 0);
-    var MaterialDesc m_param_changed = m;
+    var GpuMaterialDesc m_param_changed = m;
     m_param_changed.params[0].kind = GPU_MATERIAL_PARAM_INT;
     print(material_desc_equal(m, m_param_changed) ? 1 : 0);
     print(material_desc_fingerprint(m) == material_desc_fingerprint(m_param_changed) ? 1 : 0);
-    var MaterialDesc m_pipe_changed = m;
+    var GpuMaterialDesc m_pipe_changed = m;
     m_pipe_changed.pipeline.cull_mode = GPU_CULL_BACK;
     print(material_desc_equal(m, m_pipe_changed) ? 1 : 0);
     print(material_desc_fingerprint(m) == material_desc_fingerprint(m_pipe_changed) ? 1 : 0);
-    var MaterialDesc m_name_changed = m;
+    var GpuMaterialDesc m_name_changed = m;
     m_name_changed.name_hash = m.name_hash ^ (1 as uint64);
     print(material_desc_equal(m, m_name_changed) ? 1 : 0);
     print(material_desc_fingerprint(m) == material_desc_fingerprint(m_name_changed) ? 1 : 0);
@@ -451,11 +451,11 @@ int function run_material_checks(borrow ptr DescriptorLayout layout) {
         "assets/spv/vs_pair.spv", "assets/spv/fs_pair.spv");
     check_full_material(m, layout, "full_shader_bad",
         "assets/spv/vs_pair.spv", "assets/spv/fs_bad_binding.spv");
-    var MaterialDesc bad_name = m;
+    var GpuMaterialDesc bad_name = m;
     bad_name.name_length = 0;
     check_full_material(bad_name, layout, "full_bad_material",
         "assets/spv/vs_pair.spv", "assets/spv/fs_pair.spv");
-    var MaterialDesc bad_pipe = m;
+    var GpuMaterialDesc bad_pipe = m;
     bad_pipe.pipeline.vertex_shader = handle_null();
     check_full_material(bad_pipe, layout, "full_bad_pipeline",
         "assets/spv/vs_pair.spv", "assets/spv/fs_pair.spv");
@@ -466,7 +466,7 @@ int function run_variant_checks() {
     let GpuHandle vs = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
     let GpuHandle fs = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
     let GpuHandle pipe_layout = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
-    var MaterialDesc base = material_desc_default("variant_base", vs, fs, pipe_layout);
+    var GpuMaterialDesc base = material_desc_default("variant_base", vs, fs, pipe_layout);
     print(pipeline_desc_add_color_target(&base.pipeline, GPU_FORMAT_RGBA8_UNORM));
     print(pipeline_desc_set_depth_target(&base.pipeline, GPU_FORMAT_D32_SFLOAT));
     print(pipeline_desc_set_color_blend(&base.pipeline, 0, GPU_BLEND_ADDITIVE));
@@ -483,7 +483,7 @@ int function run_variant_checks() {
     print(k0.depth_write ? 1 : 0);
     print(k0.polygon_mode);
     print(material_variant_validate(base, k0));
-    let MaterialDesc base_applied = material_variant_desc(base, k0);
+    let GpuMaterialDesc base_applied = material_variant_desc(base, k0);
     print(material_desc_equal(base, base_applied) ? 1 : 0);
     print(material_variant_fingerprint(base, k0) == material_desc_fingerprint(base) ? 1 : 0);
 
@@ -524,7 +524,7 @@ int function run_variant_checks() {
     print(material_variant_validate(base, k));
 
     print("variant_invalid");
-    var MaterialDesc nodepth = material_desc_default("nodepth", vs, fs, pipe_layout);
+    var GpuMaterialDesc nodepth = material_desc_default("nodepth", vs, fs, pipe_layout);
     print(pipeline_desc_add_color_target(&nodepth.pipeline, GPU_FORMAT_RGBA8_UNORM));
     print(material_variant_validate(nodepth, k));
     var MaterialVariantKey bad_unknown = material_variant_key_default();
