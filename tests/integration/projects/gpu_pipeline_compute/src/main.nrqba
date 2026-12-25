@@ -173,6 +173,39 @@ int function main() {
     print(pipeline_desc_equal(g, g_no_restart) ? 1 : 0);
     print(validate_graphics_pipeline_desc(g));
 
+    print("compute_cache");
+    switch (ComputePipelineCache.create(2)) {
+        case Result.Ok(ComputePipelineCache cc): {
+            print(cc.capacity());
+            print(cc.entry_count());
+            print(handle_is_null(cc.lookup(c)) ? 1 : 0);
+            let GpuHandle p1 = GpuHandle { index: 20 as uint32, generation: 1 as uint32 };
+            let GpuHandle p2 = GpuHandle { index: 21 as uint32, generation: 1 as uint32 };
+            let GpuHandle p3 = GpuHandle { index: 22 as uint32, generation: 1 as uint32 };
+            print(cc.insert(c, p1, lay));
+            let GpuHandle got = cc.lookup(c);
+            print(handle_equal(got, p1) ? 1 : 0);
+            print(cc.contains(diff_override) ? 1 : 0);
+            print(cc.insert(diff_override, p2, lay));
+            print(cc.insert(same_override, p3, lay));
+            print(cc.entry_count());
+            print(cc.hit_count() as int);
+            print(cc.eviction_count() as int);
+            print(cc.invalidate_pipeline(p3));
+            print(cc.entry_count());
+            print(cc.insert(c, p1, lay));
+            print(cc.invalidate_layout(lay));
+            print(cc.entry_count());
+            var ComputePipelineDesc invalid = compute_pipeline_desc_default(handle_null(), lay);
+            print(cc.insert(invalid, p1, lay));
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (ComputePipelineCache.create(0)) {
+        case Result.Ok(ComputePipelineCache cc): { print("unexpected"); }
+        case Result.Err(int err): { print(err); }
+    }
+
     print("pipeline_129_ok");
     return 0;
 }
