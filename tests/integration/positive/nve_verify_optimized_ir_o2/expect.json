@@ -1,0 +1,13 @@
+{
+  "mode": "build",
+  "args": [
+    "-O2"
+  ],
+  "expect_optimized_ir_contains": [
+    "!nirqoba.nve",
+    "NVE-MANIFEST-V1"
+  ],
+  "expect_optimized_ir_counts": {
+    "NVE-MANIFEST-V1": 1
+  }
+}

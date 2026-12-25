@@ -1,0 +1,10 @@
+{
+  "mode": "build",
+  "args": [
+    "--debug"
+  ],
+  "expect_ir_contains": [
+    "!nirqoba.nve",
+    "NVE-MANIFEST-V1"
+  ]
+}
