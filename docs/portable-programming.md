@@ -1,9 +1,10 @@
 # Portable Programming Guide
 
-**Status:** implemented guidance for `1.134-beta`, validated on Windows x64.
-Linux native validation is deferred (`TODO_FOR_LINUX.md`); the guidance below
-is about compile-time portability contracts, not a claim that every runtime
-backend has been revalidated.
+**Status:** implemented guidance for `1.134-beta`, extended for the
+`1.138-beta` nested `@cfg`, configuration-symbol and portable-overlay
+features. Validated on Windows x64. Linux native validation is deferred
+(`TODO_FOR_LINUX.md`); the guidance below is about compile-time portability
+contracts, not a claim that every runtime backend has been revalidated.
 
 This guide shows how to write Nirqoba code that targets the portable core and
 uses OS-specific features only where needed, using the platform model,
@@ -28,7 +29,17 @@ uses OS-specific features only where needed, using the platform model,
    example a build tool or diagnostics), use `host_os()`/`host_arch()` or
    `@cfg(host_os("..."))`; do not use target queries for host facts.
 5. **State assumptions as `static_assert`.** Pointer width, byte order and
-   required capabilities are cheap to check at compile time.
+   required capabilities are cheap to check at compile time. Use
+   `--cfg-symbol=<name>` plus `@cfg(config("..."))` for build-time feature
+   switches that are independent of the target identity.
+6. **Use overlays for one import name with per-target files.** When separate
+   files are clearer than conditional declarations, place them under
+   `lib/platform/<selector>/<module>.nrqba` (for example `common/`, `windows/`,
+   `linux/`, `windows-x86_64/`). Consumers keep the same unqualified
+   `import <module>;` on every target.
+7. **Keep target layouts target-specific.** Put `@cfg` on the fields of a
+   `@repr(C)` struct when a record differs by OS/ABI, and keep excluded
+   members out of overloads and interface conformance.
 
 ## Recipe 1: Compile-Time Platform Queries
 
@@ -123,9 +134,88 @@ public int function console_width() {
 
 Consumers import `platform_io` and call `console_width()` on every supported
 target. Because the Win32 import is inside `@cfg(os("windows"))`, a Linux
-build never tries to load `lib/win32`. Remember that `@cfg` guards only
-top-level declarations and imports; it cannot appear on statements inside a
-function.
+build never tries to load `lib/win32`. `@cfg` guards top-level declarations,
+imports and supported members (fields, methods, enum variants, interface and
+impl members); it cannot appear on statements inside a function.
+
+For a larger module with a separate file per target, keep the same import
+name and use a platform overlay instead:
+
+```text
+lib/platform/common/platform_io.nrqba   // portable fallback
+lib/platform/windows/platform_io.nrqba  // Win32 implementation
+lib/platform/linux/platform_io.nrqba    // POSIX implementation
+```
+
+```nirqoba
+import platform_io;   // picks the most specific applicable overlay
+```
+
+The resolver selects the applicable selector with the highest specificity
+(number of matched target components among OS, arch, ABI, environment), with
+`common` as the zero-specificity fallback. Only the winning file is loaded;
+other targets' files are never opened. Missing applicable implementations
+report `NRQ2020`, equal-specificity ties report `NRQ2019`, and import cycles
+are diagnosed as usual. See
+[compiler/platform-abstraction.md](compiler/platform-abstraction.md).
+
+## Recipe 3b: Target-Specific Fields and Members
+
+Put `@cfg` directly on struct fields, class/interface methods, impl methods
+and enum variants when the declaration stays conceptually the same but its
+shape depends on the target:
+
+```nirqoba
+@repr(C)
+public struct PlatformFile {
+    public int tag;
+
+    @cfg(os("windows"))
+    public int handle;
+
+    @cfg(os("linux"))
+    public int fd;
+}
+
+public class Device {
+    public int id;
+
+    @cfg(os("windows"))
+    public int function open_handle() { return id; }
+
+    @cfg(os("linux"))
+    public int function open_fd() { return id; }
+}
+```
+
+Excluded fields do not enter layout, alignment, padding or offsets; excluded
+methods do not enter overload resolution or interface conformance; excluded
+enum variants do not enter discriminants or runtime representation. Using an
+excluded member reports `NRQ2017` with the target triple and predicate. Two
+active members with the same name/signature report `NRQ2018`.
+
+## Recipe 3c: Configuration Symbols
+
+Use `--cfg-symbol=<name>` for opt-in compile-time switches that are not
+target facts:
+
+```nirqoba
+@cfg(config("fast_path"))
+public int function tile_width() { return 16; }
+
+@cfg(not(config("fast_path")))
+public int function tile_width() { return 8; }
+```
+
+```text
+nirqoba check main.nrqba
+nirqoba check --cfg-symbol=fast_path main.nrqba
+nirqoba target --cfg-symbol=fast_path
+```
+
+`config(...)` is independent of OS, arch, ABI and capabilities: passing
+`--cfg-symbol` never changes the target triple, layout rules or linker
+behavior. Invalid or missing symbol values are `NRQ5002` (exit 2).
 
 ## Recipe 4: Verify Cross-Target Selection Without a Cross Toolchain
 
@@ -174,6 +264,11 @@ in portable source unless you gate it with `@cfg(os("windows"))`.
 | Assuming `--capability=-terminal` changes runtime behavior | Overrides affect the compile-time contract only | Gate declarations with `@cfg` so removed features are not called |
 | Using `os("windows")` for a capability question | Locks the abstraction to one OS and misses future targets | Use `capability("...")` when the facility is catalogued |
 | Using `target_os()` in host-side build logic | Mixes target and build machine | Use `host_os()`/`host_arch()`/`host_triple()` |
+| Using `@cfg` on a statement inside a function | Statement-level conditionals are not supported | Move the branch into conditional functions or methods |
+| Two active arms after filtering | Duplicate active declarations/members are `NRQ2018` | Make predicates mutually exclusive (`not(...)`) or use a more specific selector |
+| Relying on overlay directory order when selectors tie | Equal specificity is ambiguous (`NRQ2019`) | Use one selector or add a more specific component |
+| Expecting `--cfg-symbol` to change target identity or linked libraries | Config symbols are compile-time toggles only | Gate declarations with `@cfg(config("..."))` and keep target facts separate |
+| Passing an unknown `config("...")` name | It is simply false, not an error | Check exact symbol spelling; invalid symbol syntax is `NRQ2015` in source and `NRQ5002` on the CLI |
 
 ## Portability Status of Existing Stdlib Modules
 
@@ -183,5 +278,8 @@ already have Windows and Linux implementations as recorded in
 `docs/system-programming.md`, `docs/io.md`, `docs/networking.md` and
 `docs/concurrency.md`; they are the preferred portable surface over direct
 Win32 imports. `terminal` is the first module with a capability contract and
-is Windows-only today. Linux validation of the `1.134-beta` compiler changes
-is tracked in `TODO_FOR_LINUX.md`.
+is Windows-only today. `examples/portable/` is a complete runnable source tree
+covering conditional fields, conditional interfaces/impls, conditional
+imports, overlays, capability selection, cross-target checks and diagnostics.
+Linux validation of the `1.138-beta` compiler changes is tracked in
+`TODO_FOR_LINUX.md`.
