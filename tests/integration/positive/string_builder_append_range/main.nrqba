@@ -1,0 +1,27 @@
+// Bounded builder appends copy directly from the source string without
+// allocating an intermediate slice. Covers offsets, empty ranges, repeated
+// growth past the initial capacity and mixed calls with plain append.
+int function main() {
+    var sb = string_builder.new();
+    string_builder.append(sb, "0123456789");
+    string_builder.append_range(sb, "abcdef", 1, 3);
+    string_builder.append_range(sb, "abcdef", 0, 0);
+    string_builder.append_range(sb, "abcdef", -2, 4);
+    string_builder.append_range(sb, "abcdef", 2, -3);
+    string_builder.append_range(sb, "abcdef", 4, 2);
+    string_builder.append(sb, "|");
+    let string_owned first = string_builder.build(sb);
+    print(first);
+
+    var wide = string_builder.new();
+    var int i = 0;
+    while (i < 40) {
+        string_builder.append_range(wide, "0123456789", i % 4, 5);
+        i = i + 1;
+    }
+    let string_owned grown = string_builder.build(wide);
+    print(grown.length);
+    print(string.slice(grown, 0, 20) == "01234123452345634567");
+    print(string.slice(grown, 180, 200) == "01234123452345634567");
+    return 0;
+}
