@@ -2,13 +2,17 @@
 
 **Author:** Muhammad Tahmid Ahnaf (@builtbyahnaf)
 
-**Status:** introduced in `1.117-beta`. The backend-independent layers are
+**Status:** introduced in `1.117-beta` (resource/descriptor/sync/graph/shader
+foundation and compute backend) and extended in `1.125-beta` (command
+recording, graphics pipelines, render passes, offscreen and swapchain
+presentation, multi-frame orchestration). The backend-independent layers are
 validated on Windows x64 by CPU-only fixtures; the Vulkan backend is validated
-on Windows x64 against a real Intel Iris Xe device (see
-[gpu-validation-matrix.md](gpu-validation-matrix.md)). Native Linux x86_64
-validation was not run for this milestone, and no Vulkan SDK, validation layers,
-or GLSL compiler were installed in the validation environment. See
-[gpu-limitations.md](gpu-limitations.md) and `TODO.md` for what is not claimed.
+on Windows x64 against a real Intel Iris Xe device. Native Linux x86_64
+validation was not run, and no Vulkan SDK, validation layers, or GLSL compiler
+were installed in the validation environment. See
+[gpu-validation-matrix.md](gpu-validation-matrix.md),
+[gpu-limitations.md](gpu-limitations.md), and `TODO.md` for what is not
+claimed.
 
 This document explains how Nirqoba's GPU foundation is organised: which modules
 exist under `lib/gpu/`, what each one owns, how they depend on each other, how
@@ -17,7 +21,7 @@ guides in this series.
 
 ## Goals
 
-The `1.117-beta` milestone builds a GPU foundation that is:
+The `1.117-beta` and `1.125-beta` milestones build a GPU layer that is:
 
 - **Backend-independent in its public surface.** Handles, descriptors, resource
   metadata, synchronization planning, the render graph, asset metadata, and
@@ -33,37 +37,52 @@ The `1.117-beta` milestone builds a GPU foundation that is:
 - **Reusable by future backends.** The pure layers describe what a backend must
   do; `gpu_vulkan.nrqba` is one implementation of that contract, not a
   privileged part of the vocabulary.
+- **Execution without hidden work.** Command lists record backend-independent
+  operations into fixed-capacity buffers with no allocation during playback;
+  graphics pipelines, render passes, swapchains, and frames are validated
+  before submission and failures leave a diagnosable, recoverable state.
+- **Presentation through the existing window layer.** Surfaces and swapchains
+  are owned by `lib/gpu`; the Win32 bridge adapts the existing
+  `win32.NativeWindow` instead of introducing a competing window framework.
 
 ## Layer map
 
 | Module | Lines | Responsibility | Depends on a backend? |
 |---|---:|---|---|
-| `lib/gpu/gpu_types.nrqba` | 350 | Handles, status codes, kinds, states, usage/format/layout/stage/access/shader/descriptor/queue vocabulary, descriptor structs, validation helpers, Vulkan value translation | No |
+| `lib/gpu/gpu_types.nrqba` | 381 | Handles, status codes `0..44`, kinds `1..18`, states, usage/format/layout/stage/access/shader/descriptor/queue vocabulary, descriptor structs, validation helpers, Vulkan value translation | No |
 | `lib/gpu/gpu_resource.nrqba` | 626 | `ResourceRegistry`: generation-tagged slots, lifecycle states, dependencies, in-flight serials, retirement, reclamation, shutdown, leak counters | No |
 | `lib/gpu/gpu_descriptor.nrqba` | 699 | `DescriptorLayout`, `DescriptorPool`, binding declarations, FNV-1a layout signatures, set allocation batching, write validation shared by every backend | No |
 | `lib/gpu/gpu_sync.nrqba` | 943 | Hazard vocabulary, barrier shape/redundancy/coverage checks, `SyncTracker`, `SyncTimeline` | No |
 | `lib/gpu/gpu_graph.nrqba` | 1203 | `RenderGraph`, dependency inference, deterministic topological order, barrier planning, lifetimes, transient aliasing, diagnostics | No (uses `SyncTracker`) |
 | `lib/gpu/gpu_asset.nrqba` | 2282 | `AssetRegistry` (image/mesh/material metadata), OBJ and `.nrmat` parsers, `UploadQueue` | No (uses `gpu_sync`) |
 | `lib/gpu/gpu_shader.nrqba` | 2142 | SPIR-V validation and reflection, `ShaderModule`, `ShaderCache`, optional GLSL toolchain wrapper | No (probes external tools only when asked) |
-| `lib/gpu/gpu_vulkan.nrqba` | 5207 | Headless Vulkan instance/device, queues, command rings, timeline, native resources, transfer, descriptors, compute pipelines and dispatch | Yes (Vulkan) |
-| `lib/gpu/gpu.nrqba` | 24 | Documentation facade for the `gpu` package | No |
-| `lib/gpu/Nirqoba.toml` | — | Package manifest (`gpu` 1.117.0) | — |
+| `lib/gpu/gpu_command.nrqba` | 791 | `CommandList` recording into a fixed-capacity op/payload buffer, state machine (`NEW`/`RECORDING`/`READY`/`SUBMITTED`/`COMPLETE`/`INVALID`), record-time sequence validation, `CommandDiagnostic`, payload access | No |
+| `lib/gpu/gpu_pipeline.nrqba` | 779 | `GraphicsPipelineDesc`, vertex bindings/attributes, `RenderTargetLayout`, topology/cull/blend/depth vocabulary, descriptor helpers and validation, `GraphicsPipelineCache` (round-robin eviction, layout invalidation) | No |
+| `lib/gpu/gpu_presentation.nrqba` | 515 | `SurfaceCaps`, `SwapchainConfig`, format/present-mode/extent selection, `PresentationState` (acquire/present/resize/minimize/out-of-date tracking) | No |
+| `lib/gpu/gpu_frame.nrqba` | 537 | `FrameScheduler` (slots, frames in flight, per-slot state, abort/resize/wait bookkeeping), `FrameResources` (per-slot resource and framelocal tracking) | No |
+| `lib/gpu/gpu_win32.nrqba` | 34 | Adapts `win32.NativeWindow` into a `VulkanGpu` surface through the existing window layer (projects also depend on `win32`) | Yes (win32 + Vulkan) |
+| `lib/gpu/gpu_vulkan.nrqba` | 10034 | Vulkan instance/device bootstrap with optional surface/swapchain extensions, queues, command rings, timeline, native resources, transfer, descriptors, compute and graphics pipelines, render-pass cache, command-list playback, swapchain/surface management, frame lifecycle and presentation | Yes (Vulkan) |
+| `lib/gpu/gpu.nrqba` | 7 | Documentation facade for the `gpu` package | No |
+| `lib/gpu/Nirqoba.toml` | — | Package manifest (`gpu` 1.125.0) | — |
 
-Line counts are from the `1.117-beta` tree and are given only to convey relative
-size.
+Line counts are from the `1.125-beta` tree and are given only to convey relative
+size. `gpu_win32` is an optional module inside the package; its `win32` imports
+only resolve for projects that also depend on the `win32` package.
 
 ## Dependency direction
 
 ```
                      gpu_types  (vocabulary + value translation)
-                    /    |    \        \
-        gpu_resource  gpu_sync  gpu_descriptor
-             |          |  \          |
-        gpu_descriptor  |   gpu_graph |
-             \          |      |      /
-              \      gpu_asset    /
-               \        |        /
-                ---- gpu_vulkan ----
+                    /    |    \        \          \
+        gpu_resource  gpu_sync  gpu_descriptor  gpu_command  gpu_presentation
+             |          |  \          |             |
+        gpu_descriptor  |   gpu_graph |         gpu_pipeline
+             \          |      |      /             |
+              \      gpu_asset    /               gpu_frame
+               \        |        /                   |
+                ---- gpu_vulkan  <------------------+
+                        |
+                    gpu_win32  (also imports win32)
 ```
 
 Concretely:
@@ -79,10 +98,21 @@ Concretely:
   and reads image files through the standard-library `image` package.
 - `gpu_shader` is deliberately standalone: it needs `gpu_descriptor` only for
   `ShaderModule.validate_layout`.
+- `gpu_command` records operations using only `gpu_types` (handles, viewport
+  and barrier values, `GPU_ERR_COMMAND_*`) and has no Vulkan dependency.
+- `gpu_pipeline` depends on `gpu_types` for pipeline and render-target
+  descriptions, validation, and the CPU pipeline cache.
+- `gpu_presentation` and `gpu_frame` depend only on `gpu_types`; they model
+  swapchain policy, frames in flight, and per-slot resources without touching a
+  surface or queue.
 - `gpu_vulkan` is the only module that imports Vulkan bindings; it reuses
   `vulkan_types` from `lib/vulkan/types.nrqba` and the low-level loader from
   `lib/vulkan/vulkan.nrqba`, then adds its own dispatch table for the extended
-  entry points it needs.
+  entry points it needs (now including surface/swapchain, render pass,
+  framebuffer, graphics pipeline, and draw commands).
+- `gpu_win32` imports `gpu_vulkan` and the existing `win32` package to bridge a
+  `win32.NativeWindow` into a surface; it is the only GPU module that touches a
+  windowing API.
 
 The existing `vulkan.VulkanInstance` and `vulkan.VulkanDevice` classes were left
 unchanged: their layouts are constructed explicitly by existing fixtures and
@@ -96,14 +126,18 @@ the legacy wrapper requires.
 `GpuHandle` is a `{ index, generation }` pair. Index `0` is the null handle.
 The generation advances whenever a slot is reused, which lets the registry tell
 a repeated release of the same handle apart from a handle whose slot now belongs
-to a different resource. Status codes are stable integers `0..32`; they are
+to a different resource. Status codes are stable integers `0..44`: the
+`1.117-beta` vocabulary `0..32` plus execution/presentation codes `33..44`
+(`GPU_ERR_COMMAND_STATE` through `GPU_ERR_SWAPCHAIN_MINIMIZED`). They are
 listed in [gpu-diagnostics.md](gpu-diagnostics.md).
 
 Concept types in `gpu_types`:
 
 - **Buffer usage bits** (`GPU_BUFFER_USAGE_*`), **image usage bits**
-  (`GPU_IMAGE_USAGE_*`), **formats** (`GPU_FORMAT_*`, seven concrete formats
-  plus `UNKNOWN`), **layouts** (`GPU_LAYOUT_*`), **stages** (`GPU_STAGE_*`),
+  (`GPU_IMAGE_USAGE_*`), **formats** (`GPU_FORMAT_*`, ten concrete formats
+  including `RGBA8`/`BGRA8` UNORM/SRGB, `R32`/`RG32`/`RGB32`/`RGBA32` float,
+  `R32_UINT`, and `D32_SFLOAT`, plus `UNKNOWN`), **layouts** (`GPU_LAYOUT_*`),
+  **stages** (`GPU_STAGE_*`),
   **access bits** (`GPU_ACCESS_*`), **shader stages** (`GPU_SHADER_*`),
   **descriptor kinds** (`GPU_DESCRIPTOR_*`), **queue classes**
   (`GPU_QUEUE_*`), **memory hints** (`GPU_MEMORY_*`), and **sampler filter /
@@ -191,26 +225,86 @@ Details: [gpu-render-graph.md](gpu-render-graph.md),
 
 Details: [gpu-assets.md](gpu-assets.md) and [gpu-shaders.md](gpu-shaders.md).
 
+## Execution and presentation layer (`1.125-beta`)
+
+On top of the foundation the `1.125-beta` milestone adds four CPU-side policy
+modules and the matching Vulkan implementation:
+
+- **Command recording (`gpu_command`).** `CommandList.create(capacity)` owns a
+  fixed-capacity op array and a byte payload buffer. Recording calls encode
+  begin/end pass (swapchain or offscreen, with optional color/depth clear),
+  graphics/compute pipeline bind, descriptor-set bind, push constants,
+  viewport, scissor, vertex/index buffer bind, draw, draw-indexed, dispatch,
+  buffer/image copies, and barriers. Record-time validation enforces pass and
+  pipeline state, supported ranges, and payload limits; the first failure
+  records a `CommandDiagnostic` (`code`, `state`, `op_count`, `error_op`,
+  `operation`) and leaves the list `RECORDING` until the caller calls
+  `invalidate(code)` or `reset()`. Lists move
+  `NEW -> RECORDING -> READY -> SUBMITTED -> COMPLETE`, with `reset()` allowed
+  from `COMPLETE`/`INVALID` (or after explicit `invalidate`).
+- **Graphics pipelines (`gpu_pipeline`).** `GraphicsPipelineDesc` describes
+  vertex shader/fragment shader/descriptor layout, vertex bindings (4) and
+  attributes (8), input topology, cull mode, front face, polygon mode, depth
+  test/write and compare, blend mode, and a `RenderTargetLayout` of up to four
+  color targets and an optional depth target, with samples. Validation rejects
+  unsupported formats, mismatched counts, and `samples != 1` with specific
+  codes. `GraphicsPipelineCache` keys validated descriptions, counts hits,
+  misses, inserts, evictions, and invalidations, and is informed by the backend
+  when a pipeline or descriptor layout is released.
+- **Presentation policy (`gpu_presentation`).** `SurfaceCaps` captures surface
+  formats, present modes, extent bounds, and image-count bounds.
+  `preferred_surface_format`, `select_surface_format`, `resolve_present_mode`,
+  `resolve_extent`, and `resolve_swapchain_config` make deterministic choices.
+  `PresentationState` tracks acquired/presented/resized/minimized/out-of-date
+  state and counters without calling Vulkan.
+- **Frame orchestration (`gpu_frame`).** `FrameScheduler` owns up to
+  `GPU_FRAME_MAX_IN_FLIGHT` (4) slots with configurable frames in flight
+  (default 2), validates begin/end/present/abort/wait/resize transitions, and
+  keeps counters and diagnostics. `FrameResources` tracks the handles bound to
+  each slot as per-frame resources or framelocals so they can be released when
+  the slot is reclaimed.
+
+The Vulkan backend implements the execution side: `create_graphics_pipeline`
+(cached, with native render pass and pipeline layout), `execute_command_list`
+(validated playback with layout overlays and per-frame touched-resource
+tracking), `create_win32_surface`/`create_swapchain`/`swapchain_recreate`/
+`swapchain_resize` (surface/swapchain lifecycle), `begin_frame`/`end_frame`/
+`abort_frame`/`present_frame`/`wait_slot`/`wait_all_frames`/`request_resize`/
+`set_frames_in_flight` (frame lifecycle with acquire, submit, present, fence
+waits, and resize-aware recreation), and `bind_frame_resource`/
+`bind_frame_local` (per-frame resource registration). `gpu_win32` bridges
+`win32.NativeWindow` into this path. See
+[gpu-execution-and-presentation.md](gpu-execution-and-presentation.md).
+
 ## Vulkan backend isolation
 
 `lib/gpu/gpu_vulkan.nrqba` contains everything that names Vulkan:
 
 - A self-contained dispatch table (`GpuVkInstance`, `GpuVkDevice`) for the
   extended entry points the backend needs (buffers, images, views, samplers,
-  memory, descriptors, shader modules, pipeline layouts, compute pipelines,
-  command pools and buffers, semaphores, fences). Its function-pointer types are
-  prefixed (`GpuPFN_*`) so they never collide with loader aliases.
-- Headless instance bootstrap, physical-device selection (discrete GPU
-  preferred, else device 0), one queue per available class (graphics, compute,
-  transfer), per-queue command pools with 4-deep command-buffer rings, and one
-  internal timeline semaphore.
+  memory, descriptors, shader modules, pipeline layouts, compute and graphics
+  pipelines, command pools and buffers, semaphores, fences, surfaces,
+  swapchains, render passes, framebuffers, and draw/render-pass commands). Its
+  function-pointer types are prefixed (`GpuPFN_*`) so they never collide with
+  loader aliases.
+- Instance/device bootstrap that negotiates `VK_KHR_surface` + platform surface
+  extension (currently `VK_KHR_win32_surface`) and `VK_KHR_swapchain` when
+  available, and falls back to a headless core-only instance/device otherwise.
+  `supports_presentation()` reports whether the surface path is usable.
+- Physical-device selection (discrete GPU preferred, else device 0), one queue
+  per available class (graphics, compute, transfer), per-queue command pools
+  with 4-deep command-buffer rings, and one internal timeline semaphore.
+  Separate per-frame command buffers, fences, and acquire semaphores
+  (`GPU_FRAME_MAX_IN_FLIGHT = 4` slots) drive the frame lifecycle.
 - Native creation and destruction for buffers, images, image views, samplers,
-  descriptor layouts/pools/sets, shader modules, and compute pipelines, all
-  recorded in one `ResourceRegistry` with slots holding both public metadata
-  and native handles.
+  descriptor layouts/pools/sets, shader modules, compute and graphics
+  pipelines, surfaces, swapchains, cached render passes, temporary offscreen
+  framebuffers, all recorded in one `ResourceRegistry` with slots holding both
+  public metadata and native handles.
 - Upload/readback through host-coherent staging buffers executed on the
   transfer queue, barrier application (including queue-ownership transfers and
-  layout overlays), compute dispatch, and ordered shutdown.
+  layout overlays), compute dispatch, graphics command-list playback, and
+  ordered shutdown.
 
 The backend surface and its constraints are described in
 [gpu-backends.md](gpu-backends.md).
@@ -225,6 +319,16 @@ The backend surface and its constraints are described in
 - Operation-time scratch memory is allocated per call (for example barrier
   overlays or barrier copies) and freed before returning; graph barriers and
   plan arrays are owned by the plan.
+- Command recording (`CommandList`) allocates one op array and one payload
+  array at creation; every `record` call writes into them, and playback
+  (`execute_command_list`) performs no allocation on the recording path. The
+  only per-pass allocation during playback is the temporary framebuffer
+  attachment array for offscreen passes (`create_temp_framebuffer`), bounded by
+  `VULKAN_GPU_MAX_TEMP_FBS = 16` per frame slot.
+- Frame, pipeline-cache, render-pass-cache, touched-resource, and swapchain
+  arrays have fixed compile-time capacities (`32` frame resources per slot,
+  `128` pipeline cache entries, `64` cached render passes, `128` touched
+  handles per slot, `16` swapchain images, `4` frames in flight).
 - Layout signatures, reflection hashes, plan signatures, asset hashes, and
   cache keys use 64-bit FNV-1a over explicitly ordered bytes/words, never over
   struct padding.
@@ -235,12 +339,17 @@ The backend surface and its constraints are described in
 
 - `lib/gpu` is on the compiler's default module search path, so
   `import gpu_types;` and friends resolve without extra flags.
-- `lib/gpu/Nirqoba.toml` declares the `gpu` package (`gpu` version `1.117.0`),
+- `lib/gpu/Nirqoba.toml` declares the `gpu` package (`gpu` version `1.125.0`),
   its facade module `gpu.nrqba`, dependencies on `vulkan` (`../vulkan`) and
   `image` (`../std/image`), and `link_libs = ["vulkan-1", "nirqoba_image"]`.
+  Projects that use `gpu_win32` must also depend on the `win32` package.
 - The low-level Vulkan vocabulary lives in `lib/vulkan/types.nrqba`, extended in
-  this release with the aliases, constants, and structs the backend needs.
-- `CMakeLists.txt` carries the release label `1.117-beta`.
+  these releases with the aliases, constants, and structs the backend needs
+  (surface/swapchain, render pass, framebuffer, graphics pipeline, and draw
+  command structs). `lib/vulkan/swapchain.nrqba` and `lib/vulkan/pipeline.nrqba`
+  remain the legacy modules used by older fixtures; the supported presentation
+  and graphics path for new code is `lib/gpu`.
+- `CMakeLists.txt` carries the release label `1.125-beta`.
 
 ## Validation environment
 
@@ -254,8 +363,11 @@ The backend surface and its constraints are described in
 | Driver version word | `1661872` |
 | Vulkan SDK / validation layers | Not installed |
 | `glslc` / `glslangValidator` | Not installed (`VULKAN_SDK` unset) |
-| GPU fixture result | 5 of 5 passed (`requires_vulkan`) |
-| CPU-only GPU fixtures | 8 of 8 passed |
+| Hardware GPU fixtures | 16 of 16 `requires_vulkan` fixtures passed (13 `gpu_vulkan_*`, 3 `gpu_win32_*`) — see the validation matrix |
+| CPU-only GPU fixtures | 14 of 14 passed (11 `positive/gpu_*`, 3 CPU project fixtures) |
+| Software rasterizer supplement | Not used; no software Vulkan ICD was installed in the validation environment |
+| Compile-time/CPU policy tests | Used to validate all backend-independent modules without a GPU |
+| `spirv-val` / `spirv-as` / `spirv-dis` | Available only in a local toolchain directory (`D:\Victim of space issue\App setups\msys64\ucrt64\bin\`); the fixture SPIR-V was checked with `spirv-val`, but fixtures do not depend on it |
 | Native Linux x86_64 | Not validated for this milestone |
 
 The exact fixture inventory and what each one covers are in
@@ -272,6 +384,7 @@ The exact fixture inventory and what each one covers are in
 - [gpu-assets.md](gpu-assets.md)
 - [gpu-shaders.md](gpu-shaders.md)
 - [gpu-stdlib.md](gpu-stdlib.md)
+- [gpu-execution-and-presentation.md](gpu-execution-and-presentation.md)
 - [gpu-examples.md](gpu-examples.md)
 - [gpu-validation-matrix.md](gpu-validation-matrix.md)
 - [gpu-diagnostics.md](gpu-diagnostics.md)
