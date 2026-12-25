@@ -140,6 +140,23 @@ partial initialization, drops, closures, ADT/attempt drop walks and owned-array
 overwrite) are re-run as regression evidence for the release; passing them does
 not turn the documented unsupported cases into closures.
 
+The `1.155-beta` audit re-checked the same limits against the unchanged TIR
+cleanup implementation and again made no code change. No cheap direct fix
+exists that preserves compile-time-proven cleanup without adding per-element
+runtime guards to every container operation (the expensive universal fallback
+this project rejects for rare shapes); generic owning-element teardown remains
+the container `Drop`'s job and the three documented TIR limits stand as
+accepted trade-offs. `SC-02` (flow-insensitive alias collection in
+`BorrowFlow::collect_aliases`) and `SC-03` (backward-branch loop spans in
+lifetime/loop-scoping analysis) were re-inspected and still have no concrete
+failing source repro; loop spans are derived from backward branches and remain
+conservative (a wider or unscoped answer only declines pool/region promotion,
+never accepts an escaping storage as bounded). They stay source-only
+candidates rather than speculative compiler changes. Regression evidence:
+`BorrowFlowTest` `14/14`, `OwnershipTest` `46/46`, and the targeted cleanup
+memory-model selection on Windows x64 in `1.155-beta`; these pass and do not
+close the documented unsupported cases.
+
 ## 5b. Runtime callback contexts, events and timers (`1.147-beta`)
 
 The explicit-context callback registrations and the `event.*`/`timer.*`
