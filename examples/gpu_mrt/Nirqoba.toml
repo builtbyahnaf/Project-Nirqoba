@@ -1,0 +1,11 @@
+[package]
+name = "gpu_mrt"
+version = "1.129.0"
+authors = ["Muhammad Tahmid Ahnaf"]
+
+[bin]
+name = "gpu_mrt"
+path = "src/main.nrqba"
+
+[dependencies]
+gpu = { path = "../../lib/gpu" }
