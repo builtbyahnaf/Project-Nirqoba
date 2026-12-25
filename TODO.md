@@ -1053,25 +1053,71 @@ Windows x64 for library packages and path dependencies.
   fixture and manual scratch projects on Windows x64; Linux/macOS parity was
   not re-run for this change.
 
-## GPU foundation (`1.117-beta`) limitations
+## GPU execution and presentation (`1.125-beta`) status and limitations
 
-**Status:** backend-independent GPU vocabulary, descriptors, lifetime,
-synchronization, render graph, assets, shader tooling and a headless-capable
-Vulkan compute backend were validated on Windows x64 in `1.117-beta`.
-Graphics execution and presentation were delivered separately in `1.125-beta`.
+**Status:** `1.125-beta` builds on the `1.117-beta` GPU foundation (backend-independent
+vocabulary, descriptors, lifetime, synchronization, render graph, assets, shader
+tooling and a headless-capable Vulkan compute backend) with command recording and
+playback, graphics pipelines, offscreen rendering, swapchain presentation,
+Win32 surface bridge and multi-frame orchestration. It was validated on Windows
+x64 only; see `docs/gpu-validation-matrix.md` for the exact fixtures and results,
+`docs/gpu-limitations.md` for the full limitation list, and
+`docs/gpu-execution-and-presentation.md`, `docs/gpu-backends.md`,
+`docs/gpu-diagnostics.md` and `docs/gpu-examples.md` for the guides.
 
-- **Platform scope:** the Vulkan backend was validated on Windows x64 only.
-  Linux x86_64 builds were not run for this layer. The core modules are CPU
-  code and backend-independent, but driver/queue behavior on Linux is untested.
-- **Presentation in `1.117-beta`:** `lib/gpu` did not expose surfaces,
-  swapchains or presentation; the native Win32 surface/swapchain path existed
-  only in the legacy `lib/vulkan` and `lib/win32` modules.
-- **Validation layers:** unavailable in the build environment, so correctness
-  relies on explicit CPU-side validation and the fixtures rather than
-  `VK_LAYER_KHRONOS_validation` runs.
-- **Shader compilation:** no GLSL/HLSL compiler is bundled. Callers provide
-  SPIR-V binaries produced by an external tool.
-- **Device loss and fault injection:** not tested on hardware.
-- **Backend allocation strategy:** resources use straightforward device
-  allocations and host-visible staging paths; no allocator suballocation or
-  memory-budget manager is claimed.
+Delivered and hardware-tested on Windows x64 (Intel Iris Xe): `CommandList`
+record/state validation/reset/submit tracking and playback with failure cleanup,
+cached graphics pipelines with dynamic viewport/scissor/depth/blend/vertex input
+and up to 2 offscreen MRT attachments, offscreen color/depth rendering, D32 depth
+test/write, indexed draws, descriptor-set image sampling, multipass barriers,
+swapchain acquire/present in FIFO with resize/recreation, native Win32 surface
+creation (`gpu_win32`), and frame orchestration with configurable frames in
+flight (1..4), per-slot resource binding and slot reuse. CPU-only policy tests
+cover `gpu_command`, `gpu_pipeline`, `gpu_presentation` and `gpu_frame`.
+
+Remaining limitations and deferred work (not delivered, or not validated):
+
+- **Platform scope:** validated on Windows x64 with an Intel Iris Xe only;
+  presentation uses `VK_KHR_win32_surface` and `gpu_win32` (which requires the
+  consuming project to depend on `win32`). X11/Wayland/macOS surfaces and native
+  Linux x86_64 builds/runs were not performed and are not claimed.
+- **Validation layers and software ICD:** no Vulkan SDK or validation layers were
+  installed, and no software Vulkan ICD was run. Correctness relies on explicit
+  CPU-side validation and the fixtures, not `VK_LAYER_KHRONOS_validation` passes.
+  A software ICD/validation-layer CI run remains open.
+- **Fault injection:** device loss, swapchain loss and out-of-memory paths were
+  not forced on hardware; the backend flags `VK_ERROR_DEVICE_LOST`
+  (`GPU_ERR_BACKEND`) and transitions presentation to `GPU_SWAPCHAIN_LOST`, with
+  no device recreation/recovery.
+- **Unsupported rendering features (rejected explicitly):** multisampling/MSAA
+  resolve, stencil formats and combined depth-stencil attachments, dynamic
+  rendering, secondary command buffers, geometry/tessellation/mesh shaders,
+  descriptor set index > 0 binding, more than 2 MRT attachments through the
+  command API, per-attachment MRT clear colors, swapchain depth attachments,
+  multi-mip/array/cube image creation and upload helpers, and sub-rect copies.
+- **Command/playback scope:** fixed command-list capacity (`1..4096` ops, payload
+  `capacity * 128` bytes); viewport/scissor must be recorded after the pipeline
+  bind; failed playback leaves the frame `RECORDING` until `abort_frame()`; the
+  caller owns `list.mark_complete()` after `wait_slot`.
+- **Pipeline validation depth:** `create_graphics_pipeline` checks live handles
+  of the right kinds but does not validate shader reflection metadata (stage,
+  bindings, push-constant size) against the layout; entry point is fixed to
+  `main`, push constants to 128 bytes, and one descriptor-set layout is always
+  created. A descriptor-layout handle is required even without descriptors.
+- **Backend resource limits/strategy:** straightforward device allocations and
+  host-visible staging paths; no allocator suballocation or memory-budget manager
+  is claimed. Transient aliasing is planned by the render graph but not applied
+  by the backend allocator. Render-pass cache 64 (no eviction,
+  `GPU_ERR_CAPACITY` when full), pipeline cache 128 (round-robin eviction, not
+  LRU), 16 temp framebuffers per slot, 32 frame resources/framelocals per slot,
+  128 touched handles per slot, 16 swapchain images max, single active swapchain.
+- **Presentation/frame scope:** manual resize/recreation via `request_resize` +
+  `swapchain_resize`/`swapchain_recreate` at a quiescent point (no automatic
+  recreation); one pending acquisition at a time; `begin_frame` blocks/minimized
+  or returns out-of-date errors; headless frames skip acquisition.
+- **Shader compilation:** no GLSL/HLSL compiler or shader toolchain is bundled;
+  callers supply SPIR-V, and fixtures generate SPIR-V with pure-Python builders
+  (representative shaders were additionally checked with a local `spirv-val`).
+- **Layer boundaries:** no scene engine, editor, renderer/game framework, material
+  graph or asset hot-reload pipeline; the render graph remains a planner and
+  callers execute/record passes themselves.
