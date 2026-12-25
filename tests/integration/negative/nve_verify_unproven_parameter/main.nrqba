@@ -1,0 +1,6 @@
+int function f(int n) {
+    verify { assert n == 5; }
+    return 0;
+}
+
+int function main() { return f(5); }

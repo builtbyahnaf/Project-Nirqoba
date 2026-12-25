@@ -1,0 +1,5 @@
+int function main() {
+    var a = memory.owned_array<int>(3);
+    verify { assert a.length == 3; }
+    return 0;
+}

@@ -1,0 +1,7 @@
+int function main() {
+    @Nullable int p = nullptr;
+    if (p != nullptr) {
+        verify { assert p != nullptr; }
+    }
+    return 0;
+}

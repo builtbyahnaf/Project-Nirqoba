@@ -1,0 +1,5 @@
+int function main() {
+    string s = "hello";
+    verify { assert s.length == 5; }
+    return 0;
+}

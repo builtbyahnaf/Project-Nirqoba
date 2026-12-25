@@ -1,0 +1,10 @@
+int function f(int n) {
+    var int i = 0;
+    while (i < n) {
+        verify { assert i >= 0; }
+        i = i + 1;
+    }
+    return i;
+}
+
+int function main() { return f(4) - 4; }
