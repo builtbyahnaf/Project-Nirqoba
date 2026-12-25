@@ -2111,3 +2111,95 @@ available through FFI.
 5. Cross-platform milestone: a POSIX `termios` plus ANSI backend behind
    the same terminal interface, if cross-platform support is in scope for
    the first release.
+
+
+---
+
+## `1.143-beta` status, guarantees, missing capabilities and deferred work
+
+**Milestone:** Terminal, Unicode & System Programming Foundations.
+**Validated target:** Windows x64 only. Linux validation remains deferred in
+`TODO_FOR_LINUX.md`; no POSIX terminal backend was added and Linux terminal
+capability remains unavailable by default.
+
+### Implemented foundations
+
+- **Unicode 15.1.0:** `lib/std/unicode.nrqba`, `runtime/src/unicode.cpp`,
+  generated `runtime/src/unicode_tables.inc`; strict UTF-8/UTF-16,
+  surrogate pairs, UAX #29 extended grapheme clusters (GB3–GB13 incl. GB9c),
+  display width, safe slicing. Official `GraphemeBreakTest-15.1.0.txt` (1187
+  test lines) passes in `UnicodeTest`.
+- **Windows FFI/ABI:** validated real calls to `ReadConsoleInputW`,
+  `WriteConsoleInputW`, `WriteConsoleW`, `GetConsoleScreenBufferInfo`,
+  `WaitForSingleObject`, `SetConsoleCtrlHandler`,
+  `GenerateConsoleCtrlEvent`, `CreateEventW`, `CloseHandle`,
+  `GetProcessHandleCount` and `GetLastError` through compiled Windows x64
+  probes (`examples/nirqotui/05`, `06`, `07`, `09`, `10`, plus
+  `ffi_win32_error_propagation`).
+- **Timing:** `time.monotonic_ns`, high-resolution `sleep_us`,
+  overflow-saturating deadline helpers, `remaining_*`/`elapsed_*`,
+  `sleep_until`, and timeout-aware `wait_handle_ms/us/until` backed by Win32
+  waitable timers and `WaitForSingleObject`.
+- **Terminal/I/O:** legacy `lib/std/terminal.nrqba` helper output now uses
+  `io.write_stdout` (CRT ordering defect fixed); raw-mode partial rollback and
+  idempotent `Drop` restore; `flush()` is a documented no-op.
+- **Cleanup:** existing deterministic `Drop`/`defer`/ownership semantics
+  audited and validated with native-handle leak checks; no competing memory
+  model added.
+- **Examples:** ten minimal probes in `examples/nirqotui/` with matching
+  integration fixtures and guidance in `docs/nirqotui-integration.md`.
+  NirqoTUI framework/rendering/event-loop/POSIX backend was not implemented;
+  no Nirqoba-Graphics functionality was duplicated.
+
+### Missing Nirqoba capabilities identified and recorded
+
+1. **C `union` type declarations** — required to model Win32 structures such
+   as `INPUT_RECORD` (all arms: key/window/mouse/focus/menu) and other C
+   headers without manual offset mirroring. Current workaround: `@repr(C)`
+   layout-compatible struct for the KEY_EVENT arm only; documented in
+   `docs/ffi-abi.md`. A real language union is future work.
+2. **C bitfields** — no bitfield declaration syntax; FFI code uses explicit
+   integer fields and masks.
+3. **Pointer-to-integer / integer-to-pointer casts** — handles remain opaque
+   `ptr void`/`ptr byte` handles and the timing wait API accepts `ptr void`.
+   APIs that require integer handle values would need an explicit native
+   helper or future cast support.
+4. **Mutable module-level state / callback context** — C callbacks are
+   capture-free function pointers; there is no mutable module-level global
+   for callback state. The stateless `SetConsoleCtrlHandler` callback works;
+   stateful session handlers must use OS-provided context slots or future
+   language/runtime support. Recorded in `docs/ffi-abi.md` and
+   `docs/cleanup.md`.
+5. **POSIX terminal backend and POSIX handle waiting** — intentionally
+   deferred to `TODO_FOR_LINUX.md`; Linux terminal capability stays off by
+   default and handle-wait Linux stubs return failure.
+6. **Unicode scope limits** — no normalization, case folding, bidi, line/word
+   segmentation, locale tailoring, or per-terminal ambiguous-width/font
+   configuration; Unicode tables are fixed at 15.1.0 and require regeneration
+   for newer releases.
+
+### Remaining framework responsibilities (NirqoTUI, not core Nirqoba)
+
+- Terminal backend(s), including the future POSIX `termios`/`ioctl` backend.
+- Input record filtering/queueing (key-up/repeat expansion, resize, mouse,
+  focus, bracketed paste, escape-sequence parser), UTF-16 surrogate queue
+  handling and key mapping.
+- Style model, SGR serialization, color-depth fallback, alternate screen,
+  cursor visibility/title, synchronized output and single-frame batching.
+- Frame pacing/optional spin compensation/cancellation policy and complete
+  session guard (cursor, SGR, alternate screen, code page, control handler).
+- Legacy `std/terminal.poll_key` remains `ReadConsoleInputA`/single-`char` for
+  backward compatibility and is not a Unicode input path; legacy `Terminal`
+  does not set output code page CP65001. NirqoTUI should use `ReadConsoleInputW`
+  and `WriteConsoleW`/its own session handling; see
+  `docs/terminal-contracts.md`.
+
+### Validation and deferred record
+
+- Windows x64 targeted validation recorded in `docs/VERSION_LOG_v2.md`
+  (`UnicodeTest 4/4`, `TimeWallClockTest 4/4`, `IoTest 7/7`, focused
+  terminal/time/IO/FFI/platform fixtures, cleanup memory-model fixtures, and
+  all ten probes).
+- Linux: every required POSIX terminal, timing, Unicode, ABI/FFI, cleanup and
+  signal item is listed in the dedicated `1.143-beta` section of
+  `TODO_FOR_LINUX.md`; no Linux validation is claimed here.
