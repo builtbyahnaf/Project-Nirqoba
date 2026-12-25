@@ -1887,6 +1887,19 @@ bool function cleanup_extraction_backups(
     string destination
 ) {
     var bool clean = true;
+    // The journal is the commit point for a successful extraction. Remove it
+    // first; if this fails, leave backups in place so recovery can still
+    // restore pre-images instead of finding a journal with missing backups.
+    let string_owned journal = journal_path_for(destination);
+    if (exists(journal)) {
+        let result.Result<bool, int> removed_journal = remove_file(journal);
+        switch (removed_journal) {
+            case Result.Ok(bool value): {
+                if (!value) { return false; }
+            }
+            case Result.Err(int code): { return false; }
+        }
+    }
     var int i = 0;
     let int count = string_count(overwritten_backups);
     while (i < count) {
@@ -1899,16 +1912,6 @@ bool function cleanup_extraction_backups(
             case Result.Err(int code): { clean = false; }
         }
         i = i + 1;
-    }
-    let string_owned journal = journal_path_for(destination);
-    if (exists(journal)) {
-        let result.Result<bool, int> removed_journal = remove_file(journal);
-        switch (removed_journal) {
-            case Result.Ok(bool value): {
-                if (!value) { clean = false; }
-            }
-            case Result.Err(int code): { clean = false; }
-        }
     }
     let string_owned backup_root = backup_directory_for(destination);
     if (exists(backup_root)) {
