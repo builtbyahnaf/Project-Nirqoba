@@ -35,6 +35,10 @@ extern "C" __cdecl int32 function nrq_fs_same_file(
     ptr byte second,
     ptr int32 out_same
 );
+extern "C" __cdecl int32 function nrq_fs_link_count(
+    ptr byte path,
+    ptr int64 out_links
+);
 extern "C" __cdecl int32 function nrq_fs_byte_size(
     ptr byte path,
     ptr int64 out_size
@@ -465,6 +469,18 @@ public Result<bool, int> function move_file(
         return result.err(status as int);
     }
     return result.ok(true);
+}
+
+// Returns the number of hard links naming the existing file at `path`
+// (usually 1). Existing files with a count above 1 are shared by another path,
+// so callers that replace files in place can refuse to mutate that other name.
+public Result<int, int> function link_count(string path) {
+    var int64 count = 0 as int64;
+    let int32 status = nrq_fs_link_count(path, &count);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(count as int);
 }
 
 // Retrieves metadata for `path` (size, timestamps, attributes).
