@@ -1939,3 +1939,84 @@ as historical records and are not deleted.
 | Multi-thread allocator, fragmentation and peak-memory harness dimensions | **Deferred** | No new synthetic harness or allocator algorithm; HMMM/CDMM evidence uses existing `benchmarks/phase5_arena/`, `benchmarks/aor/phase7/` and paired stdlib results. No multithread-allocator claim. |
 | Windows installer executable rebuild | **Unresolved** | Package payload remains stale relative to source; installer was not rebuilt in this milestone. |
 | Native Linux validation for `1.155-beta` | **Deferred** | Details and commands are appended to `TODO_FOR_LINUX.md`; no Linux compilation, unit, integration, stress or benchmark result is claimed. macOS remains unsupported. |
+
+### Implemented and verified in `1.155-beta`
+
+- **JSON removal hot path:** `index_remove` checks the capacity floor and live
+  count inline before calling `index_shrink(capacity)`; `at` and `as_int` keep
+  their previous bodies after paired testing rejected inline accessor bodies.
+  The `INDEX_SHRINK_MIN_CAPACITY = 1024` floor is unchanged. Paired six-session
+  results are recorded in `benchmarks/stdlib_perf/README.md` and
+  `results-1.155-beta-windows-x64.json`.
+- **Process runtime hardening:** per-child Job Objects with
+  `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, `CREATE_SUSPENDED` create /
+  `AssignProcessToJobObject` / `ResumeThread` ordering, descendants terminated
+  before reader joins, bounded `join_reader_thread` with
+  `CancelSynchronousIo`, process handle kept open until free, waits not holding
+  the state lock, overlapped named-pipe stdin with stop/io events,
+  `close_stdin` stop signal before taking the mutex, and pipe-close
+  normalization to `ERROR_BROKEN_PIPE`. Mode-1 capture and mode-3 unread spool
+  are capped at 16 MiB per stream, with explicit truncation flags and spool
+  failure errors; debug-only `nrq_debug_process_set_fail_spool(mode)` injects
+  spool faults in tests.
+- **Process ABI and std APIs:** runtime `nrq_process_wait_timeout`,
+  `nrq_process_terminate_tree`, `nrq_process_write_stdin_timeout` and
+  `nrq_process_stream_truncated`; std `wait_timeout`, `terminate_tree`,
+  `write_stdin_timeout`/`write_stdin_text_timeout` returning `StdinWrite`, and
+  `stream_truncated`/`stdout_truncated`/`stderr_truncated`. Linux source
+  mirrors were updated but not compiled or validated natively.
+- **Filesystem hard-link count:** `nrq_fs_link_count` runtime entry with
+  Windows and Linux source implementations, exposed as `fs.link_count`.
+- **Archive safety and recovery:** archive preflight refuses overwriting an
+  existing hard-linked target with `ERR_UNSAFE_PATH`; extraction journals the
+  complete plan before output, confirms backups with size/CRC before
+  truncating targets, blocks extraction while a journal is pending with
+  `ERR_RECOVERY_REQUIRED`, exposes `archive.recover_extraction` and
+  `RecoveryReport`, removes the success journal before backup cleanup, and
+  makes recovery backup cleanup retry-safe as described in `docs/archive.md`.
+- **DNS admission control:** bounded waiting queue (32 wide/narrow requests)
+  over four workers, immediate `NRQ_NET_ERR_BUSY = 14` detail `0` on
+  saturation, `NetError.Busy`/`TlsError.Busy`/`HttpError.Busy` with
+  `error_name` `busy`, debug queue-capacity query and persistent debug hook.
+- **Documentation and deferred records:** `docs/archive.md`, `docs/io.md`,
+  `docs/networking.md`, `docs/concurrency.md`, `docs/cleanup.md`,
+  `TODO_FOR_LINUX.md`, `benchmarks/stdlib_perf/README.md`,
+  `docs/VERSION_LOG_v2.md`, `README.md` and this section.
+
+### Validation and deferred record
+
+- **Windows x64 build/version:** native MSVC/Ninja build of
+  `nirqoba,nirqoba_unit_tests` succeeded; `nirqoba --version` prints
+  `Nirqoba version 1.155-beta`, LLVM/MLIR `23.1.4`, variant target
+  `x86_64-pc-windows-msvc`.
+- **Windows x64 targeted unit filters:** `172/172` passed, `0` failed:
+  `ProcessRuntimeTest` `17/17`, `FsStreamRuntimeTest` `8/8`, `BorrowFlowTest`
+  `14/14`, `OwnershipTest` `46/46`, `NetTest` `12/12`, `SyncTest` `59/59` and
+  `AsyncSyncTest` `16/16`.
+- **Windows x64 targeted integration run:** filter
+  `std_process_reliability|std_process_api|std_process_io|std_process_run|std_process_errors|std_archive_|std_url_api|std_net_api|std_tls_api|std_http_api|std_http_security|std_http_streaming|std_http_https|std_networking_cleanup|std_json_|async_sync_cancel_`
+  selected **33**, passed **33**, failed **0**, skipped **0**, including
+  `std_process_reliability`, `std_archive_recovery`,
+  `std_archive_hardlink_overwrite`, `std_archive_negative`,
+  `std_json_index_invariants`, `std_json_serialization_checked` and the three
+  `async_sync_cancel_*` fixtures.
+- **Windows x64 cleanup/archive/process/networking memory-model selection:**
+  **28 selected, 28 passed, 0 failed, 0 skipped** (the fixture set described in
+  `docs/VERSION_LOG_v2.md` under `Version 1.155-beta`).
+- **Paired stdlib benchmark:** baseline `fae67d81` (`1.151-beta`) vs this
+  worktree, six timed sessions after one warmup, alternating order, same
+  candidate compiler (`-O2`, `--warnings=none`) with differing module path;
+  every checksum matched. All metric medians were between `-3.2%` and `+3.3%`
+  with no confirmed win or confirmed regression under the recorded thresholds.
+  `json_at_us` `0.0%` (`2/6`), `json_array_at_us` `0.0%` (`2/6`),
+  `json_mutation_us` `-3.2%` (`3/6`); no speedup is claimed.
+- **Not run / not claimed:** full Windows unit suite (1,118 registered),
+  full integration/memory-model suite, repeated stress, PGO, examples,
+  installer rebuild, new synthetic allocation/fragmentation/peak-memory or
+  multithread-allocator harness, native Linux build/unit/integration/stress/
+  benchmark, macOS/FreeBSD/32-bit/non-x64 validation. Historical Linux results
+  from `1.1-stable` are not reused as validation for this milestone.
+- **Blockers:** none newly confirmed as a critical correctness blocker in the
+  audited scope; the accepted/deferred limits in the table above remain
+  explicitly open rather than claimed fixed. Native Linux validation and the
+  stale Windows installer remain the principal deferred work.
