@@ -102,3 +102,83 @@ Interpretation:
 - These are shared-host Windows x64 observations, not universal performance
   claims. Native Linux x86_64 was not rerun for this pass (WSL is not installed
   in this environment), so no Linux benchmark claim is made here.
+
+## Recorded paired results: `1.151-beta` vs `1.147-beta` (Windows x64)
+
+`results-1.151-beta-windows-x64.json` records six timed sessions after one
+warmup, alternating baseline and candidate, with every checksum matched. The
+baseline is commit `81e6c3b2` (`1.147-beta`) and its `lib/std` tree; the
+candidate is this worktree. Both benchmark binaries were built by the same
+candidate compiler (`-O2`, `--warnings=none`) with only the standard-library
+module path differing, so the comparison isolates the `1.151-beta` stdlib
+changes (plus any code-layout effects they induce). The host is shared and
+timings are wall-clock microseconds.
+
+The table shows the paired median in microseconds, the candidate median's
+improvement over the baseline median (negative means slower), and how many of
+the six sessions the candidate won. The acceptance thresholds documented in
+`docs/memory-model/hmmm-performance.md` are: a confirmed win is at least a 5%
+median improvement with at least 4/6 session wins; a confirmed regression is at
+least a 5% median worsening with at most 2/6 session wins.
+
+| Metric | Baseline (µs) | Candidate (µs) | Improvement | Candidate wins |
+| --- | ---: | ---: | ---: | ---: |
+| `hash_digest_hex_us` | 2094.0 | 1746.0 | 16.6% | 6/6 |
+| `json_array_at_us` | 69.00 | 68.00 | 1.4% | 2/6 |
+| `json_at_us` | 66.00 | 75.00 | -13.6% | 0/6 |
+| `json_escaped_stringify_us` | 240162.0 | 214143.0 | 10.8% | 5/6 |
+| `json_key_at_us` | 321.5 | 335.0 | -4.2% | 1/6 |
+| `json_mutation_us` | 19289.0 | 20411.5 | -5.8% | 1/6 |
+| `json_numeric_stringify_us` | 74686.0 | 77775.0 | -4.1% | 2/6 |
+| `json_small_array_parse_us` | 31555.0 | 33052.5 | -4.7% | 1/6 |
+| `json_small_object_parse_us` | 39938.0 | 41792.0 | -4.6% | 2/6 |
+| `json_try_stringify_invalid_us` | 726.5 | 748.0 | -3.0% | 2/6 |
+| `json_try_stringify_valid_us` | 53000.0 | 53850.0 | -1.6% | 4/6 |
+| `json_value_at_us` | 58.50 | 60.00 | -2.6% | 0/6 |
+| `json_wide_parse_us` | 62540.0 | 63164.5 | -1.0% | 2/6 |
+| `sha256_blocks_us` | 20248.0 | 20914.0 | -3.3% | 2/6 |
+| `sha256_incremental_us` | 13532.0 | 13801.5 | -2.0% | 3/6 |
+| `sha512_blocks_us` | 12787.0 | 13341.0 | -4.3% | 0/6 |
+| `sha512_incremental_us` | 8470.0 | 8424.5 | 0.5% | 3/6 |
+
+The raw JSON retains per-session timings, medians, min/max/mean/stdev, paired
+deltas, speedups and checksums.
+
+Interpretation:
+
+- **Confirmed wins:** `hash_digest_hex_us` (`+16.6%`, `6/6`) and
+  `json_escaped_stringify_us` (`+10.8%`, `5/6`). The escaped-string path now
+  copies plain segments directly into the builder with
+  `string_builder.append_range` instead of allocating an intermediate slice per
+  segment. The digest-to-hex win reproduces the earlier `1.102-beta` observation.
+- **Confirmed regressions:** `json_at_us` (`-13.6%`, `0/6`) and
+  `json_mutation_us` (`-5.8%`, `1/6`). Positional access methods (`at`,
+  `key_at`, `value_at`) and `as_int` were not edited in this milestone, so the
+  access-regression cause is most likely whole-module code layout/inlining
+  changes after adding the new JSON paths; this is an observed tradeoff and a
+  follow-up optimization limit, not hidden or claimed as noise. Mutation now
+  also pays the shared-policy hint update and the per-removal shrink check;
+  the 512-entry mutation object stays at the 1024-slot shrink floor, so it does
+  not shrink/regrow during the workload. Both are recorded in
+  `docs/TODO.md` and should be revisited with code-size/inlining profiling.
+- **Flat/noise:** everything else is below the 5% threshold or has split win
+  counts. In particular, `json_try_stringify_valid_us` (`-1.6%`, `4/6`) and
+  `json_try_stringify_invalid_us` (`-3.0%`, `2/6`) do not establish a checked
+  serialization speedup; the one-pass strict path removes the old full
+  validation pass for clean parsed documents, but the paired result is flat on
+  this host. SHA-256/SHA-512 block and incremental metrics are mixed
+  (`sha512_blocks_us` loses `0/6` but the median change is `-4.3%`, below the
+  regression threshold; incremental SHA-512 is `+0.5%`, `3/6`). The SHA
+  implementation was not changed and no SHA speedup is claimed.
+- **Shrink policy:** this run includes the `INDEX_SHRINK_MIN_CAPACITY = 1024`
+  floor. Indices of 1024 slots or fewer are never shrunk, so the 512-entry
+  benchmark object does not incur clear/repopulate churn; larger indices shrink
+  after removals when live entries fall below `capacity / 64`. The 2500-key
+  `std_json_index_invariants` fixture exercises the shrink-to-floor path.
+- **Scope limits:** these are shared-host Windows x64 observations, not
+  universal performance claims. No new synthetic allocation-throughput,
+  fragmentation, peak-memory or multithread-allocator harness was added in this
+  milestone; HMMM/CDMM evidence also relies on the existing
+  `benchmarks/phase5_arena/` and `benchmarks/aor/phase7/` baselines. Native
+  Linux validation is deferred in `TODO_FOR_LINUX.md`; no Linux benchmark claim
+  is made here.
