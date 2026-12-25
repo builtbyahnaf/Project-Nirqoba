@@ -82,7 +82,8 @@ public enum HttpError {
     Unsupported,
     RedirectLoop,
     RedirectScheme,
-    IoError(int)
+    IoError(int),
+    Busy
 }
 
 public int function error_detail(HttpError error) {
@@ -106,7 +107,8 @@ public int function error_detail(HttpError error) {
         HttpError.ConnectionClosed => 0,
         HttpError.Unsupported => 0,
         HttpError.RedirectLoop => 0,
-        HttpError.RedirectScheme => 0
+        HttpError.RedirectScheme => 0,
+        HttpError.Busy => 0
     };
 }
 
@@ -131,7 +133,8 @@ public string_owned function error_name(HttpError error) {
         HttpError.Unsupported => "" + "unsupported",
         HttpError.RedirectLoop => "" + "redirect_loop",
         HttpError.RedirectScheme => "" + "redirect_scheme",
-        HttpError.IoError(code) => "" + "io_error"
+        HttpError.IoError(code) => "" + "io_error",
+        HttpError.Busy => "" + "busy"
     };
 }
 
@@ -797,6 +800,7 @@ class NetChannel {
             NetError.ConnectionReset => HttpError.ConnectionClosed,
             net.NetError.IoError(code) => HttpError.IoError(code),
             NetError.Unsupported => HttpError.Unsupported,
+            NetError.Busy => HttpError.Busy,
             NetError.InvalidAddress => HttpError.InvalidArgument,
             NetError.InvalidPort => HttpError.InvalidArgument,
             NetError.InvalidArgument => HttpError.InvalidArgument,
@@ -818,7 +822,8 @@ class NetChannel {
             tls.TlsError.CertificateRejected(code) =>
                 HttpError.TlsCertificateRejected(code),
             tls.TlsError.IoError(code) => HttpError.TlsIoFailed(code),
-            TlsError.Unsupported => HttpError.TlsUnsupported
+            TlsError.Unsupported => HttpError.TlsUnsupported,
+            TlsError.Busy => HttpError.Busy
         };
     }
 
