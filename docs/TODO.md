@@ -10,13 +10,16 @@ deferred platform work and open capability gaps are retained.
 ## Residual limits from `1.1-stable` compiler/stdlib follow-ups
 
 > Historical record note: the bullets in this section preserve the limits as
-> recorded in `1.1-stable`. The `1.151-beta` section at the end of this file
-> classifies each relevant entry and records what was fixed, improved,
-> accepted, deferred or left unresolved. In particular, the path-level GZIP
-> identity-check TOCTOU for an existing destination, JSON index growth after
-> bulk removals, the full checked-serialization pre-pass for clean parsed
-> documents, and per-segment escaped-string copies were superseded in
-> `1.151-beta`; the remaining sub-limits are restated there.
+> recorded in `1.1-stable`. The `1.155-beta` and `1.151-beta` sections at the
+> end of this file classify each relevant entry and record what was fixed,
+> improved, accepted, deferred or left unresolved. In particular, the
+> path-level GZIP identity-check TOCTOU for an existing destination, JSON index
+> growth after bulk removals, the full checked-serialization pre-pass for clean
+> parsed documents, and per-segment escaped-string copies were superseded in
+> `1.151-beta`; `1.155-beta` closes the recorded JSON accessor/mutation
+> regressions and records the archive, process, DNS, async-sync, TIR/QA2-03 and
+> SC-02/SC-03 dispositions. The remaining sub-limits are restated in those
+> sections.
 
 All follow-ups originally tracked here were closed in `1.1-stable` (see
 `docs/VERSION_LOG_v2.md`); only the documented residual limits remain:
@@ -1897,3 +1900,42 @@ as historical records and are not deleted.
   (including the `json_at_us` and `json_mutation_us` regressions above) are
   recorded in `docs/memory-model/hmmm-performance.md` and
   `benchmarks/stdlib_perf/README.md`; no unsupported performance claim is made.
+
+---
+
+## `1.155-beta` reliability, memory safety and limitation mitigation
+
+**Milestone:** Reliability, Memory Safety & Limitation Mitigation.
+**Validated target:** Windows x64 only. Native Linux validation for this
+milestone is deferred in the `1.155-beta` section of `TODO_FOR_LINUX.md`; macOS
+remains unsupported and unvalidated. The classification below is the current
+status of every TODO entry relevant to this milestone. Earlier sections remain
+as historical records and are not deleted.
+
+### Classification summary
+
+| Entry / area | Disposition in `1.155-beta` | Evidence or remaining action |
+|---|---|---|
+| JSON positional-access regression (`json_at_us`) | **Closed as a confirmed regression (no speedup claimed)** | Paired 6-session run against `fae67d81` (`1.151-beta`): median `0.0%` (`2/6` wins), previously `-13.6%` (`0/6`). `at`/`as_int` retain their original bodies; an exploratory inline-accessor variant was rejected after it worsened `json_array_at_us` to `-15.4%` (`0/6`). Raw result: `benchmarks/stdlib_perf/results-1.155-beta-windows-x64.json`. |
+| JSON mutation regression (`json_mutation_us`) | **Closed as a confirmed regression (no speedup claimed)** | Paired median `-3.2%` (`3/6` wins), previously `-5.8%` (`1/6`); below the 5%/3-of-6 regression threshold. Only the inline shrink precondition in `index_remove` remained after isolation; `json_mutation_us` itself is within noise, so this is maintenance rather than a claimed win. `INDEX_SHRINK_MIN_CAPACITY = 1024` floor retained. |
+| JSON array access (`json_array_at_us`) | **Kept flat; exploratory regression caught** | Final paired median `0.0%` (`2/6`); the rejected inline-accessor variant had regressed it `-15.4%` (`0/6`), so `at`/`as_int` were reverted. |
+| Archive extraction rollback failure injection, recovery and cleanup ordering | **Mitigated (cooperative journal + explicit recovery); residual limits accepted** | `lib/std/archive.nrqba` writes and flushes the complete plan to `<destination>/nrqba_archive_backup/journal.txt` before changing targets (`R`/`D`/`F` records, `K` size/CRC backup confirmation before truncating a target). A pending journal blocks new extraction with `ERR_RECOVERY_REQUIRED = 12`. `archive.recover_extraction(destination)` returns `RecoveryReport` and strictly validates canonical/duplicate/tab-shape records without touching targets on malformed input. Success removes the journal first (commit point); recovery deletes backups before the journal commit and tolerates a missing confirmed backup only when the target already matches the recorded size/CRC, making cleanup retry-safe. Fixtures: `std_archive_recovery` (72 checks + `archive_recovery_ok`), malformed/tampered journal cases, retry after backup removal, and all archive fixtures pass. Residual: cooperative recovery only (callers must quiesce concurrent writers; no process-kill/power-loss guarantee), journal is flushed but not atomically renamed and directory fsync is not used, a writer that tampers with journal and backups consistently can pass the CRC check, leftover reserved-directory files can prevent removal, cleanup failure after the journal commit reports `complete=false` with no retry journal, and success-cleanup backup failure may leave orphan backups without a journal. See `docs/archive.md`. |
+| Archive hard-link overwrite targets | **Fixed at preflight; post-preflight race accepted** | New runtime `nrq_fs_link_count` + std `fs.link_count`; archive refuses overwriting an existing target whose link count is greater than one with `ERR_UNSAFE_PATH` before output changes. Fixtures `std_archive_hardlink_overwrite` and `FsStreamRuntimeTest.HandleIdentityDetectsHardLinksAndDistinctFiles` pass. Residual: a hard link created after preflight by another actor is still a documented race. |
+| Archive duplicates, concurrent destination modification and secure-open cost | **Accepted** | Non-ASCII duplicate detection stays at the exclusive-create recheck; concurrent destination writers are outside the rollback guarantee; secure-open validation cost is retained unchanged. No new claims. |
+| Process cancellation-independent operations and `write_stdin` blocking | **Fixed / mitigated with explicit APIs** | Windows stdin is overlapped with stop/io events, so `write_stdin` can be interrupted by `close_stdin` or process teardown; new `write_stdin_timeout`/`write_stdin_text_timeout` return `StdinWrite {written, timed_out}` where `written` is a lower bound on timeout. Wait/reap/shutdown no longer hold the state lock; process handle stays open until free. Process-level cancellation tokens are still not integrated: callers use `wait_timeout` (`Ok(true)` exited/reaped, `Ok(false)` timeout) plus `terminate_tree`/`terminate`. Fixtures `std_process_reliability` and `ProcessRuntimeTest` (`17/17`) pass; see `docs/io.md`. |
+| Process kill/wait/reap/shutdown races and child-tree containment | **Fixed on Windows; POSIX mirror unvalidated** | Each Windows child gets a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; children are created suspended, assigned to the job, then resumed. Reap/close terminates descendants before joining reader threads; reader joins are bounded and use `CancelSynchronousIo`; pipe-close is normalized to `ERROR_BROKEN_PIPE`. `terminate_tree` kills the tree on Windows; the POSIX source mirror delegates to direct-child termination only and was not compiled or tested on Linux. |
+| Captured-pipe inheritance, reader lifetime and mode-1 truncation | **Mitigated with explicit truncation reporting** | Mode-1 capture and mode-3 unread spool are capped at 16 MiB per stream. Mode-1 drains/discards beyond the cap and exposes `stream_truncated`/`stdout_truncated`/`stderr_truncated`; `run()` has no truncation flag yet. Captured handles are no longer inherited into unrelated children (per-child job + handle setup in the runtime); reader threads are bounded as above. See `docs/io.md`. |
+| Mode-3 unread spool failures | **Mitigated (explicit read error + debug fault hook)** | A spool write failure is surfaced as an error from `read_stream_bytes` rather than silent truncation. Debug-only `nrq_debug_process_set_fail_spool(mode)` supports failure-injection tests registered in `ProcessRuntimeTest`; the hook is test-only and not a production API. |
+| Process output embedded NUL truncation | **Accepted** | Existing documented limit retained; exact binary capture uses `stdout_bytes`/`stderr_bytes` or mode-3 stream reads. No API change. |
+| DNS worker exhaustion and Windows pool mirror | **Mitigated (bounded queue + explicit `Busy`)** | Resolver admission is bounded: four workers with `kMaxQueuedWideDnsRequests = 32` / `kMaxQueuedDnsRequests = 32`; queue saturation immediately returns `NRQ_NET_ERR_BUSY = 14` with detail `0`, surfaced as `NetError.Busy`/`TlsError.Busy`/`HttpError.Busy` (`error_name` `busy`). Debug `nrq_debug_dns_queue_capacity` and persistent debug hook support tests. `DeadlineLookupsCoverBlockedDnsResolution` and `DnsPoolBoundsQueueAndRecoversAfterSaturation` pass in `NetTest` (`12/12`); networking/TLS/HTTP fixtures pass. Residual: a permanently stuck in-flight lookup still occupies one of four workers (resolver is not cancellable); Linux resolver-pool source mirrors were not natively validated. See `docs/networking.md`. |
+| Async-sync cancellation rollback for indirect resource acquisition | **Accepted architectural limit (re-audited)** | Rollback covers only direct awaited `mutex.lock`/`semaphore.acquire`; one-argument resource expressions including aliases and call results are captured once before prepare. Arbitrary indirect wrappers/helper ownership cannot be inferred soundly, so no compiler/runtime change was made. Workaround documented in `docs/concurrency.md`: await directly in the task that will release the resource and unlock on every normal and error path. `async_sync_cancel_*` fixtures `3/3` pass. |
+| TIR cleanup limits (generic owning-element `owned_array` teardown; foreign-returned nested aggregates; borrowed/deferred temporary pointee lifetime) | **Accepted** | Re-audited in `docs/cleanup.md`; no TIR cleanup change. Generic owning-element teardown stays with container `Drop`/`OwnedSlab<T>` and compile-time ownership; no per-element runtime guards were added. Existing cleanup memory-model selection `28/28` passes as regression evidence only. |
+| QA2-03 dynamic-index fixed-array element moves | **Unresolved** | Still rejected rather than tracked; no compiler change. |
+| QA2-03 dynamic/owned array element teardown loops and ADT nested-drop guards | **Accepted** | Automatic teardown stays with container `Drop` and proven ownership; no per-element runtime guard. |
+| QA2-03 `owned_array` element overwrite auto-destruction | **Accepted** | Existing explicit/`Drop` behavior retained. |
+| QA2-03 closure environment nested moves | **Unresolved** | Still only partly supported; no closure/TIR code changed. |
+| SC-02 / SC-03 borrow-flow candidates | **Unresolved (source-only candidates)** | Re-inspected `BorrowFlow::collect_aliases` and loop-span derivation; still no concrete failing repro. Loop spans remain conservative (a wider/unscoped answer only declines promotion and never accepts escaping storage as bounded). `BorrowFlowTest` `14/14` and `OwnershipTest` `46/46` pass. No speculative compiler change. |
+| SHA partial-block/incremental and hardware-accelerated hashing | **Accepted / Deferred** | No SHA implementation change in this milestone; paired SHA timings are flat/noisy and no speedup is claimed. SHA-NI/hardware dispatch remains deferred; unsupported claims are not made. |
+| Multi-thread allocator, fragmentation and peak-memory harness dimensions | **Deferred** | No new synthetic harness or allocator algorithm; HMMM/CDMM evidence uses existing `benchmarks/phase5_arena/`, `benchmarks/aor/phase7/` and paired stdlib results. No multithread-allocator claim. |
+| Windows installer executable rebuild | **Unresolved** | Package payload remains stale relative to source; installer was not rebuilt in this milestone. |
+| Native Linux validation for `1.155-beta` | **Deferred** | Details and commands are appended to `TODO_FOR_LINUX.md`; no Linux compilation, unit, integration, stress or benchmark result is claimed. macOS remains unsupported. |
