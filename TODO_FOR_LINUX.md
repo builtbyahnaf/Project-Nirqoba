@@ -836,3 +836,134 @@ as skips, table generation is byte-reproducible, POSIX timing/handle-wait
 behavior is validated or documented as unsupported, and no Linux terminal
 support is claimed until a POSIX terminal backend exists and passes its own
 session/signal tests on the VM.
+
+---
+
+## `1.147-beta` deferred Linux work (event-driven programming, callbacks, events, cancellation and monotonic timers) (not validated)
+
+**Status:** Linux x86_64 was **not** built, run or validated for
+`1.147-beta`. Windows x64 is the only validated target. Earlier native Linux
+records in this file belong to earlier trees and milestones and do not validate
+the additions below. No Linux event-wait, cancellation-signal or timer
+behavior is claimed.
+
+### Scope of the `1.147-beta` changes that need Linux validation
+
+- **Events:** `runtime/include/nirqoba/runtime/event.h`,
+  `runtime/src/event_windows.cpp` (Win32 kernel events and
+  `WaitForMultipleObjects`) and `runtime/src/event_linux.cpp` (an explicit
+  unsupported stub: create returns null, waits return `NRQ_EVENT_UNSUPPORTED`,
+  `live_count` stays 0, destroy is a no-op). Event manual/auto-reset
+  semantics, wait-any/wait-all, cancellation priority and runtime-shutdown
+  waiter drain have no POSIX backend yet.
+- **Cancellation wait signal:** `runtime/src/cancel_signal.h`,
+  `cancel_signal_windows.cpp` and `cancel_signal_linux.cpp`. The Windows
+  backend provides a native manual-reset wait signal leased by
+  cancellation-aware event waits; the Linux source currently reports no native
+  signal. The shared `cancel.cpp`/`future.cpp` callback-context, ownership
+  release, clear/destroy reentrancy and install-loop changes still need native
+  Linux thread-race validation.
+- **Monotonic timers:** `runtime/include/nirqoba/runtime/timer.h` and
+  `runtime/src/timer.cpp` are portable C++20 source (a lazily started service
+  thread, monotonic clock and condition variables), but were not compiled,
+  run or stress-tested natively on Linux for `1.147-beta`. Timer waiter
+  tracking, cancellation polling slices, drift-aware repeating scheduling,
+  overflow saturation and the static-destruction exit guard need Linux
+  validation.
+- **Shutdown order:** `runtime/src/io_linux.cpp` was updated to mirror the
+  Windows order (`timer` -> `event` -> `cancel` -> `future` -> ...). The
+  Linux shutdown drain/wakeup behavior needs to be exercised natively.
+- **Compiler exposure:** `TypeChecker.cpp`/`TirToMlir.cpp` builtin checks,
+  `event.*`/`timer.*` shadow guards and `RuntimeAttributes.h` attributes need
+  native Linux compile/run regression checks (the source is shared, but no
+  Linux build was recorded for this milestone).
+
+### 1. POSIX event backend required before Linux event support
+
+Implement `event_linux.cpp` instead of the unsupported stub, using a portable
+interface equivalent to the event API: manual-reset and auto-reset events,
+`set`/`reset`, tri-state `is_set` (or the documented auto-reset limitation),
+signal-notification waits, wait-any (zero-based signaled index), wait-all,
+monotonic deadline waits and bounded/infinite timeouts. The backend must
+preserve the documented limits (up to 64 events for wait-any, 63 for
+cancel-aware wait-any), reject duplicate/null cases, report
+`INVALID`/`TOO_MANY`/`ERROR` as specified, and give cancellation priority over
+a signaled event without consuming an auto-reset notification. POSIX
+`poll`/`eventfd`/futex-based designs are acceptable only if they preserve
+auto-reset consumption, wait-all semantics and multiple-waiter behavior; do
+not silently emulate weaker semantics. Implement the POSIX cancellation wait
+signal (or update the portable fallback contract and cancellation latency
+documentation) and a Linux shutdown drain that wakes wait-all/wait-any waiters
+before closing resources.
+
+### 2. Native Linux unit and integration validation
+
+Build natively and run the exact suites with reporting that does not count
+skips as passes:
+
+```sh
+# after a native Linux configure/build such as build/linux-1147
+./build/linux-1147/tests/nirqoba_unit_tests EventTest
+./build/linux-1147/tests/nirqoba_unit_tests TimerTest
+./build/linux-1147/tests/nirqoba_unit_tests CancelTest
+./build/linux-1147/tests/nirqoba_unit_tests FutureTest
+# then the full unit suite when feasible
+./build/linux-1147/tests/nirqoba_unit_tests
+
+python3 tests/run_tests.py --compiler build/linux-1147/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 \
+  --filter 'callback_register_deregister|callback_context_ownership|callback_cleanup_outstanding|event_api_basic|event_cancel_aware_wait|event_coordination_worker|timer_api_basic|task_cancel_join_basic|task_async_error_propagation|event_create_bad_flag|event_wait_bad_timeout|timer_create_bad_interval|callback_then_ctx_bad_context|callback_then_owned_missing_release|event_timer_shadowed_locals|event_callback_timer_stress|std_cancel_api|std_future_api|task_cancellation_basic|task_scope_failure_cancels_siblings'
+
+python3 tests/run_tests.py --compiler build/linux-1147/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 \
+  --filter 'memory_model/(concurrency_cleanup|drop_|propagate_result_cleanup|uninit_user_drop_partial|field_move_early_return|field_move_error_propagation|discarded_temporary_drop|generic_owned_text_cleanup|manual_automatic_cleanup)'
+```
+
+Expected handling on Linux until the POSIX backend lands:
+
+- The five **negative** compile-only fixtures
+  (`event_create_bad_flag`, `event_wait_bad_timeout`,
+  `timer_create_bad_interval`, `callback_then_ctx_bad_context`,
+  `callback_then_owned_missing_release`) should produce the same diagnostics
+  on every target and must pass natively.
+- `event_timer_shadowed_locals` is portable shadowing regression and should
+  pass natively.
+- The runtime **win32** fixtures (`event_api_basic`, `event_cancel_aware_wait`,
+  `event_coordination_worker`, `timer_api_basic`,
+  `event_callback_timer_stress`) carry `"platforms": ["win32"]` and must be
+  reported as explicit skips on Linux, not as passes. Once the POSIX event
+  backend exists, add a native Linux event fixture set rather than merely
+  removing the platform guard.
+- Portable callback/task fixtures (`callback_*`,
+  `task_cancel_join_basic`, `task_async_error_propagation`) should run
+  natively and need validation with the explicit callback contexts.
+- `EventTest`/`TimerTest` currently contain Windows-backed event assertions and
+  must be split or guarded for non-Windows targets so unsupported behavior is
+  reported as explicit skips/failures rather than crashes; Linux-specific
+  backend tests must be added with the POSIX implementation.
+
+### 3. Stress, concurrency and leak checks required on Linux
+
+- Run `event_callback_timer_stress` natively once events/timers are ported,
+  checking the eight invariants (100 fires, sum 4950, 100 cancellation
+  callbacks, 200 releases, and all live-count baselines restored).
+- Repeat stress runs and a thread-race stress set covering callback
+  replacement, `clear_*` racing callback execution, `cancel.destroy` from its
+  own callback, multiple waiters on auto-reset/manual-reset events, wait-all
+  drain at shutdown and repeating timer coalescing. Record exact pass/fail/
+  skip/timeout counts and exit codes; skips are not passes.
+- Re-run `valgrind`/ASan or equivalent if available on the VM to check the
+  timer service thread, token wait-signal lease release and callback context
+  lifetime paths.
+
+### 4. Build/toolchain record and exit criteria
+
+Record distro/kernel, CPU, compiler, CMake, Ninja, Python and LLVM versions
+and the exact tree/commit hash used for the native Linux run; do not reuse
+earlier `1.134-beta`/`1.138-beta`/`1.143-beta` results as validation for
+`1.147-beta`. Exit criteria: a real POSIX event backend (or an explicitly
+documented unsupported contract until implemented), native Linux compilation
+and test results for all portable unit/integration/stress checks, explicit
+platform skips for Windows-only fixtures, and no Linux event/timer validation
+claimed before those results exist. Until then, Linux native validation
+remains deferred exactly as stated above.
