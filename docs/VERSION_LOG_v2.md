@@ -12,6 +12,142 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.159-beta
+
+### Summary of Changes (since `1.155-beta`)
+
+Release label `1.155-beta` -> `1.159-beta`. This milestone is **NVE
+Milestone 1.159-beta (Phases 0-3)**: strict static verification with
+`verify { require <bool-expr>; assert <bool-expr>; }`, a durable verification
+IR preserved through TIR/MLIR/LLVM with integrity checks, and a conservative
+static verification engine with four proof states (`Proven`, `Contradicted`,
+`Unproven`, `Unsupported`). Compilation succeeds only when every obligation is
+`Proven`; anything unknown or unsupported fails compilation and is never turned
+into an assumption. Verification conditions are compile-time only and are never
+evaluated at runtime. HMMM + CDMM, deterministic ownership, and the existing
+compiler/runtime architecture are preserved. Windows x64 is the only validated
+target; native Linux validation is deferred in `TODO_FOR_LINUX.md`, and macOS
+remains out of scope. `verify runtime`, `verify hybrid`, contracts, `assume`,
+`ensure`, `invariant`, `reject`, runtime rejection, provenance/taint and
+security policies are deliberately not implemented in this milestone and are
+rejected rather than approximated.
+
+### Changes in the release
+
+- **Formal semantics and strict syntax
+  (`docs/nve/SEMANTICS.md`, `compiler/include/nirqoba/Frontend/Ast.h`,
+  `compiler/lib/Frontend/Parser.cpp`, `compiler/lib/Frontend/AstPrinter.cpp`):**
+  added `VerifyStmt`/`VerifyClause` AST nodes and `parse_verify` for the strict
+  `verify { require ...; assert ...; }` form. Empty blocks, empty conditions,
+  missing semicolons and trailing garbage report `NRQ2021`. Unsupported modes
+  and clauses (`verify runtime`, `verify hybrid`, `ensure`, `reject`, `assume`,
+  `invariant`, ...) report a single `NRQ2022` with balanced-block recovery.
+  `verify` stays a contextual keyword. `ModuleResolver` now passes module source
+  text to `Parser` so original condition expressions are retained for
+  diagnostics and verification records.
+- **Type checking (`compiler/include/nirqoba/Sema/TypeChecker.h`,
+  `compiler/lib/Sema/TypeChecker.cpp`, `Comptime.cpp`,
+  `GenericInstantiation.cpp`):** `check_verify` requires `bool` conditions and
+  rejects `verify` in `comptime` and `async` functions (including nested blocks,
+  before coroutine rewriting) with `NRQ3049`. Verification runs after semantic
+  analysis and before lowering, so `check`, `build`, `run`, debug/release and
+  `-O0`/`-O2` share one result.
+- **Verification IR
+  (`compiler/include/nirqoba/NVE/VerificationIR.h`,
+  `compiler/lib/NVE/VerificationIR.cpp`):** durable obligation/function records
+  with four proof states and two kinds, FNV-1a 64-bit digest, canonical
+  percent-encoded `NVE-MANIFEST-V1` manifest sorted by function symbol then id,
+  strict decoder and manifest comparator. TIR carries
+  `OpKind::VerifyObligation` markers and per-function verification tables
+  (`TIR/IR.*`, `TIR/Builder.*`, `TIR/Printing.cpp`, `TIR/Verifier.cpp`), with
+  table/marker/source consistency enforced as `NRQ3053`. `TirToMlir` emits
+  `nirqoba.nve_obligations` per function and an always-present
+  `nirqoba.nve_manifest` (including the canonical empty manifest for programs
+  without `verify`); `LLVMEmitter` emits LLVM named metadata `nirqoba.nve`.
+  `CompilationPipeline` re-derives and checks the manifest after TIR lowering,
+  MLIR translation/optimization/lowering, and LLVM translation/optimization/LTO
+  (`NRQ3053` on mismatch) and reports an `nve:` summary with `--verbose`.
+  `VerifyObligation` emits no runtime code.
+- **Static verification engine
+  (`compiler/include/nirqoba/NVE/IntegerDomain.h`,
+  `compiler/lib/NVE/IntegerDomain.cpp`, `StaticVerifier.h/.cpp`):** portable
+  width-aware signed/unsigned interval domain with exact
+  overflow/underflow/division-by-zero detection, bitwise/shift modeling, cast
+  truncation tracking, comparisons and three-valued booleans. Abstract
+  interpreter tracks integer ranges, booleans, nullability, fixed string
+  literal lengths, unsupported markers and reachability; handles mutation,
+  branch/else refinement, merges, conservative loop widening with
+  constant-bounded loop proving, early returns, unreachable obligations
+  (recorded vacuously) and fingerprint-validated pure scalar function summaries
+  with dependent invalidation.
+- **Structured diagnostics
+  (`compiler/include/nirqoba/Diagnostics/Diagnostic.h`,
+  `compiler/lib/Diagnostics/DiagnosticRenderer.cpp`):** stable codes
+  `NRQ2021`, `NRQ2022`, `NRQ3049`, `NRQ3050` (unproven), `NRQ3051`
+  (contradicted), `NRQ3052` (unsupported) and `NRQ3053` (pipeline integrity),
+  with location, original expression, proof status, failure category, rule,
+  inferred values, explanation and guidance.
+- **Tests and fixtures (`tests/unit/nve_test.cpp`,
+  `tests/CMakeLists.txt`, `tests/integration/{positive,negative}/nve_verify_*`):**
+  50 unit tests in `NveIntegerDomain`, `NveVerificationIR`,
+  `NveStaticVerifier` and `NveTirIntegrity`; 18 positive and 41 negative
+  integration fixtures covering syntax, sema, constants, signed/unsigned
+  boundaries, overflow/underflow, division by zero, casts, contradictions,
+  unproven/unsupported, branches, mutation, merges, loops, early returns,
+  definite initialization, bounds/indexing, ownership/borrowing reads,
+  summaries, optimization/build-mode consistency, diagnostics, adversarial
+  cases, IR integrity and runtime non-evaluation.
+- **Documentation (`docs/nve/ARCHITECTURE.md`, `SEMANTICS.md`,
+  `IMPLEMENTATION_STATUS.md`, `VERIFICATION_MATRIX.md`, `THREAT_MODEL.md`,
+  `project_context/NVE_ROADMAP.md`, `docs/TODO.md`, `TODO_FOR_LINUX.md`,
+  `reports/nve-1.159-beta.md`):** architecture and pipeline integration map,
+  formal syntax/semantics, threat model, implementation status, requirement
+  traceability/verification matrix, roadmap implementation status, TODOs and
+  deferred Linux validation, and the phase report.
+
+### Validation
+
+- **Version:** `Nirqoba version 1.159-beta` (numeric project version unchanged
+  at `0.431.0`; only `NIRQOBA_VERSION_LABEL` changed in root `CMakeLists.txt`).
+- **Unit tests:** `nirqoba_unit_tests.exe Nve` -> 50 / 50 passed.
+- **Integration tests:** `python tests/run_tests.py --compiler
+  build/msvc-dev/bin/nirqoba.exe --skip-memory-model --filter "nve_"` -> 59 /
+  59 passed, 0 failed, 0 skipped.
+- **Benchmarks (`benchmarks/nve/`, Windows 11, baseline `1.155-beta` from
+  `1a86180b` vs candidate `1.159-beta`, 1 warmup + 7 measured runs, 120-function
+  corpus, verified variant with 361 proven obligations):**
+  - Baseline program `check`: baseline median 58.762 ms (21.957 MiB peak),
+    candidate median 69.965 ms (23.172 MiB peak) -> candidate overhead +19.07%.
+  - Baseline program `build --emit=llvm-raw -O2`: baseline median 189.318 ms
+    (37.527 MiB peak), candidate median 213.528 ms (38.594 MiB peak) ->
+    candidate overhead +12.79%.
+  - Verified program (361 obligations): candidate `check` median 91.404 ms
+    (25.809 MiB peak); candidate `build --emit=llvm-raw -O2` median 232.290 ms
+    (41.312 MiB peak).
+  - Full measurements and source/IR digests are recorded in
+    `benchmarks/nve/results.json`; values are single-host measurements, not
+    portable performance guarantees.
+- **Platform:** validated on Windows x64 MSVC RelWithDebInfo. Native Linux
+  validation deferred in `TODO_FOR_LINUX.md`; macOS and other targets not
+  validated.
+
+### Compatibility and limitations
+
+- Programs without `verify` blocks compile and run normally; the canonical empty
+  manifest `NVE-MANIFEST-V1|14650fb0739d0383|0` is emitted and verified.
+- Verification is compile-time only; no runtime checks are inserted and
+  obligation conditions are never evaluated or duplicated at runtime.
+- The verifier is deliberately conservative and fails closed: unproven
+  parameters/globals, dynamic loops/loop invariants, narrowing casts that may
+  truncate, `@Nullable` refinement, fixed-array `.length` (`NRQ3015`),
+  `length(arr)`, variable string/owned-array `.length`, pointer/index/memory/
+  aggregate expressions, external/FFI/body-less calls and impure summaries are
+  rejected with `NRQ3050`/`NRQ3052` (or `NRQ3015`/`NRQ2022`/`NRQ3049` where
+  applicable).
+- Later-phase NVE features remain absent and rejected rather than approximated.
+
+---
+
 ## Version 1.155-beta
 
 ### Summary of Changes (since `1.151-beta`)
