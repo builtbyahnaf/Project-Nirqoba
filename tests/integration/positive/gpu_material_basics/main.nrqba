@@ -1,0 +1,619 @@
+import result;
+import gpu_types;
+import gpu_shader;
+import gpu_descriptor;
+import gpu_pipeline;
+import gpu_material;
+
+// CPU test for the backend-independent material layer: parameter constructors
+// and packing, material validation and identity, reflected-binding checks
+// against a DescriptorLayout and shader pairs, and variant key expansion back
+// into ordinary pipeline descriptions.
+
+void function report_material_shader(
+    string tag, result.Result<bool, ShaderDiagnostic> value
+) {
+    print(tag);
+    switch (value) {
+        case Result.Ok(bool ok): {
+            print(1);
+            print(0);
+            print(0);
+            print(0 as uint32);
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            let ShaderDiagnostic diag = d;
+            print(0);
+            print(diag.code);
+            print(diag.detail);
+            print(diag.id);
+        }
+    }
+}
+
+void function report_binding(borrow ptr ShaderModule mod, int index, string tag) {
+    print(tag);
+    switch ((*mod).binding_at(index)) {
+        case Result.Ok(ShaderBindingInfo info): {
+            let ShaderBindingInfo b = info;
+            print(b.set);
+            print(b.binding);
+            print(b.kind);
+            print(b.count);
+            print(b.stages);
+            print(b.writable ? 1 : 0);
+        }
+        case Result.Err(int err): { print(err); }
+    }
+}
+
+int function check_shader_pair(
+    borrow ptr DescriptorLayout layout,
+    string tag,
+    string vs_path,
+    string fs_path
+) {
+    print(tag);
+    let result.Result<ShaderModule, ShaderDiagnostic> vs_loaded =
+        load_shader_module_file(vs_path);
+    switch (vs_loaded) {
+        case Result.Ok(ShaderModule vs_mod): {
+            let result.Result<ShaderModule, ShaderDiagnostic> fs_loaded =
+                load_shader_module_file(fs_path);
+            switch (fs_loaded) {
+                case Result.Ok(ShaderModule fs_mod): {
+                    print(validate_material_shader_bindings(layout, &vs_mod));
+                    print(validate_material_shader_bindings(layout, &fs_mod));
+                    report_material_shader(
+                        "shaders",
+                        validate_material_shaders(layout, &vs_mod, &fs_mod));
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    let ShaderDiagnostic diag = d;
+                    print(-2);
+                    print(-2);
+                    print("load_err");
+                    print(diag.code);
+                }
+            }
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            let ShaderDiagnostic diag = d;
+            print("load_err");
+            print(diag.code);
+        }
+    }
+    return 0;
+}
+
+int function check_full_material(
+    MaterialDesc material,
+    borrow ptr DescriptorLayout layout,
+    string tag,
+    string vs_path,
+    string fs_path
+) {
+    print(tag);
+    let result.Result<ShaderModule, ShaderDiagnostic> vs_loaded =
+        load_shader_module_file(vs_path);
+    switch (vs_loaded) {
+        case Result.Ok(ShaderModule vs_mod): {
+            let result.Result<ShaderModule, ShaderDiagnostic> fs_loaded =
+                load_shader_module_file(fs_path);
+            switch (fs_loaded) {
+                case Result.Ok(ShaderModule fs_mod): {
+                    report_material_shader(
+                        "material",
+                        validate_material_with_shaders(
+                            material, layout, &vs_mod, &fs_mod));
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    let ShaderDiagnostic diag = d;
+                    print("load_err");
+                    print(diag.code);
+                }
+            }
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            let ShaderDiagnostic diag = d;
+            print("load_err");
+            print(diag.code);
+        }
+    }
+    return 0;
+}
+
+int function add_binding_result(
+    borrow ptr DescriptorLayout layout, DescriptorBinding binding
+) {
+    switch ((*layout).add_binding(binding)) {
+        case Result.Ok(bool ok): { return ok ? 0 : -1; }
+        case Result.Err(int err): { return err; }
+    }
+}
+
+int function run_shader_checks(borrow ptr DescriptorLayout layout) {
+    print("layout");
+    let DescriptorBinding db0 = DescriptorBinding {
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        count: 1 as uint32,
+        stages: GPU_SHADER_ALL_GRAPHICS
+    };
+    let DescriptorBinding db1 = DescriptorBinding {
+        binding: 1 as uint32,
+        kind: GPU_DESCRIPTOR_COMBINED_IMAGE_SAMPLER,
+        count: 1 as uint32,
+        stages: GPU_SHADER_FRAGMENT
+    };
+    print(add_binding_result(layout, db0));
+    print(add_binding_result(layout, db1));
+    print((*layout).binding_count());
+
+    print("reflect");
+    let result.Result<ShaderModule, ShaderDiagnostic> vs_loaded =
+        load_shader_module_file("assets/spv/vs_pair.spv");
+    let result.Result<ShaderModule, ShaderDiagnostic> fs_loaded =
+        load_shader_module_file("assets/spv/fs_pair.spv");
+    switch (vs_loaded) {
+        case Result.Ok(ShaderModule vs_mod): {
+            print(vs_mod.binding_count());
+            report_binding(&vs_mod, 0, "vs_b0");
+            switch (fs_loaded) {
+                case Result.Ok(ShaderModule fs_mod): {
+                    print(fs_mod.binding_count());
+                    report_binding(&fs_mod, 0, "fs_b0");
+                    report_binding(&fs_mod, 1, "fs_b1");
+                }
+                case Result.Err(ShaderDiagnostic d): {
+                    let ShaderDiagnostic diag = d;
+                    print("fs_load_err");
+                    print(diag.code);
+                }
+            }
+        }
+        case Result.Err(ShaderDiagnostic d): {
+            let ShaderDiagnostic diag = d;
+            print("vs_load_err");
+            print(diag.code);
+        }
+    }
+
+    print("binding_checks");
+    let DescriptorBinding decl_ub = DescriptorBinding {
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        count: 1 as uint32,
+        stages: GPU_SHADER_ALL_GRAPHICS
+    };
+    let ShaderBindingInfo ref_ok = ShaderBindingInfo {
+        set: 0 as uint32,
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        count: 1 as uint32,
+        stages: GPU_SHADER_VERTEX,
+        writable: false,
+        type_id: 0 as uint32
+    };
+    print(validate_material_binding(decl_ub, ref_ok));
+    let ShaderBindingInfo ref_frag = ShaderBindingInfo {
+        set: 0 as uint32,
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        count: 1 as uint32,
+        stages: GPU_SHADER_FRAGMENT,
+        writable: false,
+        type_id: 0 as uint32
+    };
+    print(validate_material_binding(decl_ub, ref_frag));
+    let ShaderBindingInfo ref_bad_set = ShaderBindingInfo {
+        set: 1 as uint32,
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        count: 1 as uint32,
+        stages: GPU_SHADER_VERTEX,
+        writable: false,
+        type_id: 0 as uint32
+    };
+    print(validate_material_binding(decl_ub, ref_bad_set));
+    let ShaderBindingInfo ref_bad_binding = ShaderBindingInfo {
+        set: 0 as uint32,
+        binding: 3 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        count: 1 as uint32,
+        stages: GPU_SHADER_VERTEX,
+        writable: false,
+        type_id: 0 as uint32
+    };
+    print(validate_material_binding(decl_ub, ref_bad_binding));
+    let ShaderBindingInfo ref_bad_count = ShaderBindingInfo {
+        set: 0 as uint32,
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        count: 2 as uint32,
+        stages: GPU_SHADER_VERTEX,
+        writable: false,
+        type_id: 0 as uint32
+    };
+    print(validate_material_binding(decl_ub, ref_bad_count));
+    let ShaderBindingInfo ref_bad_kind = ShaderBindingInfo {
+        set: 0 as uint32,
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_STORAGE_BUFFER,
+        count: 1 as uint32,
+        stages: GPU_SHADER_VERTEX,
+        writable: true,
+        type_id: 0 as uint32
+    };
+    print(validate_material_binding(decl_ub, ref_bad_kind));
+    let ShaderBindingInfo ref_bad_stage = ShaderBindingInfo {
+        set: 0 as uint32,
+        binding: 0 as uint32,
+        kind: GPU_DESCRIPTOR_UNIFORM_BUFFER,
+        count: 1 as uint32,
+        stages: GPU_SHADER_COMPUTE,
+        writable: false,
+        type_id: 0 as uint32
+    };
+    print(validate_material_binding(decl_ub, ref_bad_stage));
+
+    print("pairs");
+    check_shader_pair(layout, "pair_ok",
+        "assets/spv/vs_pair.spv", "assets/spv/fs_pair.spv");
+    check_shader_pair(layout, "pair_extra_layout",
+        "assets/spv/vs_pair.spv", "assets/spv/fs_uniform_only.spv");
+    check_shader_pair(layout, "pair_missing_input",
+        "assets/spv/vs_pair.spv", "assets/spv/fs_missing.spv");
+    check_shader_pair(layout, "pair_mismatch_input",
+        "assets/spv/vs_pair.spv", "assets/spv/fs_mismatch.spv");
+    check_shader_pair(layout, "pair_bad_binding",
+        "assets/spv/vs_pair.spv", "assets/spv/fs_bad_binding.spv");
+    check_shader_pair(layout, "pair_bad_kind",
+        "assets/spv/vs_bad_kind.spv", "assets/spv/fs_pair.spv");
+    check_shader_pair(layout, "pair_set_one",
+        "assets/spv/vs_set_one.spv", "assets/spv/fs_pair.spv");
+    return 0;
+}
+
+int function run_material_checks(borrow ptr DescriptorLayout layout) {
+    let GpuHandle vs = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+    let GpuHandle fs = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+    let GpuHandle pipe_layout = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+
+    print("params");
+    let MaterialParameter pf = material_param_float("albedo", 4);
+    let MaterialParameter pi = material_param_int("mode", 1);
+    let MaterialParameter pu = material_param_uint("flags", 2);
+    let MaterialParameter p_empty = material_param_empty();
+    let MaterialParameter bad_kind = material_param_make("x", 5, 2);
+    let MaterialParameter bad_comp0 = material_param_float("x", 0);
+    let MaterialParameter bad_comp5 = material_param_float("x", 5);
+    let MaterialParameter empty_name = material_param_float("", 1);
+    print(material_param_valid(pf) ? 1 : 0);
+    print(material_param_kind_name(pf.kind));
+    print(material_param_kind_name(pi.kind));
+    print(material_param_kind_name(pu.kind));
+    print(material_param_kind_name(9));
+    print(material_param_kind_name(-1));
+    print(material_param_valid(p_empty) ? 1 : 0);
+    print(material_param_valid(bad_kind) ? 1 : 0);
+    print(bad_kind.size);
+    print(material_param_valid(bad_comp0) ? 1 : 0);
+    print(bad_comp0.size);
+    print(material_param_valid(bad_comp5) ? 1 : 0);
+    print(bad_comp5.size);
+    print(material_param_valid(empty_name) ? 1 : 0);
+    print(empty_name.size);
+    print(pf.size);
+    print(pi.size);
+    print(pu.size);
+    print(pf.components);
+    print(pf.name_length);
+    print(pf.offset);
+    let MaterialParameter pf_copy = material_param_float("albedo", 4);
+    print(pf.name_hash == pf_copy.name_hash ? 1 : 0);
+    print(pf.name_hash == shader_hash_text("albedo") ? 1 : 0);
+    print(material_param_equal(pf, pf_copy) ? 1 : 0);
+    print(material_param_equal(pf, pi) ? 1 : 0);
+
+    print("material");
+    var MaterialDesc m = material_desc_default("standard", vs, fs, pipe_layout);
+    print(validate_material_desc(m));
+    print(pipeline_desc_add_color_target(&m.pipeline, GPU_FORMAT_RGBA8_UNORM));
+    print(validate_material_desc(m));
+    print(material_desc_name_matches(m, "standard") ? 1 : 0);
+    print(material_desc_name_matches(m, "other") ? 1 : 0);
+    print(m.param_count);
+    print(m.param_bytes);
+
+    print("add_param");
+    print(material_desc_add_param(&m, pf));
+    print(material_desc_add_param(&m, pi));
+    print(material_desc_add_param(&m, pu));
+    print(m.param_count);
+    print(m.param_bytes);
+    print(m.params[0].offset);
+    print(m.params[0].size);
+    print(m.params[1].offset);
+    print(m.params[1].size);
+    print(m.params[2].offset);
+    print(m.params[2].size);
+    let MaterialParameter dup_albedo = material_param_float("albedo", 1);
+    print(material_desc_add_param(&m, dup_albedo));
+    let MaterialParameter bad_kind_param = material_param_make("bad", 9, 1);
+    print(material_desc_add_param(&m, bad_kind_param));
+    print(m.param_count);
+    print(validate_material_desc(m));
+    print(material_desc_find_param(m, pf.name_hash, 6));
+    print(material_desc_find_param(m, pi.name_hash, 4));
+    print(material_desc_find_param(m, pf.name_hash, 5));
+    print(material_desc_param_offset(m, pi.name_hash, 4));
+    print(material_desc_param_offset(m, pu.name_hash, 5));
+    print(material_desc_param_offset(m, 123 as uint64, 3));
+    switch (material_desc_param_at(m, 2)) {
+        case Result.Ok(MaterialParameter p2): {
+            print(p2.kind);
+            print(p2.components);
+            print(p2.offset);
+            print(p2.size);
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (material_desc_param_at(m, 3)) {
+        case Result.Ok(MaterialParameter p3): { print(p3.offset); }
+        case Result.Err(int err): { print(err); }
+    }
+    switch (material_desc_param_at(m, -1)) {
+        case Result.Ok(MaterialParameter pn): { print(pn.offset); }
+        case Result.Err(int err): { print(err); }
+    }
+
+    print("capacity");
+    let MaterialParameter p4 = material_param_float("p4", 1);
+    let MaterialParameter p5 = material_param_float("p5", 1);
+    let MaterialParameter p6 = material_param_float("p6", 1);
+    let MaterialParameter p7 = material_param_float("p7", 1);
+    let MaterialParameter p8 = material_param_float("p8", 1);
+    let MaterialParameter p9 = material_param_int("p9", 1);
+    print(material_desc_add_param(&m, p4));
+    print(material_desc_add_param(&m, p5));
+    print(material_desc_add_param(&m, p6));
+    print(material_desc_add_param(&m, p7));
+    print(material_desc_add_param(&m, p8));
+    print(m.param_count);
+    print(m.param_bytes);
+    print(m.params[4].offset);
+    print(m.params[7].offset);
+    print(m.params[7].size);
+    print(material_desc_add_param(&m, p9));
+    print(m.param_count);
+    print(validate_material_desc(m));
+    print(material_desc_find_param(m, p8.name_hash, 2));
+
+    print("invalid");
+    var MaterialDesc bad = m;
+    bad.name_length = 0;
+    print(validate_material_desc(bad));
+    bad = m;
+    bad.param_bytes = 47 as uint32;
+    print(validate_material_desc(bad));
+    bad = m;
+    bad.params[1].offset = 20 as uint32;
+    print(validate_material_desc(bad));
+    bad = m;
+    bad.params[7].size = 8 as uint32;
+    print(validate_material_desc(bad));
+    bad = m;
+    bad.params[1] = bad.params[0];
+    print(validate_material_desc(bad));
+    bad = m;
+    bad.param_count = 9 as uint32;
+    print(validate_material_desc(bad));
+    bad = m;
+    bad.pipeline.vertex_shader = handle_null();
+    print(validate_material_desc(bad));
+    bad = m;
+    bad.pipeline.topology = 99;
+    print(validate_material_desc(bad));
+    bad = m;
+    bad.pipeline.targets.samples = 3;
+    print(validate_material_desc(bad));
+    bad = m;
+    bad.pipeline.depth_test = true;
+    print(validate_material_desc(bad));
+    bad = m;
+    bad.pipeline.targets.depth_format = GPU_FORMAT_D32_SFLOAT;
+    bad.pipeline.depth_test = true;
+    print(validate_material_desc(bad));
+    let MaterialDesc unnamed = material_desc_default("", vs, fs, pipe_layout);
+    print(validate_material_desc(unnamed));
+
+    print("identity");
+    let MaterialDesc m_copy = m;
+    print(material_desc_equal(m, m_copy) ? 1 : 0);
+    print(material_desc_fingerprint(m) == material_desc_fingerprint(m_copy) ? 1 : 0);
+    print(material_desc_fingerprint(m) == (0 as uint64) ? 1 : 0);
+    var MaterialDesc m_param_changed = m;
+    m_param_changed.params[0].kind = GPU_MATERIAL_PARAM_INT;
+    print(material_desc_equal(m, m_param_changed) ? 1 : 0);
+    print(material_desc_fingerprint(m) == material_desc_fingerprint(m_param_changed) ? 1 : 0);
+    var MaterialDesc m_pipe_changed = m;
+    m_pipe_changed.pipeline.cull_mode = GPU_CULL_BACK;
+    print(material_desc_equal(m, m_pipe_changed) ? 1 : 0);
+    print(material_desc_fingerprint(m) == material_desc_fingerprint(m_pipe_changed) ? 1 : 0);
+    var MaterialDesc m_name_changed = m;
+    m_name_changed.name_hash = m.name_hash ^ (1 as uint64);
+    print(material_desc_equal(m, m_name_changed) ? 1 : 0);
+    print(material_desc_fingerprint(m) == material_desc_fingerprint(m_name_changed) ? 1 : 0);
+
+    print("full");
+    check_full_material(m, layout, "full_ok",
+        "assets/spv/vs_pair.spv", "assets/spv/fs_pair.spv");
+    check_full_material(m, layout, "full_shader_bad",
+        "assets/spv/vs_pair.spv", "assets/spv/fs_bad_binding.spv");
+    var MaterialDesc bad_name = m;
+    bad_name.name_length = 0;
+    check_full_material(bad_name, layout, "full_bad_material",
+        "assets/spv/vs_pair.spv", "assets/spv/fs_pair.spv");
+    var MaterialDesc bad_pipe = m;
+    bad_pipe.pipeline.vertex_shader = handle_null();
+    check_full_material(bad_pipe, layout, "full_bad_pipeline",
+        "assets/spv/vs_pair.spv", "assets/spv/fs_pair.spv");
+    return 0;
+}
+
+int function run_variant_checks() {
+    let GpuHandle vs = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+    let GpuHandle fs = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+    let GpuHandle pipe_layout = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+    var MaterialDesc base = material_desc_default("variant_base", vs, fs, pipe_layout);
+    print(pipeline_desc_add_color_target(&base.pipeline, GPU_FORMAT_RGBA8_UNORM));
+    print(pipeline_desc_set_depth_target(&base.pipeline, GPU_FORMAT_D32_SFLOAT));
+    print(pipeline_desc_set_color_blend(&base.pipeline, 0, GPU_BLEND_ADDITIVE));
+    print(base.pipeline.use_per_target_blend ? 1 : 0);
+
+    print("variant_default");
+    var MaterialVariantKey k0 = material_variant_key_default();
+    print(material_variant_key_valid(k0) ? 1 : 0);
+    print(k0.flags);
+    print(k0.cull_mode);
+    print(k0.blend_mode);
+    print(k0.depth_compare);
+    print(k0.depth_test ? 1 : 0);
+    print(k0.depth_write ? 1 : 0);
+    print(k0.polygon_mode);
+    print(material_variant_validate(base, k0));
+    let MaterialDesc base_applied = material_variant_desc(base, k0);
+    print(material_desc_equal(base, base_applied) ? 1 : 0);
+    print(material_variant_fingerprint(base, k0) == material_desc_fingerprint(base) ? 1 : 0);
+
+    print("variant_set");
+    var MaterialVariantKey k = material_variant_key_default();
+    print(material_variant_set_cull(&k, 99));
+    print(k.flags);
+    print(material_variant_set_blend(&k, 9));
+    print(material_variant_set_depth_compare(&k, 42));
+    print(material_variant_set_polygon_mode(&k, 7));
+    print(k.flags);
+    print(material_variant_set_cull(&k, GPU_CULL_BACK));
+    print(material_variant_set_blend(&k, GPU_BLEND_ALPHA));
+    print(material_variant_set_depth_test(&k, true));
+    print(material_variant_set_depth_write(&k, true));
+    print(material_variant_set_depth_compare(&k, GPU_COMPARE_LESS_EQUAL));
+    print(material_variant_set_polygon_mode(&k, GPU_POLYGON_LINE));
+    print(k.flags);
+    print(material_variant_key_valid(k) ? 1 : 0);
+    print(k.cull_mode);
+    print(k.blend_mode);
+    print(k.depth_test ? 1 : 0);
+    print(k.depth_write ? 1 : 0);
+    print(k.depth_compare);
+    print(k.polygon_mode);
+    let GraphicsPipelineDesc applied = material_variant_pipeline(base, k);
+    print(applied.cull_mode);
+    print(applied.blend_mode);
+    print(applied.use_per_target_blend ? 1 : 0);
+    print(applied.depth_test ? 1 : 0);
+    print(applied.depth_write ? 1 : 0);
+    print(applied.depth_compare);
+    print(applied.polygon_mode);
+    print(validate_graphics_pipeline_desc(applied));
+    print(base.pipeline.cull_mode);
+    print(base.pipeline.use_per_target_blend ? 1 : 0);
+    print(base.pipeline.depth_test ? 1 : 0);
+    print(material_variant_validate(base, k));
+
+    print("variant_invalid");
+    var MaterialDesc nodepth = material_desc_default("nodepth", vs, fs, pipe_layout);
+    print(pipeline_desc_add_color_target(&nodepth.pipeline, GPU_FORMAT_RGBA8_UNORM));
+    print(material_variant_validate(nodepth, k));
+    var MaterialVariantKey bad_unknown = material_variant_key_default();
+    bad_unknown.flags = 0x80 as uint32;
+    print(material_variant_key_valid(bad_unknown) ? 1 : 0);
+    print(material_variant_validate(base, bad_unknown));
+    var MaterialVariantKey bad_value = material_variant_key_default();
+    bad_value.flags = GPU_MATERIAL_VARIANT_CULL;
+    bad_value.cull_mode = 99;
+    print(material_variant_key_valid(bad_value) ? 1 : 0);
+    print(material_variant_validate(base, bad_value));
+    var MaterialVariantKey bad_blend = material_variant_key_default();
+    bad_blend.flags = GPU_MATERIAL_VARIANT_BLEND;
+    bad_blend.blend_mode = 9;
+    print(material_variant_key_valid(bad_blend) ? 1 : 0);
+    var MaterialVariantKey bad_compare = material_variant_key_default();
+    bad_compare.flags = GPU_MATERIAL_VARIANT_DEPTH_COMPARE;
+    bad_compare.depth_compare = 8;
+    print(material_variant_key_valid(bad_compare) ? 1 : 0);
+    var MaterialVariantKey bad_poly = material_variant_key_default();
+    bad_poly.flags = GPU_MATERIAL_VARIANT_POLYGON_MODE;
+    bad_poly.polygon_mode = 2;
+    print(material_variant_key_valid(bad_poly) ? 1 : 0);
+    var MaterialVariantKey ok_cull = material_variant_key_default();
+    ok_cull.flags = GPU_MATERIAL_VARIANT_CULL;
+    ok_cull.cull_mode = GPU_CULL_FRONT;
+    print(material_variant_key_valid(ok_cull) ? 1 : 0);
+
+    print("variant_identity");
+    var MaterialVariantKey k_cull_back = material_variant_key_default();
+    print(material_variant_set_cull(&k_cull_back, GPU_CULL_BACK));
+    let MaterialVariantKey k_cull_back2 = k_cull_back;
+    print(material_variant_key_equal(k_cull_back, k_cull_back2) ? 1 : 0);
+    print(material_variant_key_fingerprint(k_cull_back)
+        == material_variant_key_fingerprint(k_cull_back2) ? 1 : 0);
+    print(material_variant_key_equal(k0, k_cull_back) ? 1 : 0);
+    print(material_variant_key_fingerprint(k0)
+        == material_variant_key_fingerprint(k_cull_back) ? 1 : 0);
+    var MaterialVariantKey k_cull_front = material_variant_key_default();
+    print(material_variant_set_cull(&k_cull_front, GPU_CULL_FRONT));
+    print(material_variant_key_equal(k_cull_back, k_cull_front) ? 1 : 0);
+    print(material_variant_key_fingerprint(k_cull_back)
+        == material_variant_key_fingerprint(k_cull_front) ? 1 : 0);
+    var MaterialVariantKey ka = material_variant_key_default();
+    var MaterialVariantKey kb = material_variant_key_default();
+    kb.cull_mode = GPU_CULL_FRONT;
+    kb.blend_mode = GPU_BLEND_ADDITIVE;
+    print(material_variant_key_equal(ka, kb) ? 1 : 0);
+    print(material_variant_key_fingerprint(ka)
+        == material_variant_key_fingerprint(kb) ? 1 : 0);
+    var MaterialVariantKey k_order = material_variant_key_default();
+    print(material_variant_set_depth_test(&k_order, true));
+    print(material_variant_set_cull(&k_order, GPU_CULL_BACK));
+    var MaterialVariantKey k_order2 = material_variant_key_default();
+    print(material_variant_set_cull(&k_order2, GPU_CULL_BACK));
+    print(material_variant_set_depth_test(&k_order2, true));
+    print(material_variant_key_equal(k_order, k_order2) ? 1 : 0);
+    print(material_variant_key_fingerprint(k_order)
+        == material_variant_key_fingerprint(k_order2) ? 1 : 0);
+    print(material_variant_fingerprint(base, k)
+        == material_desc_fingerprint(material_variant_desc(base, k)) ? 1 : 0);
+    print(material_variant_fingerprint(base, k)
+        == material_desc_fingerprint(base) ? 1 : 0);
+    let GraphicsPipelineDesc var_pipe_a = material_variant_key_apply(k_order, base.pipeline);
+    let GraphicsPipelineDesc var_pipe_b = material_variant_key_apply(k_order2, base.pipeline);
+    print(pipeline_desc_fingerprint(var_pipe_a)
+        == pipeline_desc_fingerprint(var_pipe_b) ? 1 : 0);
+    print(material_variant_set_depth_write(&k_cull_back, true));
+    material_variant_key_clear(&k_cull_back);
+    print(k_cull_back.flags);
+    print(k_cull_back.cull_mode);
+    print(k_cull_back.depth_write ? 1 : 0);
+    print(material_variant_key_equal(k_cull_back, k0) ? 1 : 0);
+    print(material_variant_key_fingerprint(k_cull_back)
+        == material_variant_key_fingerprint(k0) ? 1 : 0);
+    return 0;
+}
+
+int function main() {
+    let result.Result<DescriptorLayout, int> layout_made = DescriptorLayout.create(4);
+    switch (layout_made) {
+        case Result.Ok(DescriptorLayout layout): {
+            let int a = run_shader_checks(&layout);
+            let int b = run_material_checks(&layout);
+            let int c = run_variant_checks();
+            print("material_done");
+            return a + b + c;
+        }
+        case Result.Err(int err): { print("layout_create_failed"); print(err); }
+    }
+    return 1;
+}

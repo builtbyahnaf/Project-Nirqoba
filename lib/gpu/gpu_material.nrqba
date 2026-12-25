@@ -1,0 +1,685 @@
+module gpu_material;
+
+import result;
+import gpu_types;
+import gpu_shader;
+import gpu_descriptor;
+import gpu_pipeline;
+
+// Backend-independent material descriptions.
+//
+// A material combines an ordinary `GraphicsPipelineDesc` with a named, packed
+// parameter layout and a variant key. This module reuses the pipeline,
+// descriptor-layout, and shader-reflection vocabulary rather than introducing
+// a parallel pipeline abstraction: a material's shaders are checked against a
+// `DescriptorLayout` and against each other using the reflection data already
+// produced by `gpu_shader`, and variants expand back into plain
+// `GraphicsPipelineDesc` values that the existing pipeline cache validates and
+// fingerprints.
+
+public const uint32 GPU_MATERIAL_MAX_PARAMS = 8;
+public const uint32 GPU_MATERIAL_MAX_PARAM_BYTES = 512;
+
+public const int GPU_MATERIAL_PARAM_FLOAT = 0;
+public const int GPU_MATERIAL_PARAM_INT = 1;
+public const int GPU_MATERIAL_PARAM_UINT = 2;
+public const int GPU_MATERIAL_PARAM_MAX_COMPONENTS = 4;
+
+// Variant flag bits. A flag selects which fields of a `MaterialVariantKey`
+// override the base material's pipeline state; unset fields are ignored by
+// equality and fingerprinting.
+public const uint32 GPU_MATERIAL_VARIANT_CULL = 0x01;
+public const uint32 GPU_MATERIAL_VARIANT_BLEND = 0x02;
+public const uint32 GPU_MATERIAL_VARIANT_DEPTH_TEST = 0x04;
+public const uint32 GPU_MATERIAL_VARIANT_DEPTH_WRITE = 0x08;
+public const uint32 GPU_MATERIAL_VARIANT_DEPTH_COMPARE = 0x10;
+public const uint32 GPU_MATERIAL_VARIANT_POLYGON_MODE = 0x20;
+public const uint32 GPU_MATERIAL_VARIANT_ALL = 0x3F;
+
+// One named material parameter. `components` is 1..4 and `size` is always
+// `components * 4` bytes. Parameters are packed in declaration order with
+// 4-byte alignment; `offset` is assigned by `material_desc_add_param`.
+public struct MaterialParameter {
+    public uint64 name_hash;
+    public int name_length;
+    public int kind;
+    public int components;
+    public uint32 offset;
+    public uint32 size;
+}
+
+public struct MaterialDesc {
+    public uint64 name_hash;
+    public int name_length;
+    public GraphicsPipelineDesc pipeline;
+    public uint32 param_count;
+    public uint32 param_bytes;
+    public MaterialParameter[8] params;
+}
+
+// A variant key packs pipeline state overrides. Each field is applied only
+// when its corresponding `GPU_MATERIAL_VARIANT_*` flag is set.
+public struct MaterialVariantKey {
+    public uint32 flags;
+    public int cull_mode;
+    public int blend_mode;
+    public int depth_compare;
+    public bool depth_test;
+    public bool depth_write;
+    public int polygon_mode;
+}
+
+uint64 function material_mix(uint64 state, uint64 value) {
+    let uint64 mixed = state ^ value;
+    return mixed * (1099511628211 as uint64);
+}
+
+public bool function material_param_kind_valid(int kind) {
+    return kind >= GPU_MATERIAL_PARAM_FLOAT && kind <= GPU_MATERIAL_PARAM_UINT;
+}
+
+public string_owned function material_param_kind_name(int kind) {
+    if (kind == GPU_MATERIAL_PARAM_FLOAT) { return "" + "float"; }
+    if (kind == GPU_MATERIAL_PARAM_INT) { return "" + "int"; }
+    if (kind == GPU_MATERIAL_PARAM_UINT) { return "" + "uint"; }
+    return "" + "unknown";
+}
+
+public MaterialParameter function material_param_empty() {
+    return MaterialParameter {
+        name_hash: 0 as uint64,
+        name_length: 0,
+        kind: GPU_MATERIAL_PARAM_FLOAT,
+        components: 1,
+        offset: 0 as uint32,
+        size: 0 as uint32
+    };
+}
+
+// Builds a parameter declaration. Malformed kinds or component counts produce
+// a parameter with `size == 0`, which `material_param_valid` and
+// `material_desc_add_param` reject.
+public MaterialParameter function material_param_make(
+    string name, int kind, int components
+) {
+    var uint32 size = 0 as uint32;
+    if (material_param_kind_valid(kind)
+        && components >= 1 && components <= GPU_MATERIAL_PARAM_MAX_COMPONENTS) {
+        size = (components * 4) as uint32;
+    }
+    return MaterialParameter {
+        name_hash: shader_hash_text(name),
+        name_length: name.length,
+        kind: kind,
+        components: components,
+        offset: 0 as uint32,
+        size: size
+    };
+}
+
+public MaterialParameter function material_param_float(string name, int components) {
+    return material_param_make(name, GPU_MATERIAL_PARAM_FLOAT, components);
+}
+
+public MaterialParameter function material_param_int(string name, int components) {
+    return material_param_make(name, GPU_MATERIAL_PARAM_INT, components);
+}
+
+public MaterialParameter function material_param_uint(string name, int components) {
+    return material_param_make(name, GPU_MATERIAL_PARAM_UINT, components);
+}
+
+public bool function material_param_equal(MaterialParameter a, MaterialParameter b) {
+    return a.name_hash == b.name_hash && a.name_length == b.name_length
+        && a.kind == b.kind && a.components == b.components
+        && a.offset == b.offset && a.size == b.size;
+}
+
+public bool function material_param_valid(MaterialParameter param) {
+    if (param.name_length <= 0) {
+        return false;
+    }
+    if (!material_param_kind_valid(param.kind)) {
+        return false;
+    }
+    if (param.components < 1
+        || param.components > GPU_MATERIAL_PARAM_MAX_COMPONENTS) {
+        return false;
+    }
+    if (param.size != ((param.components * 4) as uint32)) {
+        return false;
+    }
+    return true;
+}
+
+public MaterialDesc function material_desc_default(
+    string name,
+    GpuHandle vertex_shader,
+    GpuHandle fragment_shader,
+    GpuHandle pipeline_layout
+) {
+    let MaterialParameter zp = material_param_empty();
+    return MaterialDesc {
+        name_hash: shader_hash_text(name),
+        name_length: name.length,
+        pipeline: pipeline_desc_default(vertex_shader, fragment_shader, pipeline_layout),
+        param_count: 0 as uint32,
+        param_bytes: 0 as uint32,
+        params: [zp, zp, zp, zp, zp, zp, zp, zp]
+    };
+}
+
+public bool function material_desc_name_matches(MaterialDesc desc, string name) {
+    return desc.name_length == name.length
+        && desc.name_hash == shader_hash_text(name);
+}
+
+// Adds a parameter to the end of the packed layout. Duplicate names, a full
+// parameter table, and layouts beyond `GPU_MATERIAL_MAX_PARAM_BYTES` are
+// rejected with `GPU_ERR_MATERIAL` or `GPU_ERR_CAPACITY`.
+public int function material_desc_add_param(
+    borrow mut ptr MaterialDesc desc, MaterialParameter param
+) {
+    if (!material_param_valid(param)) {
+        return GPU_ERR_INVALID_ARGUMENT;
+    }
+    var int i = 0;
+    while (i < ((*desc).param_count as int)) {
+        let MaterialParameter existing = (*desc).params[i];
+        if (existing.name_hash == param.name_hash
+            && existing.name_length == param.name_length) {
+            return GPU_ERR_MATERIAL;
+        }
+        i = i + 1;
+    }
+    if ((*desc).param_count >= GPU_MATERIAL_MAX_PARAMS) {
+        return GPU_ERR_CAPACITY;
+    }
+    let uint32 aligned = (((*desc).param_bytes + (3 as uint32)) / (4 as uint32))
+        * (4 as uint32);
+    let uint32 end = aligned + param.size;
+    if (end > GPU_MATERIAL_MAX_PARAM_BYTES) {
+        return GPU_ERR_CAPACITY;
+    }
+    let MaterialParameter placed = MaterialParameter {
+        name_hash: param.name_hash,
+        name_length: param.name_length,
+        kind: param.kind,
+        components: param.components,
+        offset: aligned,
+        size: param.size
+    };
+    let int slot = (*desc).param_count as int;
+    (*desc).params[slot] = placed;
+    (*desc).param_count = (slot + 1) as uint32;
+    (*desc).param_bytes = end;
+    return GPU_OK;
+}
+
+public int function material_desc_find_param(
+    MaterialDesc desc, uint64 name_hash, int name_length
+) {
+    var int i = 0;
+    while (i < (desc.param_count as int)) {
+        if (desc.params[i].name_hash == name_hash
+            && desc.params[i].name_length == name_length) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return -1;
+}
+
+public result.Result<MaterialParameter, int> function material_desc_param_at(
+    MaterialDesc desc, int index
+) {
+    if (index < 0 || index >= (desc.param_count as int)) {
+        return result.err(GPU_ERR_INVALID_ARGUMENT);
+    }
+    return result.ok(desc.params[index]);
+}
+
+// Returns the packed byte offset of a named parameter, or -1 when absent.
+public int function material_desc_param_offset(
+    MaterialDesc desc, uint64 name_hash, int name_length
+) {
+    let int index = material_desc_find_param(desc, name_hash, name_length);
+    if (index < 0) {
+        return -1;
+    }
+    return desc.params[index].offset as int;
+}
+
+// Validates the pipeline description first (propagating `GPU_ERR_PIPELINE_*`
+// codes) and then the material name, parameter packing, duplicate names, and
+// total parameter bytes (`GPU_ERR_MATERIAL`).
+public int function validate_material_desc(MaterialDesc desc) {
+    if (desc.name_length <= 0) {
+        return GPU_ERR_MATERIAL;
+    }
+    let int pipeline_code = validate_graphics_pipeline_desc(desc.pipeline);
+    if (pipeline_code != GPU_OK) {
+        return pipeline_code;
+    }
+    if (desc.param_count > GPU_MATERIAL_MAX_PARAMS) {
+        return GPU_ERR_MATERIAL;
+    }
+    if (desc.param_bytes > GPU_MATERIAL_MAX_PARAM_BYTES) {
+        return GPU_ERR_MATERIAL;
+    }
+    var uint32 expected = 0 as uint32;
+    var int i = 0;
+    while (i < (desc.param_count as int)) {
+        let MaterialParameter p = desc.params[i];
+        if (!material_param_valid(p)) {
+            return GPU_ERR_MATERIAL;
+        }
+        let uint32 aligned = ((expected + (3 as uint32)) / (4 as uint32))
+            * (4 as uint32);
+        if (p.offset != aligned) {
+            return GPU_ERR_MATERIAL;
+        }
+        var int j = 0;
+        while (j < i) {
+            if (desc.params[j].name_hash == p.name_hash
+                && desc.params[j].name_length == p.name_length) {
+                return GPU_ERR_MATERIAL;
+            }
+            j = j + 1;
+        }
+        expected = aligned + p.size;
+        i = i + 1;
+    }
+    if (desc.param_bytes != expected) {
+        return GPU_ERR_MATERIAL;
+    }
+    return GPU_OK;
+}
+
+uint64 function material_param_mix(uint64 state, MaterialParameter param) {
+    var uint64 h = state;
+    h = material_mix(h, param.name_hash);
+    h = material_mix(h, param.name_length as uint64);
+    h = material_mix(h, param.kind as uint64);
+    h = material_mix(h, param.components as uint64);
+    h = material_mix(h, param.offset as uint64);
+    h = material_mix(h, param.size as uint64);
+    return h;
+}
+
+// Deterministic 64-bit fingerprint covering the material name, packed
+// parameter layout, and the underlying pipeline description.
+public uint64 function material_desc_fingerprint(MaterialDesc desc) {
+    var uint64 h = 1469598103934665603 as uint64;
+    h = material_mix(h, desc.name_hash);
+    h = material_mix(h, desc.name_length as uint64);
+    h = material_mix(h, desc.param_count as uint64);
+    h = material_mix(h, desc.param_bytes as uint64);
+    var int i = 0;
+    while (i < (desc.param_count as int)) {
+        h = material_param_mix(h, desc.params[i]);
+        i = i + 1;
+    }
+    h = material_mix(h, pipeline_desc_fingerprint(desc.pipeline));
+    if (h == (0 as uint64)) {
+        return 1 as uint64;
+    }
+    return h;
+}
+
+public bool function material_desc_equal(MaterialDesc a, MaterialDesc b) {
+    if (a.name_hash != b.name_hash || a.name_length != b.name_length) {
+        return false;
+    }
+    if (a.param_count != b.param_count || a.param_bytes != b.param_bytes) {
+        return false;
+    }
+    var int i = 0;
+    while (i < (a.param_count as int)) {
+        if (!material_param_equal(a.params[i], b.params[i])) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return pipeline_desc_equal(a.pipeline, b.pipeline);
+}
+
+// Checks one declared descriptor binding against one reflected shader
+// binding. The descriptor layer serves a single set, so reflected bindings
+// must live in set 0; binding number, array count, and stage coverage map to
+// `GPU_ERR_DESCRIPTOR_BINDING` and a kind mismatch maps to
+// `GPU_ERR_DESCRIPTOR_TYPE`.
+public int function validate_material_binding(
+    DescriptorBinding declared, ShaderBindingInfo reflected
+) {
+    if (reflected.set != (0 as uint32)) {
+        return GPU_ERR_DESCRIPTOR_BINDING;
+    }
+    if (declared.binding != reflected.binding) {
+        return GPU_ERR_DESCRIPTOR_BINDING;
+    }
+    if (declared.count != reflected.count) {
+        return GPU_ERR_DESCRIPTOR_BINDING;
+    }
+    if (declared.kind != reflected.kind) {
+        return GPU_ERR_DESCRIPTOR_TYPE;
+    }
+    if ((declared.stages & reflected.stages) != reflected.stages) {
+        return GPU_ERR_DESCRIPTOR_BINDING;
+    }
+    return GPU_OK;
+}
+
+// Verifies that every binding reflected from `shader` is declared by `layout`
+// with a matching kind, count, and stage coverage. Extra declarations in the
+// layout are allowed because a layout may be shared between shaders.
+public int function validate_material_shader_bindings(
+    borrow ptr DescriptorLayout layout,
+    borrow ptr ShaderModule shader
+) {
+    var int i = 0;
+    while (i < (*shader).binding_count()) {
+        switch ((*shader).binding_at(i)) {
+            case Result.Ok(ShaderBindingInfo info): {
+                let ShaderBindingInfo reflected = info;
+                if (reflected.set != (0 as uint32)) {
+                    return GPU_ERR_DESCRIPTOR_BINDING;
+                }
+                let int index = (*layout).find_binding(reflected.binding);
+                if (index < 0) {
+                    return GPU_ERR_DESCRIPTOR_BINDING;
+                }
+                let DescriptorBinding declared = (*layout).binding_unchecked(index);
+                let int code = validate_material_binding(declared, reflected);
+                if (code != GPU_OK) {
+                    return code;
+                }
+            }
+            case Result.Err(int err): {
+                return GPU_ERR_DESCRIPTOR_BINDING;
+            }
+        }
+        i = i + 1;
+    }
+    return GPU_OK;
+}
+
+// Validates a vertex/fragment pair together: first the stage interface
+// (`validate_shader_interface`), then the reflected bindings of each stage
+// against `layout`. Binding failures are reported as `ShaderDiagnostic`
+// records whose `code` is the descriptor error and whose `detail` is 10 for
+// the vertex stage or 11 for the fragment stage.
+public result.Result<bool, ShaderDiagnostic> function validate_material_shaders(
+    borrow ptr DescriptorLayout layout,
+    borrow ptr ShaderModule vertex,
+    borrow ptr ShaderModule fragment
+) {
+    switch (validate_shader_interface(vertex, fragment)) {
+        case Result.Err(ShaderDiagnostic d): {
+            let ShaderDiagnostic diag = d;
+            return result.err(diag);
+        }
+        case Result.Ok(bool ok): { }
+    }
+    let int vertex_code = validate_material_shader_bindings(layout, vertex);
+    if (vertex_code != GPU_OK) {
+        return result.err(shader_diagnostic(vertex_code, 10, 0, 0 as uint32));
+    }
+    let int fragment_code = validate_material_shader_bindings(layout, fragment);
+    if (fragment_code != GPU_OK) {
+        return result.err(shader_diagnostic(fragment_code, 11, 0, 0 as uint32));
+    }
+    return result.ok(true);
+}
+
+// Convenience combination of `validate_material_desc` and
+// `validate_material_shaders`. A material-description failure is reported with
+// detail 12 and the underlying validation code.
+public result.Result<bool, ShaderDiagnostic> function validate_material_with_shaders(
+    MaterialDesc desc,
+    borrow ptr DescriptorLayout layout,
+    borrow ptr ShaderModule vertex,
+    borrow ptr ShaderModule fragment
+) {
+    let int code = validate_material_desc(desc);
+    if (code != GPU_OK) {
+        return result.err(shader_diagnostic(code, 12, 0, 0 as uint32));
+    }
+    return validate_material_shaders(layout, vertex, fragment);
+}
+
+public MaterialVariantKey function material_variant_key_default() {
+    return MaterialVariantKey {
+        flags: 0 as uint32,
+        cull_mode: GPU_CULL_NONE,
+        blend_mode: GPU_BLEND_REPLACE,
+        depth_compare: GPU_COMPARE_LESS,
+        depth_test: false,
+        depth_write: false,
+        polygon_mode: GPU_POLYGON_FILL
+    };
+}
+
+public int function material_variant_set_cull(
+    borrow mut ptr MaterialVariantKey key, int cull_mode
+) {
+    if (!cull_mode_valid(cull_mode)) {
+        return GPU_ERR_MATERIAL;
+    }
+    let uint32 flags = (*key).flags | GPU_MATERIAL_VARIANT_CULL;
+    (*key).flags = flags;
+    (*key).cull_mode = cull_mode;
+    return GPU_OK;
+}
+
+// A blend override replaces the base pipeline's uniform blend mode and turns
+// off per-target blending so every color target uses the variant's mode.
+public int function material_variant_set_blend(
+    borrow mut ptr MaterialVariantKey key, int blend_mode
+) {
+    if (!blend_mode_valid(blend_mode)) {
+        return GPU_ERR_MATERIAL;
+    }
+    let uint32 flags = (*key).flags | GPU_MATERIAL_VARIANT_BLEND;
+    (*key).flags = flags;
+    (*key).blend_mode = blend_mode;
+    return GPU_OK;
+}
+
+public int function material_variant_set_depth_test(
+    borrow mut ptr MaterialVariantKey key, bool enabled
+) {
+    let uint32 flags = (*key).flags | GPU_MATERIAL_VARIANT_DEPTH_TEST;
+    (*key).flags = flags;
+    (*key).depth_test = enabled;
+    return GPU_OK;
+}
+
+public int function material_variant_set_depth_write(
+    borrow mut ptr MaterialVariantKey key, bool enabled
+) {
+    let uint32 flags = (*key).flags | GPU_MATERIAL_VARIANT_DEPTH_WRITE;
+    (*key).flags = flags;
+    (*key).depth_write = enabled;
+    return GPU_OK;
+}
+
+public int function material_variant_set_depth_compare(
+    borrow mut ptr MaterialVariantKey key, int compare
+) {
+    if (!compare_valid(compare)) {
+        return GPU_ERR_MATERIAL;
+    }
+    let uint32 flags = (*key).flags | GPU_MATERIAL_VARIANT_DEPTH_COMPARE;
+    (*key).flags = flags;
+    (*key).depth_compare = compare;
+    return GPU_OK;
+}
+
+public int function material_variant_set_polygon_mode(
+    borrow mut ptr MaterialVariantKey key, int polygon_mode
+) {
+    if (!polygon_mode_valid(polygon_mode)) {
+        return GPU_ERR_MATERIAL;
+    }
+    let uint32 flags = (*key).flags | GPU_MATERIAL_VARIANT_POLYGON_MODE;
+    (*key).flags = flags;
+    (*key).polygon_mode = polygon_mode;
+    return GPU_OK;
+}
+
+public void function material_variant_key_clear(borrow mut ptr MaterialVariantKey key) {
+    let MaterialVariantKey defaults = material_variant_key_default();
+    (*key).flags = defaults.flags;
+    (*key).cull_mode = defaults.cull_mode;
+    (*key).blend_mode = defaults.blend_mode;
+    (*key).depth_compare = defaults.depth_compare;
+    (*key).depth_test = defaults.depth_test;
+    (*key).depth_write = defaults.depth_write;
+    (*key).polygon_mode = defaults.polygon_mode;
+}
+
+// Rejects unknown flag bits and invalid values for any field whose flag is
+// set.
+public bool function material_variant_key_valid(MaterialVariantKey key) {
+    if ((key.flags | GPU_MATERIAL_VARIANT_ALL) != GPU_MATERIAL_VARIANT_ALL) {
+        return false;
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_CULL) != (0 as uint32)
+        && !cull_mode_valid(key.cull_mode)) {
+        return false;
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_BLEND) != (0 as uint32)
+        && !blend_mode_valid(key.blend_mode)) {
+        return false;
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_DEPTH_COMPARE) != (0 as uint32)
+        && !compare_valid(key.depth_compare)) {
+        return false;
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_POLYGON_MODE) != (0 as uint32)
+        && !polygon_mode_valid(key.polygon_mode)) {
+        return false;
+    }
+    return true;
+}
+
+// Two keys are equal when they set the same flags and agree on every
+// overridden field; values of unset fields are ignored.
+public bool function material_variant_key_equal(
+    MaterialVariantKey a, MaterialVariantKey b
+) {
+    if (a.flags != b.flags) {
+        return false;
+    }
+    if ((a.flags & GPU_MATERIAL_VARIANT_CULL) != (0 as uint32)
+        && a.cull_mode != b.cull_mode) {
+        return false;
+    }
+    if ((a.flags & GPU_MATERIAL_VARIANT_BLEND) != (0 as uint32)
+        && a.blend_mode != b.blend_mode) {
+        return false;
+    }
+    if ((a.flags & GPU_MATERIAL_VARIANT_DEPTH_TEST) != (0 as uint32)
+        && a.depth_test != b.depth_test) {
+        return false;
+    }
+    if ((a.flags & GPU_MATERIAL_VARIANT_DEPTH_WRITE) != (0 as uint32)
+        && a.depth_write != b.depth_write) {
+        return false;
+    }
+    if ((a.flags & GPU_MATERIAL_VARIANT_DEPTH_COMPARE) != (0 as uint32)
+        && a.depth_compare != b.depth_compare) {
+        return false;
+    }
+    if ((a.flags & GPU_MATERIAL_VARIANT_POLYGON_MODE) != (0 as uint32)
+        && a.polygon_mode != b.polygon_mode) {
+        return false;
+    }
+    return true;
+}
+
+public uint64 function material_variant_key_fingerprint(MaterialVariantKey key) {
+    var uint64 h = 1469598103934665603 as uint64;
+    h = material_mix(h, key.flags as uint64);
+    if ((key.flags & GPU_MATERIAL_VARIANT_CULL) != (0 as uint32)) {
+        h = material_mix(h, key.cull_mode as uint64);
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_BLEND) != (0 as uint32)) {
+        h = material_mix(h, key.blend_mode as uint64);
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_DEPTH_TEST) != (0 as uint32)) {
+        h = material_mix(h, key.depth_test ? (1 as uint64) : (0 as uint64));
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_DEPTH_WRITE) != (0 as uint32)) {
+        h = material_mix(h, key.depth_write ? (1 as uint64) : (0 as uint64));
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_DEPTH_COMPARE) != (0 as uint32)) {
+        h = material_mix(h, key.depth_compare as uint64);
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_POLYGON_MODE) != (0 as uint32)) {
+        h = material_mix(h, key.polygon_mode as uint64);
+    }
+    if (h == (0 as uint64)) {
+        return 1 as uint64;
+    }
+    return h;
+}
+
+// Applies the key's overrides to a copy of `base` and returns the resulting
+// descriptor. The input is never modified.
+public GraphicsPipelineDesc function material_variant_key_apply(
+    MaterialVariantKey key, GraphicsPipelineDesc base
+) {
+    var GraphicsPipelineDesc desc = base;
+    if ((key.flags & GPU_MATERIAL_VARIANT_CULL) != (0 as uint32)) {
+        desc.cull_mode = key.cull_mode;
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_BLEND) != (0 as uint32)) {
+        desc.blend_mode = key.blend_mode;
+        desc.use_per_target_blend = false;
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_DEPTH_TEST) != (0 as uint32)) {
+        desc.depth_test = key.depth_test;
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_DEPTH_WRITE) != (0 as uint32)) {
+        desc.depth_write = key.depth_write;
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_DEPTH_COMPARE) != (0 as uint32)) {
+        desc.depth_compare = key.depth_compare;
+    }
+    if ((key.flags & GPU_MATERIAL_VARIANT_POLYGON_MODE) != (0 as uint32)) {
+        desc.polygon_mode = key.polygon_mode;
+    }
+    return desc;
+}
+
+public GraphicsPipelineDesc function material_variant_pipeline(
+    MaterialDesc material, MaterialVariantKey key
+) {
+    return material_variant_key_apply(key, material.pipeline);
+}
+
+public MaterialDesc function material_variant_desc(
+    MaterialDesc material, MaterialVariantKey key
+) {
+    var MaterialDesc out_desc = material;
+    out_desc.pipeline = material_variant_key_apply(key, material.pipeline);
+    return out_desc;
+}
+
+// Validates the variant key and the pipeline emitted for that variant.
+public int function material_variant_validate(
+    MaterialDesc material, MaterialVariantKey key
+) {
+    if (!material_variant_key_valid(key)) {
+        return GPU_ERR_MATERIAL;
+    }
+    return validate_material_desc(material_variant_desc(material, key));
+}
+
+public uint64 function material_variant_fingerprint(
+    MaterialDesc material, MaterialVariantKey key
+) {
+    return material_desc_fingerprint(material_variant_desc(material, key));
+}
