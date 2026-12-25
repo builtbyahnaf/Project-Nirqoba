@@ -1,0 +1,14 @@
+{
+  "mode": "build",
+  "args": [
+    "--emit=llvm",
+    "--target-profile=explicit",
+    "--target", "x86_64-unknown-linux-gnu"
+  ],
+  "expect_exit": 0,
+  "expect_ir_contains": [
+    "target datalayout = \"e-m:e-",
+    "target triple = \"x86_64-unknown-linux-gnu\""
+  ],
+  "expect_ir_not_contains": ["x86_64-pc-windows"]
+}

@@ -1,0 +1,16 @@
+// The LLVM module handed to the target machine names the cross target, not
+// the Windows host the compiler is running on.
+import platform;
+
+static_assert(target_os() == "linux", "linux target");
+static_assert(platform.is_cross_target(), "cross target");
+
+@cfg(os("windows"))
+int function platform_code() { return 1; }
+
+@cfg(os("linux"))
+int function platform_code() { return 2; }
+
+int function main() {
+    return platform_code();
+}
