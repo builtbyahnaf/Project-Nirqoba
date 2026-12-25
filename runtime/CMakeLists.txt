@@ -57,6 +57,8 @@ if(WIN32)
     src/glob_windows.cpp
     src/process_windows.cpp
     src/time.cpp
+    src/unicode.cpp
+    src/unicode_tables.inc
     src/string_windows.cpp
     src/array.cpp
     src/readonly.cpp
@@ -99,6 +101,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/gc_linux.cpp
     src/fatal_linux.cpp
     src/time_linux.cpp
+    src/unicode.cpp
+    src/unicode_tables.inc
     src/io_linux.cpp
     src/env_linux.cpp
     src/args_linux.cpp
