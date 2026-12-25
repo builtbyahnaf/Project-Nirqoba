@@ -1,0 +1,178 @@
+// Material library and variant cache example (CPU-only, no GPU required).
+//
+// Declares three materials with packed parameters, registers them in a
+// `MaterialLibrary`, replays an update, invalidates by shader digest, and
+// expands variant keys into ordinary graphics pipeline descriptions cached in
+// a `MaterialVariantCache`. Run from this directory:
+//
+//   nirqoba run
+import result;
+import gpu_types;
+import gpu_pipeline;
+import gpu_material;
+
+GpuMaterialDesc function make_material(
+    string name,
+    GpuHandle vs,
+    GpuHandle fs,
+    GpuHandle layout,
+    int blend
+) {
+    var GpuMaterialDesc m = material_desc_default(name, vs, fs, layout);
+    let int added = pipeline_desc_add_color_target(
+        &m.pipeline, GPU_FORMAT_RGBA8_UNORM);
+    if (added != 0) {
+        return m;
+    }
+    let int depth_added = pipeline_desc_set_depth_target(
+        &m.pipeline, GPU_FORMAT_D32_SFLOAT);
+    if (depth_added != 0) {
+        return m;
+    }
+    m.pipeline.blend_mode = blend;
+    return m;
+}
+
+int function main() {
+    // Stand-in handles: the material layer only compares and stores handles,
+    // so no device is needed to build descriptors and variant keys.
+    let GpuHandle vs = GpuHandle { index: 1 as uint32, generation: 1 as uint32 };
+    let GpuHandle fs = GpuHandle { index: 2 as uint32, generation: 1 as uint32 };
+    let GpuHandle layout = GpuHandle { index: 3 as uint32, generation: 1 as uint32 };
+
+    print("material");
+    var GpuMaterialDesc paint = make_material(
+        "paint", vs, fs, layout, GPU_BLEND_REPLACE);
+    print(material_desc_add_param(
+        &paint, material_param_float("base_color", 4)));
+    print(material_desc_add_param(
+        &paint, material_param_float("roughness", 1)));
+    print(material_desc_add_param(
+        &paint, material_param_float("metallic", 1)));
+    print(paint.param_count);
+    print(paint.param_bytes);
+    print(paint.params[1].offset);
+    print(material_desc_add_param(
+        &paint, material_param_float("base_color", 3)));
+    print(validate_material_desc(paint));
+    let int roughness_index = material_desc_find_param(
+        paint, paint.params[1].name_hash, paint.params[1].name_length);
+    print(roughness_index);
+    switch (material_desc_param_at(paint, roughness_index)) {
+        case Result.Ok(MaterialParameter p): {
+            print(material_param_kind_name(p.kind));
+            print(p.components);
+            print(p.size);
+        }
+        case Result.Err(int err): { print(err); }
+    }
+    print(material_desc_fingerprint(paint) == material_desc_fingerprint(paint)
+        ? 1 : 0);
+
+    // Register materials and exercise the library's update/invalidation rules.
+    print("library");
+    var GpuMaterialDesc glass = make_material(
+        "glass", vs, fs, layout, GPU_BLEND_ALPHA);
+    var GpuMaterialDesc emissive = make_material(
+        "emissive", vs, fs, layout, GPU_BLEND_ADDITIVE);
+    emissive.pipeline.cull_mode = GPU_CULL_BACK;
+    let result.Result<MaterialLibrary, int> made = MaterialLibrary.create(4);
+    switch (made) {
+        case Result.Ok(MaterialLibrary lib): {
+            print(lib.add_material(paint, 0x11 as uint64));
+            print(lib.add_material(glass, 0x22 as uint64));
+            print(lib.add_material(emissive, 0x33 as uint64));
+            print(lib.entry_count());
+            print(lib.add_material(paint, 0x11 as uint64));
+            print(lib.unchanged_count());
+            print(lib.update_count());
+            let MaterialRecord record = lib.lookup("glass");
+            print(record.found ? 1 : 0);
+            print(record.revision);
+            print(record.shader_digest);
+            print(lib.hit_count() > (0 as uint64) ? 1 : 0);
+            print(lib.lookup("missing").found ? 1 : 0);
+            print(lib.miss_count());
+            // Changing the shader digest marks the record stale.
+            print(lib.add_material(paint, 0x44 as uint64));
+            print(lib.shader_digest_change_count());
+            print(lib.lookup("paint").shader_digest);
+            // Invalidating a digest removes every material built from it.
+            print(lib.invalidate_shader(0x22 as uint64));
+            print(lib.entry_count());
+            print(lib.contains("glass") ? 1 : 0);
+            print(lib.contains("paint") ? 1 : 0);
+
+            // Variant keys override individual pipeline states.
+            print("variants");
+            var MaterialVariantKey opaque = material_variant_key_default();
+            print(material_variant_set_cull(&opaque, GPU_CULL_BACK));
+            var MaterialVariantKey depth = material_variant_key_default();
+            print(material_variant_set_depth_test(&depth, true));
+            print(material_variant_set_depth_write(&depth, true));
+            print(material_variant_set_depth_compare(
+                &depth, GPU_COMPARE_LESS_EQUAL));
+            var MaterialVariantKey wire = material_variant_key_default();
+            print(material_variant_set_polygon_mode(&wire, GPU_POLYGON_LINE));
+            print(material_variant_key_valid(opaque) ? 1 : 0);
+            print(material_variant_validate(paint, depth));
+            print(material_variant_validate(glass, opaque));
+            let GraphicsPipelineDesc base = material_variant_pipeline(
+                paint, opaque);
+            print(pipeline_desc_fingerprint(base)
+                == pipeline_desc_fingerprint(paint.pipeline) ? 1 : 0);
+
+            // The variant cache keys cached pipeline/layout handles by the
+            // material fingerprint and the expanded variant fingerprint.
+            print("variant_cache");
+            let result.Result<MaterialVariantCache, int> cache_made =
+                MaterialVariantCache.create(4);
+            switch (cache_made) {
+                case Result.Ok(MaterialVariantCache cache): {
+                    let GpuHandle pipe_a = GpuHandle {
+                        index: 10 as uint32, generation: 1 as uint32
+                    };
+                    let GpuHandle pipe_b = GpuHandle {
+                        index: 11 as uint32, generation: 1 as uint32
+                    };
+                    let GpuHandle pipe_c = GpuHandle {
+                        index: 12 as uint32, generation: 1 as uint32
+                    };
+                    print(cache.insert(paint, opaque, pipe_a, layout));
+                    print(cache.insert(paint, depth, pipe_b, layout));
+                    print(cache.insert(glass, opaque, pipe_c, layout));
+                    print(cache.entry_count());
+                    print(cache.contains(paint, opaque) ? 1 : 0);
+                    print(handle_equal(cache.lookup(paint, depth), pipe_b)
+                        ? 1 : 0);
+                    print(cache.count_for_material(paint));
+                    print(cache.miss_count());
+                    // A null pipeline handle is rejected and not cached.
+                    print(cache.insert(paint, wire, handle_null(), layout));
+                    print(cache.insert(paint, wire, pipe_a, layout));
+                    print(cache.entry_count());
+                    // A fourth entry exceeds capacity 4 and evicts one slot.
+                    print(cache.insert(emissive, opaque, pipe_c, layout));
+                    print(cache.eviction_count());
+                    // Releasing a pipeline invalidates every variant using it.
+                    print(cache.invalidate_pipeline(pipe_a));
+                    print(cache.entry_count());
+                    print(cache.invalidate_pipeline(handle_null()));
+                }
+                case Result.Err(int err): {
+                    print("variant_cache_error");
+                    print(err);
+                    return 1;
+                }
+            }
+            print("library_done");
+        }
+        case Result.Err(int err): {
+            print("library_error");
+            print(err);
+            return 1;
+        }
+    }
+    print("material_example_ok");
+    return 0;
+}
