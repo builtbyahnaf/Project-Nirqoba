@@ -1,0 +1,129 @@
+import result;
+
+extern "C" __stdcall ptr void function CreateEventW(ptr void attrs, int32 manual_reset, int32 initial_state, ptr uint16 name);
+extern "C" __stdcall int32 function SetEvent(ptr void handle);
+extern "C" __stdcall int32 function CloseHandle(ptr void handle);
+extern "C" __stdcall ptr void function GetCurrentProcess();
+extern "C" __stdcall int32 function GetProcessHandleCount(ptr void process, ptr uint32 out_count);
+
+// Owns one native event handle. Explicit close is idempotent; Drop closes an
+// unclosed handle on scope exit, early return and error return.
+class NativeEvent {
+    private ptr void handle;
+
+    public static function create() -> NativeEvent {
+        let ptr void raw = CreateEventW(nullptr, 1 as int32, 0 as int32, nullptr);
+        return NativeEvent { handle: raw };
+    }
+
+    public bool function is_open() {
+        return self.handle != nullptr;
+    }
+
+    public bool function signal() {
+        if (self.handle == nullptr) {
+            return false;
+        }
+        return SetEvent(self.handle) != (0 as int32);
+    }
+
+    public bool function close() {
+        if (self.handle == nullptr) {
+            return true;
+        }
+        let ptr void raw = self.handle;
+        self.handle = nullptr;
+        return CloseHandle(raw) != (0 as int32);
+    }
+}
+
+impl Drop for NativeEvent {
+    void function drop() {
+        if (self.handle != nullptr) {
+            CloseHandle(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+NativeEvent function make_event() {
+    let NativeEvent event = NativeEvent.create();
+    event.signal();
+    return event;
+}
+
+int function early_return_drop() {
+    let NativeEvent event = NativeEvent.create();
+    if (event.signal()) {
+        return 1;
+    }
+    return 0;
+}
+
+result.Result<int, int> function error_return_drop(bool fail) {
+    let NativeEvent event = NativeEvent.create();
+    event.signal();
+    if (fail) {
+        return result.err(7);
+    }
+    return result.ok(1);
+}
+
+int function repeated_drop_loop(int count) {
+    var int i = 0;
+    while (i < count) {
+        let NativeEvent event = NativeEvent.create();
+        event.signal();
+        i = i + 1;
+    }
+    return 1;
+}
+
+int function handle_count() {
+    var uint32 count = 0 as uint32;
+    let ptr void process = GetCurrentProcess();
+    if (GetProcessHandleCount(process, &count) == (0 as int32)) {
+        return 0 - 1;
+    }
+    return count as int;
+}
+
+// Probe 10: native handle ownership, Drop cleanup and leak check.
+int function main() {
+    let int before = handle_count();
+    print(before > 0);
+
+    print(early_return_drop());
+
+    let Result<int, int> failed = error_return_drop(true);
+    switch (failed) {
+        case Result.Ok(int value): { print("unexpected"); }
+        case Result.Err(int code): { print(code); }
+    }
+    let Result<int, int> ok = error_return_drop(false);
+    switch (ok) {
+        case Result.Ok(int value): { print(value); }
+        case Result.Err(int code): { print("unexpected"); }
+    }
+
+    let NativeEvent moved = make_event();
+    print(moved.is_open());
+    print(moved.signal());
+    print(moved.close());
+    print(moved.close());
+    print(moved.signal());
+    print(moved.is_open());
+
+    {
+        let NativeEvent scoped = NativeEvent.create();
+        scoped.signal();
+    }
+
+    print(repeated_drop_loop(500));
+    let int after = handle_count();
+    print(after > 0);
+    // A leak of the 500 loop handles would exceed this stable margin.
+    print(after <= before + 4);
+    print("cleanup_ok");
+    return 0;
+}

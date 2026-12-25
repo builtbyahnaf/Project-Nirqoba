@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/nirqotui/10_resource_cleanup/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "true\n1\n7\n1\ntrue\ntrue\ntrue\ntrue\nfalse\nfalse\n1\ntrue\ntrue\ncleanup_ok\n",
+  "platforms": ["win32"]
+}
