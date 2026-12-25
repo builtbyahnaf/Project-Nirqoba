@@ -1,0 +1,16 @@
+// Windows-specific functionality lives behind a cfg-guarded import and an
+// OS-specific implementation module. On Windows it is linked in; on other
+// targets neither the import nor the module is resolved.
+@cfg(os("windows"))
+import win_registry;
+
+@cfg(os("windows"))
+int function platform_feature() { return win_registry.registry_id(); }
+
+@cfg(os("linux"))
+int function platform_feature() { return 0; }
+
+int function main() {
+    print(platform_feature());
+    return 0;
+}

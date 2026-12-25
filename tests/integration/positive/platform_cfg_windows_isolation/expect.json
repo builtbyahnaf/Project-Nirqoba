@@ -1,0 +1,8 @@
+{
+  "mode": "build_and_run",
+  "platforms": ["win32"],
+  "expect_exit": 0,
+  "expect_stdout": "7\n",
+  "expect_ir_contains": ["@win_registry.registry_id"],
+  "expect_ir_not_contains": ["@win_registry.linux_fallback"]
+}

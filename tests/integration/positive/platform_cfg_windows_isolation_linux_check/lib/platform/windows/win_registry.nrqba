@@ -1,0 +1,4 @@
+// This Windows-only module must not be loaded for the Linux target.
+static_assert(false, "win_registry must not load for linux");
+
+public int function registry_id() { return 7; }

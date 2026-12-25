@@ -1,0 +1,7 @@
+@cfg(os("linux"))
+int function classify<T>(T value) { return 1; }
+
+int function main() {
+    print(classify(5, 2));
+    return 0;
+}

@@ -1,0 +1,19 @@
+public interface PlatformFile {
+    @cfg(os("windows"))
+    int function lock();
+    @cfg(os("linux"))
+    int function poll();
+    int function open();
+}
+
+public struct WinFile {
+    public int fd;
+}
+
+impl PlatformFile for WinFile {
+    @cfg(os("windows"))
+    int function lock() { return 1; }
+    int function open() { return self.fd; }
+}
+
+int function main() { return 0; }

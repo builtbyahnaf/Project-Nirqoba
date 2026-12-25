@@ -1,0 +1,15 @@
+// Cross-target check for the isolated module: the Windows-only import is
+// excluded and never loaded on Linux; only the Linux fallback is compiled.
+@cfg(os("windows"))
+import win_registry;
+
+@cfg(os("windows"))
+int function platform_feature() { return win_registry.registry_id(); }
+
+@cfg(os("linux"))
+int function platform_feature() { return 0; }
+
+int function main() {
+    print(platform_feature());
+    return 0;
+}

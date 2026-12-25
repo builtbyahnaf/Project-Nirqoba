@@ -1,0 +1,17 @@
+// Conditional generic overloads: both templates are active on Windows and
+// have different shapes, so they coexist as an overload set instead of being
+// reported as a conflicting @cfg implementation.
+@cfg(os("windows"))
+int function classify<T>(T value) { return 1; }
+
+@cfg(os("windows"))
+int function classify<T>(T value, int extra) { return extra + 1; }
+
+@cfg(os("linux"))
+int function classify<T>(T value) { return 3; }
+
+int function main() {
+    print(classify(5));
+    print(classify(5, 2));
+    return 0;
+}

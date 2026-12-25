@@ -1,0 +1,32 @@
+// A portable interface whose OS-specific members are conditional. On Windows
+// the interface requires open and lock, and WinFile implements both. The
+// Linux-only poll member does not participate in conformance on Windows.
+public interface PlatformFile {
+    type Handle;
+    @cfg(os("windows"))
+    type WindowsHandle;
+    int function open();
+    @cfg(os("windows"))
+    int function lock();
+    @cfg(os("linux"))
+    int function poll();
+}
+
+public struct WinFile {
+    public int fd;
+}
+
+impl PlatformFile for WinFile {
+    type Handle = int;
+    @cfg(os("windows"))
+    type WindowsHandle = int;
+    int function open() { return self.fd; }
+    @cfg(os("windows"))
+    int function lock() { return 1; }
+}
+
+int function main() {
+    let WinFile f = WinFile { fd: 7 };
+    print(f.open());
+    return 0;
+}

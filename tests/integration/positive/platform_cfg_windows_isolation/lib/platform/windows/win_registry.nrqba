@@ -1,0 +1,2 @@
+// Windows-only module: other targets never resolve this file.
+public int function registry_id() { return 7; }
