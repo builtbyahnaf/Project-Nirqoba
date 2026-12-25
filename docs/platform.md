@@ -133,3 +133,25 @@ declarations. No POSIX terminal backend is implemented in `1.143-beta`; use
 `Terminal.is_tty()` at runtime on Windows to distinguish a live console from
 redirected/piped handles. See [terminal-contracts.md](terminal-contracts.md)
 and [nirqotui-integration.md](nirqotui-integration.md).
+
+## `1.147-beta` event and timer portability note
+
+`event.*` and `timer.*` are builtin language/runtime surfaces, not a new
+capability. Their source programs are portable Nirqoba, but backend support
+differs by target in this milestone:
+
+- **Windows x64 (validated):** events use Win32 kernel events and
+  `WaitForMultipleObjects`; timers use the portable C++20 monotonic service
+  thread. This is the only validated target for `1.147-beta`.
+- **Linux (deferred, unvalidated):** `event_linux.cpp` is an explicit
+  unsupported stub (`create` returns null, waits return
+  `NRQ_EVENT_UNSUPPORTED`); the cancellation wait signal has no POSIX native
+  implementation, and the portable timer source was not natively validated on
+  Linux for this milestone. The deferred work and VM commands are recorded in
+  `TODO_FOR_LINUX.md`.
+
+A cross-target compile is therefore not proof of Linux event/timer runtime
+behavior. WORA source portability is preserved, while runtime guarantees remain
+Windows x64 only until the POSIX event backend and native Linux validation are
+completed. See [event-driven.md](event-driven.md) and
+[portable-programming.md](portable-programming.md).
