@@ -123,21 +123,23 @@ empty GZIP member rather than a 0-byte file (`1.098-psi`). `gzip_decompress_file
 reads the compressed file into memory and writes the expanded output in one
 call; it is not a streaming decompressor.
 
-File compression returns `ERR_INVALID_ARGUMENT` before truncating either file
-when the source and destination refer to the same file. Two checks run before
-any open: a lexical absolute-path comparison (separator, `.`/`..`, and ASCII
-case variants) and a physical identity check through `fs.same_file`. The
-runtime identity check opens both paths and compares volume serial plus file
-index on Windows, or `st_dev` plus `st_ino` on POSIX, so hard links, junctions,
-symlinks, 8.3 short names, `\\?\` prefixes, trailing dot/space aliases and
-non-ASCII case variants are detected. The lexical check still catches a
-same-path spelling when one or both files do not exist yet (and runs on every
-platform, so ASCII case variants are conservatively refused on case-sensitive
-filesystems too); the physical check runs whenever both paths exist, even if
-`path.absolute` fails. If either path is missing, the identity check returns
-`Err` and the normal open path reports the file error. A residual TOCTOU window
-remains between the identity check and the later open: the comparison is not
-an atomic compare-and-open operation.
+Since `1.151-beta`, `gzip_compress_file_with_buffer` checks identity on the
+opened destination handle rather than on a path that could be swapped between
+check and open. It first rejects a lexical alias (separator, `.`/`..`, and ASCII
+case variants), then opens the destination with `open_read() | open_write() |
+open_create()` and **no truncate**, opens the source, and compares the two open
+handles through `File.same_file` (`nrq_fs_file_same`: volume serial plus file
+index on Windows, `st_dev` plus `st_ino` on POSIX). If the handles match, the
+function closes both handles and returns `ERR_INVALID_ARGUMENT` without
+truncating or modifying the destination. Only after the handles are proven
+distinct does it truncate the accepted destination handle with
+`File.truncate(0)` / `nrq_fs_file_truncate` and start writing. The lexical check
+still catches a same-path spelling when one or both files do not exist yet (and
+runs on every platform, so ASCII case variants are conservatively refused on
+case-sensitive filesystems too). The opened-handle comparison removes the
+path identity-check/open TOCTOU window for an already-existing destination;
+the source path is still opened after the destination and normal open errors
+are reported as `ERR_IO`.
 
 Since `1.098-psi`, `gzip_decompress_file_with_limit` requires the count returned
 by `fs.write_bytes` to equal the expanded output length and returns `ERR_IO` on
@@ -213,10 +215,20 @@ implementation.
   cleanup.
 - `tests/integration/positive/std_compression_gzip_same_path_alias` (Windows):
   extended-length `\\?\` and trailing-dot spellings of the source are rejected
-  with `ERR_INVALID_ARGUMENT` and the source is preserved; `fs.same_file`
-  recognises the alias, reports `Err` for a missing path, and cleanup succeeds.
-  Unit test `FsStreamRuntimeTest.SameFileComparesPhysicalIdentity` covers the
-  runtime identity check directly, including a hard link.
+  with `ERR_INVALID_ARGUMENT` and the source is preserved; path-level
+  `fs.same_file` recognises the alias, reports `Err` for a missing path, and
+  cleanup succeeds. Unit test
+  `FsStreamRuntimeTest.HandleIdentityDetectsHardLinksAndDistinctFiles` covers
+  the opened-handle identity check directly, including a hard link, and
+  `HandleTruncateResizesAndPreservesOffset` covers handle truncation.
+- `tests/integration/positive/std_fs_handle_identity_truncate/` (`1.151-beta`):
+  `File.same_file` and `File.truncate` surface API for distinct files, hard
+  links, closed handles, shrinking, growing, zero-length truncation and
+  read-only denial.
+- `tests/integration/positive/std_compression_gzip_truncate_existing/`
+  (`1.151-beta`): compressing over an existing destination replaces it exactly
+  (including shrinking a previously longer file), while a same-file alias is
+  rejected with the original bytes preserved.
 - `tests/memory_model/std_compression_cleanup` (repeated deflate, inflate, GZIP
   compress and decompress cycles; live owned text must return to zero)
 - `benchmarks/archive_compression/` records reproducible throughput, compressed
