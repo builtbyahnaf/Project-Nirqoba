@@ -63,7 +63,7 @@ public enum NetError {
     ResolveFailed(int), ConnectFailed(int),
     Timeout, Closed, ConnectionReset,
     IoError(int), BindFailed(int), AcceptFailed(int),
-    Unsupported, InvalidArgument
+    Unsupported, Busy, InvalidArgument
 }
 public struct Ipv4 { public uint8 a; public uint8 b; public uint8 c; public uint8 d; }
 public struct Ipv6 { public uint16[8] groups; }
@@ -80,7 +80,7 @@ public struct UdpDatagram {
 `net.error_name(error) -> string_owned` returns stable names:
 `invalid_address`, `invalid_port`, `resolve_failed`, `connect_failed`,
 `timeout`, `closed`, `connection_reset`, `io_error`, `bind_failed`,
-`accept_failed`, `unsupported`, `invalid_argument`.
+`accept_failed`, `unsupported`, `busy`, `invalid_argument`.
 `net.error_detail(error) -> int` returns the native platform error detail
 carried by a variant, or `0`. Native details are platform-specific diagnostic
 numbers, not portable error identifiers.
@@ -133,7 +133,12 @@ net.resolve_family(host, family) -> Result<list.List<ResolvedAddress>, NetError>
   a fixed worker pool; timeout returns `Timeout` without waiting for the
   platform resolver. The resolver call itself cannot be cancelled, so a
   permanently stuck lookup may occupy one bounded pool worker after the caller
-  has timed out.
+  has timed out. The four lookup workers have a bounded waiting queue of 32
+  requests; when the workers are occupied and that queue is full, admission
+  fails immediately with `Busy` (detail `0`) instead of waiting until the
+  operation deadline. This is a transient capacity refusal, not a DNS lookup
+  failure: retry later, or use the synchronous negative-timeout path when
+  blocking is acceptable.
 - `net.resolve`/`net.resolve_family` and no-deadline operations (negative
   timeout, binds/listeners) remain **synchronous** and have no individual DNS
   timeout; the OS resolver controls its own timeout behavior there.
@@ -260,11 +265,12 @@ Runtime status codes shared by `net` and `tls` (in
 | 11 | `NRQ_NET_ERR_TLS_IO` | `IoError(detail)` (TLS) / `TlsIoFailed(detail)` (HTTP) |
 | 12 | `NRQ_NET_ERR_BIND` | `BindFailed(detail)` |
 | 13 | `NRQ_NET_ERR_ACCEPT` | `AcceptFailed(detail)` |
+| 14 | `NRQ_NET_ERR_BUSY` | `Busy` (detail `0`; bounded DNS lookup queue is full) |
 
 The HTTP layer maps these into `http.HttpError` variants:
 `ResolveFailed`, `ConnectFailed`, `Timeout`, `ConnectionClosed`,
 `TlsHandshakeFailed`, `TlsCertificateRejected`, `TlsIoFailed`,
-`TlsUnsupported`, and `IoError`, preserving native detail codes.
+`TlsUnsupported`, `Busy`, and `IoError`, preserving native detail codes.
 
 ## 7. TLS client (`import tls;`)
 
@@ -274,7 +280,7 @@ The HTTP layer maps these into `http.HttpError` variants:
 public enum TlsError {
     InvalidConfiguration, ResolveFailed(int), ConnectFailed(int),
     Timeout, Closed, ConnectionReset, HandshakeFailed(int),
-    CertificateRejected(int), IoError(int), Unsupported
+    CertificateRejected(int), IoError(int), Unsupported, Busy
 }
 public struct ClientConfig {
     public int connect_timeout_ms;
@@ -468,7 +474,7 @@ public enum HttpError {
     TlsHandshakeFailed(int), TlsCertificateRejected(int), TlsIoFailed(int),
     TlsUnsupported, ConnectionClosed, ProtocolError(int),
     HeaderTooLarge(int), BodyTooLarge(int), Unsupported, RedirectLoop,
-    RedirectScheme, IoError(int)
+    RedirectScheme, Busy, IoError(int)
 }
 
 http.Request.create(method, url_text) -> Result<Request, HttpError>
@@ -599,9 +605,10 @@ http.open_with_client(borrow ptr Request request, borrow ptr Client client) -> R
 `invalid_header`, `resolve_failed`, `connect_failed`, `timeout`,
 `tls_handshake_failed`, `tls_certificate_rejected`, `tls_io_failed`,
 `tls_unsupported`, `connection_closed`, `protocol_error`, `header_too_large`,
-`body_too_large`, `unsupported`, `redirect_loop`, `redirect_scheme`,
+`body_too_large`, `unsupported`, `redirect_loop`, `redirect_scheme`, `busy`,
 `io_error`. `http.error_detail(error)` returns the carried native/protocol
-number or `0`.
+number or `0`; `Busy` has detail `0`. `tls.error_name` likewise reports
+`busy` for `TlsError.Busy`.
 
 ## 10. Streaming architecture
 
@@ -716,9 +723,15 @@ security):**
   configure CRL/OCSP fetching. No certificate pinning API.
 - No general async DNS or cancellation API; `net.resolve` is synchronous.
   Finite-deadline connect/send/TLS operations bound hostname resolution plus
-  the socket/TLS work with a fixed worker pool (platform resolver call cannot
-  be interrupted). Read/write/connect timeouts are deadline-based per operation
-  and return `Timeout`.
+  the socket/TLS work with a fixed four-worker pool (platform resolver call
+  cannot be interrupted); waiting requests queue up to 32 deep and then fail
+  immediately with `Busy` (detail `0`) rather than blocking until the deadline.
+  Read/write/connect timeouts are deadline-based per operation and return
+  `Timeout`. In the debug runtime only, `nrq_debug_set_dns_resolve_hook`,
+  `nrq_debug_dns_pending_count`, and `nrq_debug_dns_queue_capacity` expose the
+  pool for saturation tests; release builds do not export them. The Linux pool
+  mirror in `runtime/src/dns_deadline.cpp` carries the same bounds in source but
+  was not revalidated on Linux in `1.155-beta`.
 - Linux networking and TLS are validated on Zorin OS 18.2 (Ubuntu 24.04
   noble base) with GCC 13.3.0 and OpenSSL 3.0.13 on a native host; an earlier
   Micro-Phase 8 validation also passed in an external QEMU-hosted Ubuntu 24.04
