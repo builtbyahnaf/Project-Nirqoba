@@ -248,43 +248,52 @@ public class JsonDocument {
         return (total & (1073741823 as uint64)) as int;
     }
 
-    // Fills the slot array with empty markers. Capacity is a power of two, so
-    // the low bits of the hash select a slot directly.
-    void function index_reset() {
-        let int capacity = list_len<int32>(&self.index_slots);
-        var int slot = 0;
-        while (slot < capacity) {
-            self.index_slots.items[slot] = JSON_NONE;
-            slot = slot + 1;
+    // Moves the live index entries into a fresh slot table of the requested
+    // capacity. Scanning the current table costs the old capacity, not the
+    // whole node pool, which matters when bulk removals shrink the index and
+    // later inserts grow it again.
+    bool function index_rehash(int new_capacity) {
+        if (new_capacity < 1) {
+            return false;
         }
-        self.index_used = 0;
-    }
-
-    // Rebuilds the entry index from the node pool. Every attached child of an
-    // object is found through its parent handle and entry key, so stale slots
-    // left by removals or replacements are dropped.
-    void function index_rebuild() {
-        let int capacity = list_len<int32>(&self.index_slots);
-        if (capacity < 1) {
-            return;
+        let int element_size = sizeof(int32);
+        if (new_capacity > (2147483647 as int) / element_size) {
+            return false;
         }
-        self.index_reset();
-        var int mask = capacity - 1;
-        let int32 total = self.node_count();
-        var int32 cur = 0 as int32;
-        while (cur < total) {
-            let int32 p = self.parent.items[cur as int];
-            if (p != JSON_NONE && self.kind(p) == JSON_OBJECT) {
-                let string k = at(&self.entry_keys, cur as int);
-                var int slot = self.key_hash(p, k) & mask;
-                while (self.index_slots.items[slot] != JSON_NONE) {
-                    slot = (slot + 1) & mask;
+        var ptr int32 block = memory.allocate<int32>(element_size * new_capacity);
+        if (block == nullptr) {
+            return false;
+        }
+        var int i = 0;
+        while (i < new_capacity) {
+            block[i] = JSON_NONE;
+            i = i + 1;
+        }
+        let int old_capacity = list_len<int32>(&self.index_slots);
+        var int mask = new_capacity - 1;
+        var int used = 0;
+        var int old_slot = 0;
+        while (old_slot < old_capacity) {
+            let int32 occupant = self.index_slots.items[old_slot];
+            if (occupant != JSON_NONE && self.valid_id(occupant)) {
+                let int32 owner = self.parent.items[occupant as int];
+                if (owner != JSON_NONE && self.kind(owner) == JSON_OBJECT) {
+                    let string k = at(&self.entry_keys, occupant as int);
+                    var int slot = self.key_hash(owner, k) & mask;
+                    while (block[slot] != JSON_NONE) {
+                        slot = (slot + 1) & mask;
+                    }
+                    block[slot] = occupant;
+                    used = used + 1;
                 }
-                self.index_slots.items[slot] = cur;
-                self.index_used = self.index_used + 1;
             }
-            cur = cur + (1 as int32);
+            old_slot = old_slot + 1;
         }
+        self.index_slots.items = block;
+        self.index_slots.len = new_capacity;
+        self.index_slots.cap = new_capacity;
+        self.index_used = used;
+        return true;
     }
 
     // Adds `child_id` to the index for `(obj_id, key)`. Grows and rebuilds when
@@ -309,19 +318,7 @@ public class JsonDocument {
             capacity = list_len<int32>(&self.index_slots);
         }
         if ((self.index_used + 1) * 2 > capacity) {
-            let int original_capacity = capacity;
-            var int extra = capacity;
-            var bool grown = true;
-            while (extra > 0) {
-                if (!list_push<int32>(&self.index_slots, JSON_NONE)) {
-                    self.index_slots.len = original_capacity;
-                    grown = false;
-                    break;
-                }
-                extra = extra - 1;
-            }
-            if (grown) {
-                self.index_rebuild();
+            if (self.index_rehash(capacity * 2)) {
                 capacity = list_len<int32>(&self.index_slots);
             }
         }
