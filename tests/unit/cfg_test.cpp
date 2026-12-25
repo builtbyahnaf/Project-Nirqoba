@@ -481,3 +481,300 @@ TEST(CfgTest, ExcludedComptimeFunctionIsNotRegistered) {
   ASSERT_EQ(program->functions()[0]->name(), "windows_comptime");
   ASSERT_TRUE(program->functions()[0]->is_comptime());
 }
+
+TEST(CfgTest, NestedStructFieldsFilteredByTarget) {
+  const string source =
+      "public struct Handle {\n"
+      "    public int tag;\n"
+      "    @cfg(os(\"windows\"))\n"
+      "    public int handle;\n"
+      "    @cfg(os(\"linux\"))\n"
+      "    public int fd;\n"
+      "    @cfg(os(\"windows\"))\n"
+      "    public ptr byte reserved;\n"
+      "}\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine windows_diag;
+  auto windows_program = parse_with(source, windows_platform(), windows_diag);
+  ASSERT_FALSE(windows_diag.has_errors());
+  ASSERT_EQ(windows_program->structs().size(), 1u);
+  const auto& windows_fields = windows_program->structs()[0]->fields();
+  ASSERT_EQ(windows_fields.size(), 3u);
+  ASSERT_EQ(windows_fields[0].name, "tag");
+  ASSERT_EQ(windows_fields[1].name, "handle");
+  ASSERT_EQ(windows_fields[2].name, "reserved");
+  ASSERT_EQ(windows_fields[2].visibility, Visibility::Public);
+
+  DiagnosticEngine linux_diag;
+  auto linux_program = parse_with(source, linux_on_windows_platform(), linux_diag);
+  ASSERT_FALSE(linux_diag.has_errors());
+  const auto& linux_fields = linux_program->structs()[0]->fields();
+  ASSERT_EQ(linux_fields.size(), 2u);
+  ASSERT_EQ(linux_fields[0].name, "tag");
+  ASSERT_EQ(linux_fields[1].name, "fd");
+}
+
+TEST(CfgTest, NestedStructFieldConflictReportsNRQ2018) {
+  const string source =
+      "public struct Config {\n"
+      "    @cfg(os(\"windows\")) public int value;\n"
+      "    @cfg(not(os(\"linux\"))) public int value;\n"
+      "}\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine diag;
+  parse_with(source, windows_platform(), diag);
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_TRUE(has_code(diag, diag::kConflictingCfgDeclaration));
+  bool mentions_field = false;
+  for (const Diagnostic& diagnostic : diag.diagnostics()) {
+    if (diagnostic.message.find("field") != string::npos &&
+        diagnostic.message.find("both active") != string::npos) {
+      mentions_field = true;
+    }
+  }
+  ASSERT_TRUE(mentions_field);
+}
+
+TEST(CfgTest, NestedClassMembersFilteredAndOrdered) {
+  const string source =
+      "class PlatformFile {\n"
+      "    public int fd;\n"
+      "    @cfg(os(\"windows\")) public ptr byte handle;\n"
+      "    @cfg(os(\"linux\")) public int linux_fd;\n"
+      "    public int function open() { return self.fd; }\n"
+      "    @cfg(os(\"windows\")) public int function lock() { return 1; }\n"
+      "    @cfg(os(\"linux\")) public int function poll() { return 2; }\n"
+      "}\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine windows_diag;
+  auto windows_program = parse_with(source, windows_platform(), windows_diag);
+  ASSERT_FALSE(windows_diag.has_errors());
+  ASSERT_EQ(windows_program->classes().size(), 1u);
+  const auto& windows_fields = windows_program->classes()[0]->fields();
+  ASSERT_EQ(windows_fields.size(), 2u);
+  ASSERT_EQ(windows_fields[0].name, "fd");
+  ASSERT_EQ(windows_fields[1].name, "handle");
+  vector<string> windows_methods;
+  for (const Program::MethodLink& method : windows_program->methods())
+    windows_methods.push_back(method.method_name);
+  ASSERT_EQ(windows_methods.size(), 2u);
+  ASSERT_EQ(windows_methods[0], "open");
+  ASSERT_EQ(windows_methods[1], "lock");
+
+  DiagnosticEngine linux_diag;
+  auto linux_program = parse_with(source, linux_on_windows_platform(), linux_diag);
+  ASSERT_FALSE(linux_diag.has_errors());
+  const auto& linux_fields = linux_program->classes()[0]->fields();
+  ASSERT_EQ(linux_fields.size(), 2u);
+  ASSERT_EQ(linux_fields[1].name, "linux_fd");
+  vector<string> linux_methods;
+  for (const Program::MethodLink& method : linux_program->methods())
+    linux_methods.push_back(method.method_name);
+  ASSERT_EQ(linux_methods.size(), 2u);
+  ASSERT_EQ(linux_methods[0], "open");
+  ASSERT_EQ(linux_methods[1], "poll");
+}
+
+TEST(CfgTest, NestedEnumVariantsFilteredByTarget) {
+  const string source =
+      "public enum Mode {\n"
+      "    Common,\n"
+      "    @cfg(os(\"windows\"))\n"
+      "    WindowsOnly,\n"
+      "    @cfg(os(\"linux\"))\n"
+      "    LinuxOnly,\n"
+      "}\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine windows_diag;
+  auto windows_program = parse_with(source, windows_platform(), windows_diag);
+  ASSERT_FALSE(windows_diag.has_errors());
+  const auto& windows_variants = windows_program->enums()[0]->enumerators();
+  ASSERT_EQ(windows_variants.size(), 2u);
+  ASSERT_EQ(windows_variants[0].name, "Common");
+  ASSERT_EQ(windows_variants[1].name, "WindowsOnly");
+
+  DiagnosticEngine linux_diag;
+  auto linux_program = parse_with(source, linux_on_windows_platform(), linux_diag);
+  ASSERT_FALSE(linux_diag.has_errors());
+  const auto& linux_variants = linux_program->enums()[0]->enumerators();
+  ASSERT_EQ(linux_variants.size(), 2u);
+  ASSERT_EQ(linux_variants[1].name, "LinuxOnly");
+}
+
+TEST(CfgTest, NestedInterfaceMembersFilteredByTarget) {
+  const string source =
+      "public interface PlatformFile {\n"
+      "    type Handle;\n"
+      "    @cfg(os(\"windows\")) type WindowsHandle;\n"
+      "    @cfg(os(\"linux\")) type LinuxHandle;\n"
+      "    int function open();\n"
+      "    @cfg(os(\"windows\")) int function lock();\n"
+      "    @cfg(os(\"linux\")) int function poll();\n"
+      "}\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine windows_diag;
+  auto windows_program = parse_with(source, windows_platform(), windows_diag);
+  ASSERT_FALSE(windows_diag.has_errors());
+  const InterfaceDecl& windows_iface = *windows_program->interfaces()[0];
+  ASSERT_EQ(windows_iface.associated_types().size(), 2u);
+  ASSERT_EQ(windows_iface.associated_types()[0].name, "Handle");
+  ASSERT_EQ(windows_iface.associated_types()[1].name, "WindowsHandle");
+  ASSERT_EQ(windows_iface.methods().size(), 2u);
+  ASSERT_EQ(windows_iface.methods()[0]->name(), "open");
+  ASSERT_EQ(windows_iface.methods()[1]->name(), "lock");
+
+  DiagnosticEngine linux_diag;
+  auto linux_program = parse_with(source, linux_on_windows_platform(), linux_diag);
+  ASSERT_FALSE(linux_diag.has_errors());
+  const InterfaceDecl& linux_iface = *linux_program->interfaces()[0];
+  ASSERT_EQ(linux_iface.associated_types().size(), 2u);
+  ASSERT_EQ(linux_iface.associated_types()[1].name, "LinuxHandle");
+  ASSERT_EQ(linux_iface.methods().size(), 2u);
+  ASSERT_EQ(linux_iface.methods()[1]->name(), "poll");
+}
+
+TEST(CfgTest, NestedImplMembersFilteredAndRecorded) {
+  const string source =
+      "public interface PlatformFile {\n"
+      "    int function open();\n"
+      "    @cfg(os(\"windows\")) int function lock();\n"
+      "}\n"
+      "public struct WinFile { public int fd; }\n"
+      "impl PlatformFile for WinFile {\n"
+      "    int function open() { return self.fd; }\n"
+      "    @cfg(os(\"windows\")) int function lock() { return 1; }\n"
+      "}\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine diag;
+  auto program = parse_with(source, linux_on_windows_platform(), diag);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(program->impls().size(), 1u);
+  vector<string> impl_methods;
+  for (const Program::ImplMethodLink& link : program->impl_methods())
+    impl_methods.push_back(link.method_name);
+  ASSERT_EQ(impl_methods.size(), 1u);
+  ASSERT_EQ(impl_methods[0], "open");
+  bool recorded_lock = false;
+  for (const Program::ExcludedDecl& excluded : program->excluded_decls()) {
+    if (excluded.kind == "method" && excluded.name == "WinFile.lock" &&
+        excluded.predicate == "@cfg(os(\"windows\"))") {
+      recorded_lock = true;
+    }
+  }
+  ASSERT_TRUE(recorded_lock);
+}
+
+TEST(CfgTest, NestedInvalidPredicateReportsNRQ2015) {
+  const string source =
+      "public struct Config {\n"
+      "    @cfg(windows) public int value;\n"
+      "}\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine diag;
+  parse_with(source, windows_platform(), diag);
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_TRUE(has_code(diag, diag::kInvalidCfgPredicate));
+  bool mentions_unknown = false;
+  for (const Diagnostic& diagnostic : diag.diagnostics()) {
+    if (diagnostic.message.find("unknown '@cfg' predicate 'windows'") !=
+        string::npos) {
+      mentions_unknown = true;
+    }
+  }
+  ASSERT_TRUE(mentions_unknown);
+}
+
+TEST(CfgTest, ExcludedDeclarationsRecordKindNameAndPredicate) {
+  const string source =
+      "@cfg(os(\"linux\"))\n"
+      "public struct PlatformFile { public int fd; }\n"
+      "public class Config {\n"
+      "    public int tag;\n"
+      "    @cfg(os(\"linux\")) public int fd;\n"
+      "    @cfg(os(\"linux\")) public int function open() { return 1; }\n"
+      "}\n"
+      "@cfg(os(\"linux\"))\n"
+      "int function platform_only() { return 1; }\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine diag;
+  auto program = parse_with(source, windows_platform(), diag);
+  ASSERT_FALSE(diag.has_errors());
+  bool struct_record = false;
+  bool field_record = false;
+  bool method_record = false;
+  bool function_record = false;
+  for (const Program::ExcludedDecl& excluded : program->excluded_decls()) {
+    if (excluded.name == "PlatformFile" && excluded.kind == "struct" &&
+        excluded.predicate == "@cfg(os(\"linux\"))")
+      struct_record = true;
+    if (excluded.name == "Config.fd" && excluded.kind == "field")
+      field_record = true;
+    if (excluded.name == "Config.open" && excluded.kind == "method")
+      method_record = true;
+    if (excluded.name == "platform_only" && excluded.kind == "function")
+      function_record = true;
+  }
+  ASSERT_TRUE(struct_record);
+  ASSERT_TRUE(field_record);
+  ASSERT_TRUE(method_record);
+  ASSERT_TRUE(function_record);
+}
+
+TEST(CfgTest, NewPredicatesEvaluateVendorEnvironmentPointerBitsHostAbiAndConfig) {
+  const string source =
+      "@cfg(all(vendor(\"pc\"), environment(\"msvc\"), pointer_bits(64), "
+      "host_abi(\"msvc\"), config(\"use_alt\")))\n"
+      "int function configured() { return 1; }\n"
+      "@cfg(not(config(\"use_alt\")))\n"
+      "int function fallback() { return 2; }\n"
+      "@cfg(any(pointer_bits(32), config(\"use_alt\")))\n"
+      "int function either() { return 3; }\n"
+      "int function main() { return 0; }\n";
+  TargetPlatform platform = windows_platform();
+  platform.cfg_symbols.insert("use_alt");
+  DiagnosticEngine diag;
+  auto program = parse_with(source, platform, diag);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(program->functions().size(), 3u);
+  ASSERT_EQ(program->functions()[0]->name(), "configured");
+  ASSERT_EQ(program->functions()[1]->name(), "either");
+  ASSERT_EQ(program->functions()[2]->name(), "main");
+}
+
+TEST(CfgTest, PointerBitsRequiresIntegerLiteral) {
+  const string source =
+      "@cfg(pointer_bits(\"64\"))\n"
+      "int function main() { return 0; }\n";
+  DiagnosticEngine diag;
+  parse_with(source, windows_platform(), diag);
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_TRUE(has_code(diag, diag::kInvalidCfgPredicate));
+  bool mentions_integer = false;
+  for (const Diagnostic& diagnostic : diag.diagnostics()) {
+    if (diagnostic.message.find("expected an integer literal argument") !=
+        string::npos) {
+      mentions_integer = true;
+    }
+  }
+  ASSERT_TRUE(mentions_integer);
+}
+
+TEST(CfgTest, CfgSymbolsValidateAndFormatDeterministically) {
+  string error;
+  ASSERT_TRUE(parse_cfg_symbol_name("use_simd", error));
+  ASSERT_TRUE(parse_cfg_symbol_name("_internal2", error));
+  ASSERT_FALSE(parse_cfg_symbol_name("1bad", error));
+  ASSERT_TRUE(error.find("expected a name starting with a letter or '_'") !=
+              string::npos);
+  ASSERT_FALSE(parse_cfg_symbol_name("", error));
+
+  TargetPlatform platform = windows_platform();
+  const string without_symbols = format_target_platform(platform);
+  ASSERT_TRUE(without_symbols.find("cfg-symbols:") == string::npos);
+  ASSERT_TRUE(without_symbols.find("time, tls\n") != string::npos);
+  platform.cfg_symbols.insert("use_alt");
+  platform.cfg_symbols.insert("use_simd");
+  const string with_symbols = format_target_platform(platform);
+  ASSERT_TRUE(with_symbols.find("cfg-symbols: use_alt, use_simd\n") !=
+              string::npos);
+}
