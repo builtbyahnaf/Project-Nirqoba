@@ -28,12 +28,13 @@ module input;
 // `ERR_NOT_CONSOLE`, `ERR_IO`). `OK` (0) and `TIMEOUT` (1) are also defined for
 // status-returning functions.
 
-public const int32 OK = 0;
-public const int32 TIMEOUT = 1;
-public const int32 ERR_INVALID = -1;
-public const int32 ERR_UNSUPPORTED = -2;
-public const int32 ERR_NOT_CONSOLE = -3;
-public const int32 ERR_IO = -4;
+// Status codes use `int`, matching the status-returning functions below.
+public const int OK = 0;
+public const int TIMEOUT = 1;
+public const int ERR_INVALID = -1;
+public const int ERR_UNSUPPORTED = -2;
+public const int ERR_NOT_CONSOLE = -3;
+public const int ERR_IO = -4;
 
 public const int32 SOURCE_TERMINAL = 1;
 public const int32 SOURCE_CONSOLE = 2;
@@ -247,7 +248,7 @@ public string function source_kind_name(int32 kind) {
 }
 
 // Stable lowercase name for a status/error code.
-public string function error_name(int32 code) {
+public string function error_name(int code) {
     if (code == OK) { return "ok"; }
     if (code == TIMEOUT) { return "timeout"; }
     if (code == ERR_INVALID) { return "invalid"; }
@@ -289,9 +290,9 @@ public class Source {
         return self.handle != nullptr;
     }
 
-    // Source kind, or a negative error for an invalid source.
-    public int function kind() {
-        return nrq_input_kind(self.handle) as int;
+    // Source kind (SOURCE_*), or a negative error for an invalid source.
+    public int32 function kind() {
+        return nrq_input_kind(self.handle);
     }
 
     // True when the source is attached to an interactive terminal/console.
