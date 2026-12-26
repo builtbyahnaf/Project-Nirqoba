@@ -1,0 +1,16 @@
+import fs;
+import json;
+
+int function main() {
+    let result.Result<json.JsonDocument, json.JsonError> parsed = json.parse(input());
+    switch (parsed) {
+        case Result.Ok(json.JsonDocument document): {
+            var json.JsonDocument doc = document;
+            let string_owned rendered = json.stringify(&doc);
+            fs.remove_file(rendered);
+            return 0;
+        }
+        case Result.Err(json.JsonError error): { return 0; }
+    }
+    return 0;
+}
