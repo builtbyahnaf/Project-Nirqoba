@@ -1,0 +1,101 @@
+import input;
+
+// The boundary a UI framework builds on: native sources deliver typed events;
+// the framework drains them in bounded caller-owned batches, routes by kind and
+// owns its own widget/focus/layout state. Core only supplies, parses and queues
+// input.
+
+int function main() {
+    var Source source = Source.open_terminal();
+
+    // Produce 1300 text events into the 1024-event queue: 276 are dropped.
+    var int index = 0;
+    while (index < 1300) {
+        source.feed("x");
+        index = index + 1;
+    }
+    print(source.overflow_count() as int);
+    print(source.last_sequence() as int);
+
+    // Drain in batches of 8 into a fixed caller-owned buffer (no allocation per
+    // event) and route by kind, tracking sequence continuity.
+    var Event[8] batch = [zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event()];
+    var int texts = 0;
+    var int key_events = 0;
+    var int batches = 0;
+    var int gaps = 0;
+    var int missing = 0;
+    var bool have_previous = false;
+    var uint64 previous = 0 as uint64;
+    for (;;) {
+        let int count = source.read_into(&batch[0], 8, 0);
+        if (count <= 0) {
+            break;
+        }
+        batches = batches + 1;
+        var int i = 0;
+        while (i < count) {
+            let Event event = batch[i];
+            if (have_previous && event.sequence != previous + (1 as uint64)) {
+                gaps = gaps + 1;
+                missing = missing + ((event.sequence - previous - (1 as uint64)) as int);
+            }
+            previous = event.sequence;
+            have_previous = true;
+            if (event.kind == EVENT_TEXT) {
+                texts = texts + 1;
+            } else if (event.kind == EVENT_KEY_DOWN || event.kind == EVENT_KEY_UP) {
+                key_events = key_events + 1;
+            }
+            i = i + 1;
+        }
+    }
+    print(batches);
+    print(texts);
+    print(key_events);
+    print(previous as int);
+    print(gaps);
+
+    // Events generated after the overflow keep advancing the sequence, so the
+    // consumer observes the drop range as one gap between 1024 and 1301.
+    source.feed("ok");
+    var int after = 0;
+    for (;;) {
+        let int count = source.read_into(&batch[0], 8, 0);
+        if (count <= 0) {
+            break;
+        }
+        var int i = 0;
+        while (i < count) {
+            let Event event = batch[i];
+            if (have_previous && event.sequence != previous + (1 as uint64)) {
+                gaps = gaps + 1;
+                missing = missing + ((event.sequence - previous - (1 as uint64)) as int);
+            }
+            previous = event.sequence;
+            have_previous = true;
+            if (event.kind == EVENT_TEXT) {
+                after = after + 1;
+            }
+            i = i + 1;
+        }
+    }
+    print(after);
+    print(gaps);
+    print(missing);
+    print(previous as int);
+    print(is_event(source.next(0)));
+    print(source.overflow_count() as int);
+
+    // Invalid requests report a negative status without poisoning the source.
+    var Source bad = Source.create(99 as int32);
+    print(bad.valid());
+    print(error_name(last_error()));
+    print(source.enable_raw());
+    print(error_name(last_error()));
+
+    source.destroy();
+    print(source.valid());
+    print(live_count());
+    return 0;
+}
