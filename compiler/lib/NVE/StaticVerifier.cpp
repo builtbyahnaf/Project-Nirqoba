@@ -3395,7 +3395,7 @@ struct StaticVerifier::Impl {
       outcome.guidance =
           "rewrite the obligation using supported scalar integer, boolean, "
           "nullability, fixed-array length, or pure scalar function "
-          "expressions; NVE 1.163-beta never assumes an unsupported condition";
+          "expressions; NVE 1.171-beta never assumes an unsupported condition";
       return outcome;
     }
     if (evaluated.value.kind == Value::Kind::Bool &&
@@ -3426,7 +3426,7 @@ struct StaticVerifier::Impl {
         outcome.guidance =
             "fix the program or the specification; a contradicted obligation "
             "cannot be discharged by adding assumptions or runtime checks in "
-            "NVE 1.163-beta";
+            "NVE 1.171-beta";
       }
       return outcome;
     }
@@ -3462,7 +3462,7 @@ struct StaticVerifier::Impl {
                     "condition is true or false";
       outcome.guidance =
           "narrow the operands with a proven guard or an earlier proven "
-          "'require' at this point; NVE 1.163-beta never converts an unproven "
+          "'require' at this point; NVE 1.171-beta never converts an unproven "
           "condition into an assumption";
     }
     if (!evaluated.note.empty() && evaluated.div_by_zero == false &&
@@ -3474,11 +3474,72 @@ struct StaticVerifier::Impl {
     return outcome;
   }
 
+  // Convert a normal predicate proof into the outcome of a rejection policy.
+  // A rejection forbids the predicate P, so the obligation is discharged only
+  // when P is proven false. A proven true P is a policy contradiction, and an
+  // unknown or unsupported P fails closed with its original category.
+  static ProofOutcome reject_outcome_for(ProofOutcome outcome) {
+    switch (outcome.state) {
+      case ProofState::Proven:
+        outcome.state = ProofState::Contradicted;
+        outcome.category = "forbidden_state";
+        outcome.explanation =
+            "static evaluation establishes that the forbidden-state predicate "
+            "is true at this program point, so this rejection policy rejects "
+            "the program";
+        outcome.guidance =
+            "fix the program so the forbidden state cannot occur at this "
+            "point, or remove or adjust the rejection policy; NVE 1.171-beta "
+            "never treats a forbidden state as a warning";
+        return outcome;
+      case ProofState::Contradicted:
+        outcome.state = ProofState::Proven;
+        outcome.category.clear();
+        outcome.explanation =
+            "static evaluation establishes that the forbidden-state predicate "
+            "is false at this program point, so the prohibited state cannot "
+            "occur here";
+        outcome.guidance.clear();
+        return outcome;
+      case ProofState::Unproven:
+        outcome.explanation =
+            "the available static analysis cannot prove that the forbidden-"
+            "state predicate is false; " + outcome.explanation;
+        outcome.guidance =
+            "narrow the operands with a proven guard or an earlier proven "
+            "'require' so the forbidden state is provably impossible at this "
+            "point; NVE 1.171-beta fails closed rather than accepting an "
+            "unproven rejection policy";
+        return outcome;
+      case ProofState::Unsupported:
+        outcome.explanation =
+            "NVE cannot analyze the forbidden-state predicate: " +
+            outcome.explanation;
+        outcome.guidance =
+            "rewrite the rejection predicate using supported scalar integer, "
+            "boolean, nullability, fixed-array length, or pure scalar function "
+            "expressions; NVE 1.171-beta fails closed on unsupported rejection "
+            "predicates";
+        return outcome;
+    }
+    return outcome;
+  }
+
+  ProofOutcome prove_clause_condition(const VerifyClause& clause,
+                                      const Expr& condition, const State& state,
+                                      AnalysisContext& ctx) {
+    ProofOutcome outcome = prove_condition(condition, state, ctx);
+    if (clause.kind == VerifyClauseKind::Reject)
+      return reject_outcome_for(std::move(outcome));
+    return outcome;
+  }
+
   static ObligationKind obligation_kind_for(VerifyClauseKind kind) {
     switch (kind) {
       case VerifyClauseKind::Require: return ObligationKind::Require;
       case VerifyClauseKind::Ensure: return ObligationKind::Ensure;
       case VerifyClauseKind::Invariant: return ObligationKind::Invariant;
+      case VerifyClauseKind::Reject: return ObligationKind::Reject;
       case VerifyClauseKind::Assert: break;
     }
     return ObligationKind::Assert;
@@ -3574,7 +3635,7 @@ struct StaticVerifier::Impl {
     obligation.inferred = "not analyzed";
     obligation.explanation =
         "the obligation is nested inside an unsupported '" + construct +
-        "' statement; NVE 1.163-beta cannot establish control flow through that "
+        "' statement; NVE 1.171-beta cannot establish control flow through that "
         "construct";
     obligation.guidance =
         "move the verify block into straight-line code, branches, early "
@@ -3890,7 +3951,8 @@ struct StaticVerifier::Impl {
         continue;
       }
       if (ctx.summary_state != nullptr && !ctx.dry) {
-        ProofOutcome outcome = prove_condition(*clause.condition, state, ctx);
+        ProofOutcome outcome =
+            prove_clause_condition(clause, *clause.condition, state, ctx);
         if (top_level_precondition) {
           if (outcome.state == ProofState::Proven) {
             refine_contract_condition(*clause.condition, true, state, ctx);
@@ -3904,11 +3966,14 @@ struct StaticVerifier::Impl {
               ctx, "obligation is not proven in the summary argument state");
         } else if (clause.kind == VerifyClauseKind::Require) {
           refine_contract_condition(*clause.condition, true, state, ctx);
+        } else if (clause.kind == VerifyClauseKind::Reject) {
+          refine_contract_condition(*clause.condition, false, state, ctx);
         }
         continue;
       }
       if (!ctx.record || ctx.dry) continue;
-      ProofOutcome outcome = prove_condition(*clause.condition, state, ctx);
+      ProofOutcome outcome =
+          prove_clause_condition(clause, *clause.condition, state, ctx);
       bool assumed_precondition = false;
       if (top_level_precondition &&
           outcome.state == ProofState::Unproven) {
@@ -3936,7 +4001,9 @@ struct StaticVerifier::Impl {
           ctx.program->verification_for_or_create(ctx.symbol, ctx.name);
       verification.obligations.push_back(obligation);
       if (outcome.state == ProofState::Proven || assumed_precondition) {
-        refine_contract_condition(*clause.condition, true, state, ctx);
+        refine_contract_condition(
+            *clause.condition, clause.kind != VerifyClauseKind::Reject, state,
+            ctx);
         if (top_level_precondition && ctx.old_state != nullptr) {
           AnalysisContext old_ctx = ctx;
           old_ctx.record = false;
