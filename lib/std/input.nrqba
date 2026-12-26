@@ -1,0 +1,423 @@
+module input;
+
+// Native input foundations: keyboard, pointer, terminal and window events.
+//
+// This module is the Nirqoba-facing wrapper around the runtime C ABI in
+// `runtime/include/nirqoba/runtime/input.h`. It owns native OS/FFI resources and
+// produces typed `Event` values for a framework such as NirqoTUI to route and
+// interpret. It deliberately does not implement widgets, focus rings, layout or
+// frame processing.
+//
+// Event sources:
+//   TERMINAL  caller-fed UTF-8/VT byte stream parsed into events. Portable and
+//             never blocks.
+//   CONSOLE   the process console input. On Windows this reads native
+//             `ReadConsoleInputW` records without a lossy ANSI conversion; on
+//             Linux it is raw TTY stdin parsed by the terminal parser (native
+//             Linux validation is deferred, see TODO_FOR_LINUX.md).
+//   WINDOW    a feed-driven decoder for Win32 window messages. The application
+//             keeps its own WndProc and message pump and forwards messages to
+//             `window_feed`. Unsupported on non-Windows targets.
+//
+// Every source has a bounded queue (1024 events). When full, the newest event
+// is dropped, `overflow_count` increases and `sequence` still advances, so a
+// consumer can detect gaps. A source is an owned resource: it restores console
+// raw mode if it was enabled and is released by `Drop` on scope exit.
+//
+// Errors are negative codes (`ERR_INVALID`, `ERR_UNSUPPORTED`,
+// `ERR_NOT_CONSOLE`, `ERR_IO`). `OK` (0) and `TIMEOUT` (1) are also defined for
+// status-returning functions.
+
+public const int32 OK = 0;
+public const int32 TIMEOUT = 1;
+public const int32 ERR_INVALID = -1;
+public const int32 ERR_UNSUPPORTED = -2;
+public const int32 ERR_NOT_CONSOLE = -3;
+public const int32 ERR_IO = -4;
+
+public const int32 SOURCE_TERMINAL = 1;
+public const int32 SOURCE_CONSOLE = 2;
+public const int32 SOURCE_WINDOW = 3;
+
+public const int32 EVENT_NONE = 0;
+public const int32 EVENT_KEY_DOWN = 1;
+public const int32 EVENT_KEY_UP = 2;
+public const int32 EVENT_TEXT = 3;
+public const int32 EVENT_MOUSE_MOVE = 4;
+public const int32 EVENT_MOUSE_DOWN = 5;
+public const int32 EVENT_MOUSE_UP = 6;
+public const int32 EVENT_MOUSE_WHEEL = 7;
+public const int32 EVENT_RESIZE = 8;
+public const int32 EVENT_FOCUS_GAINED = 9;
+public const int32 EVENT_FOCUS_LOST = 10;
+public const int32 EVENT_CLOSE = 11;
+public const int32 EVENT_PASTE = 12;
+
+public const uint32 FLAG_REPEAT = 0x00000001;
+
+public const uint32 MOD_SHIFT = 0x00000001;
+public const uint32 MOD_CTRL = 0x00000002;
+public const uint32 MOD_ALT = 0x00000004;
+public const uint32 MOD_META = 0x00000008;
+public const uint32 MOD_CAPS_LOCK = 0x00000010;
+public const uint32 MOD_NUM_LOCK = 0x00000020;
+public const uint32 MOD_SCROLL_LOCK = 0x00000040;
+
+public const int32 BUTTON_NONE = 0;
+public const int32 BUTTON_LEFT = 1;
+public const int32 BUTTON_RIGHT = 2;
+public const int32 BUTTON_MIDDLE = 3;
+public const int32 BUTTON_X1 = 4;
+public const int32 BUTTON_X2 = 5;
+
+// Canonical key codes. Printable keys use their uppercase ASCII value; special
+// keys live above the Unicode range so they never collide with text.
+public const int32 KEY_UNKNOWN = 0;
+public const int32 KEY_ENTER = 0x00110000;
+public const int32 KEY_ESCAPE = 0x00110001;
+public const int32 KEY_BACKSPACE = 0x00110002;
+public const int32 KEY_TAB = 0x00110003;
+public const int32 KEY_INSERT = 0x00110004;
+public const int32 KEY_DELETE = 0x00110005;
+public const int32 KEY_HOME = 0x00110006;
+public const int32 KEY_END = 0x00110007;
+public const int32 KEY_PAGE_UP = 0x00110008;
+public const int32 KEY_PAGE_DOWN = 0x00110009;
+public const int32 KEY_UP = 0x0011000A;
+public const int32 KEY_DOWN = 0x0011000B;
+public const int32 KEY_LEFT = 0x0011000C;
+public const int32 KEY_RIGHT = 0x0011000D;
+public const int32 KEY_F1 = 0x0011000E;
+public const int32 KEY_F2 = 0x0011000F;
+public const int32 KEY_F3 = 0x00110010;
+public const int32 KEY_F4 = 0x00110011;
+public const int32 KEY_F5 = 0x00110012;
+public const int32 KEY_F6 = 0x00110013;
+public const int32 KEY_F7 = 0x00110014;
+public const int32 KEY_F8 = 0x00110015;
+public const int32 KEY_F9 = 0x00110016;
+public const int32 KEY_F10 = 0x00110017;
+public const int32 KEY_F11 = 0x00110018;
+public const int32 KEY_F12 = 0x00110019;
+public const int32 KEY_F13 = 0x0011001A;
+public const int32 KEY_F14 = 0x0011001B;
+public const int32 KEY_F15 = 0x0011001C;
+public const int32 KEY_F16 = 0x0011001D;
+public const int32 KEY_F17 = 0x0011001E;
+public const int32 KEY_F18 = 0x0011001F;
+public const int32 KEY_F19 = 0x00110020;
+public const int32 KEY_F20 = 0x00110021;
+public const int32 KEY_F21 = 0x00110022;
+public const int32 KEY_F22 = 0x00110023;
+public const int32 KEY_F23 = 0x00110024;
+public const int32 KEY_F24 = 0x00110025;
+public const int32 KEY_SHIFT = 0x00110026;
+public const int32 KEY_CONTROL = 0x00110027;
+public const int32 KEY_ALT = 0x00110028;
+public const int32 KEY_META = 0x00110029;
+public const int32 KEY_CAPS_LOCK = 0x0011002A;
+public const int32 KEY_NUM_LOCK = 0x0011002B;
+public const int32 KEY_SCROLL_LOCK = 0x0011002C;
+public const int32 KEY_PRINT_SCREEN = 0x0011002D;
+public const int32 KEY_PAUSE = 0x0011002E;
+public const int32 KEY_MENU = 0x0011002F;
+
+public const int32 QUEUE_CAPACITY = 1024;
+
+// Canonical input event. The layout is fixed and mirrors `nrq_input_event` in
+// `runtime/include/nirqoba/runtime/input.h` field-for-field (80 bytes).
+//
+//   kind/source_kind  event and source kind constants above
+//   modifiers/flags   MOD_* bits and FLAG_REPEAT
+//   key_code          canonical key code for key events, 0 otherwise
+//   scan_code         native scan code when the platform reports one
+//   repeat_count      repeat count for console/window key events (>= 1)
+//   button            BUTTON_* for mouse button/wheel events
+//   codepoint         Unicode scalar for EVENT_TEXT
+//   x/y               window-relative client coordinates (WINDOW), console
+//                     cell coordinates (CONSOLE), or terminal cell coordinates
+//   wheel_x/wheel_y   signed wheel detents (one notch = 1)
+//   width/height      size for EVENT_RESIZE
+//   timestamp_ns      monotonic nanoseconds when the runtime processed it
+//   sequence          per-source sequence starting at 1; gaps mean dropped events
+@repr(C)
+public struct Event {
+    public int32 kind;
+    public int32 source_kind;
+    public uint32 modifiers;
+    public uint32 flags;
+    public int32 key_code;
+    public int32 scan_code;
+    public int32 repeat_count;
+    public int32 button;
+    public uint32 codepoint;
+    public int32 x;
+    public int32 y;
+    public int32 wheel_x;
+    public int32 wheel_y;
+    public int32 width;
+    public int32 height;
+    public int32 reserved;
+    public int64 timestamp_ns;
+    public uint64 sequence;
+}
+
+extern "C" __cdecl ptr void function nrq_input_create(int32 kind);
+extern "C" __cdecl void function nrq_input_destroy(ptr void handle);
+extern "C" __cdecl int32 function nrq_input_kind(ptr void handle);
+extern "C" __cdecl int32 function nrq_input_is_tty(ptr void handle);
+extern "C" __cdecl int64 function nrq_input_live_count();
+extern "C" __cdecl int32 function nrq_input_last_error();
+extern "C" __cdecl int32 function nrq_input_console_raw(ptr void handle, int32 enable);
+extern "C" __cdecl int32 function nrq_input_console_is_raw(ptr void handle);
+extern "C" __cdecl int32 function nrq_input_wait(ptr void handle, int32 timeout_ms);
+extern "C" __cdecl int32 function nrq_input_read(ptr void handle, ptr Event out, int32 capacity, int32 timeout_ms);
+extern "C" __cdecl int32 function nrq_input_feed_bytes(ptr void handle, ptr byte data, int32 len);
+extern "C" __cdecl int32 function nrq_input_terminal_flush(ptr void handle);
+extern "C" __cdecl int32 function nrq_input_window_feed(ptr void handle, ptr void hwnd, uint32 msg, uint64 wparam, int64 lparam);
+extern "C" __cdecl int64 function nrq_input_overflow_count(ptr void handle);
+extern "C" __cdecl int64 function nrq_input_malformed_count(ptr void handle);
+extern "C" __cdecl uint64 function nrq_input_last_sequence(ptr void handle);
+
+// The all-zero event returned when a read times out or fails. Its `kind` is
+// EVENT_NONE.
+public Event function zero_event() {
+    return Event {
+        kind: EVENT_NONE,
+        source_kind: 0 as int32,
+        modifiers: 0 as uint32,
+        flags: 0 as uint32,
+        key_code: 0 as int32,
+        scan_code: 0 as int32,
+        repeat_count: 0 as int32,
+        button: BUTTON_NONE,
+        codepoint: 0 as uint32,
+        x: 0 as int32,
+        y: 0 as int32,
+        wheel_x: 0 as int32,
+        wheel_y: 0 as int32,
+        width: 0 as int32,
+        height: 0 as int32,
+        reserved: 0 as int32,
+        timestamp_ns: 0 as int64,
+        sequence: 0 as uint64
+    };
+}
+
+// Number of live input sources in the runtime registry.
+public int64 function live_count() {
+    return nrq_input_live_count();
+}
+
+// Last negative status recorded on the calling thread, or 0 after a successful
+// call. Passing it to a framework lets a failure be reported without panicking.
+public int function last_error() {
+    return nrq_input_last_error() as int;
+}
+
+// True when `event` is not an EVENT_NONE placeholder.
+public bool function is_event(Event event) {
+    return event.kind != EVENT_NONE;
+}
+
+// Stable lowercase name for an event kind, or "unknown" for an unrecognized
+// value.
+public string function event_kind_name(int32 kind) {
+    if (kind == EVENT_KEY_DOWN) { return "key_down"; }
+    if (kind == EVENT_KEY_UP) { return "key_up"; }
+    if (kind == EVENT_TEXT) { return "text"; }
+    if (kind == EVENT_MOUSE_MOVE) { return "mouse_move"; }
+    if (kind == EVENT_MOUSE_DOWN) { return "mouse_down"; }
+    if (kind == EVENT_MOUSE_UP) { return "mouse_up"; }
+    if (kind == EVENT_MOUSE_WHEEL) { return "mouse_wheel"; }
+    if (kind == EVENT_RESIZE) { return "resize"; }
+    if (kind == EVENT_FOCUS_GAINED) { return "focus_gained"; }
+    if (kind == EVENT_FOCUS_LOST) { return "focus_lost"; }
+    if (kind == EVENT_CLOSE) { return "close"; }
+    if (kind == EVENT_PASTE) { return "paste"; }
+    return "unknown";
+}
+
+// Stable lowercase name for a source kind, or "unknown".
+public string function source_kind_name(int32 kind) {
+    if (kind == SOURCE_TERMINAL) { return "terminal"; }
+    if (kind == SOURCE_CONSOLE) { return "console"; }
+    if (kind == SOURCE_WINDOW) { return "window"; }
+    return "unknown";
+}
+
+// Stable lowercase name for a status/error code.
+public string function error_name(int32 code) {
+    if (code == OK) { return "ok"; }
+    if (code == TIMEOUT) { return "timeout"; }
+    if (code == ERR_INVALID) { return "invalid"; }
+    if (code == ERR_UNSUPPORTED) { return "unsupported"; }
+    if (code == ERR_NOT_CONSOLE) { return "not_console"; }
+    if (code == ERR_IO) { return "io"; }
+    return "unknown";
+}
+
+// An owned native input source. Destroying the wrapper restores console raw
+// mode if this source enabled it and releases the runtime registry entry.
+public class Source {
+    private ptr void handle;
+
+    // Creates a source of `kind`. Returns an invalid Source (handle null) when
+    // the platform cannot provide that kind; inspect `last_error()` for the
+    // reason (ERR_NOT_CONSOLE, ERR_UNSUPPORTED, ERR_INVALID or ERR_IO).
+    public static function create(int32 kind) -> Source {
+        return Source { handle: nrq_input_create(kind) };
+    }
+
+    // A portable feed-driven terminal source.
+    public static function open_terminal() -> Source {
+        return Source.create(SOURCE_TERMINAL);
+    }
+
+    // The process console/terminal attached to standard input.
+    public static function open_console() -> Source {
+        return Source.create(SOURCE_CONSOLE);
+    }
+
+    // A Win32 window-message decoder. Unsupported outside Windows.
+    public static function open_window() -> Source {
+        return Source.create(SOURCE_WINDOW);
+    }
+
+    // True when this wrapper holds a live runtime source.
+    public bool function valid() {
+        return self.handle != nullptr;
+    }
+
+    // Source kind, or a negative error for an invalid source.
+    public int function kind() {
+        return nrq_input_kind(self.handle) as int;
+    }
+
+    // True when the source is attached to an interactive terminal/console.
+    public bool function is_tty() {
+        return nrq_input_is_tty(self.handle) == (1 as int32);
+    }
+
+    // Saves the original console mode once and switches to raw input. Only
+    // CONSOLE sources support this. Returns OK, or a negative error.
+    public int function enable_raw() {
+        return nrq_input_console_raw(self.handle, 1 as int32) as int;
+    }
+
+    // Restores the console mode saved by `enable_raw`. Safe to call repeatedly
+    // or without a previous enable. Returns OK, or a negative error.
+    public int function restore_raw() {
+        return nrq_input_console_raw(self.handle, 0 as int32) as int;
+    }
+
+    // True when this source currently has raw console mode enabled.
+    public bool function is_raw() {
+        return nrq_input_console_is_raw(self.handle) == (1 as int32);
+    }
+
+    // Waits for an event. Returns 1 when ready, 0 on timeout, or a negative
+    // error. Feed-driven sources never block.
+    public int function wait(int timeout_ms) {
+        return nrq_input_wait(self.handle, timeout_ms as int32) as int;
+    }
+
+    // Reads one event, waiting up to `timeout_ms` for console sources. Returns
+    // an EVENT_NONE placeholder on timeout, an empty queue, or error. No heap
+    // allocation is performed per call.
+    public Event function next(int timeout_ms) {
+        var Event event = zero_event();
+        let int32 count = nrq_input_read(
+            self.handle, &event, 1 as int32, timeout_ms as int32
+        );
+        if (count > (0 as int32)) {
+            return event;
+        }
+        return zero_event();
+    }
+
+    // Reads up to `capacity` events into caller-owned storage, waiting up to
+    // `timeout_ms` for the first event on console sources. Returns the count
+    // read, 0 on timeout/empty, or a negative error. The caller owns the
+    // written events; no pointer into runtime memory escapes.
+    public int function read_into(
+        borrow mut ptr Event out,
+        int capacity,
+        int timeout_ms
+    ) {
+        return nrq_input_read(
+            self.handle, out, capacity as int32, timeout_ms as int32
+        ) as int;
+    }
+
+    // Feeds a UTF-8 string into a TERMINAL source parser. Returns the number of
+    // events generated (some may be dropped when the queue is full) or a
+    // negative error. Incomplete sequences stay pending across calls.
+    public int function feed(string text) {
+        return nrq_input_feed_bytes(
+            self.handle, text, text.length as int32
+        ) as int;
+    }
+
+    // Feeds raw bytes into a TERMINAL source parser. `length` is a byte count.
+    public int function feed_bytes(
+        borrow ptr byte data,
+        int length
+    ) {
+        return nrq_input_feed_bytes(
+            self.handle, data, length as int32
+        ) as int;
+    }
+
+    // Resolves a dangling ESC or incomplete terminal sequence at an idle
+    // boundary. Returns generated events or a negative error.
+    public int function flush() {
+        return nrq_input_terminal_flush(self.handle) as int;
+    }
+
+    // Decodes one Win32 window message into a WINDOW source. Returns generated
+    // events or a negative error (ERR_UNSUPPORTED outside Windows).
+    public int function window_feed(
+        ptr void hwnd,
+        uint32 msg,
+        uint64 wparam,
+        int64 lparam
+    ) {
+        return nrq_input_window_feed(
+            self.handle, hwnd, msg, wparam, lparam
+        ) as int;
+    }
+
+    // Events dropped because the bounded queue was full; -1 for invalid source.
+    public int64 function overflow_count() {
+        return nrq_input_overflow_count(self.handle);
+    }
+
+    // Malformed terminal sequences/UTF-8 observed; -1 for invalid source.
+    public int64 function malformed_count() {
+        return nrq_input_malformed_count(self.handle);
+    }
+
+    // Sequence number most recently assigned to a generated event.
+    public uint64 function last_sequence() {
+        return nrq_input_last_sequence(self.handle);
+    }
+
+    // Releases the source eagerly. Safe to call multiple times; `Drop` also
+    // calls it on scope exit.
+    public void function destroy() {
+        if (self.handle != nullptr) {
+            nrq_input_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+impl Drop for Source {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_input_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
