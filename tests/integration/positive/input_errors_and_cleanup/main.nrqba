@@ -1,0 +1,73 @@
+import input;
+
+// Error reporting, argument validation, Drop cleanup and stale wrappers.
+
+int function main() {
+    let int64 baseline = live_count();
+
+    // Unknown source kind: null handle, last_error names the failure.
+    var Source bogus = Source.create(77 as int32);
+    print(bogus.valid());
+    print(last_error());
+    print(error_name(last_error()));
+    print(bogus.kind() < (0 as int32));
+    print(bogus.is_tty());
+    print(bogus.enable_raw());
+    print(error_name(last_error()));
+
+    // Drop releases the source at scope exit without an explicit destroy().
+    {
+        var Source scoped = Source.open_terminal();
+        print(scoped.valid());
+        print(scoped.kind());
+        print(scoped.is_tty());
+        print(live_count() - baseline);
+        scoped.feed("ab");
+        print(scoped.wait(0));
+        print(scoped.wait(-1));
+        print(scoped.overflow_count() as int);
+    }
+    print(live_count() - baseline);
+
+    var Source source = Source.open_terminal();
+    print(source.wait(0));
+
+    // A feed-driven source never blocks, even with an infinite timeout.
+    print(source.wait(-1));
+
+    // Negative timeouts other than -1 are rejected and reported.
+    print(source.wait(-2));
+    print(last_error());
+    print(error_name(last_error()));
+
+    // An empty read returns a zero EVENT_NONE placeholder.
+    var Event empty = source.next(0);
+    print(is_event(empty));
+    print(empty.kind);
+    print(empty.sequence as int);
+
+    // Capacity zero is a valid no-op read.
+    var Event[1] one = [zero_event()];
+    print(source.read_into(&one[0], 0, 0));
+
+    // Console-only raw mode is rejected on a terminal source.
+    print(source.enable_raw());
+    print(error_name(last_error()));
+    print(source.restore_raw());
+    print(source.is_raw());
+
+    // Unknown CSI final increments malformed; later input still parses.
+    print(source.feed("\e[999~"));
+    print(source.malformed_count() as int);
+    source.feed("z");
+    var Event next = source.next(0);
+    print(event_kind_name(next.kind));
+    print(next.codepoint as int);
+    print(next.sequence as int);
+    source.destroy();
+    source.destroy();
+    print(source.valid());
+    print(source.kind() < (0 as int32));
+    print(live_count() - baseline);
+    return 0;
+}
