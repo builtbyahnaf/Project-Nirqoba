@@ -1,0 +1,120 @@
+import input;
+
+// Win32 window message decoder. An application keeps its own window procedure
+// and message pump; forwarding messages to window_feed turns them into the same
+// typed events as the console and terminal sources.
+
+const uint32 WM_SIZE = 0x0005;
+const uint32 WM_SETFOCUS = 0x0007;
+const uint32 WM_KILLFOCUS = 0x0008;
+const uint32 WM_CLOSE = 0x0010;
+const uint32 WM_PAINT = 0x000F;
+const uint32 WM_KEYDOWN = 0x0100;
+const uint32 WM_KEYUP = 0x0101;
+const uint32 WM_CHAR = 0x0102;
+const uint32 WM_SYSKEYDOWN = 0x0104;
+const uint32 WM_MOUSEMOVE = 0x0200;
+const uint32 WM_LBUTTONDOWN = 0x0201;
+const uint32 WM_LBUTTONUP = 0x0202;
+const uint32 WM_RBUTTONDOWN = 0x0204;
+const uint32 WM_XBUTTONDOWN = 0x020B;
+const uint32 WM_MOUSEWHEEL = 0x020A;
+const uint32 WM_MOUSEHWHEEL = 0x020E;
+
+const uint64 MK_LBUTTON = 0x0001;
+const uint64 MK_SHIFT = 0x0004;
+const uint64 MK_CONTROL = 0x0008;
+const uint64 XBUTTON1 = 0x0001;
+
+const uint64 VK_SHIFT = 0x10;
+const uint64 VK_CONTROL = 0x11;
+const uint64 VK_MENU = 0x12;
+
+int64 function key_lparam(int scan, bool repeat) {
+    var int64 value = (scan as int64) * (65536 as int64);
+    if (repeat) {
+        value = value | (1073741824 as int64);
+    }
+    return value;
+}
+
+int64 function point_lparam(int x, int y) {
+    return (x as int64) | ((y as int64) * (65536 as int64));
+}
+
+uint64 function wheel_wparam(int delta, uint64 keys) {
+    return ((delta as uint64) * (65536 as uint64)) | keys;
+}
+
+void function show(borrow ptr Source source) {
+    var Event event = source.next(0);
+    while (is_event(event)) {
+        print(event.sequence as int);
+        print(event_kind_name(event.kind));
+        print(event.key_code);
+        print(event.scan_code);
+        print(event.codepoint as int);
+        print(event.button);
+        print(event.modifiers as int);
+        print(event.flags as int);
+        print(event.x);
+        print(event.y);
+        print(event.wheel_x);
+        print(event.wheel_y);
+        print(event.width);
+        print(event.height);
+        event = source.next(0);
+    }
+}
+
+int function main() {
+    var Source source = Source.open_window();
+    print(source.valid());
+    print(source.kind());
+    print(source.is_tty());
+
+    // Shift down, A down, WM_CHAR text, Shift up, then a repeated A.
+    source.window_feed(nullptr, WM_KEYDOWN, VK_SHIFT, key_lparam(0x2A, false));
+    source.window_feed(nullptr, WM_KEYDOWN, 65 as uint64, key_lparam(0x1E, false));
+    source.window_feed(nullptr, WM_CHAR, 65 as uint64, 0 as int64);
+    source.window_feed(nullptr, WM_KEYUP, VK_SHIFT, key_lparam(0x2A, false));
+    source.window_feed(nullptr, WM_KEYDOWN, 65 as uint64, key_lparam(0x1E, true));
+    source.window_feed(nullptr, WM_CHAR, 97 as uint64, 0 as int64);
+    source.window_feed(nullptr, WM_KEYUP, 65 as uint64, key_lparam(0x1E, false));
+    show(&source);
+
+    // Ctrl then Alt (WM_SYSKEYDOWN). Focus loss clears tracked modifiers so a
+    // key pressed after refocusing does not inherit stale Ctrl/Alt state.
+    source.window_feed(nullptr, WM_KEYDOWN, VK_CONTROL, key_lparam(0x1D, false));
+    source.window_feed(nullptr, WM_SYSKEYDOWN, VK_MENU, key_lparam(0x38, false));
+    source.window_feed(nullptr, WM_KILLFOCUS, 0 as uint64, 0 as int64);
+    source.window_feed(nullptr, WM_SETFOCUS, 0 as uint64, 0 as int64);
+    source.window_feed(nullptr, WM_KEYDOWN, 81 as uint64, key_lparam(0x10, false));
+    show(&source);
+    source.window_feed(nullptr, WM_KEYUP, 81 as uint64, key_lparam(0x10, false));
+
+    // Mouse: move with left held, Shift+left click, right press, X1 press,
+    // vertical wheel with Ctrl and horizontal wheel. With no HWND the wheel
+    // coordinates are reported as given (no ScreenToClient conversion).
+    source.window_feed(nullptr, WM_MOUSEMOVE, MK_LBUTTON, point_lparam(40, 20));
+    source.window_feed(nullptr, WM_LBUTTONDOWN, MK_SHIFT, point_lparam(40, 20));
+    source.window_feed(nullptr, WM_LBUTTONUP, 0 as uint64, point_lparam(42, 21));
+    source.window_feed(nullptr, WM_RBUTTONDOWN, 0 as uint64, point_lparam(44, 22));
+    source.window_feed(nullptr, WM_XBUTTONDOWN, XBUTTON1 * (65536 as uint64), point_lparam(46, 23));
+    source.window_feed(nullptr, WM_MOUSEWHEEL, wheel_wparam(120, MK_CONTROL), point_lparam(100, 60));
+    source.window_feed(nullptr, WM_MOUSEHWHEEL, wheel_wparam(120, 0 as uint64), point_lparam(100, 60));
+    show(&source);
+
+    // Window size, close, and an unrelated message that is ignored.
+    source.window_feed(nullptr, WM_SIZE, 0 as uint64, point_lparam(1024, 768));
+    source.window_feed(nullptr, WM_CLOSE, 0 as uint64, 0 as int64);
+    show(&source);
+    print(source.window_feed(nullptr, WM_PAINT, 0 as uint64, 0 as int64));
+    print(source.wait(0));
+    print(is_event(source.next(0)));
+    print(source.overflow_count() as int);
+    print(source.malformed_count() as int);
+    source.destroy();
+    print(live_count());
+    return 0;
+}
