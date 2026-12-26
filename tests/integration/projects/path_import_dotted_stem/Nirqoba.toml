@@ -1,0 +1,8 @@
+# A string path import keeps dots that belong to the file name in its default stem.
+[package]
+name = "path_import_dotted_stem"
+version = "0.1.0"
+
+[bin]
+name = "path_import_dotted_stem"
+path = "src/main.nrqba"

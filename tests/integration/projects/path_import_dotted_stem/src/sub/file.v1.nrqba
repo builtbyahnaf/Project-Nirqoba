@@ -1,0 +1,3 @@
+public int function answer() {
+    return 42;
+}
