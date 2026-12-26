@@ -1,0 +1,7 @@
+import archive;
+
+int function main() {
+    let result.Result<bool, int> extracted =
+        archive.extract_archive_file(input(), "out", archive.default_extract_options());
+    return 0;
+}
