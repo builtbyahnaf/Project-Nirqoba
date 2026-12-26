@@ -1,0 +1,9 @@
+module alpha;
+
+private int function hidden() {
+    return 1;
+}
+
+public int function shown() {
+    return 2;
+}

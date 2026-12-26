@@ -1,0 +1,6 @@
+import pkg.alpha;
+
+int function main() {
+    print(hidden());
+    return 0;
+}

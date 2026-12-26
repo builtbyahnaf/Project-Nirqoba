@@ -1,0 +1,11 @@
+# Private declarations in a dotted submodule stay module-private.
+[package]
+name = "dotted_package_private_visibility"
+version = "0.1.0"
+
+[bin]
+name = "dotted_package_private_visibility"
+path = "src/main.nrqba"
+
+[dependencies]
+pkg = { path = "deps/pkg" }
