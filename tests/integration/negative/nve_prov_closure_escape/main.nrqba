@@ -1,0 +1,14 @@
+import fs;
+
+fn() -> void function make_bad() {
+    var string_owned x = input();
+    return fn () -> void {
+        fs.remove_file(x);
+    };
+}
+
+int function main() {
+    let g = make_bad();
+    g();
+    return 0;
+}
