@@ -1,15 +1,16 @@
-# NVE Threat Model (`1.178-beta`)
+# NVE Threat Model (`1.181-beta`)
 
-This document states what NVE `1.178-beta` protects, what it explicitly does
+This document states what NVE `1.181-beta` protects, what it explicitly does
 not protect, and the assumptions behind the static verification, contract and
-rejection-policy pipeline plus the Phase 6 provenance/taint layer. The
+rejection-policy pipeline plus the Phase 6/6.1 provenance/taint layer. The
 protection scope is the NVE Phase 5 milestone (`1.171-beta`), the
-`1.175-beta` compiler-correctness maintenance update, and NVE Phase 6
-(provenance and taint engine) introduced in `1.178-beta`.
+`1.175-beta` compiler-correctness maintenance update, NVE Phase 6
+(provenance and taint engine) introduced in `1.178-beta`, and NVE Phase 6.1
+(standard-library sink coverage closure) in `1.181-beta`.
 
 ## Scope
 
-NVE `1.178-beta` is a **strict static verification** release with function
+NVE `1.181-beta` is a **strict static verification** release with function
 contracts, the Phase 5 **static rejection engine** and the Phase 6
 **compile-time provenance and taint engine**. It proves `require`, `assert`,
 `ensure`, `invariant` and negative `reject`/`forbid` conditions written in
@@ -108,11 +109,15 @@ control of the compiler executable.
 | T22 | Externally influenced SQL becomes executable syntax, or legitimate bound values are wrongly rejected | `Database_exec`/`Database_prepare` are `SqlSyntax \| SqlIdentifier` sinks; concatenated/query-text values fail; `Statement_bind_*` is a safe constant API preserving legitimate user values; `sanitize.sql_identifier` satisfies only identifier context; reviewed DB contracts only, no new driver/runtime | `negative/nve_prov_sql_concatenated`, `negative/nve_prov_sql_unsafe_identifier`, `positive/nve_prov_sql_prepared` |
 | T23 | Stale or recursive summaries, closure shape timing or escaping closures hide taint | Summaries are per-declaration, instantiated and applied to actual slots; recursion uses a conservative uncached summary; closure shapes refresh pre-shape summaries and capture values are passed defensively, including escaping closures | `negative/nve_prov_closure_escape`, `negative/nve_prov_closure_capture_mutation`, `positive/nve_prov_validated_flows` |
 | T24 | Provenance analysis weakens or alters NVE proofs, rejection, manifest integrity or runtime behavior | Engine runs after `StaticVerifier`, adds no runtime metadata/TIR obligations/verification-table entries; `NRQ3053`/`NVE-MANIFEST-V3` remain intact; violations fail compilation with `NRQ3060` like a rejection | `negative/nve_prov_verify_integrity_o2`, `positive/nve_prov_manifest_integrity_o2` |
-| T25 | Analysis loops or repeated diagnostics make compilation pathological | Loop analysis uses a muted fixed point with cap 24 and one final unmuted pass; summaries are cached (hit counters exposed) and diagnostics deduplicated by location/sink/context; `NIRQOBA_PROVENANCE_STATS=1` measures elapsed time and entries | `ProvenanceEngine::run`, measurements in `reports/nve-1.178-beta.md` |
+| T25 | Analysis loops or repeated diagnostics make compilation pathological | Loop analysis uses a muted fixed point with cap 24 and one final unmuted pass; summaries are cached (hit counters exposed) and diagnostics deduplicated by location/sink/context; `NIRQOBA_PROVENANCE_STATS=1` measures elapsed time and entries | `ProvenanceEngine::run`, measurements in `reports/nve-1.181-beta.md` |
+| T26 | Untrusted data manipulates a URL destination, host, port, path or query, or legitimate dynamic query parameters are over-rejected | `url.from_parts` checks scheme/host/port as `NetworkDestination`, path as `NetworkPath` and query as `NetworkQuery`; HTTP/TLS/socket connect/bind/send-to/resolve check destination host and port; `sanitize.url_path_segment` and `sanitize.url_query_value` grant only their own component; `http.Request_add_query` is a documented safe encoder for dynamic params; `http.send` checks pointer pointee/request-target mutations | `negative/nve_prov_{url_host_flow,url_path_flow,url_query_flow,tls_destination_flow,net_port_flow,http_destination_flow,http_upload_flow,http_request_mutation}`, `positive/nve_prov_{url_dynamic_safe,network_constant_flows}` |
+| T27 | Successful parsing/decoding is mistaken for trusted data, or untrusted deserialized data reaches a path/executable sink | JSON, TOML, archive, compression and SPIR-V decoders produce `SerializedData`; free serializers and document accessors preserve pointee provenance; archive extraction and compression/file APIs check filesystem paths; no executable-object deserialization sink exists in the library | `negative/nve_prov_{json_deserialized_flow,toml_deserialized_flow,archive_entry_flow,archive_path_flow,compression_flow,fs_file_read_flow}`, `positive/nve_prov_{json_deserialized_sanitized,toml_deserialized_sanitized}` |
+| T28 | Untrusted data enters executable code or is confused with ordinary command arguments | GPU shader compile source/entry are `DynamicCode` sinks and compilation output is `ProcessOutput`; `process.Command_new` remains the only `ProcessProgram` sink; `Command_arg(s)` are ordinary argv data because the runtime invokes directly without a shell; GPU compilation/deserialized shader sources remain tainted | `negative/nve_prov_{gpu_dynamic_code,process_program_flow}`, `positive/nve_prov_{process_argv_safe,gpu_constant_code}` |
+| T29 | A component sanitizer is confused across URL contexts or a transform/encoding is mistaken for sanitization; sensitive environment secrets flow into sinks | URL sanitizers are registered only for their single context (`url_query_value` does not satisfy path or destination); `string.to_upper`/other transforms invalidate guarantees; `text_codec.sanitize_utf8`/`valid_utf8`, `url.percent_encode*` and `url.parse*` are transforms; secret-like environment variables carry `Secret` and require context sanitizers; FFI output can only be sanitized by a reviewed context sanitizer | `negative/nve_prov_{url_sanitizer_confusion,url_sanitizer_invalidated,secret_env_flow,ffi_url_query_flow}`, `positive/nve_prov_{ffi_url_sanitized,secret_env_sanitized}` |
 
 ## Explicit non-goals and limits
 
-- **No runtime enforcement.** NVE `1.178-beta` never inserts checks. A condition
+- **No runtime enforcement.** NVE `1.181-beta` never inserts checks. A condition
   that cannot be proven statically — and a forbidden predicate that cannot be
   proven false — is a compile-time error, not a runtime check or rejection.
   Provenance analysis is likewise compile-time only: it emits no runtime
@@ -122,15 +127,19 @@ control of the compiler executable.
   `reject/forbid ... if|when` and operation-form `reject` are rejected with
   `NRQ2022`, not approximated. No policy engine, allow-list/deny-list runtime
   enforcement or counterexample witness is produced.
-- **Compile-time provenance only, with a reviewed catalog.** Phase 6 tracks
-  the origins/contexts and standard-library APIs listed in
-  `docs/nve/SEMANTICS.md`; HTML/JavaScript rendering sinks, network-query,
-  deserialization, dynamic-code and authentication-boundary sinks are not yet
-  wired to standard-library APIs, and there is no runtime taint enforcement,
-  security policy/capability/effect system, `assume`, or external proof
-  certificate. User-defined wrappers around sinks are only checked through
-  their bodies or conservative unknown behavior; the analysis does not claim a
-  complete security policy language.
+- **Compile-time provenance only, with a reviewed catalog.** Phase 6.1 tracks
+  the origins/contexts and real standard-library APIs listed in
+  `docs/nve/SEMANTICS.md`. The standard library has no HTML/template/script
+  rendering API, no eval/object-deserialization-to-execution API and no
+  authentication/credential/permission API; `HtmlText`, `HtmlAttribute`,
+  `JavaScript`, `Deserialization` and `AuthBoundary` therefore have no invented
+  standard-library sinks and remain available for FFI boundaries and future
+  APIs. TLS custom-CA configuration is not modeled as an authentication
+  decision. There is no runtime taint enforcement, security policy/capability/
+  effect system, `assume`, or external proof certificate. User-defined
+  wrappers around sinks are only checked through their bodies or conservative
+  unknown behavior; the analysis does not claim a complete security policy
+  language.
 - **No memory-safety proof.** Pointer dereferences, dynamic indexing, mutable
   reference field access, object ownership, borrowing, allocation lifetimes and
   aggregate contents not represented as tracked state paths are rejected as
@@ -156,13 +165,14 @@ control of the compiler executable.
 - **FFI and external functions are unverified.** Any call with no body is
   `unsupported/unverified_call` unless it is a recognised builtin with an exact
   model; external/impure calls in contract paths are unsupported.
-- **Windows x64 only.** Linux is not validated for `1.178-beta`; macOS is out
+- **Windows x64 only.** Linux is not validated for `1.181-beta`; macOS is out
   of scope. `TODO_FOR_LINUX.md` records the deferred work. The `1.175-beta`
   Windows x64 qualification remains historical (91/91 `Nve` unit tests and
-  143/143 `nve_*` integration fixtures). Phase 6 `1.178-beta` adds 26
-  `nve_prov_*` integration fixtures (20 negative, 6 positive); all 26 pass on
-  Windows x64, and a targeted 66-fixture legacy regression batch passes
-  66/66. No native Linux run has been performed for `1.178-beta`.
+  143/143 `nve_*` integration fixtures). Phase 6.1 `1.181-beta` carries 61
+  `nve_prov_*` integration fixtures (45 negative, 16 positive); all 61 pass on
+  Windows x64, the complete NVE unit suite passes 91/91, and the full
+  repository suite passes as recorded in `reports/nve-1.181-beta.md`. No
+  native Linux run has been performed for `1.181-beta`.
 - **Residual risk:** a defect in the verifier's modeling of an expression,
   contract scoping/caching, or the integrity checks is a correctness bug, not a
   designed bypass; unit, integration, adversarial and integrity tests are the
