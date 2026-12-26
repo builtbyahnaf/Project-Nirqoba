@@ -1,0 +1,11 @@
+# Qualified access resolves dotted-submodule ambiguity.
+[package]
+name = "dotted_package_ambiguous_qualified_ok"
+version = "0.1.0"
+
+[bin]
+name = "dotted_package_ambiguous_qualified_ok"
+path = "src/main.nrqba"
+
+[dependencies]
+pkg = { path = "deps/pkg" }

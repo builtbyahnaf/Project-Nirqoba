@@ -1,0 +1,5 @@
+module beta;
+
+public int function value() {
+    return 12;
+}

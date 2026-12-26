@@ -1,0 +1,5 @@
+module alpha;
+
+public int function value() {
+    return 11;
+}
