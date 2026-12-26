@@ -12,6 +12,83 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.171-beta
+
+### Summary of Changes (since `1.167-beta`)
+
+Release label `1.167-beta` -> `1.171-beta`. This milestone completes **NVE
+Phase 5: Rejection Engine**: deterministic, explainable, fail-closed static
+rejection policies with `verify { reject <bool-expr>; }` and standalone
+`reject { forbid <bool-expr>; ... }`. A forbidden predicate must be provably
+false; false yields `Proven` with state refinement `P=false` and zero runtime
+code, true yields `Contradicted` with failure category `forbidden_state`
+(`NRQ3051`), unknown fails `NRQ3050`, and unsupported expressions fail
+`NRQ3052` while preserving their category. Reject clauses integrate with the
+existing abstract interpreter, ranges, branch refinement, early returns,
+loops, mutation/aliasing invalidation, contracts, trust propagation and
+compositional summaries, never receive the top-level `require` assumption
+exemption, and are usable from summaries only when proven. Runtime, hybrid,
+conditional (`if`/`when`) and operation-form rejection forms are rejected
+explicitly with `NRQ2022`; `assume` remains absent. The verification manifest
+is bumped to `NVE-MANIFEST-V3` for obligation kind `reject` (24-field layout
+unchanged). NVE Phase 6 provenance/taint was not started. Windows x64 is the
+only validated target; native Linux validation is deferred in
+`TODO_FOR_LINUX.md`, and macOS is out of scope. The numeric project version
+remains `0.431.0`; only `NIRQOBA_VERSION_LABEL` in the root `CMakeLists.txt`
+changed.
+
+### Changes in the release
+
+- **Rejection syntax and AST (`compiler/include/nirqoba/Frontend/Ast.h`,
+  `Parser.h`, `Parser.cpp`, `AstPrinter.cpp`):** `VerifyClauseKind::Reject`
+  and `VerifyStmt::is_standalone_reject()`/`set_standalone_reject()`;
+  parser support for `reject <bool-expr>;` inside `verify`, standalone
+  `reject { forbid <bool-expr>; ... }`, contextual `reject` keyword handling,
+  and explicit `NRQ2021`/`NRQ2022` diagnostics for malformed blocks, empty
+  reject blocks, `reject runtime/hybrid`, `forbid runtime/hybrid`,
+  conditional `reject/forbid ... if|when`, operation-form `reject` and
+  `forbid` inside `verify`. `old(...)`/`result` parse inside reject clauses so
+  Sema reports precise context errors.
+- **Sema and instantiations (`compiler/lib/Sema/TypeChecker.cpp`,
+  `Comptime.cpp`, `GenericInstantiation.cpp`, `compiler/lib/TIR/Builder.cpp`):**
+  reject/forbid `bool` type checks, placement following local
+  `require`/`assert`, `old()`/`result` invalidity in reject clauses, rejection
+  in async/comptime contexts (`NRQ3049`), generic instantiation cloning of the
+  standalone flag, comptime diagnostics, and TIR `"reject"` marker mapping.
+- **Verification engine (`compiler/lib/NVE/StaticVerifier.cpp`):**
+  `reject_outcome_for`, clause predicate wrapper, `obligation_kind_for`
+  integration; negative-proof evaluation and outcome inversion that never
+  turns `Unproven`/`Unsupported` into `Proven`; refinement with `P=false` on
+  accepted rejection; trust inheritance from assumed preconditions; summary
+  gate requiring proven reject clauses; unreachable vacuous proofs; rejection
+  diagnostics (`reject obligation '...'`, `forbidden_state`, guidance) with
+  version `1.171-beta`.
+- **Verification IR (`compiler/include/nirqoba/NVE/VerificationIR.h`,
+  `VerificationIR.cpp`):** obligation kind `Reject` with `"reject"` canonical
+  name/roundtrip and `NVE-MANIFEST-V3` header version; existing 24-field
+  percent-encoded canonical manifest, decoder, manifest comparison and
+  pipeline integrity checks (`NRQ3053`) remain in force for the extended
+  obligation-kind set.
+- **Tests (`tests/unit/nve_test.cpp`, `tests/integration/{positive,negative}/
+  nve_reject_*`):** 91 `Nve` unit tests including the `NveRejection.*` suite;
+  29 new rejection fixtures (8 positive, 21 negative) covering proven false,
+  standalone forbid blocks, contradicted `NRQ3051`/`forbidden_state`,
+  unproven/unsupported fail-closed, branches/early returns/unreachable,
+  mutation/aliasing invalidation, loops, contracts/trust, summaries,
+  unsupported/conditional/mode forms, malformed syntax, type/context/
+  `old()`/`result`, async/comptime and TIR/manifest V3 tampering/consistency at
+  debug/release/`-O0`/`-O2`. Existing `nve_*` expectations updated for
+  `NVE-MANIFEST-V3`, `1.171-beta` diagnostic version strings and the new reject
+  clause semantics.
+- **Documentation and reports:** `docs/nve/ARCHITECTURE.md`,
+  `SEMANTICS.md`, `THREAT_MODEL.md` (threats T15-T17), `IMPLEMENTATION_STATUS.md`,
+  `VERIFICATION_MATRIX.md`, `docs/TODO.md`, `TODO_FOR_LINUX.md`,
+  `benchmarks/nve/README.md` and `reports/nve-1.171-beta.md` document the
+  supported static subset, proof/rejection rules, tests, measurements,
+  limitations and the explicit Phase 6 boundary.
+
+---
+
 ## Version 1.167-beta
 
 ### Summary of Changes (since `1.163-beta`)
