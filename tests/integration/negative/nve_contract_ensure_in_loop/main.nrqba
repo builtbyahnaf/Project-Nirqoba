@@ -1,0 +1,10 @@
+int function f() {
+    var int i = 0;
+    while (i < 2) {
+        verify { ensure result == 1; }
+        i = i + 1;
+    }
+    return 1;
+}
+
+int function main() { return f(); }

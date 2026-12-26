@@ -1,0 +1,8 @@
+int function f() {
+    {
+        verify { ensure result == 1; }
+    }
+    return 1;
+}
+
+int function main() { return f(); }

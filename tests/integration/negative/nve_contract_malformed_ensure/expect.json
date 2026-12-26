@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2021",
+  "expect_stderr_contains": [
+    "expected ';' after the verification condition",
+    "error[NRQ2021]"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ305"
+  ]
+}

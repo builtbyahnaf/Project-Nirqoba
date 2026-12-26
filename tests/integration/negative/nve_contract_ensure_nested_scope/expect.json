@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3049",
+  "expect_stderr_contains": [
+    "'ensure' is only valid at the top level of a function body",
+    "error[NRQ3049]"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ2021]",
+    "error[NRQ305"
+  ]
+}

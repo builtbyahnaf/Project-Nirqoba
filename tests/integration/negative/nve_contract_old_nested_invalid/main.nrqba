@@ -1,0 +1,6 @@
+int function f(int x) {
+    verify { ensure old(old(x)) == 1; }
+    return x;
+}
+
+int function main() { return f(1); }
