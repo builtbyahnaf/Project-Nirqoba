@@ -1,0 +1,7 @@
+import tls;
+
+int function main() {
+    let result.Result<tls.TlsStream, tls.TlsError> made =
+        tls.connect(input(), 443);
+    return 0;
+}
