@@ -1,0 +1,11 @@
+int function noisy(int v) {
+    print(v);
+    return v * 2;
+}
+
+int function f(int x) {
+    verify { ensure result == 2; }
+    return noisy(x);
+}
+
+int function main() { return 0; }

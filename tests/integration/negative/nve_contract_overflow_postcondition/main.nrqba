@@ -1,0 +1,6 @@
+int function f(int x) {
+    verify { require x > 0; ensure result > 0; }
+    return x * 1000000000000000000;
+}
+
+int function main() { return 0; }
