@@ -1,0 +1,10 @@
+import fs;
+import list;
+
+int function main() {
+    var list.List<string_owned> words = list.list_new<string_owned>(1);
+    list.list_push<string_owned>(&words, input());
+    let string v = string.at(&words, 0);
+    fs.remove_file(v);
+    return 0;
+}
