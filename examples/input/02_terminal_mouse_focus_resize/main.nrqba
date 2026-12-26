@@ -1,0 +1,46 @@
+import input;
+
+// Portable SGR mouse reports, focus changes and resize reports from the
+// TERMINAL parser. Core decodes them into typed events; a framework decides
+// which widget or layout they affect.
+
+void function show(borrow ptr Source source) {
+    var Event event = source.next(0);
+    while (is_event(event)) {
+        print(event.sequence as int);
+        print(event_kind_name(event.kind));
+        print(event.button);
+        print(event.x);
+        print(event.y);
+        print(event.wheel_x);
+        print(event.wheel_y);
+        print(event.width);
+        print(event.height);
+        print(event.modifiers as int);
+        event = source.next(0);
+    }
+}
+
+int function main() {
+    var Source source = Source.open_terminal();
+
+    // Left press, left drag (button still held), left release, wheel up,
+    // wheel right, Ctrl+click, X1 press and X2 release.
+    source.feed("\e[<0;10;5M\e[<32;12;6M\e[<0;12;6m\e[<64;10;5M\e[<67;10;5M\e[<16;4;3M\e[<128;2;2M\e[<129;2;2m");
+    show(&source);
+
+    // Focus gained, focus lost and a terminal resize to 80 columns x 24 rows.
+    source.feed("\e[I\e[O\e[8;24;80t");
+    show(&source);
+
+    // A well-formed private CSI reply (cursor visibility) is ignored without
+    // counting a parse error; a malformed mouse report increments the counter.
+    source.feed("\e[?25h\e[<0;1M");
+    print(source.wait(0));
+    print(is_event(source.next(0)));
+    print(source.malformed_count() as int);
+    print(source.last_sequence() as int);
+    source.destroy();
+    print(live_count());
+    return 0;
+}
