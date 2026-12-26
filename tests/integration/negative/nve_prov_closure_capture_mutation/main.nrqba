@@ -1,0 +1,16 @@
+import fs;
+import sanitize;
+
+void function closure_mut() {
+    var string_owned x = sanitize.path_segment("a.txt");
+    let f = fn () -> void {
+        x = input();
+    };
+    f();
+    fs.remove_file(x);
+}
+
+int function main() {
+    closure_mut();
+    return 0;
+}
