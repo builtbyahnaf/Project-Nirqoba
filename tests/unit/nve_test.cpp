@@ -13,6 +13,7 @@
 #include "nirqoba/Frontend/Parser.h"
 #include "nirqoba/Frontend/SourceFile.h"
 #include "nirqoba/NVE/IntegerDomain.h"
+#include "nirqoba/NVE/StaticVerifier.h"
 #include "nirqoba/NVE/VerificationIR.h"
 #include "nirqoba/Sema/TypeChecker.h"
 #include "nirqoba/TIR/Builder.h"
@@ -1911,6 +1912,101 @@ TEST(NveTirIntegrity, CallSiteObligationsSurviveLowering) {
   ASSERT_EQ(call_site_markers, 1u);
   const std::string printed = print_tir(*module);
   ASSERT_TRUE(printed.find("scope=call-site") != std::string::npos);
+}
+
+namespace {
+
+struct VerifierProgram {
+  DiagnosticEngine sema_diag;
+  std::unique_ptr<Program> program;
+  std::unordered_map<std::string, const FunctionDecl*> by_symbol;
+  std::unordered_map<const FunctionDecl*, std::string> by_declaration;
+};
+
+bool prepare_verifier_program(VerifierProgram& out, const std::string& source) {
+  out.program = parse_source(source, out.sema_diag);
+  if (out.sema_diag.has_errors() || !out.program) return false;
+  TypeChecker checker(out.sema_diag);
+  if (!checker.check(*out.program)) return false;
+  if (out.sema_diag.has_errors()) return false;
+  for (const std::unique_ptr<FunctionDecl>& function : out.program->functions()) {
+    if (!function) continue;
+    const std::string symbol =
+        function->has_link_symbol() ? function->link_symbol() : function->name();
+    out.by_symbol[symbol] = function.get();
+    out.by_declaration.emplace(function.get(), symbol);
+  }
+  return true;
+}
+
+}  // namespace
+
+TEST(NveContractVerification, SummaryCacheReusedAndInvalidated) {
+  VerifierProgram prepared;
+  ASSERT_TRUE(prepare_verifier_program(
+      prepared,
+      "int function double_it(int x) {\n"
+      "  return x * 2;\n"
+      "}\n"
+      "int function main() {\n"
+      "  verify { assert double_it(2) == 4; assert double_it(2) == 4; }\n"
+      "  return 0;\n"
+      "}\n"));
+  DiagnosticEngine diag;
+  StaticVerifier verifier(diag, prepared.by_symbol, prepared.by_declaration);
+  std::vector<Program*> programs{prepared.program.get()};
+  verifier.run(programs);
+  ASSERT_FALSE(diag.has_errors());
+  // The same call twice in main computes one summary; later evaluations of
+  // the same call (the verifier may re-evaluate a condition while refining
+  // it) hit the cache.
+  ASSERT_EQ(verifier.summaries_computed(), 1u);
+  ASSERT_TRUE(verifier.summary_cache_hits() >= 1u);
+  ASSERT_TRUE(verifier.summary_cache_misses() >= 1u);
+  ASSERT_EQ(verifier.summary_invalidations(), 0u);
+
+  // Explicit invalidation removes the cached summary and forces recomputation.
+  verifier.invalidate_summary("double_it");
+  ASSERT_EQ(verifier.summary_invalidations(), 1u);
+  programs.assign({prepared.program.get()});
+  verifier.run(programs);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(verifier.summaries_computed(), 2u);
+}
+
+TEST(NveContractVerification, SummaryCacheInvalidationCascadesToDependents) {
+  VerifierProgram prepared;
+  ASSERT_TRUE(prepare_verifier_program(
+      prepared,
+      "int function leaf(int x) {\n"
+      "  return x * 2;\n"
+      "}\n"
+      "int function wrapper(int x) {\n"
+      "  return leaf(x) + 1;\n"
+      "}\n"
+      "int function main() {\n"
+      "  verify { assert wrapper(2) == 5; }\n"
+      "  return 0;\n"
+      "}\n"));
+  DiagnosticEngine diag;
+  StaticVerifier verifier(diag, prepared.by_symbol, prepared.by_declaration);
+  std::vector<Program*> programs{prepared.program.get()};
+  verifier.run(programs);
+  ASSERT_FALSE(diag.has_errors());
+  // wrapper calls leaf, then main calls wrapper: wrapper's summary depends on
+  // leaf's definition, so the cache holds entries for both functions.
+  const std::size_t first_computed = verifier.summaries_computed();
+  ASSERT_TRUE(first_computed >= 2u);
+  ASSERT_EQ(verifier.summary_invalidations(), 0u);
+
+  // Invalidating the dependency must also remove the dependent summary.
+  verifier.invalidate_summary("leaf");
+  ASSERT_TRUE(verifier.summary_invalidations() >= 2u);
+
+  programs.assign({prepared.program.get()});
+  verifier.run(programs);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(verifier.summaries_computed() >= first_computed + 2u);
 }
 
 // -------------------------------------------------------------- TIR integrity
