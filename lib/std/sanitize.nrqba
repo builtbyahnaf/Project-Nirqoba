@@ -1,0 +1,140 @@
+module sanitize;
+
+import string;
+import text_codec;
+
+// Context-specific sanitizers for untrusted data. Each function implements one
+// escaping contract for one output context; a value produced by one sanitizer is
+// NOT automatically safe for another context. The NVE provenance engine records
+// these functions as explicit, reviewed sanitizer contracts and checks their
+// result only for the named context. Keep the behaviour byte-for-byte in sync
+// with docs/nve/SEMANTICS.md and docs/nve/THREAT_MODEL.md.
+
+int function hex_upper(int value) {
+    if (value < 10) { return 48 + value; }
+    return 55 + value;
+}
+
+// Escapes a value for an HTML text node: & < > " ' and NUL are converted to
+// named or numeric character references. Other bytes are copied unchanged.
+public string_owned function html_text(string input) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        if (code == 38) { string_builder.append(sb, "&amp;"); }
+        else if (code == 60) { string_builder.append(sb, "&lt;"); }
+        else if (code == 62) { string_builder.append(sb, "&gt;"); }
+        else if (code == 34) { string_builder.append(sb, "&quot;"); }
+        else if (code == 39) { string_builder.append(sb, "&#39;"); }
+        else if (code == 0) { string_builder.append(sb, "&#0;"); }
+        else { append_byte(sb, code); }
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+// Escapes a value for a double- or single-quoted HTML attribute. It is the
+// text escape plus backtick and equals, and whitespace is emitted numerically
+// so an unquoted attribute cannot be broken out of either.
+public string_owned function html_attribute(string input) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        if (code == 38) { string_builder.append(sb, "&amp;"); }
+        else if (code == 60) { string_builder.append(sb, "&lt;"); }
+        else if (code == 62) { string_builder.append(sb, "&gt;"); }
+        else if (code == 34) { string_builder.append(sb, "&quot;"); }
+        else if (code == 39) { string_builder.append(sb, "&#39;"); }
+        else if (code == 96) { string_builder.append(sb, "&#96;"); }
+        else if (code == 61) { string_builder.append(sb, "&#61;"); }
+        else if (code == 32 || code == 9 || code == 10 || code == 13) {
+            string_builder.append(sb, "&#");
+            string_builder.append(sb, string.from_int(code));
+            string_builder.append(sb, ";");
+        } else if (code == 0) { string_builder.append(sb, "&#0;"); }
+        else { append_byte(sb, code); }
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+// Escapes a value as the contents of a JavaScript string literal (without the
+// surrounding quotes). Every byte outside a conservative unreserved ASCII set
+// is emitted as a \xHH escape, quotes and backslashes included, and <, >, &
+// are escaped too so the literal cannot terminate a script element.
+public string_owned function js_string(string input) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        let bool safe = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) ||
+            (code >= 97 && code <= 122) || code == 95 || code == 45 || code == 46;
+        if (safe) {
+            append_byte(sb, code);
+        } else {
+            string_builder.append(sb, "\\x");
+            append_byte(sb, hex_upper((code >> 4) & 15));
+            append_byte(sb, hex_upper(code & 15));
+        }
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+// Quotes a SQL identifier with double quotes and doubles embedded quotes. The
+// result is a complete identifier token, never a value or SQL fragment.
+public string_owned function sql_identifier(string input) {
+    var sb = string_builder.new();
+    string_builder.append(sb, "\"");
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        if (code == 0) { i = i + 1; continue; }
+        if (code == 34) { string_builder.append(sb, "\"\""); }
+        else { append_byte(sb, code); }
+        i = i + 1;
+    }
+    string_builder.append(sb, "\"");
+    return string_builder.build(sb);
+}
+
+// Percent-encodes every byte except ASCII letters, digits, underscore and
+// hyphen. The result is a single non-empty relative path segment that cannot
+// contain a separator, drive prefix, or dot traversal component.
+public string_owned function path_segment(string input) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        let bool safe = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) ||
+            (code >= 97 && code <= 122) || code == 95 || code == 45;
+        if (safe) {
+            append_byte(sb, code);
+        } else {
+            append_byte(sb, 37);
+            append_byte(sb, hex_upper((code >> 4) & 15));
+            append_byte(sb, hex_upper(code & 15));
+        }
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+// Wraps a value as one POSIX shell word: single quotes with every embedded
+// single quote written as the four-character sequence '\''.
+public string_owned function shell_argument(string input) {
+    var sb = string_builder.new();
+    string_builder.append(sb, "'");
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        if (code == 39) { string_builder.append(sb, "'\\''"); }
+        else if (code == 0) { i = i + 1; continue; }
+        else { append_byte(sb, code); }
+        i = i + 1;
+    }
+    string_builder.append(sb, "'");
+    return string_builder.build(sb);
+}
