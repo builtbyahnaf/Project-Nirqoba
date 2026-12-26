@@ -1406,3 +1406,66 @@ python3 tests/run_tests.py --compiler build/linux-1175/bin/nirqoba \
 
 macOS remains out of scope. Until these checks pass on Linux, native Linux
 validation for `1.175-beta` remains deferred.
+
+## NVE Phase 6 provenance and taint engine (`1.178-beta`) validation - deferred
+
+Native Linux validation for `1.178-beta` was not performed; Windows x64 is the
+only validated target for Phase 6. The implementation is portable C++ with no
+Windows-specific provenance code (`compiler/include/nirqoba/NVE/Provenance.h`,
+`compiler/lib/NVE/Provenance.cpp`, `compiler/lib/Sema/TypeChecker.cpp`,
+`compiler/lib/Diagnostics/DiagnosticRenderer.cpp`, `lib/std/sanitize.nrqba`),
+but no native Linux build, unit run, integration run or measurement was
+performed for this milestone. Before claiming Linux support:
+
+- Configure and build a fresh Linux tree with the pinned LLVM/MLIR toolchain
+  (for example `build/linux-1178`, `RelWithDebInfo`, assertions ON) using the
+  same repository build script/toolchain conventions used for the `1.175-beta`
+  Linux checklist above.
+
+- Run the NVE unit suite (historical `1.175-beta` count was 91/91) and the
+  complete existing `nve_` integration selection:
+
+```sh
+python3 tests/run_tests.py --compiler build/linux-1178/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 \
+  --filter 'nve_'
+```
+
+  Phase 6 adds 26 `nve_prov_*` fixtures (20 negative, 6 positive); the Windows
+  x64 run passed 26/26. Run them explicitly and record the actual count:
+
+```sh
+python3 tests/run_tests.py --compiler build/linux-1178/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 --filter 'nve_prov_'
+```
+
+- Run the targeted legacy regression batch used on Windows (66/66 passed
+  there):
+
+```sh
+python3 tests/run_tests.py --compiler build/linux-1178/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 --skip-memory-model \
+  --filter 'sqlite_persistence|std_process_altair|std_process_run|stdin_input_line|closure_|attempt_|collections_list|file_read|http_|fs_'
+```
+
+- Verify the two `-O2` NVE integrity fixtures
+  (`positive/nve_prov_manifest_integrity_o2`,
+  `negative/nve_prov_verify_integrity_o2`) plus the earlier NVE manifest
+  fixtures confirm `NVE-MANIFEST-V3` and `NRQ3053` behavior on Linux.
+
+- Reproduce compile-time measurements using the engine's env-gated stats line
+  and a Linux-compatible peak-RSS sampler (the Windows measurements used
+  2 ms polling of process working set, which is not portable):
+
+```sh
+NIRQOBA_PROVENANCE_STATS=1 build/linux-1178/bin/nirqoba check \
+  tests/integration/positive/nve_prov_validated_flows/main.nrqba
+```
+
+  Record analyzed functions, summaries, cache hits, memory entries and engine
+  elapsed time for empty, validated-flow, SQLite project, Altair and a synthetic
+  301-function probe. Do not reuse Windows timing/memory numbers as Linux
+  evidence. A skipped test is not a pass.
+
+macOS remains out of scope. Until these checks pass on Linux, native Linux
+validation for `1.178-beta` remains deferred.
