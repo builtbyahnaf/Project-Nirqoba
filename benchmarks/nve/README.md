@@ -1,18 +1,22 @@
-# NVE Compile-Time and Memory Benchmark (`1.163-beta` / `1.171-beta`)
+# NVE Compile-Time and Memory Benchmark (`1.163-beta` / `1.171-beta` / `1.181-beta`)
 
 This benchmark compares the candidate compiler (NVE Phase 4 contracts in
-`1.163-beta`; Phase 5 rejection engine in `1.171-beta`) against the
-`1.155-beta` baseline (commit `1a86180b`) for compilation time and peak process
-working set. It measures ordinary code without `verify` blocks plus four
-verification corpora of increasing contract/policy complexity.
+`1.163-beta`; Phase 5 rejection engine in `1.171-beta`; Phase 6.1 provenance
+coverage closure in `1.181-beta`) against the `1.155-beta` baseline (commit
+`1a86180b`) for compilation time and peak process working set. It measures
+ordinary code without `verify` blocks plus verification and provenance
+corpora of increasing contract/policy/catalog complexity.
 
-Historical measurements:
+Historical and milestone measurements:
 
 - `results.json`: `1.163-beta` candidate versus the `1.155-beta` baseline
   (Phase 4 corpora, median of 7 runs).
 - `results-1.171-beta.json`: `1.171-beta` candidate versus the same `1.155-beta`
   baseline (Phase 4 corpora plus the new reject-heavy corpus, median of 11 runs
   with 2 warmups because the shared host showed multi-run timing noise).
+- `results-1.181-beta.json`: `1.181-beta` candidate versus the same baseline
+  (adds the provenance-heavy corpus of 60 sanitizer helpers and 60 URL-building
+  handlers with 180 reviewed sanitizer/component calls).
 
 ## Corpora
 
@@ -38,6 +42,13 @@ function/obligation counts are recorded in the results JSON.
    known constant (360 rejection obligations). All predicates are provably
    false at their clause points, so the corpus measures accepted rejection
    analysis and manifest V3 handling without any runtime code.
+6. **Provenance-heavy** (`provenance_heavy_program`, added for `1.181-beta`):
+   60 `clean_*` helpers call `sanitize.path_segment` and 60 `handle_*`
+   functions call their helper, then build a URL with
+   `sanitize.url_path_segment`/`sanitize.url_query_value` and `url.from_parts`
+   using dynamic input; `main` calls every handler (121 functions, 180
+   reviewed sanitizer/component calls). This exercises interprocedural
+   summaries, catalog contracts and per-context sanitizer requirements.
 
 The same generated source is used for every compiler and repetition.
 
@@ -52,6 +63,8 @@ The same generated source is used for every compiler and repetition.
 - `call_heavy_program_check` and `call_heavy_program_build_o2_ir`: candidate
   only.
 - `reject_heavy_program_check` and `reject_heavy_program_build_o2_ir`:
+  candidate only.
+- `provenance_heavy_program_check` and `provenance_heavy_program_build_o2_ir`:
   candidate only.
 
 The `check` workload is `nirqoba check <source>`. The build workload is
@@ -90,7 +103,7 @@ the repository root:
 python benchmarks/nve/run_benchmark.py `
   --baseline ..\nirqoba-baseline-1155\build\msvc-dev\bin\nirqoba.exe `
   --candidate build\msvc-dev\bin\nirqoba.exe `
-  --out benchmarks/nve/results-1.171-beta.json
+  --out benchmarks/nve/results-1.181-beta.json
 ```
 
 The script exits non-zero if a compiler is missing, a workload fails, or it is
