@@ -12,6 +12,112 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.175-beta
+
+### Summary of Changes (since `1.171-beta`)
+
+Release label `1.171-beta` -> `1.175-beta`. This milestone is a compiler-correctness and shared Vulkan dependency-closure release; NVE Phase 6 provenance/taint was not started. It fixes NVE `NRQ3053` integrity failures (vacuous verify clauses after terminators and non-root-module closure link symbols), fixes repeated same-receiver calls reading stale state under optimization by correcting memory-effect origins for pointer-loaded accesses, closes dotted package import gaps for nested package directories, deeply dotted missing modules, and string-literal path imports with dotted filename stems, and adds shared `VK_KHR_dynamic_rendering` / Vulkan 1.3 declarations and loader dispatch. Windows x64 is the only validated target; native Linux validation is deferred in `TODO_FOR_LINUX.md` and macOS is out of scope. The numeric project version remains `0.431.0`; only `NIRQOBA_VERSION_LABEL` in the root `CMakeLists.txt` changed. Full evidence and limits are in `reports/dependency-closure-1.175-beta.md`.
+
+### Changes in the release
+
+- **NVE marker preservation (`compiler/include/nirqoba/TIR/Builder.h`,
+  `compiler/lib/TIR/Builder.cpp`):** static verification records vacuous
+  obligations for verify clauses in unreachable code, but TIR lowering dropped
+  the statements after a block terminator and emitted no `VerifyObligation`
+  marker, so TIR table/marker pairing failed with `NRQ3053`. Metadata-only
+  markers are now emitted before the terminator (keeping the block
+  terminator and avoiding `NRQ4003`), with the original statement skipped so
+  no runtime code is introduced. Covered by
+  `positive/nve_verify_unreachable_clauses` and
+  `positive/nve_verify_unreachable_clauses_o2`.
+- **NVE non-root-module closures and opt-in runtime build wiring:** generated
+  closure/thunk declarations inside non-root modules already carry the module
+  prefix in their symbol name; Sema now records that generated name as the
+  link symbol on every closure declaration path so lowering does not qualify
+  it a second time and break NVE obligation pairing (`NRQ3053`). The
+  `nirqoba` target now depends on opt-in runtime archives that the compiler's
+  closure link step expects.
+- **Stale reads across repeated receiver calls
+  (`compiler/lib/Lowering/PassPipeline.cpp`):** `InferFunctionMemoryEffectsPass`
+  classified accesses through pointers loaded from argument memory as
+  `AddressOrigin::Argument`, so callee `argmem` effects reached through other
+  memory were not propagated to `reads_other`/`writes_other`. Pointer-loaded
+  accesses are now `AddressOrigin::Other`; `loaded_pointer_origin` carries the
+  underlying origin and propagates callee `argmem` effects for non-argument
+  origins. Regression coverage
+  (`receiver_same_call_stale_read_{debug,o2,ipo_minimal}` and large-function
+  stress fixtures) confirms refreshed results at `-O0`, `-O2` and
+  `-O2 --ipo=minimal`.
+- **Dotted package imports and project graph
+  (`compiler/lib/Project/ProjectGraph.cpp`,
+  `compiler/lib/Driver/ModuleResolver.cpp`,
+  `compiler/include/nirqoba/Frontend/Ast.h`,
+  `compiler/lib/Sema/TypeChecker.cpp`):** nested package directories are
+  recursively mapped to dotted submodule keys (for example
+  `lib/pkg/sub/leaf.nrqba` -> `pkg.sub.leaf`, depth capped at 8,
+  deterministic order, library entry excluded); three-or-more-segment dotted
+  imports without an exact mapping report `NRQ3028` for the full dotted path
+  instead of falling back to a legacy selective import; string-literal path
+  imports keep dotted filename stems (`import "sub/file.v1";` defaults to
+  alias `file.v1`). Existing two-segment selective-import behavior, canonical
+  leaf-name matching, private visibility and `NRQ3042` ambiguity reporting
+  (sorted candidate modules plus qualified-access suggestion) are preserved
+  and covered by eleven new integration fixtures plus the existing import and
+  module suites.
+- **Shared Vulkan dynamic rendering (`lib/vulkan/types.nrqba`,
+  `lib/vulkan/loader.nrqba`):** adds `@repr(C)` declarations for
+  `VkRenderingAttachmentInfo` (72 B), `VkRenderingInfo` (72 B),
+  `VkPipelineRenderingCreateInfo` (40 B),
+  `VkPhysicalDeviceDynamicRenderingFeatures` (24 B) and
+  `VkCommandBufferInheritanceRenderingInfo` (56 B), supporting aliases,
+  `VK_API_VERSION_1_3`, KHR version/extension constants, sTypes
+  `1000044000`-`1000044004` with KHR aliases, rendering flags, resolve modes,
+  `VK_ATTACHMENT_STORE_OP_NONE` aliases, attachment/depth/stencil layouts and
+  `VK_FORMAT_UNDEFINED`. `VulkanDevice.load` resolves
+  `vkCmdBeginRendering`/`vkCmdEndRendering` from the core 1.3 names first and
+  falls back to the `KHR` aliases; the two PFN fields are optional and excluded
+  from `is_complete()`, with `has_dynamic_rendering()` reporting entry-point
+  availability and null-safe `begin_rendering()`/`end_rendering()` wrappers.
+  Compile-time x64 ABI checks and runtime dispatch validation are separate
+  fixtures.
+- **Tests:** adds two NVE fixtures, five stale-read/optimization fixtures,
+  eleven dotted-import fixtures, one Vulkan ABI fixture and one installed-
+  driver runtime dispatch fixture (skipped without an ICD); existing Vulkan
+  swapchain/extent loader fixture updated for the new optional fields.
+  Validation on a fresh Windows x64 RelWithDebInfo rebuild: NVE unit 91/91;
+  NVE integration 143/143 (51 positive, 92 negative); stale reads 5/5;
+  import selection 50/50; Vulkan selection 27/27; standalone Graphics
+  integration 47/47 in a temporary copy using the updated shared libraries.
+- **Documentation and reports:** `docs/TODO.md`, `docs/vulkan-reference.md`,
+  `docs/nve/{ARCHITECTURE,SEMANTICS,IMPLEMENTATION_STATUS,VERIFICATION_MATRIX,THREAT_MODEL}.md`,
+  `TODO_FOR_LINUX.md` and `reports/dependency-closure-1.175-beta.md` record
+  the fixes, coverage, declaration-vs-runtime boundaries and deferred work.
+
+### Limitations
+
+- Windows x64 is the only validated target. Native Linux validation for
+  `1.175-beta` is deferred in `TODO_FOR_LINUX.md`; macOS and other
+  architectures remain unvalidated.
+- Vulkan dynamic-rendering runtime validation requires an installed ICD and
+  skips when none is present; the validated machine had an Intel Iris Xe
+  Vulkan 1.4 ICD but no Vulkan SDK/headers or validation layers, so
+  validation-layer-clean execution is not claimed.
+- `has_dynamic_rendering()` checks entry-point availability only. Enabling
+  `VkPhysicalDeviceDynamicRenderingFeatures` or `VK_KHR_dynamic_rendering`
+  and querying API version/feature support remain caller responsibilities; no
+  dedicated feature/core-version query helper was added. The swapchain wrapper
+  and render-pass convenience API are unchanged, and the standalone Graphics
+  repository was not modified.
+- Dotted import limits remain: two-segment imports without an exact mapping
+  retain legacy selective-import meaning, nested mapping has depth cap 8, and
+  unqualified ambiguity is diagnosed rather than auto-resolved.
+- The stale-read fix corrects the memory-origin modeling defect; it is not a
+  general optimizer audit or a new alias-analysis guarantee. NVE Phase 6
+  provenance/taint remains not started. Windows installer work and unrelated
+  pre-existing CLI/compiler changes remain outside this milestone.
+
+---
+
 ## Version 1.171-beta
 
 ### Summary of Changes (since `1.167-beta`)
