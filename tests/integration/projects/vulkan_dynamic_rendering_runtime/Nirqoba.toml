@@ -1,0 +1,10 @@
+[package]
+name = "vulkan_dynamic_rendering_runtime"
+version = "0.1.0"
+
+[bin]
+name = "vulkan_dynamic_rendering_runtime"
+path = "src/main.nrqba"
+
+[dependencies]
+vulkan = { path = "../../../../lib/vulkan" }

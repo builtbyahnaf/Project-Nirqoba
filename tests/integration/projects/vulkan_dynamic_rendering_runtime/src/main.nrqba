@@ -1,0 +1,158 @@
+module main;
+
+import vulkan_types;
+import vulkan;
+
+// Runtime validation of the shared dynamic-rendering dispatch entries against
+// an installed Vulkan driver. This fixture is skipped when no ICD is present;
+// declaration/ABI validation lives in vulkan_dynamic_rendering_bindings.
+// Device support is never assumed: the unsuffixed core 1.3 entry and the
+// VK_KHR_dynamic_rendering aliases are probed independently.
+int function main() {
+    var VulkanGlobal vk_global = VulkanGlobal.load();
+    if (!vk_global.is_valid()) {
+        print("loader_failed");
+        return 2;
+    }
+
+    var vulkan_types.VkApplicationInfo app_info = vulkan_types.VkApplicationInfo {
+        sType: vulkan_types.VK_STRUCTURE_TYPE_APPLICATION_INFO,
+        pNext: nullptr,
+        pApplicationName: "NirqobaDynamicRendering" as vulkan_types.CStr,
+        applicationVersion: vulkan_types.vk_make_api_version(0 as uint32, 0 as uint32, 1 as uint32, 0 as uint32),
+        pEngineName: "Nirqoba" as vulkan_types.CStr,
+        engineVersion: vulkan_types.vk_make_api_version(0 as uint32, 0 as uint32, 1 as uint32, 0 as uint32),
+        apiVersion: vulkan_types.VK_API_VERSION_1_3
+    };
+    var vulkan_types.VkInstanceCreateInfo inst_info = vulkan_types.VkInstanceCreateInfo {
+        sType: vulkan_types.VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+        pNext: nullptr,
+        flags: 0 as uint32,
+        pApplicationInfo: &app_info,
+        enabledLayerCount: 0 as uint32,
+        ppEnabledLayerNames: nullptr,
+        enabledExtensionCount: 0 as uint32,
+        ppEnabledExtensionNames: nullptr
+    };
+    @Nullable var vulkan_types.VkInstance raw_inst = nullptr;
+    let vulkan_types.VkResult inst_res = vk_global.create_instance(&inst_info, &raw_inst);
+    if (inst_res != vulkan_types.VK_SUCCESS || raw_inst == nullptr) {
+        print("instance_failed");
+        return 3;
+    }
+    var VulkanInstance vk_inst = VulkanInstance.load(raw_inst);
+    // No surface extensions are enabled in this headless device probe, so the
+    // surface entry points may legitimately be absent; only the core device
+    // creation path has to resolve.
+    if (vk_inst.handle == nullptr ||
+        vk_inst.pfn_enumerate_physical_devices == nullptr ||
+        vk_inst.pfn_get_queue_family_props == nullptr ||
+        vk_inst.pfn_create_device == nullptr) {
+        vk_inst.destroy();
+        print("instance_dispatch_failed");
+        return 4;
+    }
+    let vulkan_types.VkPhysicalDevice phys = vk_inst.pick_physical_device();
+    if (phys == nullptr) {
+        vk_inst.destroy();
+        print("phys_device_failed");
+        return 5;
+    }
+
+    var uint32 family_count = 0 as uint32;
+    let PFN_vkGetPhysicalDeviceQueueFamilyProperties fn_props =
+        vk_inst.pfn_get_queue_family_props;
+    fn_props(phys, &family_count, nullptr);
+    if (family_count == (0 as uint32)) {
+        vk_inst.destroy();
+        print("queue_family_failed");
+        return 6;
+    }
+    var ptr vulkan_types.VkQueueFamilyProperties props =
+        memory.allocate<vulkan_types.VkQueueFamilyProperties>(
+            sizeof(vulkan_types.VkQueueFamilyProperties) * (family_count as int)
+        );
+    fn_props(phys, &family_count, props);
+    var int32 graphics_family = (0 - 1) as int32;
+    var uint32 i = 0 as uint32;
+    while (i < family_count) {
+        let vulkan_types.VkQueueFamilyProperties p = props[i as int];
+        if ((p.queueFlags & VK_QUEUE_GRAPHICS_BIT) != (0 as uint32)) {
+            graphics_family = i as int32;
+            break;
+        }
+        i = i + (1 as uint32);
+    }
+    memory.deallocate(props);
+    if (graphics_family < (0 as int32)) {
+        vk_inst.destroy();
+        print("queue_family_failed");
+        return 6;
+    }
+
+    var float queue_priority = 1.0 as float;
+    var vulkan_types.VkDeviceQueueCreateInfo queue_info = vulkan_types.VkDeviceQueueCreateInfo {
+        sType: vulkan_types.VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+        pNext: nullptr,
+        flags: 0 as uint32,
+        queueFamilyIndex: graphics_family as uint32,
+        queueCount: 1 as uint32,
+        pQueuePriorities: &queue_priority
+    };
+    var vulkan_types.VkDeviceCreateInfo dev_info = vulkan_types.VkDeviceCreateInfo {
+        sType: vulkan_types.VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+        pNext: nullptr,
+        flags: 0 as uint32,
+        queueCreateInfoCount: 1 as uint32,
+        pQueueCreateInfos: &queue_info,
+        enabledLayerCount: 0 as uint32,
+        ppEnabledLayerNames: nullptr,
+        enabledExtensionCount: 0 as uint32,
+        ppEnabledExtensionNames: nullptr,
+        pEnabledFeatures: nullptr
+    };
+    @Nullable var vulkan_types.VkDevice raw_dev = nullptr;
+    let vulkan_types.VkResult dev_res = vk_inst.create_device(phys, &dev_info, &raw_dev);
+    if (dev_res != vulkan_types.VK_SUCCESS || raw_dev == nullptr) {
+        vk_inst.destroy();
+        print("device_failed");
+        return 7;
+    }
+    var VulkanDevice vk_dev = VulkanDevice.load(raw_dev);
+    // Swapchain entry points are absent without VK_KHR_swapchain; only the core
+    // device entry points used for teardown are required here.
+    if (vk_dev.handle == nullptr || vk_dev.pfn_destroy_device == nullptr) {
+        vk_dev.destroy();
+        vk_inst.destroy();
+        print("device_dispatch_failed");
+        return 8;
+    }
+
+    // The loader probes the core 1.3 name first, then the KHR alias. A driver
+    // advertising Vulkan 1.3 must expose the unsuffixed entry; older drivers may
+    // only expose the KHR alias when the extension is enabled.
+    let ptr void core_begin = vkGetDeviceProcAddr(raw_dev, "vkCmdBeginRendering");
+    let ptr void khr_begin = vkGetDeviceProcAddr(raw_dev, "vkCmdBeginRenderingKHR");
+    let ptr void core_end = vkGetDeviceProcAddr(raw_dev, "vkCmdEndRendering");
+    let ptr void khr_end = vkGetDeviceProcAddr(raw_dev, "vkCmdEndRenderingKHR");
+    let bool resolved_some = core_begin != nullptr || khr_begin != nullptr ||
+                             core_end != nullptr || khr_end != nullptr;
+    let bool wrapper_consistent = vk_dev.has_dynamic_rendering() ==
+        (vk_dev.pfn_cmd_begin_rendering != nullptr && vk_dev.pfn_cmd_end_rendering != nullptr);
+    let bool matches_entry = core_begin == nullptr ||
+        ((vk_dev.pfn_cmd_begin_rendering as ptr void) == core_begin);
+    if (!resolved_some || !wrapper_consistent || !matches_entry) {
+        vk_dev.destroy();
+        vk_inst.destroy();
+        print("dynamic_rendering_dispatch_mismatch");
+        return 9;
+    }
+    // Null command buffers are no-ops even when the entries are loaded.
+    vk_dev.begin_rendering(nullptr, nullptr);
+    vk_dev.end_rendering(nullptr);
+
+    print("dynamic_rendering_dispatch_loaded");
+    vk_dev.destroy();
+    vk_inst.destroy();
+    return 0;
+}

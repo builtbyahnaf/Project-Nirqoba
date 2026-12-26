@@ -1,0 +1,6 @@
+{
+  "mode": "project_run",
+  "requires_vulkan": true,
+  "expect_exit": 0,
+  "expect_stdout": "dynamic_rendering_dispatch_loaded\n"
+}
