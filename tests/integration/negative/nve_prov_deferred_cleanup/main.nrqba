@@ -1,0 +1,16 @@
+import fs;
+
+void function cleanup_sink(string_owned p) {
+    fs.remove_file(p);
+}
+
+void function defer_test() {
+    var string_owned p = "safe" + ".txt";
+    defer cleanup_sink(p);
+    p = input();
+}
+
+int function main() {
+    defer_test();
+    return 0;
+}
