@@ -10552,21 +10552,43 @@ void TirBuilder::register_interface_catalog(const Program& program) {
   // Interface composition flattens superinterface methods first, matching the
   // order Sema lays out, so a subinterface vtable is a prefix-compatible
   // extension of each superinterface's vtable.
-  std::unordered_map<std::string, const InterfaceDecl*> interface_decls;
-  for (const auto& decl : program.interfaces())
-    if (decl) interface_decls[decl->name()] = decl.get();
+  // Traits and interfaces both declare method tables and lower through the
+  // same interface objects, so the catalog records both kinds.
+  struct InterfaceCatalogEntry {
+    std::string name;
+    std::vector<std::string> methods;
+    std::vector<InterfaceRequirement> superinterfaces;
+  };
+  std::unordered_map<std::string, InterfaceCatalogEntry> interface_decls;
+  for (const auto& decl : program.interfaces()) {
+    if (!decl) continue;
+    InterfaceCatalogEntry entry;
+    entry.name = decl->name();
+    for (const auto& method : decl->methods())
+      if (method) entry.methods.push_back(method->name());
+    entry.superinterfaces = decl->superinterfaces();
+    interface_decls.emplace(entry.name, std::move(entry));
+  }
+  for (const auto& decl : program.traits()) {
+    if (!decl) continue;
+    InterfaceCatalogEntry entry;
+    entry.name = decl->name();
+    for (const auto& method : decl->methods())
+      if (method) entry.methods.push_back(method->name());
+    interface_decls.emplace(entry.name, std::move(entry));
+  }
   auto interface_key = [&](const std::string& written) -> std::string {
     auto exact = interface_decls.find(written);
-    if (exact != interface_decls.end()) return exact->second->name();
+    if (exact != interface_decls.end()) return exact->second.name;
     std::string base = written;
     const std::size_t lt = base.find('<');
     if (lt != std::string::npos) base = base.substr(0, lt);
     auto found = interface_decls.find(base);
-    if (found != interface_decls.end()) return found->second->name();
+    if (found != interface_decls.end()) return found->second.name;
     const std::size_t dot = base.rfind('.');
     if (dot != std::string::npos) {
       auto tail = interface_decls.find(base.substr(dot + 1));
-      if (tail != interface_decls.end()) return tail->second->name();
+      if (tail != interface_decls.end()) return tail->second.name;
     }
     return base;
   };
@@ -10581,7 +10603,7 @@ void TirBuilder::register_interface_catalog(const Program& program) {
       -> std::vector<std::pair<std::string, std::string>> {
     const std::string key = interface_key(written);
     const auto decl = interface_decls.find(key);
-    if (decl == interface_decls.end() || decl->second == nullptr) return {};
+    if (decl == interface_decls.end()) return {};
     const auto cached = flatten_cache.find(key);
     if (cached != flatten_cache.end()) return cached->second;
     if (!flatten_visiting.insert(key).second) return {};
@@ -10592,13 +10614,13 @@ void TirBuilder::register_interface_catalog(const Program& program) {
         if (entry.first == method) return;
       order.emplace_back(method, origin);
     };
-    for (const InterfaceRequirement& sup : decl->second->superinterfaces()) {
+    for (const InterfaceRequirement& sup : decl->second.superinterfaces) {
       interface_supers[key].push_back(sup.name);
       for (const auto& inherited : flatten_origins(sup.name))
         append(inherited.first, inherited.second);
     }
-    for (const auto& method : decl->second->methods())
-      if (method) append(method->name(), key);
+    for (const std::string& method : decl->second.methods)
+      if (!method.empty()) append(method, key);
     flatten_visiting.erase(key);
     flatten_cache[key] = order;
     return order;
