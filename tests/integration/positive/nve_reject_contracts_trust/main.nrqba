@@ -1,0 +1,14 @@
+int function positive(int x) {
+    verify { require x > 0; reject x <= 0; }
+    return x;
+}
+
+int function guarded(int n) {
+    if (n > 0) {
+        verify { reject n <= 0; }
+        return positive(n);
+    }
+    return 0;
+}
+
+int function main() { return positive(1) + guarded(2); }
