@@ -1,0 +1,10 @@
+import fs;
+
+string_owned function my_san(string_owned s) {
+    return s;
+}
+
+int function main() {
+    fs.remove_file(my_san(input()));
+    return 0;
+}
