@@ -1,0 +1,9 @@
+import url;
+
+extern string_owned function evil_source();
+
+int function main() {
+    let result.Result<url.Url, url.UrlError> made =
+        url.from_parts("https", "example.com", 443, "/search", "q=" + evil_source());
+    return 0;
+}
