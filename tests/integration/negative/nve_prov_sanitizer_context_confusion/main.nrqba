@@ -1,0 +1,13 @@
+import fs;
+import sanitize;
+
+void function confused(string_owned p) {
+    var string_owned h = sanitize.html_text(p);
+    fs.remove_file(h);
+}
+
+int function main() {
+    var string_owned p = input();
+    confused(p);
+    return 0;
+}
