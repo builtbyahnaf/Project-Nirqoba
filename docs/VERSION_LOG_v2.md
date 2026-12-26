@@ -12,6 +12,158 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.167-beta
+
+### Summary of Changes (since `1.163-beta`)
+
+Release label `1.163-beta` -> `1.167-beta`. This milestone adds **Native Input &
+I/O Foundations**: a runtime input C ABI and Nirqoba `import input;` module,
+keyboard/mouse/console/terminal/window event types, a portable terminal byte
+stream parser with deterministic UTF-8 recovery and escape-sequence
+interpretation, native Win32 console record decoding and raw-mode save/restore,
+a feed-driven Win32 window-message decoder, and a source-level POSIX backend
+whose native validation is deferred. Every source delivers the same typed 80-byte
+`Event` through a bounded 1024-event queue with drop-newest overflow, advancing
+sequence numbers and monotonic timestamps. Core owns the native
+sources/primitives and event interpretation; a UI framework such as NirqoTUI
+still owns its own queues, routing, widget/focus state, layout, rendering and
+frame processing, and no NirqoTUI architecture was added here. The legacy
+`std/terminal` contract is unchanged. Windows x64 is the only validated target;
+native Linux validation is deferred in `TODO_FOR_LINUX.md`, and macOS is out of
+scope. The NVE `1.163-beta` verifier and its limits are unchanged and **NVE
+Phase 5 was not started**. The numeric project version remains `0.431.0`; only
+`NIRQOBA_VERSION_LABEL` in the root `CMakeLists.txt` changed.
+
+### Changes in the release
+
+- **Runtime input ABI and event layout
+  (`runtime/include/nirqoba/runtime/input.h`,
+  `runtime/src/input_internal.h`, `input_common.cpp`):** `nrq_input_*` C ABI
+  with three source kinds (`TERMINAL`, `CONSOLE`, `WINDOW`), starter/status
+  codes (`OK`, `TIMEOUT`, `ERR_INVALID`, `ERR_UNSUPPORTED`, `ERR_NOT_CONSOLE`,
+  `ERR_IO`), event kinds (`KEY_DOWN`/`KEY_UP`/`TEXT`/mouse/wheel/resize/focus/
+  close, reserved `PASTE`), `FLAG_REPEAT`, `MOD_*` bits, 1-based `BUTTON_*`,
+  canonical `KEY_*` codes above the Unicode range, and a fixed 80-byte
+  `@repr(C)`-compatible `nrq_input_event` (C++ `static_assert` on size).
+  Sources are opaque generation-token handles in a registry
+  (`nrq_input_live_count`); stale/destroyed handles return
+  `ERR_INVALID` instead of being dereferenced. Each source has a mutex, a
+  bounded 1024-event ring (81,920 bytes) and monotonic timestamps; when full,
+  the newest event is dropped, `overflow_count` increments and `sequence`
+  still advances so gaps are observable. `nrq_input_last_error()` is
+  thread-local, reset at the start of each public call and reported as a
+  negative status. Shutdown hooks (`nirq::runtime::release_input_resources`)
+  are called from `runtime/src/io_windows.cpp` and `io_linux.cpp`.
+- **Terminal byte-stream parser (`runtime/src/input_terminal.cpp`):**
+  incremental UTF-8 decoding with deterministic U+FFFD recovery for invalid
+  continuations, overlong forms, surrogates, out-of-range values and stray
+  continuation bytes; CR/LF/Tab/Backspace/DEL handling; CSI arrows/editing keys
+  and F1-F20, SS3 F1-F4, xterm modifier parameters, Kitty CSI-u
+  press/repeat/release, focus reports (`CSI I`/`O`), resize reports
+  (`CSI 8;rows;cols t`), SGR mouse and legacy X10 mouse (press, release, drag,
+  wheel, X1/X2, modifiers); OSC/DCS strings and unknown or private-prefix CSI
+  sequences ignored without poisoning input; malformed-input counter;
+  deterministic `flush()` for dangling ESC and truncated sequences; safe
+  parameter/bounds handling.
+- **Platform backends (`runtime/src/input_console_windows.cpp`,
+  `runtime/src/input_window_windows.cpp`, `runtime/src/input_linux.cpp`,
+  `runtime/CMakeLists.txt`):** Windows console source reads native
+  `ReadConsoleInputW` records (key down/up, repeat counts and flags, UTF-16
+  surrogate-pair text, mouse buttons/motion/wheel, buffer-size resize, focus)
+  with no lossy ANSI round trip, blocking waits via `WaitForSingleObject`,
+  console raw-mode save-once/idempotent restore and restore on destroy/shutdown.
+  Windows window source decodes forwarded `WM_KEYDOWN/UP`, `WM_SYSKEYDOWN/UP`,
+  `WM_CHAR`, `WM_UNICHAR`, mouse button/move/wheel messages, `WM_SIZE`,
+  `WM_SETFOCUS`, `WM_KILLFOCUS` (clearing tracked modifiers) and `WM_CLOSE`;
+  wheel screen coordinates convert via `ScreenToClient` when an `HWND` is
+  supplied. The runtime links `user32` for that call. The POSIX Linux backend
+  compiles `TERMINAL`/`CONSOLE` on the shared parser and `termios`/`poll` on
+  stdin, and returns `ERR_UNSUPPORTED` for `WINDOW`; it is source-level only
+  and was not built or validated natively in this milestone.
+- **Standard library module (`lib/std/input.nrqba`):** public `@repr(C) Event`,
+  all source/event/flag/modifier/button/key constants, `OK`/`TIMEOUT`/`ERR_*`
+  as `int` matching status-returning members, helper functions (`zero_event`,
+  `is_event`, `event_kind_name`, `source_kind_name`, `error_name`, `live_count`,
+  `last_error`), and an owned `Source` class with `open_terminal`,
+  `open_console`, `open_window`, `create`, `valid`, `kind` (`int32`), `is_tty`,
+  `enable_raw`/`restore_raw`/`is_raw`, `wait`, `next`, `read_into`,
+  `feed`/`feed_bytes`, `flush`, `window_feed`, `overflow_count`,
+  `malformed_count`, `last_sequence`, `destroy` and `Drop`.
+- **Unit tests (`tests/unit/input_lifecycle_test.cpp`,
+  `input_terminal_test.cpp`, `input_window_test.cpp`, `input_edge_test.cpp`,
+  `tests/CMakeLists.txt`):** 31 tests across `InputTest` (7),
+  `InputTerminalTest` (12), `InputWindowTest` (7; Windows-only) and
+  `InputEdgeTest` (5), covering event layout/keys/text, queue behaviour,
+  console raw mode and lifecycle, terminal parser coverage, UTF-8/Kitty/mouse
+  semantics, bounds/refill/concurrency, and Win32 window message decoding.
+- **Examples and integration fixtures (`examples/input/`,
+  `tests/integration/positive/input_*`):** five runnable examples
+  (`01_terminal_keyboard`, `02_terminal_mouse_focus_resize`,
+  `03_console_raw` and `04_window_messages` Windows-only,
+  `05_framework_event_loop`) plus `examples/input/README.md`, and seven
+  integration fixtures pinning their outputs and self-contained Unicode,
+  error and cleanup cases (five platform-neutral, two `win32`).
+- **Benchmark (`benchmarks/input/main.nrqba`, `run_benchmark.py`, `README.md`,
+  `results.json`):** terminal parser feed/drain throughput, batched read
+  throughput, single-event round trip, overflow drop cost, source lifecycle
+  cost, Win32 window decoding and fixed footprint (80-byte event, 1024-event
+  81,920-byte queue per source), with correctness/lifecycle validation and
+  derived per-event metrics.
+- **Documentation (`docs/input.md`, `docs/terminal-contracts.md`,
+  `docs/ffi-abi.md`, `docs/nirqotui-integration.md`, `docs/io.md`,
+  `README.md`, `docs/TODO.md`, `TODO_FOR_LINUX.md`,
+  `reports/input-1.167-beta.md`):** new native input guide, updated terminal
+  contracts and framework/FFI/IO integration guidance, documentation index,
+  recorded `1.167-beta` limitations, deferred native Linux validation
+  checklist and the completion report.
+
+### Validation
+
+- **Version:** `Nirqoba version 1.167-beta` (numeric project version unchanged
+  at `0.431.0`; only `NIRQOBA_VERSION_LABEL` changed in root `CMakeLists.txt`).
+- **Unit tests:** `build/msvc-dev/tests/nirqoba_unit_tests.exe Input` -> 31 / 31
+  passed on Windows x64.
+- **Integration tests:** `python tests/run_tests.py --compiler
+  build/msvc-dev/bin/nirqoba.exe --skip-memory-model --filter "positive/input_"`
+  -> 7 / 7 passed, 0 failed, 0 skipped.
+- **Benchmark (`benchmarks/input/results.json`, Windows x64, single host):**
+  - Footprint: `event_bytes` 80, `queue_capacity` 1024,
+    `queue_bytes_per_source` 81,920.
+  - Terminal parser feed/drain: 25,600 events from 102,400 bytes in
+    1,096,100 ns -> 42.82 ns/event, no overflow.
+  - Batched feed + read: 102,400 events in 3,546,600 ns -> 34.63 ns/event,
+    no overflow.
+  - Single-event round trip: 10,000 iterations in 2,306,600 ns -> 230.66 ns
+    average; every event was `KEY_UP`.
+  - Overflow drop path: 4,096 dropped bytes in 102,000 ns -> 24.9 ns/byte,
+    `last_sequence` advanced to 5120.
+  - Lifecycle: 2,000 create/destroy cycles in 44,679,800 ns -> 22,339.9 ns
+    average per source (includes allocating the fixed 81,920-byte ring).
+  - Win32 window decoder: 204,800 `WM_MOUSEMOVE` events in 27,632,500 ns ->
+    134.92 ns/event, no overflow.
+  - `roundtrip_ok` 1, `lifecycle_ok` 1, `cleanup_live_after` 0. Values are
+    single-host measurements, not portable performance guarantees.
+- **Platform:** Windows x64 MSVC validated. Native Linux validation deferred in
+  `TODO_FOR_LINUX.md`; macOS and other targets not supported/validated.
+
+### Compatibility and limitations
+
+- Existing `std/terminal` (`poll_key` uses `ReadConsoleInputA` and is lossy for
+  non-ASCII text) and all existing compiler/runtime behavior are unchanged;
+  the new module is additive. NVE `1.163-beta` behavior is unchanged and NVE
+  Phase 5 is not implemented.
+- `TERMINAL`/`WINDOW` sources are feed-driven and never block; callers own the
+  OS read loop. `EVENT_PASTE` is reserved and bracketed paste is not parsed.
+  Only the documented terminal sequence families are interpreted. Terminal
+  mouse coordinates are reported as carried by the sequence. The window
+  decoder is Win32-only and core neither creates windows nor captures the
+  mouse. Console raw mode changes input buffering only; output code page,
+  cursor, alternate screen, title and ANSI enabling remain a framework session
+  guard's job. Destroying a source while another thread blocks in a read on it
+  is unsupported. Native Linux validation and macOS remain deferred/out of
+  scope. Full limits are recorded in `docs/input.md`, `docs/TODO.md` and
+  `TODO_FOR_LINUX.md`.
+
 ## Version 1.163-beta
 
 ### Summary of Changes (since `1.159-beta`)
