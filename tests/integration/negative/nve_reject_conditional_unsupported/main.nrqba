@@ -1,0 +1,5 @@
+int function main() {
+    int x = 5;
+    verify { reject x == 5 if x > 0; }
+    return 0;
+}
