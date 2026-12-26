@@ -55,6 +55,84 @@ release label changed.
   attributes and LLVM named metadata `nirqoba.nve`; integrity checks
   (`NRQ3053`) at each pipeline stage.
 
+- **Contracts, invariants and static engine (`docs/nve/THREAT_MODEL.md`,
+  `docs/nve/IMPLEMENTATION_STATUS.md`, `docs/nve/VERIFICATION_MATRIX.md`,
+  `compiler/include/nirqoba/NVE/StaticVerifier.h`,
+  `compiler/lib/NVE/StaticVerifier.cpp`):**
+  - function-scope `require` checked at its declaration point; contradicted
+    requirements fail (`NRQ3051`); unproven entry preconditions are recorded as
+    trust `Assumed` (`assumed_precondition`) and become body facts; direct
+    non-method call sites discharge callee function-scope preconditions with
+    call-site obligations sharing the callee `contract_id`; callee-local
+    preconditions are internal, not call-site contracts; method/receiver and
+    indirect calls are not discharged;
+  - deferred `ensure` checked on every applicable successful return path with
+    `result` bound per path, including early/multiple returns, branch merges
+    and mutations;
+  - loop invariants (base, preservation/`continue`, `break`, exit), scoped
+    invariants (declaration, normal exit, abrupt exits) and object-state
+    invariants on `self` methods (assumed at entry, proven at every successful
+    return);
+  - `old()` backed by a shallow abstract entry-state snapshot over trackable
+    state paths (no runtime object copies); nested `old()`, `result` inside
+    `old()` and non-trackable operands rejected;
+  - mutation-aware contracts, pointer-write invalidation
+    (`mutation_invalidated`), unsupported pointer/mutable-reference field
+    access and external/impure calls in contracts, contract overflow reporting;
+  - compositional pure-scalar summaries keyed by symbol/argument ranges,
+    definition/dependency fingerprints with cascading invalidation, and
+    unusable summaries when a contract/invariant is not proven on every path;
+  - overhead controls: clause-free functions skip contract collection, scope
+    frames, deferred contract state and entry snapshots; precondition cache and
+    summary reuse.
+- **Tests (`tests/unit/nve_test.cpp`, `tests/integration/positive/nve_*`,
+  `tests/integration/negative/nve_*`):** 75 Nve unit tests; 39 positive and 70
+  negative `nve_*` integration fixtures, including 19 positive and 31 negative
+  `nve_contract_*` fixtures for preconditions, postconditions, `old()`/`result`,
+  invariants, mutation/aliasing, external/impure calls, overflow, call-site
+  propagation, summaries and build-mode consistency.
+- **Benchmarks (`benchmarks/nve/run_benchmark.py`,
+  `benchmarks/nve/results.json`, `benchmarks/nve/README.md`):** four corpora
+  (ordinary 120 functions, 361-obligation verified, 630-obligation
+  contract-heavy, 540-obligation call-heavy) comparing the `1.155-beta`
+  baseline with `1.163-beta` (1 warmup + 7 runs, median and peak working set).
+  Recorded medians: ordinary `check` 50.334 ms / 26.336 MB baseline vs
+  63.648 ms / 28.32 MB candidate (+26.45% check), `build --emit=llvm-raw -O2`
+  117.522 ms / 41.586 MB vs 126.398 ms / 43.578 MB (+7.55% build); verified
+  72.886 ms check / 152.765 ms build; contract-heavy 99.561 ms check /
+  169.105 ms build; call-heavy 62.122 ms check / 134.176 ms build.
+- **Documentation and platform:** added
+  `docs/nve/{SEMANTICS,ARCHITECTURE,IMPLEMENTATION_STATUS,VERIFICATION_MATRIX,THREAT_MODEL}.md`,
+  `reports/nve-1.163-beta.md`, updated `project_context/NVE_ROADMAP.md`,
+  `docs/TODO.md` and `TODO_FOR_LINUX.md`; release label bumped to `1.163-beta`
+  in build and diagnostic version strings.
+
+### Validation
+
+- Windows x64 MSVC (`x86_64-pc-windows-msvc`), LLVM/MLIR 23.1.4.
+- `nirqoba_unit_tests.exe Nve`: 75/75 passed.
+- `tests/run_tests.py --skip-memory-model --filter nve`: 115/115 passed
+  (109 `nve_*` fixtures plus two filter matches); release/`--debug`/`-O0`/`-O2`
+  consistency fixtures included.
+- `nirqoba --version` reports `Nirqoba version 1.163-beta`.
+- Benchmarks recorded in `benchmarks/nve/results.json`.
+- Native Linux validation deferred in `TODO_FOR_LINUX.md`; macOS out of scope.
+
+### Limitations and deliberate non-goals
+
+- Later-phase NVE features are intentionally absent: `verify runtime`,
+  `verify hybrid`, `assume`, `reject` and the Phase 5 rejection engine, runtime
+  enforcement, provenance/taint tracking, security policies/capabilities/
+  effects, proof certificates, verified lowering, advanced concurrency/
+  termination/liveness reasoning, SMT/theorem proving and cross-module summary
+  persistence.
+- The verifier remains conservative: unproven parameters/globals without a
+  proven guard, dynamic loops, narrowing casts, `@Nullable` refinement, dynamic
+  array/string `.length`, pointers/dynamic indexing/mutable-reference field
+  access, external/impure calls in contracts, method/indirect call-site
+  discharge, recursive summaries and `old()` outside trackable entry state
+  paths fail closed or remain `Assumed` as documented.
+
 ## Version 1.159-beta
 
 ### Summary of Changes (since `1.155-beta`)
