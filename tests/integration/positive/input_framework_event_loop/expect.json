@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/input/05_framework_event_loop/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "276\n1300\n128\n1024\n0\n1024\n0\n2\n1\n276\n1302\nfalse\n276\nfalse\ninvalid\n-1\ninvalid\nfalse\n0\n"
+}
