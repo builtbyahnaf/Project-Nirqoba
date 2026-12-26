@@ -501,6 +501,7 @@ const nve::Obligation* TirBuilder::find_verification_obligation(
     case VerifyClauseKind::Assert: kind_name = "assert"; break;
     case VerifyClauseKind::Ensure: kind_name = "ensure"; break;
     case VerifyClauseKind::Invariant: kind_name = "invariant"; break;
+    case VerifyClauseKind::Reject: kind_name = "reject"; break;
   }
   std::string scope_name;
   switch (scope) {
