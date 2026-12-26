@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2021",
+  "expect_stderr_contains": [
+    "a reject block must contain at least one 'forbid' clause"
+  ]
+}
