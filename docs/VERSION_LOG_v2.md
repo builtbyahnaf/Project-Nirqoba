@@ -12,6 +12,49 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.163-beta
+
+### Summary of Changes (since `1.159-beta`)
+
+Release label `1.159-beta` -> `1.163-beta`. This milestone is **NVE
+Milestone 1.163-beta (Phase 4): contracts, invariants and state verification**
+for the strict static subset. `verify { ... }` now accepts `require`, `assert`,
+`ensure` and `invariant` clauses with `old()` and `result`; preconditions are
+recorded as trust `Assumed` at function entry and discharged at direct call
+sites; postconditions are proven on every applicable successful return path;
+loop, scoped and object-state invariants are checked; mutation-aware
+postconditions use a shallow abstract entry snapshot for `old()`; and
+compositional summaries are fingerprinted, invalidated with dependents and
+unusable when a contract is not proven. Verification remains compile-time only,
+with no runtime evaluation, runtime/hybrid enforcement, `assume`, `reject`,
+provenance/taint or Phase 5 work. Verification IR is extended to
+`NVE-MANIFEST-V2` with contract identity/scope/trust preserved through
+TIR/MLIR/LLVM. HMMM + CDMM, deterministic ownership and existing
+compiler/runtime architecture are unchanged. Windows x64 is the only validated
+target; native Linux validation is deferred in `TODO_FOR_LINUX.md`, and macOS
+remains out of scope. The numeric project version remains `0.431.0`; only the
+release label changed.
+
+### Changes in the release
+
+- **Contract syntax and typing (`docs/nve/SEMANTICS.md`,
+  `compiler/include/nirqoba/Frontend/Ast.h`,
+  `compiler/lib/Frontend/Parser.cpp`, `compiler/lib/Sema/TypeChecker.cpp`):**
+  extended `parse_verify` to accept `require`, `assert`, `ensure` and
+  `invariant` clauses with `old(...)` and `result` expressions; added
+  placement/context rules (loop/scoped/object-state invariants, no nested or
+  loop `ensure`, `old()`/`result` restrictions) under `NRQ3049` and kept
+  later-phase clauses (`assume`, `reject`) rejected with `NRQ2022`.
+- **Verification IR (`docs/nve/ARCHITECTURE.md`,
+  `compiler/include/nirqoba/NVE/VerificationIR.h`,
+  `compiler/lib/NVE/VerificationIR.cpp`,
+  `compiler/lib/TIR/*`, `compiler/lib/MLIR/*`, `compiler/lib/LLVM/*`):**
+  extended obligation records with `contract_id`, `contract_scope` and trust;
+  canonical `NVE-MANIFEST-V2` (24 fields, FNV-1a 64-bit digest) with decoder and
+  comparator; contract metadata carried through TIR tables/markers, MLIR
+  attributes and LLVM named metadata `nirqoba.nve`; integrity checks
+  (`NRQ3053`) at each pipeline stage.
+
 ## Version 1.159-beta
 
 ### Summary of Changes (since `1.155-beta`)
