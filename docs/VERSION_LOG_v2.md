@@ -12,6 +12,19 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.181-beta
+
+### Summary of Changes (since `1.178-beta`)
+
+Release label `1.178-beta` -> `1.181-beta`. This is **NVE Phase 6.1 standard-library sink coverage closure**. It wires deferred Phase 6 source, sink and sanitizer contexts to real standard-library APIs: URL destination/path/query components (new `NetworkPath` context and `sanitize.url_query_value`/`sanitize.url_path_segment` sanitizers), HTTP/TLS/socket destinations and pointer/borrow request mutation, JSON/TOML/archive/compression deserialization sources, GPU shader compilation as dynamic code, process argv versus executable program, filesystem file chunks and file paths, and reviewed `/lib/` module recognition. It also fixes full-suite precision defects for compile-time functions and FFI value arguments. Confirmed flows fail with `NRQ3060`; the engine remains compile-time-only with no runtime metadata, new TIR obligations or `NVE-MANIFEST-V3` changes. Standard-library families with no real API (HTML/script rendering, executable-object deserialization, authentication/credentials) are documented as unsupported rather than given fake sinks. Windows x64 is the only validated target; native Linux validation is deferred in `TODO_FOR_LINUX.md` and macOS is out of scope. The numeric project version remains `0.431.0`; only `NIRQOBA_VERSION_LABEL` in the root `CMakeLists.txt` changed. Full evidence, measurements and limits are in `reports/nve-1.181-beta.md`.
+
+### Changes in the release
+
+- **Contexts and sanitizers (`compiler/include/nirqoba/NVE/Provenance.h`, `lib/std/sanitize.nrqba`):** adds `Context::NetworkPath` (16 contexts, `kContextCount = 16`), and reviewed `sanitize.url_query_value` (`NetworkQuery`) and `sanitize.url_path_segment` (`NetworkPath`) implementations with context-specific percent-encoding.
+- **Standard-library catalog and analyzer (`compiler/lib/NVE/Provenance.cpp`):** URL construction with separate destination/path/query checks; HTTP/TLS/TCP/UDP destination host/port checks; `http.send` pointer/borrow pointee and target-storage provenance; `Request_add_query` documented safe encoder; free JSON/TOML serializers preserve pointee provenance; JSON/TOML/archive/compression/SPIR-V decoders produce `SerializedData`; archive/compression/hash/GPU file path sinks; `fs.File_read_chunk` source and `fs.File_open_existing` sink; process argv as ordinary data, `Command_new` as `ProcessProgram` and `Command_run` as `ProcessOutput`; GPU shader compilation as `DynamicCode`/`ProcessOutput`; `is_library_decl` recognizes any `/lib/` path segment; comptime functions are not runtime provenance roots; FFI pointer-write tainting applies only to out/address/pointer arguments, not plain value lvalues.
+- **Fixtures and validation:** 35 new `nve_prov_*` fixtures (25 negative, 10 positive; 61 total: 45 negative, 16 positive) covering URL components/sanitizers, HTTP/TLS/net/process boundaries, JSON/TOML/archive/compression sources, filesystem streams, GPU dynamic code, secrets, FFI value arguments, container/closure/cross-module and `-O2` consistency. All 61 pass on Windows x64; NVE unit 91/91; targeted standard-library batch 63/63; full repository suite result is recorded in `reports/nve-1.181-beta.md`.
+- **Documentation:** updated `docs/nve/{ARCHITECTURE,SEMANTICS,THREAT_MODEL,IMPLEMENTATION_STATUS,VERIFICATION_MATRIX}.md`, `TODO_FOR_LINUX.md`, `docs/TODO.md` (pre-existing user edits preserved) and `reports/nve-1.181-beta.md`.
+
 ## Version 1.178-beta
 
 ### Summary of Changes (since `1.175-beta`)
