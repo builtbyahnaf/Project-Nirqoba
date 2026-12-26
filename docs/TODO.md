@@ -2059,3 +2059,46 @@ approximated):
 - **Platform validation:** native Linux validation for `1.159-beta` is deferred
   in `TODO_FOR_LINUX.md`; macOS and non-Windows-x64 targets remain unvalidated.
   Windows x64 is the validated target.
+## Nirqoba Verified Execution (`1.163-beta`) contract and invariant limits
+
+`1.163-beta` completes NVE Phase 4 for the supported static subset:
+`require`/`assert`/`ensure`/`invariant` clauses, `old()` and `result`, scoped,
+loop and object-state invariants, mutation-aware postconditions,
+mutable-reference/aliasing handling, call-site precondition discharge and
+compositional summaries with fingerprint validation and dependent invalidation.
+See `docs/nve/ARCHITECTURE.md`, `SEMANTICS.md`, `IMPLEMENTATION_STATUS.md`,
+`VERIFICATION_MATRIX.md`, `THREAT_MODEL.md` and `reports/nve-1.163-beta.md`.
+
+Deferred capabilities and conservative limits (intentional, not silently
+approximated):
+
+- **Later-phase NVE features:** `verify runtime`, `verify hybrid`, `assume`,
+  `reject` and the Phase 5 rejection engine, runtime enforcement,
+  provenance/taint tracking, security policies/capabilities/effects, proof
+  certificates, verified lowering, advanced concurrency/termination/liveness
+  reasoning, SMT/theorem proving and cross-module summary persistence are not
+  implemented. Unsupported modes/clauses are rejected with
+  `NRQ2022`/`NRQ3049`.
+- **Contracts and invariants (conservative precision):** unproven preconditions
+  at function entry are recorded as trust `Assumed` and must be discharged at
+  direct call sites; method/receiver and indirect calls do not discharge
+  preconditions at call sites and their callee clauses remain `Assumed`;
+  preconditions referencing callee-local bindings are internal, not call-site
+  contracts. Postconditions/invariants must be proven on every applicable
+  return/exit; unprovable loop/scoped/object invariants fail compilation.
+- **`old()` limits:** only trackable state paths (variable, field access,
+  fixed-array constant index) at function entry; the snapshot is abstract and
+  shallow (no runtime object copies). Nested `old()`, `result` inside `old()`
+  and arbitrary expression operands are rejected.
+- **Unsupported in obligations/contracts:** pointer dereference, dynamic
+  indexing, mutable-reference field access, external/FFI/body-less calls,
+  impure calls/summaries and builtins outside the integer/boolean/
+  string-literal-length/state-path model. Pointer writes invalidate
+  address-taken facts (`mutation_invalidated`) rather than being modelled.
+- **Static analysis precision:** dynamic-bound loops, narrowing casts that may
+  truncate, `@Nullable` refinement, fixed-array `.length` (also `NRQ3015`),
+  `length(arr)` builtin, variable string/owned-array `.length`, recursive
+  summaries and per-compilation-unit summary persistence.
+- **Platform validation:** native Linux validation for `1.163-beta` is deferred
+  in `TODO_FOR_LINUX.md`; macOS and non-Windows-x64 targets remain unvalidated.
+  Windows x64 is the validated target.
