@@ -1,0 +1,17 @@
+import fs;
+import tomlsupport;
+
+int function main() {
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> parsed =
+        tomlsupport.parse(input());
+    switch (parsed) {
+        case Result.Ok(tomlsupport.TomlDocument document): {
+            var tomlsupport.TomlDocument doc = document;
+            let string_owned rendered = tomlsupport.stringify(&doc);
+            fs.remove_file(rendered);
+            return 0;
+        }
+        case Result.Err(tomlsupport.TomlError error): { return 0; }
+    }
+    return 0;
+}
