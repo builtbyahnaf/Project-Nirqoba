@@ -1,4 +1,4 @@
-# NVE Verification Matrix (`1.171-beta`)
+# NVE Verification Matrix (`1.175-beta`)
 
 Status legend: **Implemented** = present and tested; **Rejected** = explicitly
 rejected with a stable diagnostic; **Not implemented** = out of scope for this
@@ -20,6 +20,8 @@ fails closed.
 | Phase 2 | MLIR ancestor/per-function attributes and integrity checks | Implemented | `positive/nve_verify_runtime_nonevaluation`, `positive/nve_verify_optimized_ir_o2` |
 | Phase 2 | LLVM named metadata preserved through optimization | Implemented | `positive/nve_verify_optimized_ir_o2`, `positive/nve_verify_debug_ir` |
 | Phase 2 | Programs without obligations carry empty manifest | Implemented | `positive/nve_verify_no_obligations` |
+| Phase 2 (`1.175-beta`) | Verify clauses in unreachable code keep `VerifyObligation` markers before terminators and pass TIR table/marker integrity (`NRQ3053`) | Implemented | `positive/nve_verify_unreachable_clauses`, `positive/nve_verify_unreachable_clauses_o2`, `NveTirIntegrity.*` |
+| Phase 2 (`1.175-beta`) | Non-root-module closure/thunk declarations retain generated module-prefixed link symbols for obligation pairing | Implemented | `positive/nve_verify_closure_nonroot_module`, `positive/nve_verify_closure_nonroot_module_o2` |
 | Phase 3 | Four proof states only, trust recorded separately | Implemented | `ProofStateAndKindNamesRoundTrip`, `FailedObligationDefinition`, all unproven/contradicted/unsupported fixtures |
 | Phase 3 | Any non-proven obligation fails compilation (except recorded entry assumption) | Implemented | `ContradictedObligationReportsNRQ3051`, `UnprovenRequireOnUnknownParameter`, `positive/nve_contract_precondition_assumed` |
 | Phase 3 | Structured diagnostics | Implemented | `nve_verify_contradicted_assert`, `nve_verify_unproven_parameter`, `nve_verify_unsupported_extern_call` |
@@ -44,7 +46,7 @@ fails closed.
 | Phase 5 | Unsupported/unknown never inverted into accepted rejection | Implemented | `NveRejection.UnsupportedFailClosed`, `negative/nve_reject_unsupported_external`, `negative/nve_reject_alias_pointer_write_unproven` |
 | Constraint | Later-phase features absent | Rejected/absent | No `runtime`/`hybrid`/`assume` accepted; no runtime/hybrid/conditional rejection policy, provenance/taint (Phase 6) or runtime checks |
 | Constraint | HMMM+CDMM, ownership, architecture preserved | Implemented | No changes to memory model; pre-existing tests remain available |
-| Constraint | Windows x64 primary; Linux separate; macOS out of scope | Implemented | Windows validation recorded; `TODO_FOR_LINUX.md` updated |
+| Constraint | Windows x64 primary; Linux separate; macOS out of scope | Implemented | Windows x64 validation recorded for `1.175-beta`; native Linux validation deferred in `TODO_FOR_LINUX.md`; macOS out of scope |
 
 ## Feature coverage matrix
 
@@ -64,7 +66,7 @@ fails closed.
 | State merging | `nve_verify_branches_mutations`, `BranchMergeJoinsValues` | `nve_verify_unsupported_merge_propagation`, `nve_verify_adversarial_assert_after_unsupported` | Unsupported propagates through joins |
 | Loops | `nve_verify_loop_guards`, `LoopGuardRefinesBodyAndBreakRefinesExit` | `nve_verify_unproven_loop_dynamic`, `nve_verify_unproven_loop_invariant` | Exact constant-bounded loops proven; dynamic loops conservative |
 | Early returns | `nve_verify_branches_mutations`, `EarlyReturnRefinesReachablePath` | — | Fall-through facts include negated guard |
-| Unreachable code | `LoopGuardRefinesBodyAndBreakRefinesExit`, `UnreachableBranchIsVacuousButRecorded` | — | Recorded `reachable=false`, vacuous proof |
+| Unreachable code | `LoopGuardRefinesBodyAndBreakRefinesExit`, `UnreachableBranchIsVacuousButRecorded`, `nve_verify_unreachable_clauses`, `nve_verify_unreachable_clauses_o2` | — | Recorded `reachable=false`, vacuous proof; `1.175-beta` emits metadata-only markers before terminators so clauses after `return`/`break`/`continue` still pass TIR integrity (`NRQ3053`) without runtime code |
 | Definite initialization | Existing Sema diagnostics (`NRQ2003` etc.) still apply before verification | `tests/integration/negative/*` pre-existing; probe showed `NRQ2003` | NVE does not weaken Sema initialization checks |
 | Bounds / indexing | — | `nve_verify_unsupported_fixed_array_index`, `nve_verify_unsupported_pointer_index` | Index reads unsupported (`unsupported_expression`) |
 | Ownership / borrowing | Existing ownership diagnostics unchanged | `nve_verify_unsupported_pointer_index` | No pointer dereference is proven; the ownership model is preserved |
@@ -72,7 +74,7 @@ fails closed.
 | Optimization/build mode | `nve_verify_runtime_o0/o2`, `nve_verify_debug_ir`, `nve_verify_optimized_ir_o2`, `nve_verify_runtime_debug` | `nve_verify_optimization_o0/o2_contradicted`, `nve_verify_debug_build_contradicted` | Same verification before lowering |
 | Diagnostics | Diagnostic format asserted in many negative fixtures | `nve_verify_contradicted_assert`, `nve_verify_unproven_parameter`, `nve_verify_unsupported_extern_call` | Code, location, expression, status, category, inferred, explanation, suggestion |
 | Adversarial | — | `nve_verify_adversarial_*` | Algebra rewrite over overflow, unsupported branch merge, unverified builtin |
-| IR integrity | `NveTirIntegrity.*`, IR metadata fixtures | `ChangedTableRecordIsRejectedWithNRQ3053`, `MissingMarkerIsRejectedWithNRQ3053`, manifest tamper tests | Tampering detected |
+| IR integrity | `NveTirIntegrity.*`, IR metadata fixtures, `nve_verify_unreachable_clauses(_o2)`, `nve_verify_closure_nonroot_module(_o2)` | `ChangedTableRecordIsRejectedWithNRQ3053`, `MissingMarkerIsRejectedWithNRQ3053`, manifest tamper tests | Tampering detected; unreachable-clause markers and non-root-module closure link symbols preserve obligation pairing in `1.175-beta` |
 | Runtime non-evaluation | `nve_verify_runtime_nonevaluation`, runtime fixtures with exact stdout | — | Program output contains only its own prints |
 | Empty program (no verify) | `nve_verify_no_obligations` | — | Empty manifest emitted and verified |
 
@@ -98,8 +100,8 @@ fails closed.
 
 | Platform/config | Status |
 |---|---|
-| Windows x64 MSVC RelWithDebInfo (`check`, `build`, `run`, release/`--debug`, `-O0`, `-O2`) | Validated (see `reports/nve-1.171-beta.md`) |
-| Linux x86_64 | Not validated in this milestone; deferred in `TODO_FOR_LINUX.md` |
+| Windows x64 MSVC RelWithDebInfo (`check`, `build`, `run`, release/`--debug`, `-O0`, `-O2`) | Validated: 91/91 `Nve` unit tests and 143/143 `nve_*` integration fixtures (51 positive, 92 negative) for `1.175-beta`; see `reports/nve-1.171-beta.md` and `reports/dependency-closure-1.175-beta.md` |
+| Linux x86_64 | Not validated in `1.175-beta`; native validation is deferred in `TODO_FOR_LINUX.md` |
 | macOS | Out of scope / not validated |
 | Other architectures | Not validated |
 
