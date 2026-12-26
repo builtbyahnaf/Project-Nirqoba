@@ -1335,3 +1335,74 @@ python3 benchmarks/nve/run_benchmark.py \
 
 Do not reuse the Windows `benchmarks/nve/results-1.171-beta.json` numbers or
 historical `1.163-beta` results as Linux validation. macOS remains out of scope.
+
+## Compiler correctness and Vulkan dependency closure (`1.175-beta`) validation - deferred
+
+Native Linux validation for `1.175-beta` was not performed; Windows x64 is the
+only validated target. The release fixes compiler-side C++ TIR/sema/lowering
+and module-graph behavior plus shared Nirqoba Vulkan declarations/loader code;
+until validated natively on Linux, treat the following as deferred work, not as
+passing evidence. Record the exact commit, distribution/kernel, CPU and
+CMake/Ninja/Python/LLVM versions for every run, and do not reuse the Windows
+results below.
+
+- Build `nirqoba` and `nirqoba_unit_tests` with the Linux preset, then run the
+  NVE unit suite:
+
+```sh
+./build/linux-1175/tests/nirqoba_unit_tests Nve
+```
+
+  All 91 `Nve` unit tests must pass.
+
+- Run the NVE integration fixtures (143 expected: 51 positive, 92 negative,
+  including the two `nve_verify_unreachable_clauses`/`_o2` fixtures and the
+  non-root-module closure fixtures):
+
+```sh
+python3 tests/run_tests.py --compiler build/linux-1175/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 --filter 'nve_'
+```
+
+- Run the stale-receiver-call fixtures (5 expected):
+
+```sh
+python3 tests/run_tests.py --compiler build/linux-1175/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 \
+  --filter 'receiver_same_call_'
+```
+
+  Expected outputs are `385\n70\n` for the minimal debug/`-O2`/`-O2
+  --ipo=minimal` fixtures and `3503500\n7000\n` for the large-function
+  stress fixtures.
+
+- Run the import selection (50 expected on the Windows run):
+
+```sh
+python3 tests/run_tests.py --compiler build/linux-1175/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 \
+  --filter 'dotted_package_|path_import_dotted_stem|import_|module_'
+```
+
+- Run the Vulkan selection (27 expected on the Windows run):
+
+```sh
+python3 tests/run_tests.py --compiler build/linux-1175/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 --filter 'vulkan_'
+```
+
+  `vulkan_dynamic_rendering_bindings` validates only declarations/ABI and must
+  run; `vulkan_dynamic_rendering_runtime` is marked `requires_vulkan` and must
+  pass against an installed ICD or be reported as an explicit skip when no
+  Linux Vulkan loader/ICD is present. A skip is not a pass. Do not claim
+  dynamic-rendering device support or validation-layer-clean execution unless
+  separately verified with the Linux loader, ICD and validation layers.
+
+- Re-run the standalone Graphics consumer tests natively against this compiler
+  and shared `lib/vulkan`, `lib/win32`, and `lib/std` (47 tests passed on
+  Windows in a temporary copy, not in the Graphics repository). Record the
+  Graphics checkout/hash, command and native results separately; the Windows
+  `build/tmp-graphics-check` run is not Linux evidence.
+
+macOS remains out of scope. Until these checks pass on Linux, native Linux
+validation for `1.175-beta` remains deferred.
