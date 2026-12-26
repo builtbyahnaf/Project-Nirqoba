@@ -1,0 +1,10 @@
+int function safe(int x) {
+    verify { require x == 4; ensure result == 5; }
+    return x + 1;
+}
+
+int function caller() {
+    return safe(4);
+}
+
+int function main() { return caller(); }
