@@ -1193,26 +1193,51 @@ closures. Linux/concurrency work and macOS were left untouched.
 ## Dotted package imports and submodule mappings
 
 **Status:** compiler and project-graph support is implemented and validated on
-Windows x64 for library packages and path dependencies.
+Windows x64 for library packages and path dependencies. `1.175-beta` closed
+reproducible nested-package, missing-module and path-stem gaps; see the
+limitations at the end of this section.
 
 - **Syntax:** a dotted package import resolves to a whole-module import when
   the full dotted spelling has an exact module mapping (for example
   `import nirqoba_graphics.render as ngr;` or `import nirqoba_graphics.render;`).
   A two-segment dotted import without an exact mapping keeps the legacy
-  selective-import meaning (`import module.item;`).
+  selective-import meaning (`import module.item;`). A three-or-more-segment
+  dotted import without an exact mapping is treated as the full dotted module
+  path and reports `NRQ3028` for that full path rather than falling back to a
+  selective import or an unrelated module.
 - **Canonical identity:** a mapped submodule file receives the dotted mapping
   key as its canonical module identity even though a `module` declaration
   cannot contain dots; the declaration's leaf name must match the mapping's
   final segment.
 - **Project graph:** sibling `.nrqba` files beside a project's library entry
   point are registered as `<lib-name>.<stem>` mappings for the project itself
-  and for each path dependency, deterministically sorted. Only imported
-  submodules are loaded, so unrelated siblings are never parsed or compiled.
+  and for each path dependency, deterministically sorted. Nested package
+  directories are mapped recursively (for example
+  `lib/pkg/sub/leaf.nrqba` becomes `pkg.sub.leaf`) up to a nesting depth of
+  8, with deterministic ordering and the library entry point excluded. Only
+  imported submodules are loaded, so unrelated siblings are never parsed or
+  compiled.
 - **Library-only projects:** a project with `[lib]` and no `src/` directory
   now loads without the former missing-`src` error.
-- **Validation scope:** covered by the `dotted_package_imports` integration
-  fixture and manual scratch projects on Windows x64; Linux/macOS parity was
-  not re-run for this change.
+- **Path imports with dotted filenames:** a string-literal path such as
+  `import "sub/file.v1";` is not treated as a dotted package import; its
+  default stem keeps the full filename stem (`file.v1`) so qualified access
+  through that alias still works.
+- **Visibility and ambiguity:** private declarations in a dotted submodule
+  remain inaccessible to importers. When two packages export the same
+  unqualified name, unqualified access reports `NRQ3042` with both candidate
+  modules in sorted order and a qualified-access suggestion; qualified access
+  through the imported package name resolves deterministically.
+- **Validation scope (`1.175-beta`):** covered by the `dotted_package_imports`
+  fixture, ten additional `dotted_package_*`/`path_import_dotted_stem`
+  fixtures, and existing `import_*`/`module_*` fixtures (50 fixtures total in
+  the import selection on Windows x64), plus manual scratch projects. Linux
+  and macOS parity was not re-run for this change.
+- **Remaining limits:** a two-segment dotted import without an exact mapping
+  still means the legacy `module.item` selective import, so it cannot be used
+  to name a missing two-segment submodule; nested mapping is capped at depth 8;
+  ambiguity is diagnosed for unqualified use rather than automatically
+  resolved by picking a package.
 
 ## GPU execution and presentation (`1.125-beta`) status and limitations
 
