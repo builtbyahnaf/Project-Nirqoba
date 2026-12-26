@@ -1,0 +1,24 @@
+import sqlite;
+import sanitize;
+
+int function main() {
+    switch (sqlite.Database.open_memory()) {
+        case Result.Ok(sqlite.Database opened_db): {
+            var sqlite.Database db = opened_db;
+            let string_owned table = sanitize.sql_identifier(input());
+            db.exec("CREATE TABLE " + table + "(x TEXT);");
+            let result.Result<sqlite.Statement, sqlite.SqliteError> prep =
+                db.prepare("SELECT x FROM " + table + " WHERE x = ?1;");
+            switch (prep) {
+                case Result.Ok(sqlite.Statement s): {
+                    var sqlite.Statement st = s;
+                    st.bind_text(1 as int32, input());
+                    st.step();
+                }
+                case Result.Err(sqlite.SqliteError e): { return 2; }
+            }
+            return 0;
+        }
+        case Result.Err(sqlite.SqliteError e): { return 1; }
+    }
+}
