@@ -1,0 +1,10 @@
+struct Pair { int a; int b; }
+
+int function check_pair(Pair p) {
+    verify { require p.a == 1; }
+    return p.a;
+}
+
+int function main() {
+    return check_pair(Pair { a: 2, b: 2 });
+}

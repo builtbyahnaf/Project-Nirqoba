@@ -1,0 +1,11 @@
+int function positive(int x) {
+    verify { require x > 0; }
+    return x;
+}
+
+int function caller(int y) {
+    verify { assert positive(y) == y; }
+    return y;
+}
+
+int function main() { return 0; }

@@ -1,0 +1,8 @@
+int function positive(int x) {
+    verify { require x > 0; }
+    return x;
+}
+
+int function main() {
+    return positive(-1);
+}

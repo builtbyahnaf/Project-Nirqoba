@@ -1,0 +1,14 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3052",
+  "expect_stderr_contains": [
+    "ensure obligation 'result > 10' is unproven",
+    "assert obligation 'check(5) == 5' is unsupported",
+    "contract is not proven on every return of the summary",
+    "error[NRQ3052]"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ3051]"
+  ]
+}

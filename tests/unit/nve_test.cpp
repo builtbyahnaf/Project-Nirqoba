@@ -1611,6 +1611,308 @@ TEST(NveContractVerification, DeferredClauseIdsStayInSourceOrder) {
   ASSERT_TRUE(verification->obligations[1].state == ProofState::Unproven);
 }
 
+TEST(NveContractVerification, CallSitePreconditionProvenAndLinkedToClause) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function foo(int x) {\n"
+                "  verify { require x > 0; }\n"
+                "  return x;\n"
+                "}\n"
+                "int function main() {\n"
+                "  return foo(5);\n"
+                "}\n");
+  ASSERT_FALSE(result.diag.has_errors());
+  const FunctionVerification* callee = result.program->verification_for("foo");
+  const FunctionVerification* caller = result.program->verification_for("main");
+  ASSERT_TRUE(callee != nullptr);
+  ASSERT_TRUE(caller != nullptr);
+  ASSERT_EQ(callee->obligations.size(), 1u);
+  ASSERT_EQ(caller->obligations.size(), 1u);
+  const Obligation& clause = callee->obligations.front();
+  const Obligation& site = caller->obligations.front();
+  ASSERT_EQ(site.id, 1u);
+  ASSERT_TRUE(site.kind == ObligationKind::Require);
+  ASSERT_EQ(site.contract_scope, "call-site");
+  ASSERT_TRUE(site.state == ProofState::Proven);
+  ASSERT_EQ(site.source_text, "x > 0");
+  ASSERT_EQ(site.location.line, 6u);
+  ASSERT_EQ(site.location.column, 10u);
+  // The call-site obligation carries the callee clause's contract identity.
+  ASSERT_EQ(site.contract_id, clause.contract_id);
+  ASSERT_FALSE(site.contract_id.empty());
+  ASSERT_TRUE(site.trust == TrustClassification::Verified);
+}
+
+TEST(NveContractVerification, CallSitePreconditionContradictedAtCaller) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function foo(int x) {\n"
+                "  verify { require x > 0; }\n"
+                "  return x;\n"
+                "}\n"
+                "int function main() {\n"
+                "  return foo(-1);\n"
+                "}\n");
+  ASSERT_TRUE(result.diag.has_errors());
+  ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+              nullptr);
+  ASSERT_TRUE(diagnostic_help_contains(
+      result.diag, diag::kVerifyContradicted,
+      "precondition of 'foo' at this call site"));
+  const FunctionVerification* caller = result.program->verification_for("main");
+  ASSERT_TRUE(caller != nullptr);
+  ASSERT_EQ(caller->obligations.size(), 1u);
+  ASSERT_TRUE(caller->obligations.front().state == ProofState::Contradicted);
+  ASSERT_EQ(caller->obligations.front().contract_scope, "call-site");
+  ASSERT_EQ(caller->obligations.front().location.line, 6u);
+}
+
+TEST(NveContractVerification, CallSitePreconditionUnprovenInCaller) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function foo(int x) {\n"
+                "  verify { require x > 0; }\n"
+                "  return x;\n"
+                "}\n"
+                "int function caller(int n) {\n"
+                "  return foo(n);\n"
+                "}\n"
+                "int function main() {\n"
+                "  return caller(1);\n"
+                "}\n");
+  ASSERT_TRUE(result.diag.has_errors());
+  ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnproven) != nullptr);
+  ASSERT_TRUE(diagnostic_help_contains(
+      result.diag, diag::kVerifyUnproven,
+      "precondition of 'foo' at this call site"));
+  const FunctionVerification* caller =
+      result.program->verification_for("caller");
+  ASSERT_TRUE(caller != nullptr);
+  ASSERT_EQ(caller->obligations.size(), 1u);
+  const Obligation& site = caller->obligations.front();
+  ASSERT_TRUE(site.state == ProofState::Unproven);
+  ASSERT_EQ(site.failure_category, "insufficient_information");
+  ASSERT_EQ(site.contract_scope, "call-site");
+  // `caller` has no preconditions of its own, so main records no call-site
+  // obligation for its call.
+  ASSERT_TRUE(result.program->verification_for("main") == nullptr);
+}
+
+TEST(NveContractVerification, CallSitePreconditionFromCallerAssumptionIsAssumed) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function foo(int x) {\n"
+                "  verify { require x > 0; }\n"
+                "  return x;\n"
+                "}\n"
+                "int function caller(int n) {\n"
+                "  verify { require n > 0; }\n"
+                "  return foo(n);\n"
+                "}\n"
+                "int function main() {\n"
+                "  return caller(1);\n"
+                "}\n");
+  ASSERT_FALSE(result.diag.has_errors());
+  const FunctionVerification* caller =
+      result.program->verification_for("caller");
+  ASSERT_TRUE(caller != nullptr);
+  ASSERT_EQ(caller->obligations.size(), 2u);
+  const Obligation& assumption = caller->obligations[0];
+  const Obligation& site = caller->obligations[1];
+  ASSERT_EQ(assumption.id, 1u);
+  ASSERT_TRUE(assumption.trust == TrustClassification::Assumed);
+  ASSERT_EQ(site.id, 2u);
+  ASSERT_EQ(site.contract_scope, "call-site");
+  ASSERT_TRUE(site.state == ProofState::Proven);
+  // Proven only relative to the caller's assumed precondition.
+  ASSERT_TRUE(site.trust == TrustClassification::Assumed);
+  bool depends = false;
+  for (std::uint64_t id : site.dependencies)
+    if (id == assumption.id) depends = true;
+  ASSERT_TRUE(depends);
+
+  // main discharges caller's precondition with a known argument, so its
+  // call-site obligation is an unconditional proof.
+  const FunctionVerification* main_verification =
+      result.program->verification_for("main");
+  ASSERT_TRUE(main_verification != nullptr);
+  ASSERT_EQ(main_verification->obligations.size(), 1u);
+  const Obligation& main_site = main_verification->obligations.front();
+  ASSERT_EQ(main_site.contract_scope, "call-site");
+  ASSERT_TRUE(main_site.state == ProofState::Proven);
+  ASSERT_TRUE(main_site.trust == TrustClassification::Verified);
+}
+
+TEST(NveContractVerification, CallSitePreconditionAggregateArgument) {
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "struct Pair { int a; int b; }\n"
+                  "int function check(Pair p) {\n"
+                  "  verify { require p.a == 1; }\n"
+                  "  return p.a;\n"
+                  "}\n"
+                  "int function main() {\n"
+                  "  var Pair q = Pair { a: 1, b: 2 };\n"
+                  "  return check(q);\n"
+                  "}\n");
+    ASSERT_FALSE(result.diag.has_errors());
+    const FunctionVerification* caller =
+        result.program->verification_for("main");
+    ASSERT_TRUE(caller != nullptr);
+    ASSERT_EQ(caller->obligations.size(), 1u);
+    ASSERT_TRUE(caller->obligations.front().state == ProofState::Proven);
+    ASSERT_EQ(caller->obligations.front().contract_scope, "call-site");
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "struct Pair { int a; int b; }\n"
+                  "int function check(Pair p) {\n"
+                  "  verify { require p.a == 1; }\n"
+                  "  return p.a;\n"
+                  "}\n"
+                  "int function main() {\n"
+                  "  return check(Pair { a: 1, b: 2 });\n"
+                  "}\n");
+    ASSERT_FALSE(result.diag.has_errors());
+    const FunctionVerification* caller =
+        result.program->verification_for("main");
+    ASSERT_TRUE(caller != nullptr);
+    ASSERT_EQ(caller->obligations.size(), 1u);
+    ASSERT_TRUE(caller->obligations.front().state == ProofState::Proven);
+  }
+}
+
+TEST(NveContractVerification, CallSitePreconditionDeduplicatedInLoop) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function foo(int x) {\n"
+                "  verify { require x > 0; }\n"
+                "  return x;\n"
+                "}\n"
+                "int function caller() {\n"
+                "  var int i = 0;\n"
+                "  while (i < 3) {\n"
+                "    foo(1);\n"
+                "    i = i + 1;\n"
+                "  }\n"
+                "  return i;\n"
+                "}\n"
+                "int function main() {\n"
+                "  return caller();\n"
+                "}\n");
+  ASSERT_FALSE(result.diag.has_errors());
+  const FunctionVerification* caller =
+      result.program->verification_for("caller");
+  ASSERT_TRUE(caller != nullptr);
+  ASSERT_EQ(caller->obligations.size(), 1u);
+  ASSERT_EQ(caller->obligations.front().id, 1u);
+  ASSERT_EQ(caller->obligations.front().contract_scope, "call-site");
+  ASSERT_TRUE(caller->obligations.front().state == ProofState::Proven);
+}
+
+TEST(NveContractVerification, SummaryUnusableWhenContractNotProvenForArguments) {
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function foo(int x) {\n"
+                  "  verify { require x > 0; }\n"
+                  "  return x;\n"
+                  "}\n"
+                  "int function caller(int y) {\n"
+                  "  verify { assert foo(y) == y; }\n"
+                  "  return y;\n"
+                  "}\n"
+                  "int function main() { return 0; }\n");
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnsupported) != nullptr);
+    ASSERT_TRUE(diagnostic_help_contains(
+        result.diag, diag::kVerifyUnsupported,
+        "function precondition is not proven for the summary argument ranges"));
+    const FunctionVerification* caller =
+        result.program->verification_for("caller");
+    ASSERT_TRUE(caller != nullptr);
+    ASSERT_EQ(caller->obligations.size(), 1u);
+    ASSERT_TRUE(caller->obligations.front().state == ProofState::Unsupported);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function f(int x) {\n"
+                  "  verify { require x > 0; ensure result > 10; }\n"
+                  "  return x;\n"
+                  "}\n"
+                  "int function caller(int y) {\n"
+                  "  verify { assert f(5) == 5; }\n"
+                  "  return y;\n"
+                  "}\n"
+                  "int function main() { return 0; }\n");
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnsupported) != nullptr);
+    ASSERT_TRUE(diagnostic_help_contains(
+        result.diag, diag::kVerifyUnsupported,
+        "contract is not proven on every return of the summary"));
+  }
+}
+
+TEST(NveTirIntegrity, CallSiteObligationsSurviveLowering) {
+  DiagnosticEngine diag;
+  auto program = parse_source(
+      "int function foo(int x) {\n"
+      "  verify { require x > 0; }\n"
+      "  return x;\n"
+      "}\n"
+      "int function caller(int n) {\n"
+      "  if (n > 0) { return foo(n); }\n"
+      "  return 0;\n"
+      "}\n"
+      "int function main() { return caller(1); }\n",
+      diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*program));
+  ASSERT_FALSE(diag.has_errors());
+
+  TirBuilder builder(diag);
+  auto module = builder.lower(*program);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  ASSERT_FALSE(diag.has_errors());
+
+  tir::Function* caller_function = nullptr;
+  tir::Function* foo_function = nullptr;
+  for (auto& function : module->functions()) {
+    if (!function) continue;
+    if (function->name() == "caller") caller_function = function.get();
+    if (function->name() == "foo") foo_function = function.get();
+  }
+  ASSERT_TRUE(caller_function != nullptr);
+  ASSERT_TRUE(foo_function != nullptr);
+  ASSERT_TRUE(caller_function->verification() != nullptr);
+  ASSERT_EQ(caller_function->verification()->obligations.size(), 1u);
+  const nve::Obligation& site =
+      caller_function->verification()->obligations.front();
+  ASSERT_EQ(site.contract_scope, "call-site");
+  ASSERT_TRUE(site.state == nve::ProofState::Proven);
+  const nve::Obligation& clause =
+      foo_function->verification()->obligations.front();
+  ASSERT_EQ(site.contract_id, clause.contract_id);
+
+  std::size_t call_site_markers = 0;
+  for (const tir::Op& op : caller_function->operations()) {
+    if (op.kind != tir::OpKind::VerifyObligation) continue;
+    if (op.verification_scope != "call-site") continue;
+    ++call_site_markers;
+    ASSERT_EQ(op.verification_id, static_cast<int>(site.id));
+    ASSERT_EQ(op.verification_contract, site.contract_id);
+  }
+  ASSERT_EQ(call_site_markers, 1u);
+  const std::string printed = print_tir(*module);
+  ASSERT_TRUE(printed.find("scope=call-site") != std::string::npos);
+}
+
 // -------------------------------------------------------------- TIR integrity
 
 TEST(NveTirIntegrity, ObligationMarkersAndTableSurviveLowering) {

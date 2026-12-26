@@ -1,0 +1,11 @@
+int function check(int x) {
+    verify { require x > 0; ensure result > 10; }
+    return x;
+}
+
+int function caller(int y) {
+    verify { assert check(5) == 5; }
+    return y;
+}
+
+int function main() { return 0; }

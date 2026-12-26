@@ -1,0 +1,15 @@
+int function positive(int x) {
+    verify { require x > 0; }
+    return x;
+}
+
+int function caller(int n) {
+    if (false) {
+        return positive(n);
+    }
+    return 0;
+}
+
+int function main() {
+    return caller(1);
+}

@@ -1,0 +1,7 @@
+{
+  "mode": "check",
+  "expect_exit": 0,
+  "expect_stderr_not_contains": [
+    "error[NRQ305"
+  ]
+}

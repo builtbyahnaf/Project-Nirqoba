@@ -294,7 +294,8 @@ struct FunctionAnalysisRuntime {
   std::vector<DeferredRecord> deferred;
   bool unsupported_control_flow = false;
   std::unordered_set<std::uint64_t> assumed_obligation_ids;
-  std::unordered_set<std::string> call_site_obligations;
+  std::set<std::pair<const CallExpr*, const VerifyClause*>>
+      call_site_obligations;
 };
 
 struct ModifiedSet {
@@ -980,6 +981,8 @@ struct StaticVerifier::Impl {
 
   std::unordered_map<std::string, SummaryEntry> summary_cache;
   std::set<std::string> active_summary_symbols;
+  std::unordered_map<const FunctionDecl*, std::vector<const VerifyClause*>>
+      precondition_cache;
   std::size_t cache_hits = 0;
   std::size_t cache_misses = 0;
   std::size_t summaries_computed = 0;
@@ -994,6 +997,9 @@ struct StaticVerifier::Impl {
     std::string path = "entry";
     bool record = true;
     bool dry = false;
+    // False while evaluating contract conditions, whose calls are not part of
+    // the lowered runtime program and must not create call-site obligations.
+    bool call_site_checks = true;
     SummaryState* summary_state = nullptr;
     std::vector<LoopTarget>* loop_stack = nullptr;
     std::set<std::string>* address_taken = nullptr;
@@ -2573,6 +2579,206 @@ struct StaticVerifier::Impl {
     return Value::unknown();
   }
 
+  // Function-scope preconditions of a callee, computed once per declaration.
+  // Calls to clause-free functions take only this cache lookup.
+  const std::vector<const VerifyClause*>& callee_preconditions(
+      const FunctionDecl& declaration) {
+    const auto cached = precondition_cache.find(&declaration);
+    if (cached != precondition_cache.end()) return cached->second;
+    FunctionContracts contracts;
+    if (declaration.has_body())
+      collect_contracts_in_statement(declaration.body(), contracts);
+    auto inserted = precondition_cache.emplace(
+        &declaration, std::move(contracts.preconditions));
+    return inserted.first->second;
+  }
+
+  // Discharge the callee's function-scope preconditions at a call site by
+  // binding its parameters to the caller's abstract argument values. Nothing
+  // is assumed at the call site: an unmet precondition is reported on the
+  // caller, and a summary that cannot prove it becomes unusable.
+  void check_call_preconditions(
+      const CallExpr& call, const FunctionDecl& declaration,
+      const std::string& callee_symbol,
+      const std::vector<const VerifyClause*>& clauses, const State& caller_state,
+      AnalysisContext& ctx) {
+    if (clauses.empty()) return;
+    const bool summary_mode = ctx.summary_state != nullptr && !ctx.dry;
+    const bool record_mode =
+        ctx.record && !ctx.dry && ctx.summary_state == nullptr;
+    if (!summary_mode && !record_mode) return;
+
+    State callee_state;
+    bool arguments_known = true;
+    std::string argument_reason;
+    if (call.arguments().size() != declaration.parameters().size()) {
+      arguments_known = false;
+      argument_reason = "call argument count does not match the declaration";
+    } else {
+      for (std::size_t i = 0; i < declaration.parameters().size(); ++i) {
+        const Parameter& parameter = declaration.parameters()[i];
+        VarState var;
+        var.type = parameter.type;
+        var.initialized = true;
+        var.mutable_binding = true;
+        var.nullable_pointer = false;
+        var.address_taken = false;
+        if (type_is_int_like(var.type)) {
+          var.value = Value::integer_top(int_type_for(var.type));
+        } else if (var.type.is_bool()) {
+          var.value = Value::bool_unknown();
+        } else if (var.type.is_pointer()) {
+          var.value = Value::pointer(true, false);
+        } else {
+          var.value = Value::unknown();
+        }
+        if ((type_is_int_like(var.type) || var.type.is_bool()) &&
+            call.arguments()[i]) {
+          EvalResult argument =
+              eval_expr(*call.arguments()[i], caller_state, ctx);
+          if (argument.unsupported) {
+            arguments_known = false;
+            if (argument_reason.empty())
+              argument_reason =
+                  "call argument " + std::to_string(i + 1) +
+                  " could not be evaluated statically: " +
+                  (argument.unsupported_reason.empty()
+                       ? "unsupported expression"
+                       : argument.unsupported_reason);
+          } else if (type_is_int_like(var.type)) {
+            if (argument.value.kind != Value::Kind::Int) {
+              arguments_known = false;
+              if (argument_reason.empty())
+                argument_reason =
+                    "call argument " + std::to_string(i + 1) +
+                    " is not an integer in the verification analysis";
+            } else {
+              IntRange range = argument.value.range;
+              const IntType target = int_type_for(var.type);
+              if (!(range.type == target)) {
+                bool truncated = false;
+                range = cast_range(range, target, truncated);
+              }
+              var.value = Value::integer(range);
+              var.deps.insert(argument.deps.begin(), argument.deps.end());
+            }
+          } else if (argument.value.kind != Value::Kind::Bool) {
+            arguments_known = false;
+            if (argument_reason.empty())
+              argument_reason =
+                  "call argument " + std::to_string(i + 1) +
+                  " is not a boolean in the verification analysis";
+          } else {
+            var.value = argument.value;
+            var.deps.insert(argument.deps.begin(), argument.deps.end());
+          }
+        } else if (!var.type.is_pointer() &&
+                   (var.type.is_struct() || var.type.is_array()) &&
+                   call.arguments()[i]) {
+          // Passing an aggregate by value copies the tracked state paths into
+          // the callee parameter so the precondition sees the caller's facts.
+          // The callee copy never aliases the caller's mutable binding.
+          std::vector<PendingPathWrite> writes;
+          collect_aggregate_initializer(parameter.name, var.type,
+                                        *call.arguments()[i], caller_state,
+                                        ctx, writes);
+          ensure_state_var(callee_state, parameter.name, parameter.type);
+          for (PendingPathWrite& write : writes) {
+            VarState& dest = ensure_state_var(callee_state, write.key,
+                                              write.type);
+            apply_eval_to_var(dest, write.value);
+            dest.initialized = true;
+          }
+        }
+        callee_state.vars[parameter.name] = std::move(var);
+      }
+    }
+
+    for (const VerifyClause* clause : clauses) {
+      if (clause == nullptr || !clause->condition) continue;
+      if (record_mode && ctx.runtime != nullptr &&
+          !ctx.runtime->call_site_obligations.insert({&call, clause}).second)
+        continue;
+
+      AnalysisContext clause_ctx = ctx;
+      clause_ctx.function = &declaration;
+      clause_ctx.symbol = callee_symbol;
+      clause_ctx.name = declaration.name();
+      clause_ctx.path = "call-site";
+      clause_ctx.record = false;
+      clause_ctx.summary_state = nullptr;
+      clause_ctx.loop_stack = nullptr;
+      clause_ctx.runtime = nullptr;
+      clause_ctx.scoped_frames = nullptr;
+      clause_ctx.old_state = nullptr;
+      clause_ctx.result_active = false;
+      clause_ctx.active_result = EvalResult{};
+      clause_ctx.address_taken = nullptr;
+      clause_ctx.call_site_checks = false;
+
+      ProofOutcome outcome;
+      if (!arguments_known) {
+        outcome.state = ProofState::Unsupported;
+        outcome.category = "unverified_call";
+        outcome.rule = "call_site_argument";
+        outcome.inferred = "not analyzed";
+        outcome.explanation =
+            argument_reason + "; the precondition of '" + declaration.name() +
+            "' cannot be discharged at this call site";
+        outcome.guidance =
+            "pass scalar arguments the static analysis can evaluate, or "
+            "strengthen the caller's state before this call";
+      } else {
+        outcome = prove_condition(*clause->condition, callee_state, clause_ctx);
+        if (!outcome.explanation.empty()) {
+          outcome.explanation =
+              "precondition of '" + declaration.name() +
+              "' at this call site: " + outcome.explanation;
+        }
+      }
+
+      if (summary_mode) {
+        if (outcome.state != ProofState::Proven)
+          mark_summary_unusable(
+              ctx, "precondition of '" + declaration.name() +
+                       "' is not proven for the call arguments in this "
+                       "summary");
+        continue;
+      }
+
+      FunctionVerification& verification =
+          ctx.program->verification_for_or_create(ctx.symbol, ctx.name);
+      Obligation obligation;
+      obligation.id = verification.next_obligation_id++;
+      obligation.kind = ObligationKind::Require;
+      obligation.function_symbol = ctx.symbol;
+      obligation.function_name = ctx.name;
+      // Call-site obligations are positioned at the call expression so the
+      // TIR lowerer can attach the marker to the matching call operation.
+      obligation.location = call.location();
+      obligation.source_text = clause->source_text.empty()
+                                   ? "<expression>"
+                                   : clause->source_text;
+      obligation.type_info =
+          clause->condition->type().is_valid()
+              ? clause->condition->type().to_string()
+              : "bool";
+      obligation.control_flow_context = ctx.path;
+      obligation.contract_scope = "call-site";
+      const SourceLocation clause_location =
+          clause->condition_location.is_valid() ? clause->condition_location
+                                                : clause->location;
+      // The contract identity names the callee's precondition clause, so the
+      // caller's call-site obligation traces back to the callee contract.
+      obligation.contract_id = contract_identity(
+          callee_symbol, "require", "function", clause_location,
+          clause->source_text.empty() ? "<expression>" : clause->source_text);
+      fill_obligation_from_outcome(obligation, outcome, true, &ctx);
+      verification.obligations.push_back(obligation);
+      if (outcome.state != ProofState::Proven) report_failure(obligation);
+    }
+  }
+
   EvalResult eval_call(const CallExpr& call, const State& state,
                        AnalysisContext& ctx) {
     if (call.receiver() != nullptr || call.callee_expr() != nullptr ||
@@ -2621,6 +2827,15 @@ struct StaticVerifier::Impl {
               "' cannot be summarized for a runtime obligation");
       note_summary_eval(ctx, result);
       return result;
+    }
+    if (ctx.call_site_checks && !ctx.dry && !declaration.is_generic() &&
+        (ctx.function == nullptr || !ctx.function->is_comptime())) {
+      const std::vector<const VerifyClause*>& preconditions =
+          callee_preconditions(declaration);
+      if (!preconditions.empty()) {
+        check_call_preconditions(call, declaration, symbol, preconditions,
+                                 state, ctx);
+      }
     }
     // Only scalar parameters are summarized. A pointer or aggregate parameter
     // would require alias/ownership reasoning the summary does not claim.
@@ -3149,7 +3364,9 @@ struct StaticVerifier::Impl {
   ProofOutcome prove_condition(const Expr& condition, const State& state,
                                AnalysisContext& ctx) {
     ProofOutcome outcome;
-    EvalResult evaluated = eval_expr(condition, state, ctx);
+    AnalysisContext condition_ctx = ctx;
+    condition_ctx.call_site_checks = false;
+    EvalResult evaluated = eval_expr(condition, state, condition_ctx);
     outcome.deps = evaluated.deps;
     outcome.inferred = describe_state(condition, state);
     if (evaluated.unsupported) {
@@ -3419,8 +3636,17 @@ struct StaticVerifier::Impl {
                                    AnalysisContext& ctx) {
     if (!state.reachable) return;
     State assumed = state;
-    refine_condition(condition, true, assumed, ctx);
+    refine_contract_condition(condition, true, assumed, ctx);
     if (assumed.reachable) state = std::move(assumed);
+  }
+
+  // Contract conditions are compile-time specifications: evaluating them must
+  // not record call-site obligations for calls the lowering never emits.
+  void refine_contract_condition(const Expr& condition, bool truth, State& state,
+                                 AnalysisContext& ctx) {
+    AnalysisContext refine_ctx = ctx;
+    refine_ctx.call_site_checks = false;
+    refine_condition(condition, truth, state, refine_ctx);
   }
 
   void handle_scoped_invariant_declaration(const VerifyClause& clause,
@@ -3438,7 +3664,7 @@ struct StaticVerifier::Impl {
                               "scoped invariant is not proven in the summary "
                               "argument state");
       } else {
-        refine_condition(*clause.condition, true, state, ctx);
+        refine_contract_condition(*clause.condition, true, state, ctx);
       }
       if (ctx.scoped_frames != nullptr && !ctx.scoped_frames->empty()) {
         ScopedInvariantEntry entry;
@@ -3468,7 +3694,7 @@ struct StaticVerifier::Impl {
     entry.outcome = outcome;
     ctx.scoped_frames->back().entries.push_back(std::move(entry));
     if (outcome.state == ProofState::Proven)
-      refine_condition(*clause.condition, true, state, ctx);
+      refine_contract_condition(*clause.condition, true, state, ctx);
   }
 
   LoopInvariantRuntime* find_loop_invariant(AnalysisContext& ctx,
@@ -3510,7 +3736,7 @@ struct StaticVerifier::Impl {
         mark_summary_unusable(
             ctx, "loop invariant is not proven at its declaration point");
       } else {
-        refine_condition(*clause.condition, true, state, ctx);
+        refine_contract_condition(*clause.condition, true, state, ctx);
       }
       return;
     }
@@ -3526,7 +3752,7 @@ struct StaticVerifier::Impl {
       return;
     }
     if (outcome.state == ProofState::Proven)
-      refine_condition(*clause.condition, true, state, ctx);
+      refine_contract_condition(*clause.condition, true, state, ctx);
   }
 
   std::vector<const VerifyClause*> direct_loop_invariants(
@@ -3593,7 +3819,8 @@ struct StaticVerifier::Impl {
         if (!entry.checked || entry.outcome.state != ProofState::Proven) {
           mark_summary_unusable(ctx, "loop invariant is not proven");
         } else if (exit_state != nullptr && exit_state->reachable) {
-          refine_condition(*entry.clause->condition, true, *exit_state, ctx);
+          refine_contract_condition(*entry.clause->condition, true, *exit_state,
+                                    ctx);
         }
         continue;
       }
@@ -3612,7 +3839,8 @@ struct StaticVerifier::Impl {
           .obligations.push_back(obligation);
       if (entry.outcome.state == ProofState::Proven) {
         if (exit_state != nullptr && exit_state->reachable)
-          refine_condition(*entry.clause->condition, true, *exit_state, ctx);
+          refine_contract_condition(*entry.clause->condition, true, *exit_state,
+                                    ctx);
       } else {
         report_failure(obligation);
       }
@@ -3652,7 +3880,7 @@ struct StaticVerifier::Impl {
         ProofOutcome outcome = prove_condition(*clause.condition, state, ctx);
         if (top_level_precondition) {
           if (outcome.state == ProofState::Proven) {
-            refine_condition(*clause.condition, true, state, ctx);
+            refine_contract_condition(*clause.condition, true, state, ctx);
           } else {
             mark_summary_unusable(
                 ctx, "function precondition is not proven for the summary "
@@ -3662,7 +3890,7 @@ struct StaticVerifier::Impl {
           mark_summary_unusable(
               ctx, "obligation is not proven in the summary argument state");
         } else if (clause.kind == VerifyClauseKind::Require) {
-          refine_condition(*clause.condition, true, state, ctx);
+          refine_contract_condition(*clause.condition, true, state, ctx);
         }
         continue;
       }
@@ -3695,14 +3923,15 @@ struct StaticVerifier::Impl {
           ctx.program->verification_for_or_create(ctx.symbol, ctx.name);
       verification.obligations.push_back(obligation);
       if (outcome.state == ProofState::Proven || assumed_precondition) {
-        refine_condition(*clause.condition, true, state, ctx);
+        refine_contract_condition(*clause.condition, true, state, ctx);
         if (top_level_precondition && ctx.old_state != nullptr) {
           AnalysisContext old_ctx = ctx;
           old_ctx.record = false;
           old_ctx.dry = true;
           old_ctx.summary_state = nullptr;
           old_ctx.old_state = nullptr;
-          refine_condition(*clause.condition, true, *ctx.old_state, old_ctx);
+          refine_contract_condition(*clause.condition, true, *ctx.old_state,
+                                    old_ctx);
         }
         if (clause.kind == VerifyClauseKind::Require) {
           std::set<std::string> names;
@@ -3838,7 +4067,7 @@ struct StaticVerifier::Impl {
           .obligations.push_back(obligation);
       if (entry.outcome.state == ProofState::Proven) {
         if (state.reachable)
-          refine_condition(*entry.clause->condition, true, state, ctx);
+          refine_contract_condition(*entry.clause->condition, true, state, ctx);
       } else {
         report_failure(obligation);
       }

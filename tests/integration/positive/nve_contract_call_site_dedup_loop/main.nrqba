@@ -1,0 +1,17 @@
+int function positive(int x) {
+    verify { require x > 0; }
+    return x;
+}
+
+int function caller() {
+    var int i = 0;
+    while (i < 3) {
+        positive(1);
+        i = i + 1;
+    }
+    return i;
+}
+
+int function main() {
+    return caller();
+}

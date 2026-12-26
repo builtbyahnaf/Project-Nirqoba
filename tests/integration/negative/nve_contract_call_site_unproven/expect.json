@@ -1,0 +1,15 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3050",
+  "expect_stderr_contains": [
+    "require obligation 'x > 0' is unproven",
+    "precondition of 'positive' at this call site",
+    "failure category: insufficient_information",
+    "error[NRQ3050]"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ3051]",
+    "error[NRQ3052]"
+  ]
+}
