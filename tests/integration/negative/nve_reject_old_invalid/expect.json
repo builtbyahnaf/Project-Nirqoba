@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3049",
+  "expect_stderr_contains": [
+    "'old(...)' is only valid in an 'ensure' postcondition or an object-state 'invariant'"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ305"
+  ]
+}
