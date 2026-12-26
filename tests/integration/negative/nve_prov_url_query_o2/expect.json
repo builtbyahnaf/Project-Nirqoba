@@ -1,0 +1,15 @@
+{
+  "mode": "build",
+  "args": ["-O2"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3060",
+  "expect_stderr_contains": [
+    "provenance violation",
+    "user input source",
+    "url.from_parts",
+    "without a network query sanitizer"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ305"
+  ]
+}
