@@ -2,10 +2,12 @@
 
 **Status:** `1.143-beta` foundations validated on Windows x64, with
 `1.147-beta` runtime callback contexts, events and monotonic timers added as
-general-purpose primitives. NirqoTUI is a separate repository/framework; no
-widgets, cell buffers, layout engine, rendering diff, style engine, event loop,
-or framework APIs were added to Nirqoba. No Nirqoba-Graphics functionality was
-duplicated.
+general-purpose primitives, and `1.167-beta` native keyboard/mouse/terminal/
+window input primitives added in core (Windows x64 validated; Linux source-level
+only with native validation deferred). NirqoTUI is a separate
+repository/framework; no widgets, cell buffers, layout engine, rendering diff,
+style engine, event loop, or framework APIs were added to Nirqoba. No
+Nirqoba-Graphics functionality was duplicated.
 
 ## 1. Boundary
 
@@ -20,12 +22,19 @@ Nirqoba owns:
   rollback/`Drop`.
 - Compile-time capability/cfg contracts, with Linux terminal support explicitly
   unavailable by default.
+- `1.167-beta`: native input sources and typed events (`import input;`), a
+  terminal byte-stream parser (keys, Unicode text, mouse, focus, resize, Kitty
+  key events), Win32 console record decoding with raw-mode save/restore, and a
+  feed-driven Win32 window-message decoder. Core interprets input; it does not
+  route or render it.
 
 NirqoTUI owns:
 
 - Terminal backend(s), including the future POSIX `termios`/`ioctl` backend.
-- Input record reading/filtering, key-up/repeat expansion, resize, mouse,
-  focus, bracketed paste and escape-sequence parsing.
+- Its own input queues, routing and policy on top of core events: widget/focus
+  state, filtering/expansion decisions, bracketed-paste interpretation,
+  enabling terminal reporting modes through output sequences, mouse coordinate
+  normalization and any OS read loop that feeds bytes or messages into core.
 - Cell buffers, layout, style model/SGR serializer, color-depth fallback,
   alternate screen, cursor visibility/title, synchronized output and
   single-frame batching.
@@ -99,10 +108,38 @@ Windows-only fixtures (`platforms: ["win32"]`).
 
 ### Input and timing
 
-- Read Windows input with `ReadConsoleInputW` via FFI into a full record
-  layout; handle KEY_EVENT, WINDOW_BUFFER_SIZE_EVENT, MOUSE_EVENT and focus
-  records in your own queue. Filter key-up and expand `repeat_count` in
-  NirqoTUI.
+- For new code, use `import input;` (`docs/input.md`) instead of raw
+  `ReadConsoleInputW`: `Source.open_console()` decodes Windows console records
+  into typed events, `Source.open_terminal()` parses fed UTF-8/VT bytes, and
+  `Source.open_window()` decodes forwarded Win32 messages. Legacy
+  `Terminal.poll_key` remains available and lossy for non-ASCII text.
+- Drain events once per frame with `read_into` into a fixed caller-owned
+  `Event[N]` buffer (no per-event allocation) and route by `event.kind`. Check
+  `sequence` gaps against `overflow_count()`: the queue holds 1024 events and
+  drops the newest when full, so a framework that stalls can see gaps.
+- Treat `EVENT_KEY_DOWN`/`EVENT_KEY_UP` and `EVENT_TEXT` as separate streams:
+  decide in the framework whether text is routed to the focused widget.
+  Console repeat records set `FLAG_REPEAT` and `repeat_count` rather than
+  expanding into copies.
+- On Windows, call `enable_raw()` on a console source when the session needs
+  raw input; it is idempotent, rejects non-console sources, and `Drop`/destroy
+  restores the saved mode (also on runtime shutdown). It does not touch output
+  mode, code page, cursor or alternate screen.
+- For windowed applications, forward messages from your own `WndProc` to
+  `window_feed` and keep the message pump, mouse capture and window creation in
+  the application/framework. The decoder clears tracked modifiers on focus loss
+  and converts wheel coordinates with `ScreenToClient` when an `HWND` is given.
+- Terminal mouse coordinates are reported as carried by the sequence (1-based
+  cells for SGR); window mouse coordinates are client-relative and console
+  coordinates are buffer cells. Normalize to your own logical coordinates in
+  the framework.
+- `EVENT_PASTE` is reserved for a future bracketed-paste implementation; the
+  current parser ignores the paste markers, so pasted text arrives as ordinary
+  events.
+- If you keep your own low-level Win32 read loop instead, `ReadConsoleInputW`
+  via FFI into a full record layout remains available; handle `KEY_EVENT`,
+  `WINDOW_BUFFER_SIZE_EVENT`, `MOUSE_EVENT` and focus records in your own
+  queue. Filter key-up and expand `repeat_count` in NirqoTUI.
 - Use `time.monotonic_ns` and `time.deadline_after_*` for frame deadlines.
 - Wait with `time.wait_handle_until(input_handle, deadline)` or combine a
   native input handle and signal/cancel event; on timeout, render the next
@@ -143,7 +180,13 @@ Windows-only fixtures (`platforms: ["win32"]`).
 
 - **POSIX terminal backend:** no `termios`/`ioctl` backend in `1.143-beta`;
   Linux terminal capability remains off by default. Requirements and exact VM
-  validation commands are recorded in `TODO_FOR_LINUX.md`.
+  validation commands are recorded in `TODO_FOR_LINUX.md`. `1.167-beta` adds a
+  source-level POSIX input backend (`runtime/src/input_linux.cpp`) for
+  `TERMINAL`/`CONSOLE` (raw `termios` on stdin, parsed by the portable VT
+  parser), with native Linux validation deferred; `WINDOW` is Win32-only and
+  reports `ERR_UNSUPPORTED` on Linux.
+- **Bracketed paste:** `EVENT_PASTE` is reserved; paste markers are currently
+  ignored and pasted text arrives as ordinary key/text events.
 - **Language gaps recorded in `docs/TODO.md`:** C `union` declarations,
   C bitfields, pointer-to-integer casts (handles stay opaque pointers), and
   mutable callback context/global state for callbacks.
