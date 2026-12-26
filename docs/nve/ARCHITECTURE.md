@@ -114,41 +114,76 @@ The domain is deterministic and platform-independent (unit suite
 ### Static verifier (`compiler/include/nirqoba/NVE/StaticVerifier.h`, `lib/NVE/StaticVerifier.cpp`)
 
 An abstract interpreter over the typed AST that tracks scalar integer ranges,
-booleans, nullability, and fixed-length string literals per local variable, plus
-path reachability. Key properties:
+booleans, nullability, fixed-length string literals and path-indexed state for
+struct/`self` fields and fixed-array constant indices per local, plus path
+reachability. Key properties:
 
-- Four proof states only: `Proven`, `Contradicted`, `Unproven`, `Unsupported`.
-  An unsupported or unknown value never turns into proof.
+- Four proof states only: `Proven`, `Contradicted`, `Unproven`, `Unsupported`,
+  plus separate `TrustClassification` (`Verified`, `Assumed`, `External`).
+  An unsupported or unknown value never turns into proof, and an assumption is
+  never counted as a proof.
 - Unsupported results carry a category (`unverified_call`,
-  `unsupported_expression`, `unsupported_statement`) and reason through variable
-  state, assignments, and branch joins. Joining branches keeps unsupported
-  state; conflicting categories erase to a generic unsupported reason.
-- Branch conditions refine variables (including negated forms and `&&`/`||`
-  where the domain supports it); else edges receive the negated fact.
-- Loops are analysed with conservative widening; a loop whose bound and
-  increments are exact constants can be resolved, while a dynamic loop leaves
-  unknown values unless a guard proves the fact. Loop invariants are not yet
-  available.
+  `unsupported_expression`, `unsupported_statement`, `mutation_invalidated`)
+  and reason through variable/path state, assignments and branch joins.
+  Joining branches keeps unsupported state; conflicting categories erase to a
+  generic unsupported reason.
+- Branch conditions refine variables and state paths (including negated forms
+  and `&&`/`||` where the domain supports it); else edges receive the negated
+  fact. Postconditions are checked over the merged state at each return.
+- Loops are analysed with conservative widening; exact constant-bound loops can
+  be resolved. Direct loop invariants are checked for base, preservation,
+  `continue`, `break` and exit. Scoped invariants are checked at declaration,
+  normal exit and abrupt exits. Object-state invariants are assumed at method
+  entry and checked at every successful return.
+- `old(...)` reads a shallow snapshot of the abstract entry `State`; no runtime
+  object is copied. `result` is bound to the returned expression while checking
+  `ensure` on each return path.
 - Function summaries evaluate pure scalar user functions over argument ranges.
   Summaries reject pointers, aggregates, external/body-less functions,
-  comptime functions, I/O, panic and unsupported statements. The cache is keyed
-  by symbol and argument ranges and validated by definition/dependency
-  fingerprints; `invalidate_summary` removes dependents.
-- Every obligation records id, kind, function symbol/name, location of the
-  clause keyword, original source expression, `bool` type, control-flow context,
-  dependencies, state, failure category, rule, inferred values, explanation and
-  guidance. Obligations on statically unreachable paths are recorded with
-  `reachable = false` and are vacuously proven.
+  comptime functions, I/O, panic, unsupported statements, and any contract or
+  invariant that is not proven on every return. The cache is keyed by symbol
+  and argument ranges, validated by definition/dependency fingerprints, and
+  recursively invalidated for dependents when an implementation or contract
+  changes. Summaries carry proven preconditions/postconditions and are never
+  trusted when stale or incomplete.
+- Direct call sites discharge callee function-scope preconditions in the
+  caller, producing `call-site` obligations that share the callee clause's
+  `contract_id`. A callee precondition referencing a callee-local binding is an
+  internal obligation at its declaration and is not a call-site contract.
+  Preconditions are cached per declaration; repeated identical call-site
+  obligations in loops are deduplicated. Method/receiver and indirect calls do
+  not discharge preconditions at the call site; their callee clauses remain
+  `Assumed` and callers cannot claim them as proofs.
+- Mutation-aware verification: writes update tracked paths, writes through
+  pointers invalidate address-taken facts (`mutation_invalidated`), and
+  pointer/mutable-reference field access in contract expressions is
+  `unsupported`. External/impure calls in contract paths are rejected as
+  `unsupported`.
+- Every obligation records id, kind, function symbol/name, condition location,
+  original source expression, `bool` type, control-flow context, dependencies,
+  state, failure category, rule, inferred values, explanation, guidance,
+  `contract_id`, `contract_scope` (`function`, `scoped`, `loop`, `object`,
+  `call-site`) and trust. Obligations on statically unreachable paths are
+  recorded with `reachable = false` and are vacuously proven.
+- Ordinary functions without clauses skip contract collection, scope frames,
+  deferred postcondition/invariant state and entry snapshots, so non-verify
+  compilation pays no contract-processing cost.
 
 ### Verification IR (`compiler/include/nirqoba/NVE/VerificationIR.h`, `lib/NVE/VerificationIR.cpp`)
 
 Stage-independent records and a canonical manifest:
 
-- Manifest header `NVE-MANIFEST-V1|<fnv1a64 digest>|<record count>`.
+- Obligation kinds: `Require`, `Assert`, `Ensure`, `Invariant`. Trust:
+  `Verified`, `Assumed`, `External`.
+- Manifest header `NVE-MANIFEST-V2|<fnv1a64 digest>|<record count>`.
 - Records are sorted canonically by obligation `function_symbol` then `id`.
-- Each record has 21 `;`-separated fields; every field byte outside
-  `[A-Za-z0-9_.-]` is percent-encoded so separators and newlines cannot appear
-  inside a field.
+- Each record has 24 `;`-separated fields (including location, proof state,
+  dependencies, explanation/guidance, reachable flag, `contract_id`,
+  `contract_scope` and trust); every field byte outside `[A-Za-z0-9_.-]` is
+  percent-encoded so separators and newlines cannot appear inside a field.
+- `contract_id` is `nve-<fnv1a64>` over function symbol, clause kind, scope,
+  source location and source text, so a clause and its call-site obligations
+  share identity across stages.
 - `decode_manifest` verifies header, digest, field count and encoding;
   `compare_manifests` reports the first missing, extra or changed obligation.
 
