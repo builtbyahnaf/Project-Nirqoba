@@ -1,0 +1,13 @@
+import http;
+import net;
+import tls;
+
+int function main() {
+    let result.Result<http.Response, http.HttpError> fetched =
+        http.get("https://example.com/");
+    let result.Result<tls.TlsStream, tls.TlsError> secure =
+        tls.connect("localhost", 443);
+    let result.Result<net.TcpStream, net.NetError> plain =
+        net.tcp_connect("127.0.0.1", 80);
+    return 0;
+}
