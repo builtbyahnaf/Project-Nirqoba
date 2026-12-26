@@ -1,18 +1,19 @@
-# NVE Threat Model (`1.175-beta`)
+# NVE Threat Model (`1.178-beta`)
 
-This document states what NVE `1.175-beta` protects, what it explicitly does
+This document states what NVE `1.178-beta` protects, what it explicitly does
 not protect, and the assumptions behind the static verification, contract and
-rejection-policy pipeline. The protection scope is the NVE Phase 5 milestone
-(`1.171-beta`); `1.175-beta` is a compiler-correctness maintenance update
-that keeps unreachable-clause markers and non-root-module closure link symbols
-intact through TIR lowering.
+rejection-policy pipeline plus the Phase 6 provenance/taint layer. The
+protection scope is the NVE Phase 5 milestone (`1.171-beta`), the
+`1.175-beta` compiler-correctness maintenance update, and NVE Phase 6
+(provenance and taint engine) introduced in `1.178-beta`.
 
 ## Scope
 
-NVE `1.175-beta` is a **strict static verification** release with function
-contracts and the Phase 5 **static rejection engine**. It proves `require`,
-`assert`, `ensure`, `invariant` and negative `reject`/`forbid` conditions
-written in `verify { ... }` and `reject { ... }` blocks at compile time over a
+NVE `1.178-beta` is a **strict static verification** release with function
+contracts, the Phase 5 **static rejection engine** and the Phase 6
+**compile-time provenance and taint engine**. It proves `require`, `assert`,
+`ensure`, `invariant` and negative `reject`/`forbid` conditions written in
+`verify { ... }` and `reject { ... }` blocks at compile time over a
 conservative integer/boolean/nullability/length and tracked-state-path domain,
 checks postconditions on every applicable successful return, and rejects
 compilation whenever a reachable obligation is not discharged. A rejection
@@ -21,8 +22,16 @@ compile-time contradiction (`NRQ3051`, category `forbidden_state`).
 Function-entry `require` obligations that cannot be established from the body
 are recorded as trust `Assumed` and must be discharged by direct callers; they
 are never counted as proofs, and rejection clauses never get that exemption.
-There is no runtime enforcement, runtime/hybrid rejection policy, provenance or
-taint component.
+
+Phase 6 adds a compile-time-only provenance/taint analysis that classifies
+data origins, propagates provenance through the typed AST (branches, loops,
+aliases, containers, closures, calls, modules, `attempt`/defer and FFI), and
+rejects confirmed source-to-sensitive-sink flows with `NRQ3060` unless a
+reviewed sanitizer for the exact sink context is present. It adds no runtime
+metadata, runtime checks, TIR obligations or verification-table entries, so
+NVE proof/rejection and `NVE-MANIFEST-V3` integrity semantics are unchanged.
+There is no runtime enforcement, runtime/hybrid rejection policy, runtime
+taint tracking or runtime provenance component.
 
 ## Assets
 
@@ -44,6 +53,14 @@ taint component.
 5. **Existing language guarantees.** HMMM + CDMM memory management,
    deterministic ownership, and existing compile/runtime diagnostics remain in
    force.
+6. **Soundness of provenance acceptance.** A value reaching a sensitive sink
+   without the reviewed sanitizer guarantee for that exact context must be
+   reported; unknown/missing/unsupported information must never erase taint or
+   grant safety.
+7. **No provenance overhead in emitted programs.** Provenance facts are
+   compiler analysis state only; no runtime metadata, hidden allocation,
+   duplicate runtime pass, new TIR obligation or manifest table entry is
+   introduced.
 
 ## Trust boundaries and adversaries
 
@@ -54,6 +71,8 @@ taint component.
 | Contract boundary | Callee preconditions, postconditions, invariants and caller arguments | A caller may omit or weaken a precondition; a callee may assume its precondition inside its body or hide an unproven postcondition on one return path; method/indirect calls may bypass call-site discharge |
 | Middle-end / backend | TIR, MLIR and LLVM IR produced by the compiler | A compiler defect or pass that drops, reorders or mutates verification table entries/markers/metadata, including contract metadata, must not silently remove or weaken obligations |
 | Platform/build | Windows x64 host toolchain, optimization levels (`-O0`, `-O2`), debug/release modes | Configuration-dependent behaviour must not change verification results |
+| Provenance engine | Typed AST, source/sink classifications, reviewed sanitizer catalog, function summaries, closure shapes and external/FFI contracts | Can attempt to route untrusted data to a sensitive sink through indirect calls, aliases, containers, closures, branches/loops, `attempt`/defer, cross-module calls, FFI or missing summaries; can confuse sanitizer contexts, use arbitrary functions/transforms as fake sanitizers, smuggle SQL via string concatenation, or exploit unknown provenance |
+| Sanitizer library and catalog | `lib/std/sanitize.nrqba` implementations and reviewed catalog contracts | A sanitizer that does not actually escape its context, or a catalog entry treating a transform/user function as a sanitizer, would grant false safety |
 
 Out of scope as adversaries: a malicious compiler binary, tampered toolchain,
 malicious OS/hardware, or a programmer who edits generated IR by hand. The
@@ -82,18 +101,36 @@ control of the compiler executable.
 | T16 | Unsupported/negated rejection predicate is inverted into a proof, or a forbidden predicate evaluated after mutation/aliasing uses stale facts | `reject_outcome_for` inverts `Proven`/`Contradicted` only, never `Unsupported`/`Unproven`; predicate wrapper rejects unsupported categories; mutation, alias/pointer writes and branch joins update or invalidate state before rejection checks; `if`/`when` conditional policies are rejected with `NRQ2022` rather than partially modeled | `NveRejection.UnsupportedFailClosed`, `NveRejection.MutationInvalidatesAndContradicts`, `negative/nve_reject_alias_pointer_write_unproven`, `negative/nve_reject_conditional_unsupported`, `negative/nve_reject_unsupported_external` |
 | T17 | Rejection clauses bypass scope, type, async/comptime or pipeline integrity rules | Reject/forbid conditions must be `bool`; placement follows local `require`/`assert` (`FunctionScope`/`Loop`/`ScopedBlock`); `old()`/`result` are rejected in reject clauses (`NRQ3049`); async/comptime blocks are rejected before transforms; obligation kind `reject` round-trips through TIR/MLIR/LLVM under `NVE-MANIFEST-V3` tamper checks (`NRQ3053`) | `negative/nve_reject_{type_not_bool,old_invalid,result_invalid,async_context,comptime_context,consistency_*}`, `NveRejection.*` |
 
+| T18 | Untrusted source reaches a sink directly or indirectly (helpers, cross-module/package calls, containers, aliases, closures, `attempt`/defer, FFI) without sanitization | Origins and parameter deps are tracked across assignments, expressions, containers/builders, pointer targets, closure captures/escape, branch/loop fixed points, `attempt` arms, deferred cleanups and summary instantiation; confirmed flows report `NRQ3060` with source, trace, sink and missing guarantee | `negative/nve_prov_{direct_source_sink,indirect_cross_function,branch_join,loop_fixed_point,alias_pointer_write,container_list_flow,closure_capture_mutation,closure_escape,attempt_fallback,deferred_cleanup,cross_module,ffi_external_flow}` |
+| T19 | Missing/unknown/unmodeled provenance silently erases taint or grants safety | Unknown/unmodeled indirect calls, externals, FFI out-parameters, missing bodies and unmodeled library calls add `Unknown`/`Ffi` and unsatisfiable requirements instead of becoming constants; conservative summaries and joins require all paths safe | `negative/nve_prov_unknown_indirect`, `negative/nve_prov_ffi_external_flow`, `negative/nve_prov_cross_module`, `positive/nve_prov_ffi_sanitized` |
+| T20 | Context confusion: an HTML/JS/SQL-identifier sanitizer is reused for a filesystem, shell or SQL-syntax sink | Requirements are per-context; a sanitizer unconditionally satisfies only its registered target context and leaves other contexts governed by transformed input trust | `negative/nve_prov_sanitizer_context_confusion`, `negative/nve_prov_sanitizer_invalidated_by_transform`, `positive/nve_prov_validated_flows` |
+| T21 | Validation, normalization, encoding or an arbitrary user function is mistaken for a sanitizer; a later transform invalidates a sanitizer | Only reviewed `sanitize.*` catalog names grant target-context guarantees; transforms set target requirements to `trust_to_req(input.trust)` and clear prior guarantees; user functions are analyzed from their body | `negative/nve_prov_unreviewed_sanitizer`, `negative/nve_prov_sanitizer_invalidated_by_transform`, `positive/nve_prov_cross_module_safe` |
+| T22 | Externally influenced SQL becomes executable syntax, or legitimate bound values are wrongly rejected | `Database_exec`/`Database_prepare` are `SqlSyntax \| SqlIdentifier` sinks; concatenated/query-text values fail; `Statement_bind_*` is a safe constant API preserving legitimate user values; `sanitize.sql_identifier` satisfies only identifier context; reviewed DB contracts only, no new driver/runtime | `negative/nve_prov_sql_concatenated`, `negative/nve_prov_sql_unsafe_identifier`, `positive/nve_prov_sql_prepared` |
+| T23 | Stale or recursive summaries, closure shape timing or escaping closures hide taint | Summaries are per-declaration, instantiated and applied to actual slots; recursion uses a conservative uncached summary; closure shapes refresh pre-shape summaries and capture values are passed defensively, including escaping closures | `negative/nve_prov_closure_escape`, `negative/nve_prov_closure_capture_mutation`, `positive/nve_prov_validated_flows` |
+| T24 | Provenance analysis weakens or alters NVE proofs, rejection, manifest integrity or runtime behavior | Engine runs after `StaticVerifier`, adds no runtime metadata/TIR obligations/verification-table entries; `NRQ3053`/`NVE-MANIFEST-V3` remain intact; violations fail compilation with `NRQ3060` like a rejection | `negative/nve_prov_verify_integrity_o2`, `positive/nve_prov_manifest_integrity_o2` |
+| T25 | Analysis loops or repeated diagnostics make compilation pathological | Loop analysis uses a muted fixed point with cap 24 and one final unmuted pass; summaries are cached (hit counters exposed) and diagnostics deduplicated by location/sink/context; `NIRQOBA_PROVENANCE_STATS=1` measures elapsed time and entries | `ProvenanceEngine::run`, measurements in `reports/nve-1.178-beta.md` |
+
 ## Explicit non-goals and limits
 
-- **No runtime enforcement.** NVE `1.175-beta` never inserts checks. A condition
+- **No runtime enforcement.** NVE `1.178-beta` never inserts checks. A condition
   that cannot be proven statically — and a forbidden predicate that cannot be
   proven false — is a compile-time error, not a runtime check or rejection.
+  Provenance analysis is likewise compile-time only: it emits no runtime
+  metadata, guards or taint propagation.
 - **No runtime, hybrid or conditional rejection policy.** Rejection is static
   only; `reject runtime/hybrid`, `forbid runtime/hybrid`, conditional
   `reject/forbid ... if|when` and operation-form `reject` are rejected with
   `NRQ2022`, not approximated. No policy engine, allow-list/deny-list runtime
   enforcement or counterexample witness is produced.
-- **No provenance or taint tracking (Phase 6)**, security
-  policies/capabilities/effects, `assume`, or external proof certificates.
+- **Compile-time provenance only, with a reviewed catalog.** Phase 6 tracks
+  the origins/contexts and standard-library APIs listed in
+  `docs/nve/SEMANTICS.md`; HTML/JavaScript rendering sinks, network-query,
+  deserialization, dynamic-code and authentication-boundary sinks are not yet
+  wired to standard-library APIs, and there is no runtime taint enforcement,
+  security policy/capability/effect system, `assume`, or external proof
+  certificate. User-defined wrappers around sinks are only checked through
+  their bodies or conservative unknown behavior; the analysis does not claim a
+  complete security policy language.
 - **No memory-safety proof.** Pointer dereferences, dynamic indexing, mutable
   reference field access, object ownership, borrowing, allocation lifetimes and
   aggregate contents not represented as tracked state paths are rejected as
@@ -119,11 +156,13 @@ control of the compiler executable.
 - **FFI and external functions are unverified.** Any call with no body is
   `unsupported/unverified_call` unless it is a recognised builtin with an exact
   model; external/impure calls in contract paths are unsupported.
-- **Windows x64 only.** Linux is not validated for `1.175-beta`; macOS is out
+- **Windows x64 only.** Linux is not validated for `1.178-beta`; macOS is out
   of scope. `TODO_FOR_LINUX.md` records the deferred work. The `1.175-beta`
-  Windows x64 qualification passes 91/91 `Nve` unit tests and 143/143 `nve_*`
-  integration fixtures (51 positive, 92 negative), including the two
-  unreachable-clause marker fixtures and non-root-module closure fixtures.
+  Windows x64 qualification remains historical (91/91 `Nve` unit tests and
+  143/143 `nve_*` integration fixtures). Phase 6 `1.178-beta` adds 26
+  `nve_prov_*` integration fixtures (20 negative, 6 positive); all 26 pass on
+  Windows x64, and a targeted 66-fixture legacy regression batch passes
+  66/66. No native Linux run has been performed for `1.178-beta`.
 - **Residual risk:** a defect in the verifier's modeling of an expression,
   contract scoping/caching, or the integrity checks is a correctness bug, not a
   designed bypass; unit, integration, adversarial and integrity tests are the
