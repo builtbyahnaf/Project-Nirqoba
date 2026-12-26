@@ -1,0 +1,6 @@
+extern int function external(int x);
+
+int function main() {
+    verify { reject external(5) == 5; }
+    return 0;
+}

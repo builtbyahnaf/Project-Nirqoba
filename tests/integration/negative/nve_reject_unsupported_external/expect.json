@@ -1,0 +1,15 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3052",
+  "expect_stderr_contains": [
+    "reject obligation 'external(5) == 5' is unsupported",
+    "proof status: unsupported",
+    "failure category: unverified_call",
+    "error[NRQ3052]"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ3050]",
+    "error[NRQ3051]"
+  ]
+}
