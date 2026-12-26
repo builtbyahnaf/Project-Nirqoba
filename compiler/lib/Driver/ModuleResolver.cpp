@@ -192,13 +192,21 @@ vector<unique_ptr<ModuleUnit>> ModuleResolver::resolve(
     const auto& imports = it->second->ast->imports();
     for (const auto& imp : imports) {
       // A dotted import is a package submodule when the full dotted spelling
-      // has an exact module mapping; otherwise it keeps the legacy meaning of
-      // a selective import from the first segment.
-      const bool submodule_import =
-          imp->is_dotted() && !imp->is_path_import() &&
-          module_mappings_.count(imp->dotted_path()) != 0;
-      const string target_mod =
-          submodule_import ? imp->dotted_path() : imp->module_name();
+      // has an exact module mapping. Without a mapping, a two-segment spelling
+      // keeps the legacy meaning of a selective import from the first segment
+      // (`import module.item;`); a deeper dotted path cannot name a single
+      // item, so report the full module as missing rather than misdiagnosing
+      // it as an item of the first segment.
+      const bool dotted_import = imp->is_dotted() && !imp->is_path_import();
+      const bool submodule_import = dotted_import &&
+                                    module_mappings_.count(imp->dotted_path()) != 0;
+      const bool nested_dotted_missing =
+          dotted_import && !submodule_import &&
+          imp->dotted_path().find('.', imp->dotted_path().find('.') + 1) !=
+              string::npos;
+      const string target_mod = submodule_import || nested_dotted_missing
+                                    ? imp->dotted_path()
+                                    : imp->module_name();
 
       const filesystem::path target_file =
           find_module_file(target_mod, it->second->file_path,
