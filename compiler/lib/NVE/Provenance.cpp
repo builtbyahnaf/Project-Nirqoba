@@ -1,0 +1,3921 @@
+#include "nirqoba/NVE/Provenance.h"
+
+#include <algorithm>
+#include <cctype>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <optional>
+#include <sstream>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace nirq {
+
+namespace nve {
+
+namespace {
+
+constexpr std::uint64_t bit_for(std::size_t index) {
+  return index < 64 ? (1ULL << index) : 0ULL;
+}
+
+std::uint64_t bits_of(std::uint64_t mask) { return mask; }
+
+std::string join_names(const std::vector<std::string>& parts,
+                       const std::string& sep) {
+  std::string out;
+  for (const std::string& part : parts) {
+    if (part.empty()) continue;
+    if (!out.empty()) out += sep;
+    out += part;
+  }
+  return out;
+}
+
+std::string context_name(ContextMask ctx) {
+  if (ctx == Context::SqlSyntax) return "SQL syntax";
+  if (ctx == Context::SqlIdentifier) return "SQL identifier";
+  if (ctx == Context::SqlValue) return "SQL value";
+  if (ctx == Context::HtmlText) return "HTML text";
+  if (ctx == Context::HtmlAttribute) return "HTML attribute";
+  if (ctx == Context::JavaScript) return "JavaScript";
+  if (ctx == Context::ShellArgument) return "shell argument";
+  if (ctx == Context::ProcessProgram) return "process program";
+  if (ctx == Context::FilesystemPath) return "filesystem path";
+  if (ctx == Context::NetworkDestination) return "network destination";
+  if (ctx == Context::NetworkQuery) return "network query";
+  if (ctx == Context::Deserialization) return "deserialization";
+  if (ctx == Context::DynamicCode) return "dynamic code";
+  if (ctx == Context::AuthBoundary) return "authentication boundary";
+  if (ctx == Context::MemoryIndex) return "memory index";
+  return "sensitive context";
+}
+
+std::vector<std::string> context_names(ContextMask mask) {
+  std::vector<std::string> names;
+  for (int i = 0; i < static_cast<int>(kContextCount); ++i) {
+    const ContextMask bit = 1u << i;
+    if ((mask & bit) != 0) names.push_back(context_name(bit));
+  }
+  return names;
+}
+
+std::string contexts_to_string(ContextMask mask) {
+  std::vector<std::string> names = context_names(mask);
+  if (names.empty()) return "sensitive context";
+  if (names.size() == 1) return names[0];
+  return join_names(names, " or ");
+}
+
+std::string origins_to_string(OriginMask mask) {
+  static const std::pair<OriginMask, const char*> names[] = {
+      {Origin::Constant, "constant"},
+      {Origin::UserInput, "user input"},
+      {Origin::NetworkInput, "network input"},
+      {Origin::FilesystemInput, "filesystem input"},
+      {Origin::DatabaseResult, "database result"},
+      {Origin::Environment, "environment"},
+      {Origin::ExternalLibrary, "external library"},
+      {Origin::Ffi, "FFI"},
+      {Origin::Secret, "secret"},
+      {Origin::SerializedData, "serialized data"},
+      {Origin::ProcessOutput, "process output"},
+      {Origin::Unknown, "unknown"},
+  };
+  std::vector<std::string> parts;
+  const OriginMask meaningful = mask & ~Origin::Constant;
+  const OriginMask shown = meaningful != 0 ? meaningful : (mask & Origin::All);
+  for (const auto& entry : names) {
+    if ((shown & entry.first) != 0) parts.push_back(entry.second);
+  }
+  if (parts.empty()) return "untrusted input";
+  return join_names(parts, ", ");
+}
+
+std::string build_trace(const Provenance& p) {
+  if (p.trace.empty()) return "value";
+  return p.trace;
+}
+
+std::string append_trace(const std::string& trace, const std::string& step) {
+  if (step.empty()) return trace;
+  if (trace.empty()) return step;
+  if (trace == step) return trace;
+  if (trace.size() + step.size() + 3 > 150) return "multiple transformations";
+  return trace + " + " + step;
+}
+
+std::string merge_traces(const std::string& a, const std::string& b) {
+  if (a.empty()) return b;
+  if (b.empty()) return a;
+  if (a == b) return a;
+  if (a.find(b) != std::string::npos) return a;
+  if (b.find(a) != std::string::npos) return b;
+  if (a.size() + b.size() + 3 > 150) return "multiple transformations";
+  return a + " + " + b;
+}
+
+Requirement normalize_requirement(Requirement r) {
+  if (!r.unconditional && !r.unsatisfiable && r.safe_reqs == 0 &&
+      r.trusted_reqs == 0) {
+    r.unconditional = true;
+  }
+  return r;
+}
+
+Requirement and_req(const Requirement& a_in, const Requirement& b_in) {
+  Requirement a = normalize_requirement(a_in);
+  Requirement b = normalize_requirement(b_in);
+  if (a.unconditional) return b;
+  if (b.unconditional) return a;
+  if (a.unsatisfiable || b.unsatisfiable) {
+    return Requirement::unsatisfiable_req();
+  }
+  Requirement out;
+  out.unconditional = false;
+  out.unsatisfiable = false;
+  out.safe_reqs = a.safe_reqs | b.safe_reqs;
+  out.trusted_reqs = a.trusted_reqs | b.trusted_reqs;
+  return normalize_requirement(out);
+}
+
+Requirement or_req_alternatives(const Requirement& a, const Requirement& b) {
+  // Not used as a requirement operation: sink alternatives are evaluated
+  // separately. Kept here for completeness of the algebra only if needed.
+  (void)a;
+  (void)b;
+  return Requirement::unsatisfiable_req();
+}
+
+TrustFormula trust_and(const TrustFormula& a, const TrustFormula& b) {
+  if (a.kind == TrustFormula::Kind::Impossible ||
+      b.kind == TrustFormula::Kind::Impossible) {
+    return TrustFormula::impossible();
+  }
+  if (a.kind == TrustFormula::Kind::Params &&
+      b.kind == TrustFormula::Kind::Params) {
+    return TrustFormula::from_params(a.params | b.params);
+  }
+  if (a.kind == TrustFormula::Kind::Params) return a;
+  if (b.kind == TrustFormula::Kind::Params) return b;
+  return TrustFormula::always();
+}
+
+Requirement trust_to_req(const TrustFormula& trust) {
+  switch (trust.kind) {
+    case TrustFormula::Kind::Always:
+      return Requirement::unconditional_req();
+    case TrustFormula::Kind::Impossible:
+      return Requirement::unsatisfiable_req();
+    case TrustFormula::Kind::Params:
+      return normalize_requirement(Requirement::trusted_from(trust.params));
+  }
+  return Requirement::unsatisfiable_req();
+}
+
+Provenance join_provenance(const Provenance& a, const Provenance& b);
+
+void join_into(Provenance& into, const Provenance& other) {
+  into = join_provenance(into, other);
+}
+
+Provenance make_constant_value(const std::string& what) {
+  Provenance p;
+  p.origins = Origin::Constant;
+  p.origin_deps = 0;
+  p.trust = TrustFormula::always();
+  for (Requirement& req : p.reqs) req = Requirement::unconditional_req();
+  p.unknown = false;
+  p.sensitive = false;
+  p.trace = what.empty() ? "constant" : what;
+  return p;
+}
+
+Provenance make_source_value(OriginMask origin, const std::string& what) {
+  Provenance p;
+  p.origins = origin;
+  p.origin_deps = 0;
+  p.trust = TrustFormula::impossible();
+  for (Requirement& req : p.reqs) req = Requirement::unsatisfiable_req();
+  p.unknown = origin == Origin::Unknown;
+  p.sensitive = (origin & (Origin::Secret | Origin::DatabaseResult |
+                           Origin::UserInput | Origin::NetworkInput)) != 0;
+  p.trace = what.empty() ? origins_to_string(origin) : what;
+  return p;
+}
+
+Provenance make_unknown_value(const std::string& what) {
+  Provenance p = make_source_value(Origin::Unknown, what);
+  p.unknown = true;
+  return p;
+}
+
+std::optional<Provenance> find_field(const Provenance& p,
+                                     const std::string& key) {
+  for (const auto& field : p.fields) {
+    if (field.first == key) return field.second;
+  }
+  return std::nullopt;
+}
+
+void set_field(Provenance& p, const std::string& key, Provenance value) {
+  for (auto& field : p.fields) {
+    if (field.first == key) {
+      field.second = std::move(value);
+      return;
+    }
+  }
+  p.fields.emplace_back(key, std::move(value));
+}
+
+Provenance transform_value(const Provenance& input, const std::string& what) {
+  Provenance out = input;
+  for (std::size_t i = 0; i < kContextCount; ++i) {
+    out.reqs[i] = and_req(input.reqs[i], trust_to_req(input.trust));
+  }
+  out.trace = append_trace(input.trace, what);
+  out.fields.clear();
+  out.targets.clear();
+  return out;
+}
+
+Provenance concat_values(const std::vector<Provenance>& values,
+                         const std::string& what, bool add_trust_req) {
+  if (values.empty()) return make_constant_value(what);
+  Provenance out;
+  out.origins = 0;
+  out.origin_deps = 0;
+  out.trust = TrustFormula::always();
+  for (Requirement& req : out.reqs) req = Requirement::unconditional_req();
+  out.unknown = false;
+  out.sensitive = false;
+  std::string trace;
+  for (const Provenance& value : values) {
+    out.origins |= value.origins;
+    out.origin_deps |= value.origin_deps;
+    out.trust = trust_and(out.trust, value.trust);
+    for (std::size_t i = 0; i < kContextCount; ++i) {
+      out.reqs[i] = and_req(out.reqs[i], value.reqs[i]);
+      if (add_trust_req) {
+        out.reqs[i] = and_req(out.reqs[i], trust_to_req(value.trust));
+      }
+    }
+    out.unknown = out.unknown || value.unknown;
+    out.sensitive = out.sensitive || value.sensitive;
+    for (int target : value.targets) {
+      if (std::find(out.targets.begin(), out.targets.end(), target) ==
+          out.targets.end()) {
+        out.targets.push_back(target);
+      }
+    }
+    trace = merge_traces(trace, value.trace);
+  }
+  if ((out.origins & ~Origin::Constant) == 0) out.origins = Origin::Constant;
+  out.trace = append_trace(trace, what);
+  return out;
+}
+
+Provenance sanitize_value(const Provenance& input, ContextMask ctx,
+                          const std::string& name) {
+  Provenance out = input;
+  for (std::size_t i = 0; i < kContextCount; ++i) {
+    if (i < 32 && (ctx & (1u << i)) != 0) {
+      out.reqs[i] = Requirement::unconditional_req();
+    } else {
+      out.reqs[i] = normalize_requirement(trust_to_req(input.trust));
+    }
+  }
+  out.trust = input.trust;
+  out.trace = append_trace(input.trace, name);
+  out.fields.clear();
+  out.targets.clear();
+  return out;
+}
+
+bool same_provenance(const Provenance& a, const Provenance& b) {
+  if (a.origins != b.origins || a.origin_deps != b.origin_deps ||
+      a.unknown != b.unknown || a.sensitive != b.sensitive ||
+      a.trace != b.trace || a.function_reference != b.function_reference ||
+      a.function_symbol != b.function_symbol) {
+    return false;
+  }
+  if (a.trust.kind != b.trust.kind || a.trust.params != b.trust.params) {
+    return false;
+  }
+  for (std::size_t i = 0; i < kContextCount; ++i) {
+    const Requirement& x = a.reqs[i];
+    const Requirement& y = b.reqs[i];
+    if (x.unconditional != y.unconditional || x.unsatisfiable != y.unsatisfiable ||
+        x.safe_reqs != y.safe_reqs || x.trusted_reqs != y.trusted_reqs) {
+      return false;
+    }
+  }
+  if (a.targets != b.targets) return false;
+  if (a.fields.size() != b.fields.size()) return false;
+  for (std::size_t i = 0; i < a.fields.size(); ++i) {
+    if (a.fields[i].first != b.fields[i].first ||
+        !same_provenance(a.fields[i].second, b.fields[i].second)) {
+      return false;
+    }
+  }
+  if (static_cast<bool>(a.closure) != static_cast<bool>(b.closure)) return false;
+  if (a.closure) {
+    if (a.closure->generated_symbol != b.closure->generated_symbol ||
+        a.closure->c_function_symbol != b.closure->c_function_symbol ||
+        a.closure->owner != b.closure->owner ||
+        a.closure->captures.size() != b.closure->captures.size()) {
+      return false;
+    }
+    for (std::size_t i = 0; i < a.closure->captures.size(); ++i) {
+      const ClosureBinding& x = a.closure->captures[i];
+      const ClosureBinding& y = b.closure->captures[i];
+      if (x.name != y.name || x.field_name != y.field_name ||
+          x.slot != y.slot || x.by_cell != y.by_cell) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+Provenance join_provenance(const Provenance& a, const Provenance& b) {
+  Provenance out;
+  out.origins = a.origins | b.origins;
+  out.origin_deps = a.origin_deps | b.origin_deps;
+  out.trust = trust_and(a.trust, b.trust);
+  for (std::size_t i = 0; i < kContextCount; ++i) {
+    out.reqs[i] = and_req(a.reqs[i], b.reqs[i]);
+  }
+  out.unknown = a.unknown || b.unknown;
+  out.sensitive = a.sensitive || b.sensitive;
+  out.trace = merge_traces(a.trace, b.trace);
+  for (int target : a.targets) out.targets.push_back(target);
+  for (int target : b.targets) {
+    if (std::find(out.targets.begin(), out.targets.end(), target) ==
+        out.targets.end()) {
+      out.targets.push_back(target);
+    }
+  }
+  // Field merge: fields present on both sides join; fields present on only one
+  // side are joined with the other value's overall provenance conservatively.
+  for (const auto& field : a.fields) {
+    const auto other = find_field(b, field.first);
+    if (other) {
+      set_field(out, field.first, join_provenance(field.second, *other));
+    } else {
+      set_field(out, field.first, join_provenance(field.second, b));
+    }
+  }
+  for (const auto& field : b.fields) {
+    if (find_field(a, field.first)) continue;
+    set_field(out, field.first, join_provenance(a, field.second));
+  }
+  const bool same_closure =
+      a.closure && b.closure &&
+      a.closure->generated_symbol == b.closure->generated_symbol &&
+      a.closure->c_function_symbol == b.closure->c_function_symbol;
+  if (a.closure && b.closure) {
+    if (same_closure) out.closure = a.closure;
+  } else if (a.closure) {
+    out.closure = a.closure;
+  } else if (b.closure) {
+    out.closure = b.closure;
+  }
+  if ((a.closure && !b.closure) || (b.closure && !a.closure) ||
+      (a.closure && b.closure && !same_closure)) {
+    out.closure.reset();
+    out.origins |= Origin::Unknown;
+    out.unknown = true;
+    out.trust = TrustFormula::impossible();
+    for (Requirement& req : out.reqs) req = Requirement::unsatisfiable_req();
+  }
+  if (a.function_reference && b.function_reference &&
+      a.function_symbol == b.function_symbol) {
+    out.function_reference = true;
+    out.function_symbol = a.function_symbol;
+  } else if (a.function_reference != b.function_reference ||
+             (a.function_reference && b.function_reference &&
+              a.function_symbol != b.function_symbol)) {
+    out.function_reference = false;
+    out.function_symbol.clear();
+    out.origins |= Origin::Unknown;
+    out.unknown = true;
+    out.trust = TrustFormula::impossible();
+    for (Requirement& req : out.reqs) req = Requirement::unsatisfiable_req();
+  }
+  if ((out.origins & ~Origin::Constant) == 0) out.origins = Origin::Constant;
+  return out;
+}
+
+Requirement substitute_requirement(const Requirement& formal, ContextMask ctx,
+                                   const std::array<Requirement, kContextCount>&)
+{
+  (void)ctx;
+  return normalize_requirement(formal);
+}
+
+Requirement instantiate_requirement(
+    const Requirement& formal, std::size_t ctx_index,
+    const std::vector<Provenance>& actuals) {
+  Requirement result = normalize_requirement(formal);
+  if (result.unconditional) return result;
+  if (result.unsatisfiable) return result;
+  Requirement out = Requirement::unconditional_req();
+  bool any = false;
+  for (std::size_t i = 0; i < actuals.size() && i < 64; ++i) {
+    const std::uint64_t bit = 1ULL << i;
+    if ((result.safe_reqs & bit) != 0) {
+      out = and_req(out, actuals[i].reqs[ctx_index]);
+      any = true;
+    }
+    if ((result.trusted_reqs & bit) != 0) {
+      out = and_req(out, trust_to_req(actuals[i].trust));
+      any = true;
+    }
+  }
+  if (!any) return Requirement::unconditional_req();
+  return normalize_requirement(out);
+}
+
+}  // namespace
+
+Provenance::Provenance() = default;
+
+Provenance Provenance::constant(const std::string& what) {
+  return make_constant_value(what);
+}
+
+Provenance Provenance::source(OriginMask origin, const std::string& what) {
+  return make_source_value(origin, what);
+}
+
+Provenance Provenance::unknown_value(const std::string& what) {
+  return make_unknown_value(what);
+}
+
+Provenance Provenance::parameter(std::size_t index, const std::string& name) {
+  Provenance p;
+  p.origins = 0;
+  p.origin_deps = bit_for(index);
+  p.trust = TrustFormula::from_params(bit_for(index));
+  for (Requirement& req : p.reqs) req = Requirement::safe_from(bit_for(index));
+  p.unknown = false;
+  p.sensitive = false;
+  p.trace = name.empty() ? ("parameter #" + std::to_string(index))
+                         : ("parameter '" + name + "'");
+  return p;
+}
+
+// ----------------------------------------------------------------- contract catalog
+
+namespace {
+
+struct SinkSpec {
+  int arg = 0;  // -1 means the method receiver.
+  ContextMask ctx = 0;
+};
+
+struct MutationSpec {
+  enum class Kind { Append, Set, Reset };
+  int target = 0;  // -1 receiver
+  int value = -1;  // -1 receiver, -2 none
+  Kind kind = Kind::Append;
+};
+
+struct Contract {
+  enum class ResultKind {
+    Constant,
+    PassArg,
+    PassPointeeArg,
+    ConcatArgs,
+    TransformArgs,
+    Source,
+    Sanitize,
+  };
+  ResultKind result = ResultKind::Constant;
+  int pass_arg = 0;
+  OriginMask source_origin = 0;
+  ContextMask sanitize_ctx = 0;
+  std::vector<SinkSpec> sinks;
+  std::vector<MutationSpec> mutations;
+};
+
+Contract constant_contract() {
+  Contract c;
+  c.result = Contract::ResultKind::Constant;
+  return c;
+}
+
+Contract transform_contract() {
+  Contract c;
+  c.result = Contract::ResultKind::TransformArgs;
+  return c;
+}
+
+Contract pass_arg_contract(int arg) {
+  Contract c;
+  c.result = Contract::ResultKind::PassArg;
+  c.pass_arg = arg;
+  return c;
+}
+
+Contract pass_pointee_contract(int arg) {
+  Contract c;
+  c.result = Contract::ResultKind::PassPointeeArg;
+  c.pass_arg = arg;
+  return c;
+}
+
+Contract concat_contract() {
+  Contract c;
+  c.result = Contract::ResultKind::ConcatArgs;
+  return c;
+}
+
+Contract source_contract(OriginMask origin) {
+  Contract c;
+  c.result = Contract::ResultKind::Source;
+  c.source_origin = origin;
+  return c;
+}
+
+Contract sanitize_contract(ContextMask ctx) {
+  Contract c;
+  c.result = Contract::ResultKind::Sanitize;
+  c.sanitize_ctx = ctx;
+  return c;
+}
+
+Contract& sink(Contract& c, int arg, ContextMask ctx) {
+  c.sinks.push_back(SinkSpec{arg, ctx});
+  return c;
+}
+
+Contract& mutate(Contract& c, int target, int value,
+                 MutationSpec::Kind kind = MutationSpec::Kind::Append) {
+  c.mutations.push_back(MutationSpec{target, value, kind});
+  return c;
+}
+
+std::string normalize_symbol_suffix(std::string symbol) {
+  for (char& ch : symbol) {
+    if (ch == '/') ch = '.';
+    if (ch == ':') ch = '.';
+  }
+  // Strip a generic instance suffix such as `list_push__uint8` or
+  // `list_push<uint8>`.
+  const std::size_t angle = symbol.find('<');
+  if (angle != std::string::npos) symbol = symbol.substr(0, angle);
+  const std::size_t double_under = symbol.find("__");
+  if (double_under != std::string::npos) {
+    symbol = symbol.substr(0, double_under);
+  }
+  return symbol;
+}
+
+std::string replace_last_dot(std::string symbol, char ch) {
+  const std::size_t dot = symbol.rfind('.');
+  if (dot != std::string::npos) symbol[dot] = ch;
+  return symbol;
+}
+
+std::string replace_all_dots(std::string symbol, char ch) {
+  for (char& c : symbol) {
+    if (c == '.') c = ch;
+  }
+  return symbol;
+}
+
+std::string last_segment(const std::string& symbol) {
+  const std::size_t dot = symbol.rfind('.');
+  return dot == std::string::npos ? symbol : symbol.substr(dot + 1);
+}
+
+std::unordered_map<std::string, Contract> build_contracts() {
+  std::unordered_map<std::string, Contract> table;
+  auto add = [&](const std::string& name, Contract contract) {
+    table[name] = std::move(contract);
+  };
+  auto add_transform = [&](const std::string& name) {
+    add(name, transform_contract());
+  };
+  auto add_constant = [&](const std::string& name) {
+    add(name, constant_contract());
+  };
+  auto add_pass = [&](const std::string& name, int arg) {
+    add(name, pass_arg_contract(arg));
+  };
+  auto add_sanitize = [&](const std::string& name, ContextMask ctx) {
+    add(name, sanitize_contract(ctx));
+  };
+
+  // Context-specific sanitizers.
+  add_sanitize("sanitize.html_text", Context::HtmlText);
+  add_sanitize("sanitize.html_attribute", Context::HtmlAttribute);
+  add_sanitize("sanitize.js_string", Context::JavaScript);
+  add_sanitize("sanitize.sql_identifier", Context::SqlIdentifier);
+  add_sanitize("sanitize.path_segment", Context::FilesystemPath);
+  add_sanitize("sanitize.shell_argument", Context::ShellArgument);
+
+  // SQLite database and statement operations.
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    add("sqlite.Database_open", c);
+  }
+  add_constant("sqlite.Database_open_memory");
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::SqlSyntax | Context::SqlIdentifier);
+    add("sqlite.Database_exec", c);
+    add("sqlite.Database_prepare", c);
+  }
+  add_constant("sqlite.Database_begin_tx");
+  add_constant("sqlite.Database_commit");
+  add_constant("sqlite.Database_rollback");
+  add_constant("sqlite.Database_last_insert_rowid");
+  add_constant("sqlite.Database_changes");
+  add_constant("sqlite.Database_close");
+  add_constant("sqlite.Database_drop");
+  for (const char* name : {
+           "sqlite.Statement_bind_int", "sqlite.Statement_bind_int64",
+           "sqlite.Statement_bind_double", "sqlite.Statement_bind_text",
+           "sqlite.Statement_bind_blob", "sqlite.Statement_bind_null",
+           "sqlite.Statement_bind_text_copy", "sqlite.Statement_bind_int32",
+           "sqlite.Statement_bind_bool", "sqlite.Statement_step",
+           "sqlite.Statement_reset", "sqlite.Statement_clear_bindings",
+           "sqlite.Statement_finalize", "sqlite.Statement_drop"}) {
+    add_constant(name);
+  }
+  for (const char* name : {
+           "sqlite.Statement_col_count", "sqlite.Statement_col_name",
+           "sqlite.Statement_col_is_null", "sqlite.Statement_col_int",
+           "sqlite.Statement_col_int32", "sqlite.Statement_col_int64",
+           "sqlite.Statement_col_double", "sqlite.Statement_col_text",
+           "sqlite.Statement_col_blob", "sqlite.Statement_col_bytes"}) {
+    add(name, source_contract(Origin::DatabaseResult));
+  }
+
+  // Process creation and output.
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::ProcessProgram);
+    add("process.Command_new", c);
+  }
+  add_constant("process.current_executable");
+  add_constant("process.stdio_inherit");
+  add_constant("process.stdio_pipe");
+  add_constant("process.stdio_null");
+  add_constant("process.stdio_stream");
+  add_constant("process.stream_stdin");
+  add_constant("process.stream_stdout");
+  add_constant("process.stream_stderr");
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::ShellArgument);
+    add("process.Command_arg", c);
+    add("process.Command_args", c);
+  }
+  add_constant("process.Command_inherit_environment");
+  add_constant("process.Command_set_env");
+  add_constant("process.Command_remove_env");
+  add_constant("process.Command_set_stdio");
+  add_constant("process.Command_clear_stdin");
+  add_constant("process.Command_spawn");
+  add_pass("process.Command_run", -1);
+  add_pass("process.Command_output_file", -1);
+  add("process.Command_output_file_path", pass_arg_contract(-1));
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    add("process.Command_working_directory", c);
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 1, Context::FilesystemPath);
+    add("process.Command_set_output_file", c);
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    add("process.Command_redirect_stdout", c);
+    add("process.Command_redirect_stderr", c);
+  }
+  add("process.run", source_contract(Origin::ProcessOutput));
+  add("process_contract_dummy", constant_contract());
+  for (const char* name : {
+           "process.Process_stdout_text", "process.Process_stderr_text",
+           "process.Process_stdout_bytes", "process.Process_stderr_bytes",
+           "process.Process_read_stream_bytes", "process.Process_read_stdout_bytes",
+           "process.Process_read_stderr_bytes", "process.Output_stdout",
+           "process.Output_stderr", "process.Output_stdout_bytes",
+           "process.Output_stderr_bytes", "process.StreamChunk_byte_at",
+           "process.StreamChunk_bytes", "process.Process_read_stream_text"}) {
+    add(name, source_contract(Origin::ProcessOutput));
+  }
+  for (const char* name : {
+           "process.Process_wait", "process.Process_wait_timeout",
+           "process.Process_is_running", "process.Process_exit_status",
+           "process.Process_terminate", "process.Process_terminate_tree",
+           "process.Process_write_stdin", "process.Process_write_stdin_text",
+           "process.Process_close_stdin", "process.Process_close",
+           "process.Process_stdout_truncated", "process.Process_stderr_truncated",
+           "process.ExitStatus_success", "process.StreamChunk_length",
+           "process.Process_stdin", "process.Process_stdout", "process.Process_stderr"}) {
+    add_constant(name);
+  }
+
+  // Filesystem sources and path sinks.
+  for (const char* name : {"fs.read_text", "fs.read_bytes", "fs.list_dir",
+                           "fs.walk", "fs.read_dir"}) {
+    Contract c = source_contract(Origin::FilesystemInput);
+    sink(c, 0, Context::FilesystemPath);
+    add(name, c);
+  }
+  add_constant("fs.current_dir");
+  add_constant("fs.temp_dir");
+  add_constant("fs.create_temp_dir");
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    add("fs.create_temp_file", c);
+  }
+  for (const char* name : {
+           "fs.write_text", "fs.write_bytes", "fs.write_atomic",
+           "fs.write_text_atomic", "fs.append_text", "fs.append_bytes",
+           "fs.remove_file", "fs.remove_dir", "fs.remove_dir_all",
+           "fs.create_dir", "fs.create_dir_all", "fs.exists", "fs.is_file",
+           "fs.is_dir", "fs.link_count", "fs.metadata", "fs.modified_time_ms",
+           "fs.set_readonly", "fs.file_type", "fs.open_file",
+           "fs.File_open", "fs.truncate"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    add(name, c);
+  }
+  for (const char* name : {"fs.rename", "fs.copy_file", "fs.move_file",
+                           "fs.same_file"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    sink(c, 1, Context::FilesystemPath);
+    add(name, c);
+  }
+
+  // Environment.
+  add("env.args", source_contract(Origin::Environment));
+  add("env.entries", source_contract(Origin::Environment));
+  add("env.var", source_contract(Origin::Environment));
+  add_constant("env.exists");
+  add_constant("env.set");
+  add_constant("env.remove");
+  add_constant("env.exit");
+
+  // HTTP client and server.
+  {
+    Contract c = source_contract(Origin::NetworkInput);
+    sink(c, 0, Context::NetworkDestination);
+    add("http.get", c);
+    add("http.post_text", c);
+    add("http.open", c);
+    add("http.open_with_client", c);
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 1, Context::NetworkDestination);
+    add("http.request_create", c);
+    add("http.Request_create", c);
+    add("http.Request_create_with_client", c);
+  }
+  add("http.send", source_contract(Origin::NetworkInput));
+  add("http.Client_send", source_contract(Origin::NetworkInput));
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::NetworkDestination);
+    add("http.Client_send_to", c);
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    add("http.Request_set_body_file", c);
+  }
+  add_constant("http.Request_set_body_text");
+  add_constant("http.Request_set_body_bytes");
+  add_constant("http.Request_add_query");
+  add_constant("http.Request_set_header");
+  add_constant("http.Request_add_header");
+  add_constant("http.Request_set_follow_redirects");
+  add_constant("http.Request_set_max_redirects");
+  add_constant("http.Request_set_limits");
+  add_constant("http.Request_set_timeouts");
+  add_constant("http.Headers_create");
+  add_constant("http.Headers_add");
+  add_constant("http.Headers_set");
+  add_constant("http.Client_create");
+  add_constant("http.Client_create_with_custom_ca");
+  add_constant("http.Client_close");
+  for (const char* name : {
+           "http.Response_text", "http.Response_header",
+           "http.Response_header_value_at", "http.Response_header_name_at",
+           "http.Response_status_code", "http.Response_reason_phrase",
+           "http.Response_final_url_text", "http.Response_body_bytes",
+           "http.Response_copy_body", "http.Response_is_success",
+           "http.Response_is_redirect", "http.Response_header_count",
+           "http.HttpStream_read_chunk", "http.HttpStream_read_all",
+           "http.HttpStream_status_code", "http.HttpStream_header",
+           "http.DownloadResult_path", "http.bytes_to_text"}) {
+    add(name, source_contract(Origin::NetworkInput));
+  }
+  {
+    Contract c = source_contract(Origin::NetworkInput);
+    sink(c, 0, Context::NetworkDestination);
+    sink(c, 2, Context::FilesystemPath);
+    add("http.download_to_file", c);
+  }
+  add_constant("http.is_valid_header_name");
+  add_constant("http.is_valid_header_value");
+  add_constant("http.is_supported_method");
+
+  // Network sockets and destinations.
+  for (const char* name : {
+           "net.TcpStream_connect", "net.tcp_connect", "net.tcp_connect_timeout",
+           "net.TcpStream_bind", "net.UdpSocket_bind", "net.UdpSocket_send_to",
+           "net.UdpSocket_send_text_to", "net.resolve", "net.resolve_family",
+           "net.parse_socket_address"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::NetworkDestination);
+    add(name, c);
+  }
+  for (const char* name : {
+           "net.TcpStream_read", "net.TcpStream_read_with_timeout",
+           "net.UdpSocket_receive_from", "net.TcpStream_write",
+           "net.TcpStream_write_text", "net.TcpStream_close",
+           "net.UdpSocket_close", "net.UdpSocket_receive_text_from",
+           "net.tls_connect", "net.TcpStream_peer_address"}) {
+    if (std::string(name).find("read") != std::string::npos ||
+        std::string(name).find("receive") != std::string::npos ||
+        std::string(name).find("peer") != std::string::npos) {
+      add(name, source_contract(Origin::NetworkInput));
+    } else {
+      add_constant(name);
+    }
+  }
+
+  // JSON serialization and accessors.
+  add("json.parse", source_contract(Origin::SerializedData));
+  add("json.parse_with_depth", source_contract(Origin::SerializedData));
+  {
+    Contract c = source_contract(Origin::SerializedData);
+    sink(c, 0, Context::FilesystemPath);
+    add("json.parse_file", c);
+  }
+  add_constant("json.JsonDocument_create");
+  add_constant("json.JsonDocument_make_null");
+  add_constant("json.JsonDocument_make_array");
+  add_constant("json.JsonDocument_make_object");
+  auto add_doc_value_mutator = [&](const char* name, int value_arg) {
+    Contract c = constant_contract();
+    mutate(c, -1, value_arg, MutationSpec::Kind::Append);
+    add(name, c);
+  };
+  add_doc_value_mutator("json.JsonDocument_make_string", 0);
+  add_doc_value_mutator("json.JsonDocument_make_string_owned", 0);
+  add_doc_value_mutator("json.JsonDocument_make_int", 0);
+  add_doc_value_mutator("json.JsonDocument_make_number", 0);
+  add_doc_value_mutator("json.JsonDocument_make_bool", 0);
+  {
+    Contract c = constant_contract();
+    mutate(c, -1, 1, MutationSpec::Kind::Append);
+    add("json.JsonDocument_array_push", c);
+    add("json.JsonDocument_object_set", c);
+    add("json.JsonDocument_object_set_owned", c);
+  }
+  for (const char* name : {
+           "json.JsonDocument_root", "json.JsonDocument_node_count",
+           "json.JsonDocument_kind", "json.JsonDocument_is_null",
+           "json.JsonDocument_is_bool", "json.JsonDocument_is_number",
+           "json.JsonDocument_is_integer", "json.JsonDocument_is_string",
+           "json.JsonDocument_is_array", "json.JsonDocument_is_object",
+           "json.JsonDocument_as_bool", "json.JsonDocument_as_number",
+           "json.JsonDocument_as_int", "json.JsonDocument_as_string",
+           "json.JsonDocument_len", "json.JsonDocument_first_child_of",
+           "json.JsonDocument_next_sibling_of", "json.JsonDocument_entry_key",
+           "json.JsonDocument_get", "json.JsonDocument_has_key",
+           "json.JsonDocument_at", "json.JsonDocument_key_at",
+           "json.JsonDocument_value_at", "json.JsonDocument_stringify",
+           "json.JsonDocument_stringify_node", "json.JsonDocument_stringify_pretty",
+           "json.JsonDocument_try_stringify", "json.stringify",
+           "json.stringify_pretty", "json.stringify_node", "json.try_stringify"}) {
+    add(name, pass_arg_contract(-1));
+  }
+  add_constant("json.JsonDocument_set_root");
+  add_constant("json.JsonDocument_object_remove");
+
+  // Containers and builders.
+  add_constant("list.list_new");
+  add_constant("list.list_grow");
+  add_constant("list.list_len");
+  add_constant("list.list_capacity");
+  add_constant("list.list_is_empty");
+  add_constant("list.list_free");
+  {
+    Contract c = constant_contract();
+    mutate(c, 0, 1, MutationSpec::Kind::Append);
+    add("list.list_push", c);
+    add("list.list_insert", c);
+    add("list.list_extend", c);
+  }
+  {
+    Contract c = constant_contract();
+    mutate(c, 0, 2, MutationSpec::Kind::Append);
+    add("list.list_set", c);
+  }
+  {
+    Contract c = constant_contract();
+    mutate(c, 0, -2, MutationSpec::Kind::Reset);
+    add("list.list_clear", c);
+  }
+  for (const char* name : {"list.list_get", "list.list_get_checked",
+                           "list.list_index_of", "list.list_at",
+                           "list.list_first", "list.list_last", "list.list_pop",
+                           "list.list_remove"}) {
+    add(name, pass_pointee_contract(0));
+  }
+  add_constant("string_builder.new");
+  add_constant("string_builder.free");
+  {
+    Contract c = constant_contract();
+    mutate(c, 0, 1, MutationSpec::Kind::Append);
+    add("string_builder.append", c);
+    add("string_builder.append_range", c);
+    add("string_builder.append_byte", c);
+  }
+  {
+    Contract c = constant_contract();
+    mutate(c, 0, 1, MutationSpec::Kind::Append);
+    add("string_builder.push_byte", c);
+  }
+  add("string_builder.build", pass_arg_contract(0));
+
+  // Text and path helpers are transformations, never sanitizers.
+  add("string.join", concat_contract());
+  add("path.join", concat_contract());
+  add("path.join_all", concat_contract());
+  for (const char* name : {
+           "string.trim_start", "string.trim_end", "string.substring",
+           "string.to_lower", "string.to_upper", "string.replace",
+           "string.split", "string.index_of", "string.starts_with",
+           "string.ends_with", "string.parse_int", "string.parse_float",
+           "string.code_points", "string.code_points_owned",
+           "string.at", "string.from_int", "string.from_float",
+           "string.from_bool", "string.from_char", "string.from_code_point",
+           "path.normalize", "path.basename", "path.dirname", "path.stem",
+           "path.extension", "path.with_extension", "path.absolute",
+           "path.relative", "path.drive", "path.is_absolute", "path.is_unc",
+           "url.percent_encode", "url.percent_encode_path",
+           "url.percent_encode_query", "url.percent_decode", "url.parse",
+           "url.parse_with_depth", "url.format", "url.from_parts",
+           "url.resolve", "url.is_valid_host", "url.clone",
+           "result.result_unwrap_or", "option.option_unwrap_or",
+           "result.unwrap_or", "option.unwrap_or"}) {
+    add_transform(name);
+  }
+  add("string.at", pass_pointee_contract(0));
+  add_constant("time.sleep_ms");
+  add_constant("time.now_ms");
+  add_constant("time.monotonic_ms");
+  add_constant("print");
+  add_constant("println");
+  add("input", source_contract(Origin::UserInput));
+  add_constant("static_assert");
+  add_constant("gc.collect");
+  add_constant("process_contract_dummy");
+  return table;
+}
+
+}  // namespace
+
+
+// ----------------------------------------------------------------- engine state
+
+struct Binding {
+  int slot = -1;
+  Type type;
+};
+
+struct Scope {
+  std::unordered_map<std::string, Binding> bindings;
+  std::vector<const Expr*> cleanups;
+};
+
+struct State {
+  std::vector<Provenance> slots;
+  std::vector<Provenance> pointees;
+  std::vector<Scope> scopes;
+  bool reachable = true;
+};
+
+struct AliasRef {
+  std::vector<int> storages;
+  std::vector<std::string> path;
+  bool valid = false;
+};
+
+struct ClosureShape {
+  std::vector<ClosureBinding> captures;
+  bool has_env = false;
+};
+
+struct LoopFrame {
+  bool is_loop = false;
+  std::vector<State> break_states;
+  std::vector<State> continue_states;
+};
+
+struct AttemptFrame {
+  bool is_group = false;
+  bool has_value = false;
+  Provenance value;
+  std::vector<State> resolved_states;
+  bool has_bubbled = false;
+  Provenance bubbled_error;
+  std::vector<State> bubbled_states;
+};
+
+struct ProvenanceEngine::Impl {
+  DiagnosticEngine& diagnostics;
+  std::unordered_map<std::string, const FunctionDecl*> symbols;
+  std::unordered_map<const FunctionDecl*, std::string> declaration_symbols;
+  std::unordered_map<std::string, Contract> contracts;
+  std::unordered_map<const FunctionDecl*, FunctionSummary> summaries;
+  std::unordered_set<const FunctionDecl*> analyzing;
+  std::unordered_map<std::string, ClosureShape> closure_shapes;
+  std::unordered_set<const FunctionDecl*> summaries_without_shape;
+  std::unordered_set<std::string> reported;
+  std::unordered_set<const FunctionDecl*> called_decls;
+  std::unordered_map<const FunctionDecl*, std::unordered_set<const FunctionDecl*>>
+      call_edges;
+  std::size_t functions_analyzed = 0;
+  std::size_t summaries_computed = 0;
+  std::size_t summary_cache_hits = 0;
+  std::size_t violations_reported = 0;
+  std::size_t diagnostics_checked = 0;
+  double elapsed_ms = 0.0;
+
+  struct Analyzer;
+
+  Impl(DiagnosticEngine& diagnostics_in,
+       std::unordered_map<std::string, const FunctionDecl*> symbols_in,
+       std::unordered_map<const FunctionDecl*, std::string> symbols_by_decl)
+      : diagnostics(diagnostics_in),
+        symbols(std::move(symbols_in)),
+        declaration_symbols(std::move(symbols_by_decl)),
+        contracts(build_contracts()) {}
+
+  const FunctionDecl* declaration_for(const std::string& symbol,
+                                      const std::string& spelling) const;
+  const Contract* find_contract(const std::string& symbol,
+                                const std::string& spelling) const;
+  static bool is_library_decl(const FunctionDecl* decl);
+  std::string symbol_of(const FunctionDecl* decl) const;
+  FunctionSummary ensure_summary(const FunctionDecl* decl,
+                                 const std::string& hint_symbol);
+  void record_edge(const FunctionDecl* caller, const FunctionDecl* callee);
+  void report_violation(const SinkObligation& obligation,
+                        const SourceLocation& location, bool muted);
+  std::string format_message(const SinkObligation& obligation) const;
+  void report_root_obligation(const SinkObligation& obligation,
+                              const std::string& function_name);
+  bool is_generated_symbol(const std::string& symbol) const;
+  void run(std::vector<Program*> programs);
+  void fill_obligation_metadata(SinkObligation& obligation,
+                                const Provenance& value,
+                                const std::string& sink_name,
+                                const SourceLocation& location) const;
+};
+
+namespace {
+
+constexpr int kReceiverArg = -1;
+
+bool type_is_pointer_like(const Type& type) {
+  return type.is_pointer() || type.is_readonly_reference() ||
+         type.is_managed_pointer();
+}
+
+bool type_needs_pointer_effect(const Parameter& parameter) {
+  return type_is_pointer_like(parameter.type) || parameter.borrowed ||
+         parameter.mutable_borrow || parameter.shared || parameter.out;
+}
+
+std::string variant_name_for_tag(const Type& type, int tag) {
+  if (!type.is_valid() || !type.is_adt()) return {};
+  for (const AdtVariant& variant : type.adt_variants()) {
+    if (variant.tag == tag) return variant.name;
+  }
+  return {};
+}
+
+std::string payload_field_name(const std::string& variant, int index) {
+  return variant + ":" + std::to_string(index);
+}
+
+std::string upper_ascii(std::string text) {
+  for (char& ch : text) {
+    ch = static_cast<char>(
+        std::toupper(static_cast<unsigned char>(ch)));
+  }
+  return text;
+}
+
+bool looks_secret_name(const std::string& name) {
+  const std::string upper = upper_ascii(name);
+  static const char* markers[] = {"SECRET", "TOKEN", "PASSWORD",
+                                  "PASSWD", "CREDENTIAL", "PRIVATE"};
+  for (const char* marker : markers) {
+    if (upper.find(marker) != std::string::npos) return true;
+  }
+  return false;
+}
+
+Provenance without_fields(const Provenance& value) {
+  Provenance out = value;
+  out.fields.clear();
+  return out;
+}
+
+Provenance join_overall_keep_fields(const Provenance& base,
+                                    const Provenance& added,
+                                    std::vector<std::pair<std::string, Provenance>> fields) {
+  Provenance out = join_provenance(without_fields(base), without_fields(added));
+  out.fields = std::move(fields);
+  if (base.closure) out.closure = base.closure;
+  if (base.function_reference) {
+    out.function_reference = base.function_reference;
+    out.function_symbol = base.function_symbol;
+  }
+  if (added.closure && !base.closure) {
+    out.closure = added.closure;
+    out.origins |= Origin::Unknown;
+    out.unknown = true;
+  }
+  if (added.function_reference && !base.function_reference) {
+    out.function_reference = added.function_reference;
+    out.function_symbol = added.function_symbol;
+  }
+  for (int target : base.targets) {
+    if (std::find(out.targets.begin(), out.targets.end(), target) ==
+        out.targets.end()) {
+      out.targets.push_back(target);
+    }
+  }
+  return out;
+}
+
+Provenance read_field_path(const Provenance& base,
+                           const std::vector<std::string>& path,
+                           std::size_t index) {
+  if (index >= path.size()) return base;
+  const std::string& key = path[index];
+  if (key == "elem:*") {
+    Provenance joined = Provenance::constant("element");
+    bool any = false;
+    for (const auto& field : base.fields) {
+      if (field.first.rfind("elem:", 0) == 0) {
+        joined = any ? join_provenance(joined, field.second) : field.second;
+        any = true;
+      }
+    }
+    if (!any) joined = transform_value(base, "element access");
+    return read_field_path(joined, path, index + 1);
+  }
+  auto found = find_field(base, key);
+  Provenance next = found ? *found
+                          : transform_value(base, "member '" + key + "'");
+  return read_field_path(next, path, index + 1);
+}
+
+Provenance write_field_path(const Provenance& base,
+                            const std::vector<std::string>& path,
+                            std::size_t index, const Provenance& value) {
+  if (index >= path.size()) return value;
+  const std::string& key = path[index];
+  std::vector<std::pair<std::string, Provenance>> fields = base.fields;
+  if (key == "elem:*") {
+    bool any = false;
+    for (auto& field : fields) {
+      if (field.first.rfind("elem:", 0) == 0) {
+        field.second = write_field_path(field.second, path, index + 1, value);
+        any = true;
+      }
+    }
+    if (!any) {
+      fields.emplace_back("elem:*", write_field_path(
+                                        Provenance::constant("element"), path,
+                                        index + 1, value));
+    }
+  } else {
+    bool updated = false;
+    for (auto& field : fields) {
+      if (field.first == key) {
+        field.second = write_field_path(field.second, path, index + 1, value);
+        updated = true;
+        break;
+      }
+    }
+    if (!updated) {
+      fields.emplace_back(key, write_field_path(Provenance::constant("field"),
+                                                path, index + 1, value));
+    }
+  }
+  return join_overall_keep_fields(base, value, std::move(fields));
+}
+
+}  // namespace
+
+const FunctionDecl* ProvenanceEngine::Impl::declaration_for(
+    const std::string& symbol, const std::string& spelling) const {
+  auto try_lookup = [&](const std::string& key) -> const FunctionDecl* {
+    if (key.empty()) return nullptr;
+    auto it = symbols.find(key);
+    if (it != symbols.end()) return it->second;
+    return nullptr;
+  };
+  if (const FunctionDecl* decl = try_lookup(symbol)) return decl;
+  if (const FunctionDecl* decl = try_lookup(spelling)) return decl;
+  const std::string ns = normalize_symbol_suffix(symbol);
+  const std::string np = normalize_symbol_suffix(spelling);
+  if (const FunctionDecl* decl = try_lookup(ns)) return decl;
+  if (const FunctionDecl* decl = try_lookup(np)) return decl;
+  if (const FunctionDecl* decl = try_lookup(replace_last_dot(ns, '_')))
+    return decl;
+  if (const FunctionDecl* decl = try_lookup(replace_all_dots(ns, '_')))
+    return decl;
+  if (const FunctionDecl* decl = try_lookup(replace_last_dot(np, '_')))
+    return decl;
+  if (const FunctionDecl* decl = try_lookup(replace_all_dots(np, '_')))
+    return decl;
+  if (const FunctionDecl* decl = try_lookup(last_segment(ns))) return decl;
+  if (const FunctionDecl* decl = try_lookup(last_segment(np))) return decl;
+  return nullptr;
+}
+
+const Contract* ProvenanceEngine::Impl::find_contract(
+    const std::string& symbol, const std::string& spelling) const {
+  auto try_lookup = [&](const std::string& key) -> const Contract* {
+    if (key.empty()) return nullptr;
+    auto it = contracts.find(key);
+    if (it != contracts.end()) return &it->second;
+    return nullptr;
+  };
+  if (const Contract* c = try_lookup(symbol)) return c;
+  if (const Contract* c = try_lookup(spelling)) return c;
+  const std::string ns = normalize_symbol_suffix(symbol);
+  const std::string np = normalize_symbol_suffix(spelling);
+  if (const Contract* c = try_lookup(ns)) return c;
+  if (const Contract* c = try_lookup(np)) return c;
+  if (const Contract* c = try_lookup(replace_last_dot(ns, '_'))) return c;
+  if (const Contract* c = try_lookup(replace_all_dots(ns, '_'))) return c;
+  if (const Contract* c = try_lookup(replace_last_dot(np, '_'))) return c;
+  if (const Contract* c = try_lookup(replace_all_dots(np, '_'))) return c;
+  if (const Contract* c = try_lookup(last_segment(ns))) return c;
+  if (const Contract* c = try_lookup(last_segment(np))) return c;
+  return nullptr;
+}
+
+bool ProvenanceEngine::Impl::is_library_decl(const FunctionDecl* decl) {
+  if (decl == nullptr) return false;
+  std::string file = decl->location().file;
+  for (char& ch : file) {
+    if (ch == '\\') ch = '/';
+  }
+  return file.find("lib/std/") != std::string::npos ||
+         file.find("lib/sqlite/") != std::string::npos ||
+         file.rfind("lib/", 0) == 0;
+}
+
+std::string ProvenanceEngine::Impl::symbol_of(
+    const FunctionDecl* decl) const {
+  if (decl == nullptr) return {};
+  auto it = declaration_symbols.find(decl);
+  if (it != declaration_symbols.end()) return it->second;
+  if (decl->has_link_symbol()) return decl->link_symbol();
+  return decl->name();
+}
+
+bool ProvenanceEngine::Impl::is_generated_symbol(
+    const std::string& symbol) const {
+  return symbol.rfind("__nrq_closure_", 0) == 0 ||
+         symbol.rfind("__nrq_fn_thunk_", 0) == 0 ||
+         symbol.rfind("__nrq_async_", 0) == 0;
+}
+
+void ProvenanceEngine::Impl::fill_obligation_metadata(
+    SinkObligation& obligation, const Provenance& value,
+    const std::string& sink_name, const SourceLocation& location) const {
+  obligation.sink = sink_name;
+  obligation.value_trace = build_trace(value);
+  obligation.value_origins = value.origins;
+  obligation.value_param_deps = value.origin_deps;
+  obligation.location = location;
+}
+
+std::string ProvenanceEngine::Impl::format_message(
+    const SinkObligation& obligation) const {
+  std::string sources = origins_to_string(obligation.value_origins);
+  if ((obligation.value_origins & ~Origin::Constant) == 0 &&
+      obligation.value_param_deps != 0) {
+    sources = "untrusted input";
+  }
+  std::string contexts = obligation.context_name.empty()
+                             ? contexts_to_string(obligation.context)
+                             : obligation.context_name;
+  std::string trace = obligation.value_trace.empty()
+                          ? "value"
+                          : obligation.value_trace;
+  return "provenance violation: " + sources + " source reaches sink '" +
+         obligation.sink + "' through " + trace + " without a " + contexts +
+         " sanitizer (missing " + contexts + " sanitizer guarantee)";
+}
+
+void ProvenanceEngine::Impl::report_violation(
+    const SinkObligation& obligation, const SourceLocation& location,
+    bool muted) {
+  if (muted) return;
+  const SourceLocation& loc =
+      location.is_valid() ? location : obligation.location;
+  std::string key = loc.file + ":" + std::to_string(loc.offset) + ":" +
+                    std::to_string(loc.line) + ":" +
+                    std::to_string(loc.column) + ":" + obligation.sink + ":" +
+                    std::to_string(obligation.context);
+  if (!reported.insert(key).second) return;
+  ++diagnostics_checked;
+  ++violations_reported;
+  diagnostics.error(diag::kProvenanceViolation, loc, format_message(obligation));
+  (void)loc;
+}
+
+void ProvenanceEngine::Impl::record_edge(const FunctionDecl* caller,
+                                         const FunctionDecl* callee) {
+  if (caller == nullptr || callee == nullptr) return;
+  called_decls.insert(callee);
+  call_edges[caller].insert(callee);
+}
+
+void ProvenanceEngine::Impl::report_root_obligation(
+    const SinkObligation& obligation, const std::string& function_name) {
+  SinkObligation copy = obligation;
+  if ((copy.value_origins & ~Origin::Constant) == 0) {
+    copy.value_origins = 0;
+    if (copy.value_param_deps == 0) copy.value_param_deps = ~std::uint64_t{0};
+    if (copy.value_trace.empty() ||
+        copy.value_trace.find("parameter") == std::string::npos) {
+      copy.value_trace = "parameter input of '" + function_name + "'";
+    }
+  }
+  // Any parameter bit that reaches a sink is untrusted for a root function.
+  for (std::size_t i = 0; i < kContextCount; ++i) {
+    if (copy.context & (1u << i)) {
+      Requirement& req = copy.reqs[i];
+      if (!req.unconditional) {
+        copy.value_param_deps |= req.safe_reqs | req.trusted_reqs;
+      }
+    }
+  }
+  report_violation(copy, copy.location, false);
+}
+
+
+struct ProvenanceEngine::Impl::Analyzer {
+  Impl& owner;
+  const FunctionDecl* decl = nullptr;
+  std::string symbol;
+  State state;
+  std::size_t next_slot = 0;
+  std::size_t next_pointee = 0;
+  Provenance return_acc;
+  bool has_return = false;
+  bool return_is_void = false;
+  std::vector<SinkObligation> obligations;
+  std::size_t fixed_violations = 0;
+  bool muted = false;
+  std::vector<LoopFrame*> loop_frames;
+  std::vector<AttemptFrame*> attempt_frames;
+  bool saw_goto = false;
+  bool goto_conservative = false;
+  std::unordered_map<const void*, int> decl_slots;
+  std::unordered_map<std::string, std::vector<State>> goto_label_states;
+  std::vector<Provenance> initial_slots;
+  std::vector<Provenance> initial_pointees;
+  ClosureShape* shape = nullptr;
+
+  Analyzer(Impl& owner_in, const FunctionDecl* decl_in, std::string symbol_in);
+
+  void ensure_state(State& s);
+  int new_slot();
+  int new_pointee();
+  Binding* lookup_binding(State& s, const std::string& name);
+  int slot_for_decl(const void* key);
+  void bind_new(State& s, const void* key, const std::string& name,
+                const Provenance& value, const Type& type);
+  void bind_existing(State& s, const std::string& name, int slot,
+                     const Type& type);
+  void push_scope(State& s);
+  void pop_scope(State& s);
+  Provenance storage_value(State& s, int id);
+  void storage_assign(State& s, int id, const Provenance& value);
+  void join_state(State& target, const State& other);
+  bool states_equal(const State& a, const State& b) const;
+  bool constant_int(const Expr& expr, long long& out) const;
+  bool literal_string(const Expr& expr, std::string& out) const;
+  bool is_constant_value(const Provenance& value) const;
+
+  AliasRef resolve_lvalue(const Expr& expr, State& s);
+  AliasRef deref_alias(const AliasRef& operand_lv, State& s);
+  Provenance read_lvalue(const AliasRef& lv, State& s);
+  void write_lvalue(const AliasRef& lv, const Provenance& value, State& s,
+                    bool strong = true);
+  Provenance deref_prov(const Provenance& value, State& s);
+  Provenance make_pointer(const AliasRef& lv);
+
+  Provenance eval_expr(const Expr& expr, State& s);
+  Provenance eval_binary(const BinaryExpr& expr, State& s);
+  Provenance eval_member(const MemberAccessExpr& expr, State& s);
+  Provenance eval_index(const IndexExpr& expr, State& s);
+  Provenance eval_closure(const ClosureExpr& expr, State& s);
+  Provenance eval_match_expr(const MatchExpr& expr, State& s);
+  Provenance eval_attempt_expr(const AttemptExpr& expr, State& s);
+  Provenance eval_arm_body(const Stmt* body, State& s);
+
+  Provenance eval_call(const CallExpr& call, State& s);
+  Provenance apply_contract(const CallExpr& call, const Contract& contract,
+                            const std::vector<Provenance>& explicit_args,
+                            const Provenance& receiver,
+                            bool runtime_receiver,
+                            const std::vector<AliasRef>& explicit_lvalues,
+                            const AliasRef& receiver_lvalue, State& s);
+  void apply_mutation(const MutationSpec& mutation, int target_expr,
+                      bool receiver_target,
+                      const std::vector<Provenance>& explicit_args,
+                      const Provenance& receiver,
+                      const std::vector<AliasRef>& explicit_lvalues,
+                      const AliasRef& receiver_lvalue, State& s,
+                      const Provenance& appended,
+                      bool has_appended);
+  Provenance call_user(const CallExpr& call, const FunctionDecl* callee,
+                       const std::string& callee_symbol,
+                       std::vector<Provenance>& actuals,
+                       std::vector<std::vector<int>>& actual_targets,
+                       State& s,
+                       const std::vector<ClosureBinding>* closure_captures,
+                       const AliasRef* closure_lvalue);
+  Provenance instantiate_provenance(
+      const Provenance& formal, const std::vector<Provenance>& actuals,
+      const std::string& callee_symbol);
+  SinkObligation instantiate_obligation(
+      const SinkObligation& formal, const std::vector<Provenance>& actuals,
+      bool& satisfied) const;
+  void apply_summary_effects(
+      const FunctionSummary& summary,
+      const std::vector<Provenance>& actuals,
+      const std::vector<std::vector<int>>& actual_targets, State& s,
+      const std::vector<ClosureBinding>* closure_captures,
+      const AliasRef* closure_lvalue);
+  void check_sink(const Provenance& value, ContextMask mask,
+                  const std::string& sink_name,
+                  const SourceLocation& location);
+
+  void bind_pattern(const Pattern* pattern, const Provenance& subject,
+                    State& s);
+  void bind_is_bindings(const IsExpr& test, const Provenance& subject,
+                        State& s);
+  void exec_stmt(const Stmt& stmt, State& s);
+  void exec_block(const BlockStmt& block, State& s);
+  FunctionSummary finish();
+};
+
+ProvenanceEngine::Impl::Analyzer::Analyzer(Impl& owner_in,
+                                           const FunctionDecl* decl_in,
+                                           std::string symbol_in)
+    : owner(owner_in), decl(decl_in), symbol(std::move(symbol_in)) {
+  state.scopes.emplace_back();
+  return_is_void = decl != nullptr && decl->return_type().is_void();
+
+  auto shape_lookup = [&](const std::string& key) -> ClosureShape* {
+    if (key.empty()) return nullptr;
+    auto it = owner.closure_shapes.find(key);
+    return it == owner.closure_shapes.end() ? nullptr : &it->second;
+  };
+  if (decl != nullptr) {
+    shape = shape_lookup(symbol);
+    if (shape == nullptr) shape = shape_lookup(decl->name());
+    if (shape == nullptr && decl->has_link_symbol()) {
+      shape = shape_lookup(decl->link_symbol());
+    }
+  }
+
+  if (decl != nullptr) {
+    const std::size_t parameter_count = decl->parameters().size();
+    for (std::size_t i = 0; i < parameter_count; ++i) {
+      const Parameter& parameter = decl->parameters()[i];
+      Provenance prov = Provenance::parameter(i, parameter.name);
+      int slot = new_slot();
+      state.slots[slot] = prov;
+      // Allocate one pointee slot per parameter position so that a negative
+      // target id -(i + 1) always denotes parameter i's pointee and maps to
+      // the i-th actual argument when a summary is instantiated.
+      int pid = new_pointee();
+      if (type_needs_pointer_effect(parameter)) {
+        Provenance pointee = prov;
+        if (i == 0 && shape != nullptr && shape->has_env) {
+          std::vector<std::pair<std::string, Provenance>> fields;
+          for (std::size_t fi = 0; fi < shape->captures.size(); ++fi) {
+            const ClosureBinding& capture = shape->captures[fi];
+            Provenance capture_param = Provenance::parameter(
+                parameter_count + fi, capture.name);
+            Provenance field_value = capture_param;
+            if (capture.by_cell) {
+              field_value = Provenance::constant("capture cell");
+              set_field(field_value, "pointee", capture_param);
+            }
+            fields.emplace_back(capture.field_name, field_value);
+            fields.emplace_back("capture:" + capture.field_name, field_value);
+          }
+          pointee.fields = std::move(fields);
+        }
+        state.pointees[-pid - 1] = pointee;
+        prov.targets.push_back(pid);
+        state.slots[slot] = prov;
+      }
+      bind_existing(state, parameter.name, slot, parameter.type);
+    }
+  }
+  initial_slots = state.slots;
+  initial_pointees = state.pointees;
+}
+
+void ProvenanceEngine::Impl::Analyzer::ensure_state(State& s) {
+  if (s.slots.size() < next_slot) {
+    s.slots.resize(next_slot, Provenance::constant("uninitialized"));
+  }
+  if (s.pointees.size() < next_pointee) {
+    s.pointees.resize(next_pointee, Provenance::constant("uninitialized"));
+  }
+}
+
+int ProvenanceEngine::Impl::Analyzer::new_slot() {
+  int id = static_cast<int>(next_slot++);
+  ensure_state(state);
+  state.slots[id] = Provenance::constant("uninitialized");
+  return id;
+}
+
+int ProvenanceEngine::Impl::Analyzer::new_pointee() {
+  std::size_t index = next_pointee++;
+  ensure_state(state);
+  state.pointees[index] = Provenance::constant("uninitialized");
+  return -static_cast<int>(index) - 1;
+}
+
+Binding* ProvenanceEngine::Impl::Analyzer::lookup_binding(
+    State& s, const std::string& name) {
+  for (auto it = s.scopes.rbegin(); it != s.scopes.rend(); ++it) {
+    auto found = it->bindings.find(name);
+    if (found != it->bindings.end()) return &found->second;
+  }
+  return nullptr;
+}
+
+int ProvenanceEngine::Impl::Analyzer::slot_for_decl(const void* key) {
+  auto found = decl_slots.find(key);
+  if (found != decl_slots.end()) return found->second;
+  int id = new_slot();
+  decl_slots.emplace(key, id);
+  return id;
+}
+
+void ProvenanceEngine::Impl::Analyzer::bind_new(State& s, const void* key,
+                                                const std::string& name,
+                                                const Provenance& value,
+                                                const Type& type) {
+  int slot = slot_for_decl(key);
+  ensure_state(s);
+  if (static_cast<std::size_t>(slot) < s.slots.size()) {
+    s.slots[slot] = value;
+  }
+  bind_existing(s, name, slot, type);
+}
+
+void ProvenanceEngine::Impl::Analyzer::bind_existing(State& s,
+                                                     const std::string& name,
+                                                     int slot,
+                                                     const Type& type) {
+  if (s.scopes.empty()) s.scopes.emplace_back();
+  s.scopes.back().bindings[name] = Binding{slot, type};
+}
+
+void ProvenanceEngine::Impl::Analyzer::push_scope(State& s) {
+  s.scopes.emplace_back();
+}
+
+void ProvenanceEngine::Impl::Analyzer::pop_scope(State& s) {
+  if (s.scopes.empty()) return;
+  std::vector<const Expr*> cleanups = std::move(s.scopes.back().cleanups);
+  for (auto it = cleanups.rbegin(); it != cleanups.rend(); ++it) {
+    if (*it != nullptr) (void)eval_expr(**it, s);
+  }
+  if (s.scopes.size() > 1) s.scopes.pop_back();
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::storage_value(State& s, int id) {
+  ensure_state(s);
+  if (id >= 0) {
+    if (static_cast<std::size_t>(id) >= s.slots.size()) {
+      return Provenance::constant("uninitialized");
+    }
+    return s.slots[id];
+  }
+  std::size_t index = static_cast<std::size_t>(-id - 1);
+  if (index >= s.pointees.size()) {
+    return Provenance::constant("uninitialized");
+  }
+  return s.pointees[index];
+}
+
+void ProvenanceEngine::Impl::Analyzer::storage_assign(State& s, int id,
+                                                      const Provenance& value) {
+  ensure_state(s);
+  if (id >= 0) {
+    if (static_cast<std::size_t>(id) < s.slots.size()) {
+      s.slots[id] = value;
+    }
+    return;
+  }
+  std::size_t index = static_cast<std::size_t>(-id - 1);
+  if (index < s.pointees.size()) s.pointees[index] = value;
+}
+
+void ProvenanceEngine::Impl::Analyzer::join_state(State& target,
+                                                  const State& other_in) {
+  if (!other_in.reachable) return;
+  ensure_state(target);
+  State other = other_in;
+  ensure_state(other);
+  if (!target.reachable) {
+    auto scopes = target.scopes;
+    target = other;
+    if (!scopes.empty()) target.scopes = scopes;
+    return;
+  }
+  for (std::size_t i = 0; i < target.slots.size(); ++i) {
+    if (i < other.slots.size()) {
+      target.slots[i] = join_provenance(target.slots[i], other.slots[i]);
+    }
+  }
+  for (std::size_t i = 0; i < target.pointees.size(); ++i) {
+    if (i < other.pointees.size()) {
+      target.pointees[i] =
+          join_provenance(target.pointees[i], other.pointees[i]);
+    }
+  }
+  target.reachable = true;
+}
+
+bool ProvenanceEngine::Impl::Analyzer::states_equal(const State& a,
+                                                    const State& b) const {
+  if (a.slots.size() != b.slots.size() ||
+      a.pointees.size() != b.pointees.size()) {
+    return false;
+  }
+  for (std::size_t i = 0; i < a.slots.size(); ++i) {
+    if (!same_provenance(a.slots[i], b.slots[i])) return false;
+  }
+  for (std::size_t i = 0; i < a.pointees.size(); ++i) {
+    if (!same_provenance(a.pointees[i], b.pointees[i])) return false;
+  }
+  return true;
+}
+
+bool ProvenanceEngine::Impl::Analyzer::constant_int(const Expr& expr,
+                                                    long long& out) const {
+  if (expr.kind() == Expr::Kind::IntegerLiteral) {
+    out = static_cast<const IntegerLiteralExpr&>(expr).value();
+    return true;
+  }
+  if (expr.kind() == Expr::Kind::Name) {
+    const auto& name = static_cast<const NameExpr&>(expr);
+    if (name.folded_constant().kind == FoldedConstant::Kind::Int) {
+      out = name.folded_constant().int_value;
+      return true;
+    }
+  }
+  if (expr.kind() == Expr::Kind::MemberAccess) {
+    const auto& member = static_cast<const MemberAccessExpr&>(expr);
+    if (member.folded_constant().kind == FoldedConstant::Kind::Int) {
+      out = member.folded_constant().int_value;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool ProvenanceEngine::Impl::Analyzer::literal_string(
+    const Expr& expr, std::string& out) const {
+  if (expr.kind() == Expr::Kind::StringLiteral) {
+    out = static_cast<const StringLiteralExpr&>(expr).value();
+    return true;
+  }
+  if (expr.kind() == Expr::Kind::Name) {
+    const auto& name = static_cast<const NameExpr&>(expr);
+    if (name.folded_constant().kind == FoldedConstant::Kind::String) {
+      out = name.folded_constant().string_value;
+      return true;
+    }
+  }
+  if (expr.kind() == Expr::Kind::MemberAccess) {
+    const auto& member = static_cast<const MemberAccessExpr&>(expr);
+    if (member.folded_constant().kind == FoldedConstant::Kind::String) {
+      out = member.folded_constant().string_value;
+      return true;
+    }
+  }
+  return false;
+}
+
+bool ProvenanceEngine::Impl::Analyzer::is_constant_value(
+    const Provenance& value) const {
+  return (value.origins & ~Origin::Constant) == 0 &&
+         value.origin_deps == 0 &&
+         value.trust.kind == TrustFormula::Kind::Always && !value.unknown;
+}
+
+AliasRef ProvenanceEngine::Impl::Analyzer::resolve_lvalue(const Expr& expr,
+                                                          State& s) {
+  AliasRef out;
+  switch (expr.kind()) {
+    case Expr::Kind::Name: {
+      const auto& name = static_cast<const NameExpr&>(expr);
+      if (Binding* binding = lookup_binding(s, name.name())) {
+        out.storages.push_back(binding->slot);
+        out.valid = true;
+      }
+      return out;
+    }
+    case Expr::Kind::Unary: {
+      const auto& unary = static_cast<const UnaryExpr&>(expr);
+      if (unary.op() == UnaryOp::Dereference) {
+        AliasRef operand_lv = resolve_lvalue(unary.operand(), s);
+        if (operand_lv.valid) return deref_alias(operand_lv, s);
+        Provenance pointer = eval_expr(unary.operand(), s);
+        auto pointee = find_field(pointer, "pointee");
+        if (pointee) return out;
+        if (!pointer.targets.empty()) {
+          out.storages = pointer.targets;
+          out.valid = true;
+        }
+        return out;
+      }
+      if (unary.op() == UnaryOp::AddressOf) return out;
+      break;
+    }
+    case Expr::Kind::MemberAccess: {
+      const auto& member = static_cast<const MemberAccessExpr&>(expr);
+      AliasRef base = resolve_lvalue(member.base(), s);
+      if (!base.valid) return out;
+      const bool pointer_base =
+          member.is_deref_access() || member.base().type().is_pointer() ||
+          member.base().type().is_readonly_reference() ||
+          member.base().type().is_managed_pointer();
+      if (pointer_base) {
+        base = deref_alias(base, s);
+        if (!base.valid) return out;
+      }
+      if (member.is_tuple_access()) {
+        base.path.push_back("elem:" + std::to_string(member.tuple_index()));
+      } else {
+        base.path.push_back(member.member());
+      }
+      return base;
+    }
+    case Expr::Kind::Index: {
+      const auto& index = static_cast<const IndexExpr&>(expr);
+      AliasRef base = resolve_lvalue(index.base(), s);
+      if (!base.valid) return out;
+      const bool pointer_base = index.base().type().is_pointer() ||
+                                index.base().type().is_readonly_reference() ||
+                                index.base().type().is_managed_pointer();
+      if (pointer_base) {
+        base = deref_alias(base, s);
+        if (!base.valid) return out;
+      }
+      long long value = 0;
+      if (constant_int(index.index(), value)) {
+        base.path.push_back("elem:" + std::to_string(value));
+      } else {
+        base.path.push_back("elem:*");
+        (void)eval_expr(index.index(), s);
+      }
+      return base;
+    }
+    case Expr::Kind::Readonly:
+      return resolve_lvalue(static_cast<const ReadonlyExpr&>(expr).operand(), s);
+    case Expr::Kind::Old:
+      return resolve_lvalue(static_cast<const OldExpr&>(expr).operand(), s);
+    default:
+      break;
+  }
+  return out;
+}
+
+AliasRef ProvenanceEngine::Impl::Analyzer::deref_alias(
+    const AliasRef& operand_lv, State& s) {
+  AliasRef out;
+  if (!operand_lv.valid) return out;
+  Provenance value = read_lvalue(operand_lv, s);
+  if (find_field(value, "pointee")) {
+    out = operand_lv;
+    out.path.push_back("pointee");
+    out.valid = true;
+    return out;
+  }
+  if (!value.targets.empty()) {
+    out.storages = value.targets;
+    out.valid = true;
+  }
+  return out;
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::read_lvalue(const AliasRef& lv,
+                                                         State& s) {
+  if (!lv.valid || lv.storages.empty()) {
+    return Provenance::constant("uninitialized");
+  }
+  Provenance result;
+  bool first = true;
+  for (int id : lv.storages) {
+    Provenance value = storage_value(s, id);
+    value = read_field_path(value, lv.path, 0);
+    result = first ? value : join_provenance(result, value);
+    first = false;
+  }
+  return result;
+}
+
+void ProvenanceEngine::Impl::Analyzer::write_lvalue(const AliasRef& lv,
+                                                    const Provenance& value,
+                                                    State& s, bool strong) {
+  if (!lv.valid || lv.storages.empty()) return;
+  const bool single = lv.storages.size() == 1 && strong;
+  for (int id : lv.storages) {
+    if (single) {
+      if (lv.path.empty()) {
+        storage_assign(s, id, value);
+      } else {
+        Provenance base = storage_value(s, id);
+        Provenance updated = write_field_path(base, lv.path, 0, value);
+        storage_assign(s, id, updated);
+      }
+    } else {
+      Provenance old = storage_value(s, id);
+      Provenance updated;
+      if (lv.path.empty()) {
+        updated = join_provenance(old, value);
+      } else {
+        Provenance field_updated = write_field_path(old, lv.path, 0, value);
+        updated = join_provenance(old, field_updated);
+      }
+      storage_assign(s, id, updated);
+    }
+  }
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::make_pointer(const AliasRef& lv) {
+  Provenance pointer = Provenance::constant("address");
+  if (lv.valid) pointer.targets = lv.storages;
+  return pointer;
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::deref_prov(
+    const Provenance& value, State& s) {
+  auto pointee = find_field(value, "pointee");
+  if (pointee) return *pointee;
+  if (!value.targets.empty()) {
+    Provenance result;
+    bool first = true;
+    for (int id : value.targets) {
+      Provenance target = storage_value(s, id);
+      result = first ? target : join_provenance(result, target);
+      first = false;
+    }
+    return result;
+  }
+  return transform_value(value, "dereference");
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::eval_binary(
+    const BinaryExpr& expr, State& s) {
+  if (expr.has_desugared()) {
+    return eval_expr(expr.desugared(), s);
+  }
+  Provenance lhs = eval_expr(expr.lhs(), s);
+  Provenance rhs = eval_expr(expr.rhs(), s);
+  if (is_constant_value(lhs) && is_constant_value(rhs)) {
+    return Provenance::constant("expression");
+  }
+  if (expr.op() == BinaryOp::Add && expr.type().is_string() &&
+      (expr.lhs().type().is_string() || expr.rhs().type().is_string())) {
+    return concat_values({lhs, rhs}, "concatenation", false);
+  }
+  return transform_value(join_provenance(lhs, rhs), "binary operation");
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::eval_member(
+    const MemberAccessExpr& expr, State& s) {
+  if (expr.is_enum_variant() || expr.is_adt_unit_variant()) {
+    return Provenance::constant("enum variant");
+  }
+  if (expr.folded_constant().is_valid()) {
+    return Provenance::constant("constant");
+  }
+  Provenance base = eval_expr(expr.base(), s);
+  if (expr.is_deref_access() || expr.base().type().is_pointer() ||
+      expr.base().type().is_readonly_reference() ||
+      expr.base().type().is_managed_pointer()) {
+    base = deref_prov(base, s);
+  }
+  std::string key = expr.is_tuple_access()
+                        ? ("elem:" + std::to_string(expr.tuple_index()))
+                        : expr.member();
+  return read_field_path(base, {key}, 0);
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::eval_index(const IndexExpr& expr,
+                                                        State& s) {
+  Provenance base = eval_expr(expr.base(), s);
+  if (expr.base().type().is_pointer() ||
+      expr.base().type().is_readonly_reference() ||
+      expr.base().type().is_managed_pointer()) {
+    base = deref_prov(base, s);
+  }
+  Provenance index = eval_expr(expr.index(), s);
+  check_sink(index, Context::MemoryIndex, "memory index", expr.index().location());
+  long long value = 0;
+  if (constant_int(expr.index(), value)) {
+    return read_field_path(base, {"elem:" + std::to_string(value)}, 0);
+  }
+  return read_field_path(base, {"elem:*"}, 0);
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::eval_closure(
+    const ClosureExpr& expr, State& s) {
+  auto info = std::make_shared<ClosureInfo>();
+  info->generated_symbol = expr.generated_symbol();
+  info->c_function_symbol = expr.c_function_symbol();
+  info->owner = 0;
+  ClosureShape closure_shape;
+  closure_shape.has_env = !expr.captures().empty();
+  Provenance out = Provenance::constant("closure");
+  out.closure = info;
+  for (const ClosureExpr::Capture& capture : expr.captures()) {
+    ClosureBinding binding;
+    binding.name = capture.name;
+    binding.field_name = capture.field_name;
+    binding.by_cell = capture.by_cell;
+    binding.slot = -1;
+    Provenance captured = Provenance::unknown_value("capture '" +
+                                                    capture.name + "'");
+    if (Binding* found = lookup_binding(s, capture.name)) {
+      binding.slot = found->slot;
+      captured = storage_value(s, found->slot);
+    }
+    Provenance field_value = captured;
+    if (capture.by_cell) {
+      field_value = Provenance::constant("capture cell");
+      field_value.targets = captured.targets;
+      set_field(field_value, "pointee", captured);
+    }
+    info->captures.push_back(binding);
+    closure_shape.captures.push_back(binding);
+    set_field(out, capture.field_name, field_value);
+    set_field(out, "capture:" + capture.field_name, field_value);
+  }
+  if (!expr.generated_symbol().empty()) {
+    owner.closure_shapes[expr.generated_symbol()] = closure_shape;
+  }
+  if (!expr.c_function_symbol().empty()) {
+    owner.closure_shapes[expr.c_function_symbol()] = closure_shape;
+  }
+  return out;
+}
+
+void ProvenanceEngine::Impl::Analyzer::bind_pattern(const Pattern* pattern,
+                                                    const Provenance& subject,
+                                                    State& s) {
+  if (pattern == nullptr) return;
+  switch (pattern->kind) {
+    case PatternKind::Binding: {
+      Provenance value = subject;
+      if (pattern->subpattern) {
+        bind_pattern(pattern->subpattern.get(), value, s);
+      }
+      if (!pattern->binding.name.empty()) {
+        const Type type = pattern->binding.type.is_valid()
+                              ? pattern->binding.type
+                              : pattern->resolved_type;
+        bind_new(s, pattern, pattern->binding.name, value, type);
+      }
+      return;
+    }
+    case PatternKind::Variant: {
+      const std::string variant = pattern->pattern_variant_name;
+      for (std::size_t i = 0; i < pattern->elements.size(); ++i) {
+        const std::string key = payload_field_name(variant, static_cast<int>(i));
+        auto found = find_field(subject, key);
+        Provenance payload =
+            found ? *found : transform_value(subject, "variant payload");
+        bind_pattern(pattern->elements[i].get(), payload, s);
+      }
+      return;
+    }
+    case PatternKind::Struct: {
+      for (const PatternField& field : pattern->fields) {
+        auto found = find_field(subject, field.name);
+        Provenance value =
+            found ? *found : transform_value(subject, "field '" + field.name + "'");
+        bind_pattern(field.pattern.get(), value, s);
+      }
+      return;
+    }
+    case PatternKind::Tuple:
+    case PatternKind::Array: {
+      for (std::size_t i = 0; i < pattern->elements.size(); ++i) {
+        if (pattern->elements[i]->kind == PatternKind::Rest) continue;
+        const std::string key = "elem:" + std::to_string(i);
+        auto found = find_field(subject, key);
+        Provenance value =
+            found ? *found : transform_value(subject, "element");
+        bind_pattern(pattern->elements[i].get(), value, s);
+      }
+      return;
+    }
+    case PatternKind::Or: {
+      if (!pattern->elements.empty()) {
+        bind_pattern(pattern->elements.front().get(), subject, s);
+      }
+      return;
+    }
+    default:
+      return;
+  }
+}
+
+void ProvenanceEngine::Impl::Analyzer::bind_is_bindings(
+    const IsExpr& test, const Provenance& subject, State& s) {
+  const std::string variant = test.variant_name();
+  for (std::size_t i = 0; i < test.bindings().size(); ++i) {
+    const SwitchPatternBinding& binding = test.bindings()[i];
+    if (binding.name.empty()) continue;
+    auto found = find_field(subject,
+                            payload_field_name(variant, static_cast<int>(i)));
+    Provenance value =
+        found ? *found : transform_value(subject, "variant payload");
+    bind_new(s, &binding, binding.name, value, binding.type);
+  }
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::eval_arm_body(const Stmt* body,
+                                                           State& s) {
+  if (body == nullptr) return Provenance::constant("arm");
+  exec_stmt(*body, s);
+  return Provenance::constant("arm");
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::eval_match_expr(
+    const MatchExpr& expr, State& s) {
+  Provenance subject = eval_expr(expr.subject(), s);
+  Provenance result;
+  bool first = true;
+  for (const MatchArm& arm : expr.arms()) {
+    State arm_state = state;
+    push_scope(arm_state);
+    if (arm.pattern) {
+      bind_pattern(arm.pattern.get(), subject, arm_state);
+    } else {
+      for (std::size_t i = 0; i < arm.pattern_bindings.size(); ++i) {
+        const MatchPatternBinding& binding = arm.pattern_bindings[i];
+        if (binding.name.empty()) continue;
+        std::string variant = arm.pattern_variant_name;
+        auto found = find_field(subject,
+                                payload_field_name(variant, static_cast<int>(i)));
+        Provenance value =
+            found ? *found : transform_value(subject, "variant payload");
+        bind_new(arm_state, &binding, binding.name, value, binding.type);
+      }
+    }
+    if (arm.guard) (void)eval_expr(*arm.guard, arm_state);
+    Provenance arm_value = arm.body ? eval_expr(*arm.body, arm_state)
+                                    : Provenance::constant("arm");
+    pop_scope(arm_state);
+    join_state(s, arm_state);
+    result = first ? arm_value : join_provenance(result, arm_value);
+    first = false;
+  }
+  if (first) return Provenance::constant("match");
+  return result;
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::eval_attempt_expr(
+    const AttemptExpr& expr, State& s) {
+  if (expr.form() == AttemptForm::Grouped) {
+    AttemptFrame frame;
+    frame.is_group = true;
+    attempt_frames.push_back(&frame);
+    State body_state = s;
+    exec_block(expr.body(), body_state);
+    attempt_frames.pop_back();
+
+    // Every path that bubbled an error enters each handler arm. The arms are
+    // analysed against a snapshot of the bubbling state so mutations in one
+    // arm cannot hide taint seen by another.
+    for (const State& bubbled : frame.bubbled_states) {
+      for (const AttemptArm& arm : expr.arms()) {
+        State arm_state = bubbled;
+        push_scope(arm_state);
+        if (expr.error_type().is_valid()) {
+          Provenance error = frame.has_bubbled
+                                 ? frame.bubbled_error
+                                 : Provenance::unknown_value("attempt error");
+          bind_new(arm_state, &arm, "error", error, expr.error_type());
+        }
+        AttemptFrame arm_frame;
+        attempt_frames.push_back(&arm_frame);
+        if (arm.body) exec_stmt(*arm.body, arm_state);
+        attempt_frames.pop_back();
+        pop_scope(arm_state);
+        if (arm_frame.has_value) {
+          frame.value = frame.has_value
+                            ? join_provenance(frame.value, arm_frame.value)
+                            : arm_frame.value;
+          frame.has_value = true;
+        }
+        for (const State& resolved : arm_frame.resolved_states) {
+          frame.resolved_states.push_back(resolved);
+        }
+        if (arm_state.reachable) frame.resolved_states.push_back(arm_state);
+      }
+    }
+
+    Provenance result = frame.has_value
+                            ? frame.value
+                            : Provenance::constant("attempt group");
+    if (body_state.reachable) {
+      result = join_provenance(result,
+                               Provenance::constant("attempt group body"));
+    }
+    State out;
+    out.reachable = false;
+    if (body_state.reachable) join_state(out, body_state);
+    for (const State& resolved : frame.resolved_states) {
+      join_state(out, resolved);
+    }
+    if (out.reachable) {
+      out.scopes = s.scopes;
+      s = out;
+    } else {
+      s.reachable = false;
+    }
+    return result;
+  }
+
+  Provenance subject = eval_expr(expr.subject(), s);
+  Provenance ok_value = transform_value(subject, "attempt success");
+  Provenance error_value = transform_value(subject, "attempt error");
+  auto ok = find_field(subject, "Ok:0");
+  if (!ok) ok = find_field(subject, "Some:0");
+  if (ok) ok_value = *ok;
+  auto err = find_field(subject, "Err:0");
+  if (!err) err = find_field(subject, "None:0");
+  if (err) error_value = *err;
+
+  if (expr.form() == AttemptForm::Bubble) {
+    for (auto it = attempt_frames.rbegin(); it != attempt_frames.rend(); ++it) {
+      AttemptFrame* frame = *it;
+      if (!frame->is_group) continue;
+      if (frame->has_bubbled) {
+        frame->bubbled_error =
+            join_provenance(frame->bubbled_error, error_value);
+      } else {
+        frame->bubbled_error = error_value;
+        frame->has_bubbled = true;
+      }
+      frame->bubbled_states.push_back(s);
+      break;
+    }
+    return ok_value;
+  }
+
+  // Inline form: success yields the unwrapped value; an error runs the arms.
+  Provenance result = ok_value;
+  for (const AttemptArm& arm : expr.arms()) {
+    State arm_state = s;
+    push_scope(arm_state);
+    if (expr.error_type().is_valid()) {
+      bind_new(arm_state, &arm, "error", error_value, expr.error_type());
+    }
+    AttemptFrame frame;
+    attempt_frames.push_back(&frame);
+    if (arm.body) exec_stmt(*arm.body, arm_state);
+    attempt_frames.pop_back();
+    pop_scope(arm_state);
+    if (frame.has_value) result = join_provenance(result, frame.value);
+    for (const State& resolved : frame.resolved_states) {
+      join_state(s, resolved);
+    }
+    if (arm_state.reachable) {
+      // An arm that does not leave control is conservatively treated as
+      // producing the error value itself.
+      join_state(s, arm_state);
+      result = join_provenance(result, error_value);
+    }
+  }
+  return result;
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::eval_expr(const Expr& expr,
+                                                       State& s) {
+  switch (expr.kind()) {
+    case Expr::Kind::IntegerLiteral:
+    case Expr::Kind::FloatLiteral:
+    case Expr::Kind::CharLiteral:
+    case Expr::Kind::StringLiteral:
+    case Expr::Kind::BoolLiteral:
+      return Provenance::constant("literal");
+    case Expr::Kind::ArrayLiteral: {
+      const auto& literal = static_cast<const ArrayLiteralExpr&>(expr);
+      std::vector<Provenance> elements;
+      std::vector<std::pair<std::string, Provenance>> fields;
+      for (std::size_t i = 0; i < literal.elements().size(); ++i) {
+        Provenance value = eval_expr(*literal.elements()[i], s);
+        elements.push_back(value);
+        fields.emplace_back("elem:" + std::to_string(i), value);
+      }
+      Provenance out = elements.empty()
+                           ? Provenance::constant("array")
+                           : concat_values(elements, "array", false);
+      out.fields = std::move(fields);
+      return out;
+    }
+    case Expr::Kind::TupleLiteral: {
+      const auto& literal = static_cast<const TupleLiteralExpr&>(expr);
+      std::vector<Provenance> elements;
+      std::vector<std::pair<std::string, Provenance>> fields;
+      for (std::size_t i = 0; i < literal.elements().size(); ++i) {
+        Provenance value = eval_expr(*literal.elements()[i], s);
+        elements.push_back(value);
+        fields.emplace_back("elem:" + std::to_string(i), value);
+      }
+      Provenance out = elements.empty()
+                           ? Provenance::constant("tuple")
+                           : concat_values(elements, "tuple", false);
+      out.fields = std::move(fields);
+      return out;
+    }
+    case Expr::Kind::StructInit: {
+      const auto& init = static_cast<const StructInitExpr&>(expr);
+      std::vector<Provenance> values;
+      std::vector<std::pair<std::string, Provenance>> fields;
+      for (const auto& field : init.field_inits()) {
+        Provenance value = eval_expr(*field.second, s);
+        values.push_back(value);
+        fields.emplace_back(field.first, value);
+      }
+      for (std::size_t i = 0; i < init.positional_inits().size(); ++i) {
+        Provenance value = eval_expr(*init.positional_inits()[i], s);
+        values.push_back(value);
+        fields.emplace_back("elem:" + std::to_string(i), value);
+      }
+      Provenance out = values.empty()
+                           ? Provenance::constant("struct")
+                           : concat_values(values, "struct", false);
+      out.fields = std::move(fields);
+      return out;
+    }
+    case Expr::Kind::Name: {
+      const auto& name = static_cast<const NameExpr&>(expr);
+      AliasRef lv = resolve_lvalue(expr, s);
+      if (lv.valid) return read_lvalue(lv, s);
+      if (name.is_function_ref()) {
+        Provenance ref = Provenance::constant("function reference");
+        ref.function_reference = true;
+        ref.function_symbol = name.function_ref_symbol();
+        return ref;
+      }
+      if (name.folded_constant().is_valid()) {
+        return Provenance::constant("constant");
+      }
+      return Provenance::unknown_value("unknown name '" + name.name() + "'");
+    }
+    case Expr::Kind::Index:
+      return eval_index(static_cast<const IndexExpr&>(expr), s);
+    case Expr::Kind::MemberAccess:
+      return eval_member(static_cast<const MemberAccessExpr&>(expr), s);
+    case Expr::Kind::Call:
+      return eval_call(static_cast<const CallExpr&>(expr), s);
+    case Expr::Kind::Unary: {
+      const auto& unary = static_cast<const UnaryExpr&>(expr);
+      if (unary.op() == UnaryOp::AddressOf) {
+        AliasRef lv = resolve_lvalue(unary.operand(), s);
+        if (lv.valid) {
+          Provenance pointer = make_pointer(lv);
+          (void)read_lvalue(lv, s);
+          return pointer;
+        }
+        Provenance value = eval_expr(unary.operand(), s);
+        return transform_value(value, "address of");
+      }
+      if (unary.op() == UnaryOp::Dereference) {
+        Provenance pointer = eval_expr(unary.operand(), s);
+        return deref_prov(pointer, s);
+      }
+      if (unary.op() == UnaryOp::PreIncrement ||
+          unary.op() == UnaryOp::PreDecrement ||
+          unary.op() == UnaryOp::PostIncrement ||
+          unary.op() == UnaryOp::PostDecrement) {
+        AliasRef lv = resolve_lvalue(unary.operand(), s);
+        Provenance old = lv.valid ? read_lvalue(lv, s)
+                                  : eval_expr(unary.operand(), s);
+        Provenance updated = transform_value(old, "increment");
+        if (lv.valid) write_lvalue(lv, updated, s);
+        return (unary.op() == UnaryOp::PreIncrement ||
+                unary.op() == UnaryOp::PreDecrement)
+                   ? updated
+                   : old;
+      }
+      Provenance operand = eval_expr(unary.operand(), s);
+      if (is_constant_value(operand)) {
+        return Provenance::constant("expression");
+      }
+      return transform_value(operand, "unary operation");
+    }
+    case Expr::Kind::Binary:
+      return eval_binary(static_cast<const BinaryExpr&>(expr), s);
+    case Expr::Kind::Cast: {
+      const auto& cast = static_cast<const CastExpr&>(expr);
+      Provenance operand = eval_expr(cast.operand(), s);
+      const Type target = cast.target_type().is_valid()
+                              ? cast.target_type()
+                              : expr.type();
+      const Type source = cast.operand().type();
+      if (source.is_string() && target.is_string()) return operand;
+      Provenance out = transform_value(operand, "conversion");
+      if (target.is_pointer() || source.is_pointer() ||
+          target.is_readonly_reference() || source.is_readonly_reference()) {
+        out.targets = operand.targets;
+        auto pointee = find_field(operand, "pointee");
+        if (pointee) set_field(out, "pointee", *pointee);
+      }
+      return out;
+    }
+    case Expr::Kind::Conditional: {
+      const auto& conditional = static_cast<const ConditionalExpr&>(expr);
+      (void)eval_expr(conditional.condition(), s);
+      State then_state = s;
+      State else_state = s;
+      Provenance then_value = eval_expr(conditional.then_value(), then_state);
+      Provenance else_value = eval_expr(conditional.else_value(), else_state);
+      join_state(s, then_state);
+      join_state(s, else_state);
+      return join_provenance(then_value, else_value);
+    }
+    case Expr::Kind::Await:
+      return eval_expr(static_cast<const AwaitExpr&>(expr).operand(), s);
+    case Expr::Kind::Propagate: {
+      const auto& propagate = static_cast<const PropagateExpr&>(expr);
+      Provenance operand = eval_expr(propagate.operand(), s);
+      auto ok = find_field(operand, "Ok:0");
+      if (!ok) ok = find_field(operand, "Some:0");
+      auto err = find_field(operand, "Err:0");
+      if (!err) err = find_field(operand, "None:0");
+      Provenance failure = err ? *err : transform_value(operand, "propagated error");
+      if (!muted) {
+        return_acc = has_return ? join_provenance(return_acc, failure) : failure;
+        has_return = true;
+      }
+      return ok ? *ok : transform_value(operand, "propagate success");
+    }
+    case Expr::Kind::Launch: {
+      const auto& launch = static_cast<const LaunchExpr&>(expr);
+      return eval_call(launch.call(), s);
+    }
+    case Expr::Kind::Closure:
+      return eval_closure(static_cast<const ClosureExpr&>(expr), s);
+    case Expr::Kind::Is: {
+      const auto& test = static_cast<const IsExpr&>(expr);
+      Provenance subject = eval_expr(test.subject(), s);
+      if (is_constant_value(subject)) return Provenance::constant("true");
+      return transform_value(subject, "type test");
+    }
+    case Expr::Kind::Attempt:
+      return eval_attempt_expr(static_cast<const AttemptExpr&>(expr), s);
+    case Expr::Kind::Match:
+      return eval_match_expr(static_cast<const MatchExpr&>(expr), s);
+    case Expr::Kind::Readonly:
+      return eval_expr(static_cast<const ReadonlyExpr&>(expr).operand(), s);
+    case Expr::Kind::Old:
+      return eval_expr(static_cast<const OldExpr&>(expr).operand(), s);
+    case Expr::Kind::Result:
+      return Provenance::constant("result");
+  }
+  return Provenance::unknown_value("unsupported expression");
+}
+
+
+Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
+    const CallExpr& call, const Contract& contract,
+    const std::vector<Provenance>& explicit_args, const Provenance& receiver,
+    bool runtime_receiver, const std::vector<AliasRef>& explicit_lvalues,
+    const AliasRef& receiver_lvalue, State& s) {
+  const std::string display =
+      call.has_resolved_symbol() && !call.resolved_symbol().empty()
+          ? call.resolved_symbol()
+          : call.callee();
+  auto arg_prov = [&](int index) -> Provenance {
+    if (index == kReceiverArg) return receiver;
+    if (index >= 0 && static_cast<std::size_t>(index) < explicit_args.size()) {
+      return explicit_args[static_cast<std::size_t>(index)];
+    }
+    return Provenance::constant("missing argument");
+  };
+  auto arg_lvalue = [&](int index) -> AliasRef {
+    if (index == kReceiverArg) return receiver_lvalue;
+    if (index >= 0 && static_cast<std::size_t>(index) < explicit_lvalues.size()) {
+      return explicit_lvalues[static_cast<std::size_t>(index)];
+    }
+    return AliasRef{};
+  };
+  (void)arg_lvalue;
+
+  for (const SinkSpec& sink : contract.sinks) {
+    check_sink(arg_prov(sink.arg), sink.ctx, display, call.location());
+  }
+
+  Provenance result = Provenance::constant("call '" + display + "'");
+  switch (contract.result) {
+    case Contract::ResultKind::Constant:
+      result = Provenance::constant("call '" + display + "'");
+      break;
+    case Contract::ResultKind::PassArg:
+      result = arg_prov(contract.pass_arg);
+      break;
+    case Contract::ResultKind::PassPointeeArg: {
+      Provenance value = arg_prov(contract.pass_arg);
+      auto pointee = find_field(value, "pointee");
+      if (pointee) {
+        result = *pointee;
+      } else if (!value.targets.empty()) {
+        bool first = true;
+        for (int id : value.targets) {
+          Provenance target = storage_value(s, id);
+          result = first ? target : join_provenance(result, target);
+          first = false;
+        }
+      } else {
+        result = transform_value(value, "pointee of call '" + display + "'");
+      }
+      break;
+    }
+    case Contract::ResultKind::ConcatArgs: {
+      std::vector<Provenance> values;
+      if (runtime_receiver) values.push_back(receiver);
+      for (const Provenance& value : explicit_args) values.push_back(value);
+      result = values.empty()
+                   ? Provenance::constant("call '" + display + "'")
+                   : concat_values(values, "call '" + display + "'", false);
+      break;
+    }
+    case Contract::ResultKind::TransformArgs: {
+      std::vector<Provenance> values;
+      if (runtime_receiver) values.push_back(receiver);
+      for (const Provenance& value : explicit_args) values.push_back(value);
+      if (values.empty()) {
+        result = Provenance::constant("call '" + display + "'");
+      } else {
+        Provenance joined = values.front();
+        for (std::size_t i = 1; i < values.size(); ++i) {
+          joined = join_provenance(joined, values[i]);
+        }
+        result = transform_value(joined, "call '" + display + "'");
+      }
+      break;
+    }
+    case Contract::ResultKind::Source: {
+      OriginMask origin = contract.source_origin;
+      if (call.callee() == "env.var" || call.callee() == "env.get" ||
+          display == "env.var" || normalize_symbol_suffix(display) == "env.var") {
+        std::string name;
+        if (!call.arguments().empty() &&
+            literal_string(*call.arguments()[0], name) &&
+            looks_secret_name(name)) {
+          origin = Origin::Secret;
+        }
+      }
+      result = Provenance::source(origin,
+                                  display.empty() ? "source" : display);
+      break;
+    }
+    case Contract::ResultKind::Sanitize: {
+      result = sanitize_value(arg_prov(0), contract.sanitize_ctx, display);
+      break;
+    }
+  }
+
+  for (const MutationSpec& mutation : contract.mutations) {
+    const int value_index = mutation.value;
+    bool has_appended = value_index != -2;
+    Provenance appended = Provenance::constant("value");
+    if (value_index == kReceiverArg) {
+      appended = receiver;
+    } else if (value_index >= 0 &&
+               static_cast<std::size_t>(value_index) < explicit_args.size()) {
+      appended = explicit_args[static_cast<std::size_t>(value_index)];
+    }
+    apply_mutation(mutation, mutation.target,
+                   mutation.target == kReceiverArg, explicit_args, receiver,
+                   explicit_lvalues, receiver_lvalue, s, appended,
+                   has_appended);
+  }
+  return result;
+}
+
+void ProvenanceEngine::Impl::Analyzer::apply_mutation(
+    const MutationSpec& mutation, int target_expr, bool receiver_target,
+    const std::vector<Provenance>& explicit_args, const Provenance& receiver,
+    const std::vector<AliasRef>& explicit_lvalues,
+    const AliasRef& receiver_lvalue, State& s, const Provenance& appended,
+    bool has_appended) {
+  AliasRef lv;
+  if (receiver_target) {
+    if (!receiver.targets.empty()) {
+      lv.storages = receiver.targets;
+      lv.valid = true;
+    } else if (receiver_lvalue.valid) {
+      lv = receiver_lvalue;
+    }
+  } else if (target_expr >= 0 &&
+             static_cast<std::size_t>(target_expr) < explicit_args.size()) {
+    const std::size_t index = static_cast<std::size_t>(target_expr);
+    if (!explicit_args[index].targets.empty()) {
+      lv.storages = explicit_args[index].targets;
+      lv.valid = true;
+    } else if (explicit_lvalues[index].valid) {
+      lv = explicit_lvalues[index];
+    }
+  }
+  if (!lv.valid) return;
+  Provenance old = read_lvalue(lv, s);
+  Provenance updated = old;
+  if (mutation.kind == MutationSpec::Kind::Reset) {
+    updated = Provenance::constant("cleared");
+  } else if (has_appended) {
+    if (mutation.kind == MutationSpec::Kind::Set) {
+      updated = join_overall_keep_fields(old, appended, old.fields);
+    } else {
+      updated = concat_values({old, appended}, "append", false);
+      updated.fields = old.fields;
+    }
+  }
+  write_lvalue(lv, updated, s, true);
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::instantiate_provenance(
+    const Provenance& formal, const std::vector<Provenance>& actuals,
+    const std::string& callee_symbol) {
+  (void)callee_symbol;
+  Provenance out = formal;
+  out.origins = formal.origins;
+  out.origin_deps = 0;
+  std::string actual_trace;
+  for (std::size_t i = 0; i < actuals.size() && i < 64; ++i) {
+    if ((formal.origin_deps & (1ULL << i)) != 0) {
+      out.origins |= actuals[i].origins;
+      out.origin_deps |= actuals[i].origin_deps;
+      actual_trace = merge_traces(actual_trace, actuals[i].trace);
+    }
+  }
+  if (formal.origin_deps != 0 && !actual_trace.empty()) {
+    if (formal.trace.empty() || formal.trace == "value") {
+      out.trace = actual_trace;
+    } else {
+      out.trace = append_trace(actual_trace, formal.trace);
+    }
+  }
+  if (formal.trust.kind == TrustFormula::Kind::Params) {
+    TrustFormula trust = TrustFormula::always();
+    for (std::size_t i = 0; i < actuals.size() && i < 64; ++i) {
+      if ((formal.trust.params & (1ULL << i)) != 0) {
+        trust = trust_and(trust, actuals[i].trust);
+      }
+    }
+    out.trust = trust;
+  }
+  for (std::size_t i = 0; i < kContextCount; ++i) {
+    out.reqs[i] = instantiate_requirement(formal.reqs[i], i, actuals);
+  }
+  std::vector<int> new_targets;
+  for (int target : formal.targets) {
+    if (target >= 0) {
+      new_targets.push_back(target);
+      continue;
+    }
+    std::size_t index = static_cast<std::size_t>(-target - 1);
+    if (index < actuals.size() && !actuals[index].targets.empty()) {
+      for (int mapped : actuals[index].targets) {
+        if (std::find(new_targets.begin(), new_targets.end(), mapped) ==
+            new_targets.end()) {
+          new_targets.push_back(mapped);
+        }
+      }
+    }
+  }
+  out.targets = std::move(new_targets);
+  out.fields.clear();
+  for (const auto& field : formal.fields) {
+    out.fields.emplace_back(
+        field.first,
+        instantiate_provenance(field.second, actuals, callee_symbol));
+  }
+  if ((out.origins & ~Origin::Constant) == 0 && out.origin_deps == 0) {
+    out.origins = Origin::Constant;
+  }
+  return out;
+}
+
+SinkObligation ProvenanceEngine::Impl::Analyzer::instantiate_obligation(
+    const SinkObligation& formal, const std::vector<Provenance>& actuals,
+    bool& satisfied) const {
+  SinkObligation out = formal;
+  out.context = 0;
+  std::uint64_t involved = formal.value_param_deps;
+  for (std::size_t i = 0; i < kContextCount; ++i) {
+    const ContextMask bit = 1u << i;
+    if ((formal.context & bit) == 0) continue;
+    Requirement req = instantiate_requirement(formal.reqs[i], i, actuals);
+    req = normalize_requirement(req);
+    if (req.unconditional) continue;
+    out.context |= bit;
+    out.reqs[i] = req;
+    involved |= req.safe_reqs | req.trusted_reqs;
+  }
+  if (out.context == 0) {
+    satisfied = true;
+    return out;
+  }
+  satisfied = false;
+  OriginMask origins = 0;
+  std::uint64_t deps = 0;
+  std::string trace;
+  bool any = false;
+  for (std::size_t i = 0; i < actuals.size() && i < 64; ++i) {
+    if ((involved & (1ULL << i)) == 0) continue;
+    origins |= actuals[i].origins;
+    deps |= actuals[i].origin_deps;
+    trace = merge_traces(trace, actuals[i].trace);
+    any = true;
+  }
+  if (any) {
+    out.value_origins = origins;
+    out.value_param_deps = deps;
+    out.value_trace = trace.empty() ? formal.value_trace : trace;
+  }
+  bool any_unsat = false;
+  for (std::size_t i = 0; i < kContextCount; ++i) {
+    if ((out.context & (1u << i)) != 0 && out.reqs[i].unsatisfiable) {
+      any_unsat = true;
+    }
+  }
+  out.has_failure_evidence = any_unsat;
+  return out;
+}
+
+void ProvenanceEngine::Impl::Analyzer::apply_summary_effects(
+    const FunctionSummary& summary,
+    const std::vector<Provenance>& actuals,
+    const std::vector<std::vector<int>>& actual_targets, State& s,
+    const std::vector<ClosureBinding>* closure_captures,
+    const AliasRef* closure_lvalue) {
+  for (std::size_t i = 0; i < summary.parameter_effects.size(); ++i) {
+    if (i >= summary.has_parameter_effects.size() ||
+        !summary.has_parameter_effects[i]) {
+      continue;
+    }
+    Provenance effect = instantiate_provenance(
+        summary.parameter_effects[i], actuals, summary.symbol);
+    if (closure_captures != nullptr && i == 0) {
+      for (const ClosureBinding& capture : *closure_captures) {
+        auto field = find_field(effect, capture.field_name);
+        if (!field) field = find_field(effect, "capture:" + capture.field_name);
+        if (!field) continue;
+        Provenance value = *field;
+        if (capture.by_cell) {
+          auto pointee = find_field(value, "pointee");
+          if (pointee) value = *pointee;
+        }
+        if (Binding* binding = lookup_binding(s, capture.name)) {
+          storage_assign(s, binding->slot, value);
+        }
+        if (closure_lvalue != nullptr && closure_lvalue->valid) {
+          Provenance old = read_lvalue(*closure_lvalue, s);
+          Provenance field_value = value;
+          if (capture.by_cell) {
+            field_value = Provenance::constant("capture cell");
+            set_field(field_value, "pointee", value);
+          }
+          set_field(old, capture.field_name, field_value);
+          set_field(old, "capture:" + capture.field_name, field_value);
+          write_lvalue(*closure_lvalue, old, s, true);
+        }
+      }
+      continue;
+    }
+    std::vector<int> targets;
+    if (i < actual_targets.size()) targets = actual_targets[i];
+    if (targets.empty() && i < actuals.size()) targets = actuals[i].targets;
+    for (int target : targets) {
+      Provenance old = storage_value(s, target);
+      storage_assign(s, target, join_provenance(old, effect));
+    }
+  }
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::call_user(
+    const CallExpr& call, const FunctionDecl* callee,
+    const std::string& callee_symbol, std::vector<Provenance>& actuals,
+    std::vector<std::vector<int>>& actual_targets, State& s,
+    const std::vector<ClosureBinding>* closure_captures,
+    const AliasRef* closure_lvalue) {
+  (void)call;
+  FunctionSummary summary = owner.ensure_summary(callee, callee_symbol);
+  owner.record_edge(decl, callee);
+  Provenance result =
+      instantiate_provenance(summary.return_value, actuals, callee_symbol);
+  for (const SinkObligation& obligation : summary.obligations) {
+    bool satisfied = false;
+    SinkObligation instantiated =
+        instantiate_obligation(obligation, actuals, satisfied);
+    if (satisfied) continue;
+    bool concrete_failure = false;
+    for (std::size_t i = 0; i < kContextCount; ++i) {
+      if ((instantiated.context & (1u << i)) != 0 &&
+          instantiated.reqs[i].unsatisfiable) {
+        concrete_failure = true;
+      }
+    }
+    if (concrete_failure) {
+      if (!muted) {
+        owner.report_violation(instantiated, instantiated.location, false);
+        ++fixed_violations;
+      }
+    } else if (!muted) {
+      obligations.push_back(instantiated);
+    }
+  }
+  apply_summary_effects(summary, actuals, actual_targets, s,
+                        closure_captures, closure_lvalue);
+  return result;
+}
+
+void ProvenanceEngine::Impl::Analyzer::check_sink(const Provenance& value,
+                                                  ContextMask mask,
+                                                  const std::string& sink_name,
+                                                  const SourceLocation& location) {
+  if (muted || mask == 0) return;
+  ContextMask failing = 0;
+  std::array<Requirement, kContextCount> reqs;
+  for (Requirement& req : reqs) req = Requirement::unconditional_req();
+  bool any_unsaturated = false;
+  for (std::size_t i = 0; i < kContextCount; ++i) {
+    const ContextMask bit = 1u << i;
+    if ((mask & bit) == 0) continue;
+    Requirement req = normalize_requirement(value.reqs[i]);
+    if (req.unconditional) return;
+    failing |= bit;
+    reqs[i] = req;
+    if (req.unsatisfiable) any_unsaturated = true;
+  }
+  if (failing == 0) return;
+  SinkObligation obligation;
+  obligation.context = failing;
+  obligation.reqs = reqs;
+  owner.fill_obligation_metadata(obligation, value, sink_name, location);
+  obligation.has_failure_evidence = any_unsaturated;
+  if (any_unsaturated) {
+    owner.report_violation(obligation, location, false);
+    ++fixed_violations;
+  } else {
+    obligations.push_back(obligation);
+  }
+}
+
+Provenance ProvenanceEngine::Impl::Analyzer::eval_call(const CallExpr& call,
+                                                       State& s) {
+  // Built-in ADT helpers.
+  if (call.is_adt_builtin_method()) {
+    const std::string& method = call.adt_builtin_method();
+    Provenance receiver = call.receiver() ? eval_expr(*call.receiver(), s)
+                                          : Provenance::constant("receiver");
+    std::vector<Provenance> args;
+    for (const ExprPtr& arg : call.arguments()) {
+      args.push_back(eval_expr(*arg, s));
+    }
+    if (method == "is_ok" || method == "is_err" || method == "is_some" ||
+        method == "is_none") {
+      if (is_constant_value(receiver)) return Provenance::constant("true");
+      return transform_value(receiver, method);
+    }
+    if (method == "unwrap" || method == "unwrap_err" || method == "expect" ||
+        method == "expect_err") {
+      auto ok = find_field(receiver, "Ok:0");
+      if (!ok) ok = find_field(receiver, "Some:0");
+      auto err = find_field(receiver, "Err:0");
+      if (!err) err = find_field(receiver, "None:0");
+      if (method == "unwrap" || method == "expect") {
+        return ok ? *ok : transform_value(receiver, method);
+      }
+      return err ? *err : transform_value(receiver, method);
+    }
+    std::vector<Provenance> values{receiver};
+    for (const Provenance& value : args) values.push_back(value);
+    return concat_values(values, method, false);
+  }
+
+  // ADT variant constructors.
+  if (call.is_adt_constructor()) {
+    std::vector<Provenance> values;
+    std::vector<std::pair<std::string, Provenance>> fields;
+    std::string variant = variant_name_for_tag(call.adt_type(),
+                                               call.adt_variant_tag());
+    if (variant.empty()) variant = "Variant";
+    for (std::size_t i = 0; i < call.arguments().size(); ++i) {
+      Provenance value = eval_expr(*call.arguments()[i], s);
+      values.push_back(value);
+      fields.emplace_back(payload_field_name(variant, static_cast<int>(i)),
+                          value);
+    }
+    Provenance out = values.empty() ? Provenance::constant("variant")
+                                    : concat_values(values, "variant", false);
+    out.fields = std::move(fields);
+    return out;
+  }
+
+  const bool is_indirect = call.is_indirect_call();
+  Provenance receiver = Provenance::constant("receiver");
+  AliasRef receiver_lvalue;
+  bool runtime_receiver = false;
+  if (call.receiver() != nullptr) {
+    bool static_receiver = false;
+    if (call.receiver()->kind() == Expr::Kind::Name) {
+      const auto& name = static_cast<const NameExpr&>(*call.receiver());
+      if (lookup_binding(s, name.name()) == nullptr) static_receiver = true;
+    }
+    runtime_receiver = call.is_method_call() || !static_receiver;
+    if (runtime_receiver) {
+      receiver = eval_expr(*call.receiver(), s);
+      receiver_lvalue = resolve_lvalue(*call.receiver(), s);
+      if (call.is_method_call() && receiver_lvalue.valid &&
+          receiver.targets.empty()) {
+        receiver.targets = receiver_lvalue.storages;
+      }
+    }
+  }
+
+  std::vector<Provenance> explicit_args;
+  std::vector<AliasRef> explicit_lvalues;
+  explicit_args.reserve(call.arguments().size());
+  explicit_lvalues.reserve(call.arguments().size());
+  for (const ExprPtr& argument : call.arguments()) {
+    explicit_args.push_back(eval_expr(*argument, s));
+    explicit_lvalues.push_back(resolve_lvalue(*argument, s));
+  }
+
+  const std::string spelling = call.callee();
+  const std::string symbol =
+      call.has_resolved_symbol() ? call.resolved_symbol() : spelling;
+  const FunctionDecl* target = owner.declaration_for(symbol, spelling);
+  const Contract* contract = owner.find_contract(symbol, spelling);
+  if (contract != nullptr && target != nullptr &&
+      !Impl::is_library_decl(target)) {
+    contract = nullptr;
+  }
+
+  if (is_indirect) {
+    Provenance callee_value =
+        call.callee_expr() ? eval_expr(*call.callee_expr(), s)
+                           : Provenance::unknown_value("indirect callee");
+    const FunctionDecl* closure_decl = nullptr;
+    std::string closure_symbol;
+    const std::vector<ClosureBinding>* closure_captures = nullptr;
+    AliasRef closure_lvalue;
+    if (callee_value.closure) {
+      const auto& info = *callee_value.closure;
+      closure_symbol = !info.generated_symbol.empty()
+                           ? info.generated_symbol
+                           : info.c_function_symbol;
+      closure_decl =
+          owner.declaration_for(closure_symbol, closure_symbol);
+      if (closure_decl == nullptr && !info.c_function_symbol.empty()) {
+        closure_decl = owner.declaration_for(info.c_function_symbol,
+                                             info.c_function_symbol);
+      }
+      closure_captures = &info.captures;
+      if (!closure_symbol.empty() &&
+          owner.closure_shapes.find(closure_symbol) ==
+              owner.closure_shapes.end()) {
+        ClosureShape shape;
+        shape.has_env = !info.captures.empty();
+        shape.captures = info.captures;
+        owner.closure_shapes[closure_symbol] = shape;
+      }
+      if (call.callee_expr()) {
+        closure_lvalue = resolve_lvalue(*call.callee_expr(), s);
+      }
+    } else if (callee_value.function_reference) {
+      closure_symbol = callee_value.function_symbol;
+      closure_decl = owner.declaration_for(closure_symbol, closure_symbol);
+    }
+    if (closure_decl != nullptr && closure_decl->has_body() &&
+        !Impl::is_library_decl(closure_decl)) {
+      std::vector<Provenance> actuals;
+      std::vector<std::vector<int>> actual_targets;
+      bool has_env = callee_value.closure &&
+                     callee_value.closure->captures.size() > 0;
+      auto shape_it = owner.closure_shapes.find(closure_symbol);
+      if (shape_it != owner.closure_shapes.end()) {
+        has_env = shape_it->second.has_env;
+      }
+      if (has_env) {
+        Provenance env_actual = callee_value;
+        if (callee_value.closure) {
+          for (const ClosureBinding& capture : callee_value.closure->captures) {
+            auto field = find_field(callee_value, capture.field_name);
+            if (!field) field = find_field(callee_value,
+                                           "capture:" + capture.field_name);
+            if (!field) continue;
+            Provenance capture_value = *field;
+            if (capture.by_cell) {
+              auto pointee = find_field(capture_value, "pointee");
+              if (pointee) capture_value = *pointee;
+            }
+            env_actual = join_provenance(env_actual, capture_value);
+          }
+        }
+        actuals.push_back(env_actual);
+        actual_targets.push_back(callee_value.targets);
+      }
+      for (std::size_t i = 0; i < explicit_args.size(); ++i) {
+        actuals.push_back(explicit_args[i]);
+        if (explicit_lvalues[i].valid) {
+          actual_targets.push_back(explicit_lvalues[i].storages);
+        } else {
+          actual_targets.push_back(explicit_args[i].targets);
+        }
+      }
+      if (has_env && callee_value.closure) {
+        for (const ClosureBinding& capture : callee_value.closure->captures) {
+          auto field = find_field(callee_value, capture.field_name);
+          if (!field) field = find_field(callee_value,
+                                         "capture:" + capture.field_name);
+          actuals.push_back(field ? *field
+                                  : Provenance::unknown_value("capture"));
+          actual_targets.emplace_back();
+        }
+      }
+      return call_user(call, closure_decl, closure_symbol, actuals,
+                       actual_targets, s, closure_captures,
+                       closure_lvalue.valid ? &closure_lvalue : nullptr);
+    }
+    std::vector<Provenance> values{callee_value};
+    for (const Provenance& value : explicit_args) values.push_back(value);
+    Provenance unknown = Provenance::unknown_value("indirect call");
+    values.push_back(unknown);
+    Provenance out = concat_values(values, "indirect call", false);
+    out.origins |= Origin::Unknown;
+    out.unknown = true;
+    out.trust = TrustFormula::impossible();
+    for (Requirement& req : out.reqs) req = Requirement::unsatisfiable_req();
+    return out;
+  }
+
+  // External ABI calls: return FFI-influenced data and write FFI data through
+  // out parameters or pointer arguments.
+  const bool external =
+      call.is_external_call() || (target != nullptr && target->is_external());
+  if (external) {
+    for (std::size_t i = 0; i < call.arguments().size(); ++i) {
+      bool is_out = call.is_external_out_parameter(i);
+      bool pointer_arg = call.arguments()[i]->type().is_pointer() ||
+                         !explicit_args[i].targets.empty() ||
+                         explicit_lvalues[i].valid;
+      if (!is_out && !pointer_arg) continue;
+      Provenance ffi_value = Provenance::source(Origin::Ffi | Origin::Unknown,
+                                                "FFI output");
+      AliasRef lv = explicit_lvalues[i];
+      if (!explicit_args[i].targets.empty()) {
+        lv.storages = explicit_args[i].targets;
+        lv.path.clear();
+        lv.valid = true;
+      }
+      if (lv.valid) {
+        write_lvalue(lv, join_provenance(read_lvalue(lv, s), ffi_value), s,
+                     true);
+      }
+    }
+    std::vector<Provenance> values;
+    if (runtime_receiver) values.push_back(receiver);
+    for (const Provenance& value : explicit_args) values.push_back(value);
+    values.push_back(
+        Provenance::source(Origin::Ffi | Origin::Unknown,
+                           "FFI call '" + spelling + "'"));
+    Provenance out = concat_values(values, "FFI call '" + spelling + "'", false);
+    out.origins |= Origin::Ffi | Origin::Unknown;
+    out.unknown = true;
+    out.trust = TrustFormula::impossible();
+    for (Requirement& req : out.reqs) req = Requirement::unsatisfiable_req();
+    return out;
+  }
+
+  if (contract != nullptr) {
+    return apply_contract(call, *contract, explicit_args, receiver,
+                          runtime_receiver, explicit_lvalues, receiver_lvalue,
+                          s);
+  }
+
+  if (target != nullptr) {
+    if (Impl::is_library_decl(target)) {
+      std::vector<Provenance> values;
+      if (runtime_receiver) values.push_back(receiver);
+      for (const Provenance& value : explicit_args) values.push_back(value);
+      if (values.empty()) return Provenance::constant("library call");
+      Provenance joined = values.front();
+      for (std::size_t i = 1; i < values.size(); ++i) {
+        joined = join_provenance(joined, values[i]);
+      }
+      return transform_value(joined, "library call '" + symbol + "'");
+    }
+    if (!target->has_body()) {
+      std::vector<Provenance> values;
+      if (runtime_receiver) values.push_back(receiver);
+      for (const Provenance& value : explicit_args) values.push_back(value);
+      if (values.empty()) return Provenance::constant("call");
+      Provenance joined = values.front();
+      for (std::size_t i = 1; i < values.size(); ++i) {
+        joined = join_provenance(joined, values[i]);
+      }
+      return transform_value(joined, "call '" + symbol + "'");
+    }
+
+    std::vector<Provenance> actuals;
+    std::vector<std::vector<int>> actual_targets;
+    if (call.is_method_call() && runtime_receiver) {
+      actuals.push_back(receiver);
+      actual_targets.push_back(receiver_lvalue.valid
+                                   ? receiver_lvalue.storages
+                                   : receiver.targets);
+    } else if (call.is_method_call() && target->parameters().size() > 0 &&
+               target->parameters().front().name == "self") {
+      actuals.push_back(receiver);
+      actual_targets.push_back(receiver.targets);
+    }
+    for (std::size_t i = 0; i < explicit_args.size(); ++i) {
+      actuals.push_back(explicit_args[i]);
+      if (explicit_lvalues[i].valid) {
+        actual_targets.push_back(explicit_lvalues[i].storages);
+      } else {
+        actual_targets.push_back(explicit_args[i].targets);
+      }
+    }
+    for (std::size_t i = 0; i < target->parameters().size() && i < actuals.size();
+         ++i) {
+      if (type_needs_pointer_effect(target->parameters()[i]) &&
+          actuals[i].targets.empty()) {
+        std::vector<int> targets;
+        if (i < actual_targets.size()) targets = actual_targets[i];
+        if (targets.empty() && call.is_method_call() && i == 0) {
+          targets = receiver_lvalue.valid ? receiver_lvalue.storages
+                                          : receiver.targets;
+        }
+        if (!targets.empty()) actuals[i].targets = targets;
+      }
+    }
+    return call_user(call, target, symbol, actuals, actual_targets, s,
+                     nullptr, nullptr);
+  }
+
+  // Unresolved direct builtin or compiler intrinsic: transform its inputs so
+  // taint is never erased by an unknown implementation.
+  std::vector<Provenance> values;
+  if (runtime_receiver) values.push_back(receiver);
+  for (const Provenance& value : explicit_args) values.push_back(value);
+  if (values.empty()) return Provenance::constant("call '" + spelling + "'");
+  Provenance joined = values.front();
+  for (std::size_t i = 1; i < values.size(); ++i) {
+    joined = join_provenance(joined, values[i]);
+  }
+  return transform_value(joined, "call '" + spelling + "'");
+}
+void ProvenanceEngine::Impl::Analyzer::exec_block(const BlockStmt& block,
+                                                  State& s) {
+  push_scope(s);
+  for (const StmtPtr& stmt : block.statements()) {
+    if (!stmt) continue;
+    if (!s.reachable) break;
+    exec_stmt(*stmt, s);
+  }
+  pop_scope(s);
+}
+
+void ProvenanceEngine::Impl::Analyzer::exec_stmt(const Stmt& stmt, State& s) {
+  if (!s.reachable) return;
+  switch (stmt.kind()) {
+    case Stmt::Kind::Block:
+      exec_block(static_cast<const BlockStmt&>(stmt), s);
+      return;
+    case Stmt::Kind::VariableDeclaration: {
+      const auto& decl_stmt = static_cast<const VariableDeclarationStmt&>(stmt);
+      const Expr& init = decl_stmt.initializer();
+      Provenance value = eval_expr(init, s);
+      if (goto_conservative) {
+        value = Provenance::unknown_value("goto-altered variable");
+      }
+      const Type type = decl_stmt.has_annotation() ? decl_stmt.annotation()
+                                                   : init.type();
+      bind_new(s, &decl_stmt, decl_stmt.name(), value, type);
+      return;
+    }
+    case Stmt::Kind::Assignment: {
+      const auto& assign = static_cast<const AssignmentStmt&>(stmt);
+      Provenance value = eval_expr(assign.value(), s);
+      if (goto_conservative) {
+        value = Provenance::unknown_value("goto-altered variable");
+      }
+      AliasRef lv = resolve_lvalue(assign.target(), s);
+      if (lv.valid) {
+        write_lvalue(lv, value, s);
+      } else {
+        (void)eval_expr(assign.target(), s);
+      }
+      return;
+    }
+    case Stmt::Kind::CompoundAssignment: {
+      const auto& assign = static_cast<const CompoundAssignmentStmt&>(stmt);
+      AliasRef lv = resolve_lvalue(assign.target(), s);
+      Provenance old = lv.valid ? read_lvalue(lv, s)
+                                : eval_expr(assign.target(), s);
+      Provenance rhs = eval_expr(assign.value(), s);
+      Provenance updated;
+      if (goto_conservative) {
+        updated = Provenance::unknown_value("goto-altered variable");
+      } else if (assign.op() == BinaryOp::Add &&
+                 assign.target().type().is_string()) {
+        updated = concat_values({old, rhs}, "concatenation", false);
+      } else {
+        updated = transform_value(join_provenance(old, rhs),
+                                  "compound assignment");
+      }
+      if (lv.valid) write_lvalue(lv, updated, s);
+      return;
+    }
+    case Stmt::Kind::Destructuring: {
+      const auto& destructure = static_cast<const DestructuringStmt&>(stmt);
+      Provenance value = eval_expr(destructure.value(), s);
+      if (goto_conservative) {
+        value = Provenance::unknown_value("goto-altered variable");
+      }
+      if (destructure.pattern_ptr() != nullptr) {
+        bind_pattern(destructure.pattern_ptr(), value, s);
+      } else {
+        const auto& names = destructure.names();
+        for (std::size_t i = 0; i < names.size(); ++i) {
+          const std::string key = "elem:" + std::to_string(i);
+          auto found = find_field(value, key);
+          Provenance element =
+              found ? *found : transform_value(value, "element");
+          bind_new(s, &names[i], names[i], element,
+                   destructure.value().type());
+        }
+      }
+      return;
+    }
+    case Stmt::Kind::If: {
+      const auto& if_stmt = static_cast<const IfStmt&>(stmt);
+      State original = s;
+      const Expr& condition = if_stmt.condition();
+      const IsExpr* is_test = nullptr;
+      Provenance subject;
+      if (condition.kind() == Expr::Kind::Is) {
+        is_test = static_cast<const IsExpr*>(&condition);
+        subject = eval_expr(is_test->subject(), s);
+      } else {
+        (void)eval_expr(condition, s);
+      }
+      State after_condition = s;
+      State then_state = after_condition;
+      push_scope(then_state);
+      if (is_test != nullptr) {
+        if (is_test->pattern() != nullptr) {
+          bind_pattern(is_test->pattern(), subject, then_state);
+        } else {
+          bind_is_bindings(*is_test, subject, then_state);
+        }
+      }
+      exec_block(if_stmt.then_branch(), then_state);
+      pop_scope(then_state);
+      State else_state = after_condition;
+      if (if_stmt.has_else()) {
+        const Stmt* else_branch = if_stmt.else_branch();
+        if (else_branch->kind() == Stmt::Kind::Block) {
+          exec_block(static_cast<const BlockStmt&>(*else_branch), else_state);
+        } else {
+          exec_stmt(*else_branch, else_state);
+        }
+      }
+      State out = then_state;
+      if (out.reachable) {
+        if (else_state.reachable) join_state(out, else_state);
+      } else if (else_state.reachable) {
+        out = else_state;
+      }
+      if (out.reachable || then_state.reachable || else_state.reachable) {
+        out.scopes = original.scopes;
+      }
+      s = out;
+      return;
+    }
+    case Stmt::Kind::While: {
+      const auto& loop = static_cast<const WhileStmt&>(stmt);
+      State entry = s;
+      State head = entry;
+      const bool saved_muted = muted;
+      for (int iter = 0; iter < 24; ++iter) {
+        State before = head;
+        State iter_state = head;
+        muted = true;
+        (void)eval_expr(loop.condition(), iter_state);
+        LoopFrame frame;
+        frame.is_loop = true;
+        loop_frames.push_back(&frame);
+        State body_state = iter_state;
+        exec_block(loop.body(), body_state);
+        loop_frames.pop_back();
+        muted = saved_muted;
+        State combined = before;
+        join_state(combined, iter_state);
+        if (body_state.reachable) join_state(combined, body_state);
+        for (const State& cs : frame.continue_states) join_state(combined, cs);
+        if (states_equal(before, combined)) {
+          head = combined;
+          break;
+        }
+        head = combined;
+      }
+      State after_cond = head;
+      (void)eval_expr(loop.condition(), after_cond);
+      LoopFrame final_frame;
+      final_frame.is_loop = true;
+      loop_frames.push_back(&final_frame);
+      State body_final = after_cond;
+      exec_block(loop.body(), body_final);
+      loop_frames.pop_back();
+      State exit_state = after_cond;
+      for (const State& bs : final_frame.break_states) join_state(exit_state, bs);
+      exit_state.scopes = entry.scopes;
+      s = exit_state;
+      return;
+    }
+    case Stmt::Kind::For: {
+      const auto& loop = static_cast<const ForStmt&>(stmt);
+      State entry = s;
+      push_scope(s);
+      if (loop.has_initializer()) exec_stmt(*loop.initializer(), s);
+      State base = s;
+      State head = base;
+      const bool saved_muted = muted;
+      for (int iter = 0; iter < 24; ++iter) {
+        State before = head;
+        State iter_state = head;
+        muted = true;
+        if (loop.has_condition()) {
+          (void)eval_expr(*loop.condition(), iter_state);
+        }
+        LoopFrame frame;
+        frame.is_loop = true;
+        loop_frames.push_back(&frame);
+        State body_state = iter_state;
+        exec_block(loop.body(), body_state);
+        loop_frames.pop_back();
+        muted = saved_muted;
+        State combined = before;
+        join_state(combined, iter_state);
+        if (body_state.reachable) {
+          if (loop.has_step()) exec_stmt(*loop.step(), body_state);
+          if (body_state.reachable) join_state(combined, body_state);
+        }
+        for (State cs : frame.continue_states) {
+          if (!cs.reachable) continue;
+          if (loop.has_step()) exec_stmt(*loop.step(), cs);
+          if (cs.reachable) join_state(combined, cs);
+        }
+        if (states_equal(before, combined)) {
+          head = combined;
+          break;
+        }
+        head = combined;
+      }
+      State after_cond = head;
+      if (loop.has_condition()) {
+        (void)eval_expr(*loop.condition(), after_cond);
+      }
+      LoopFrame final_frame;
+      final_frame.is_loop = true;
+      loop_frames.push_back(&final_frame);
+      State body_final = after_cond;
+      exec_block(loop.body(), body_final);
+      if (body_final.reachable && loop.has_step()) {
+        exec_stmt(*loop.step(), body_final);
+      }
+      for (State cs : final_frame.continue_states) {
+        if (cs.reachable && loop.has_step()) exec_stmt(*loop.step(), cs);
+      }
+      loop_frames.pop_back();
+      State exit_state = after_cond;
+      for (const State& bs : final_frame.break_states) join_state(exit_state, bs);
+      exit_state.scopes = entry.scopes;
+      s = exit_state;
+      return;
+    }
+    case Stmt::Kind::ForIn:
+    case Stmt::Kind::StreamFor: {
+      const bool is_for_in = stmt.kind() == Stmt::Kind::ForIn;
+      const BlockStmt* body = nullptr;
+      const Expr* container = nullptr;
+      std::string item_name;
+      Type item_type;
+      const Stmt* key_stmt = &stmt;
+      if (is_for_in) {
+        const auto& loop = static_cast<const ForInStmt&>(stmt);
+        body = &loop.body();
+        container = &loop.container();
+        item_name = loop.item_name();
+        item_type = loop.element_type();
+        (void)eval_expr(loop.container(), s);
+      } else {
+        const auto& loop = static_cast<const StreamForStmt&>(stmt);
+        body = &loop.body();
+        item_name = loop.item_name();
+        const std::string& stream_name = loop.stream_name();
+        if (Binding* binding = lookup_binding(s, stream_name)) {
+          (void)storage_value(s, binding->slot);
+        }
+      }
+      const std::string stream_name = is_for_in
+          ? std::string()
+          : static_cast<const StreamForStmt&>(stmt).stream_name();
+      auto item_for = [&](State& state_in) -> Provenance {
+        if (is_for_in) {
+          Provenance container_value = eval_expr(*container, state_in);
+          auto found = find_field(container_value, "elem:*");
+          if (found) return *found;
+          return transform_value(container_value, "iteration element");
+        }
+        if (Binding* binding = lookup_binding(state_in, stream_name)) {
+          AliasRef lv;
+          lv.storages.push_back(binding->slot);
+          lv.valid = true;
+          Provenance stream_value = read_lvalue(lv, state_in);
+          auto found = find_field(stream_value, "elem:*");
+          if (found) return *found;
+          return transform_value(stream_value, "stream element");
+        }
+        return Provenance::unknown_value("stream element");
+      };
+      State entry = s;
+      State head = entry;
+      const bool saved_muted = muted;
+      for (int iter = 0; iter < 24; ++iter) {
+        State before = head;
+        State iter_state = head;
+        muted = true;
+        LoopFrame frame;
+        frame.is_loop = true;
+        loop_frames.push_back(&frame);
+        State body_state = iter_state;
+        push_scope(body_state);
+        bind_new(body_state, key_stmt, item_name, item_for(body_state),
+                 item_type);
+        exec_block(*body, body_state);
+        pop_scope(body_state);
+        loop_frames.pop_back();
+        muted = saved_muted;
+        State combined = before;
+        if (body_state.reachable) join_state(combined, body_state);
+        for (const State& cs : frame.continue_states) join_state(combined, cs);
+        if (states_equal(before, combined)) {
+          head = combined;
+          break;
+        }
+        head = combined;
+      }
+      LoopFrame final_frame;
+      final_frame.is_loop = true;
+      loop_frames.push_back(&final_frame);
+      State body_final = head;
+      push_scope(body_final);
+      bind_new(body_final, key_stmt, item_name, item_for(body_final), item_type);
+      exec_block(*body, body_final);
+      pop_scope(body_final);
+      loop_frames.pop_back();
+      State exit_state = head;
+      for (const State& bs : final_frame.break_states) join_state(exit_state, bs);
+      exit_state.scopes = entry.scopes;
+      s = exit_state;
+      return;
+    }
+    case Stmt::Kind::DoWhile: {
+      const auto& loop = static_cast<const DoWhileStmt&>(stmt);
+      State entry = s;
+      State head = entry;
+      const bool saved_muted = muted;
+      for (int iter = 0; iter < 24; ++iter) {
+        State before = head;
+        State body_state = head;
+        muted = true;
+        LoopFrame frame;
+        frame.is_loop = true;
+        loop_frames.push_back(&frame);
+        exec_block(loop.body(), body_state);
+        loop_frames.pop_back();
+        State after_cond = body_state;
+        if (after_cond.reachable) {
+          (void)eval_expr(loop.condition(), after_cond);
+        }
+        muted = saved_muted;
+        State combined = before;
+        if (body_state.reachable) join_state(combined, body_state);
+        if (after_cond.reachable) join_state(combined, after_cond);
+        for (const State& cs : frame.continue_states) join_state(combined, cs);
+        if (states_equal(before, combined)) {
+          head = combined;
+          break;
+        }
+        head = combined;
+      }
+      LoopFrame final_frame;
+      final_frame.is_loop = true;
+      loop_frames.push_back(&final_frame);
+      State body_final = head;
+      exec_block(loop.body(), body_final);
+      loop_frames.pop_back();
+      State after_cond = body_final;
+      if (after_cond.reachable) (void)eval_expr(loop.condition(), after_cond);
+      State exit_state = after_cond;
+      for (const State& bs : final_frame.break_states) join_state(exit_state, bs);
+      exit_state.scopes = entry.scopes;
+      s = exit_state;
+      return;
+    }
+    case Stmt::Kind::Switch: {
+      const auto& sw = static_cast<const SwitchStmt&>(stmt);
+      Provenance subject = eval_expr(sw.subject(), s);
+      State base = s;
+      State out;
+      out.reachable = false;
+      for (const SwitchCase& arm : sw.cases()) {
+        State arm_state = base;
+        push_scope(arm_state);
+        if (arm.pattern) {
+          bind_pattern(arm.pattern.get(), subject, arm_state);
+        } else {
+          if (arm.label) (void)eval_expr(*arm.label, arm_state);
+          for (std::size_t bi = 0; bi < arm.pattern_bindings.size(); ++bi) {
+            const SwitchPatternBinding& binding = arm.pattern_bindings[bi];
+            if (binding.name.empty()) continue;
+            auto found = find_field(
+                subject, payload_field_name(arm.pattern_variant_name,
+                                            static_cast<int>(bi)));
+            Provenance value = found ? *found
+                                     : transform_value(subject, "variant payload");
+            bind_new(arm_state, &binding, binding.name, value, binding.type);
+          }
+        }
+        if (arm.guard) (void)eval_expr(*arm.guard, arm_state);
+        if (arm.body) exec_block(*arm.body, arm_state);
+        pop_scope(arm_state);
+        if (arm_state.reachable) join_state(out, arm_state);
+      }
+      if (!sw.exhaustive()) join_state(out, base);
+      if (!out.reachable) {
+        s.reachable = false;
+        return;
+      }
+      out.scopes = base.scopes;
+      s = out;
+      return;
+    }
+    case Stmt::Kind::Match: {
+      const auto& match = static_cast<const MatchStmt&>(stmt);
+      Provenance subject = eval_expr(match.subject(), s);
+      State base = s;
+      State out;
+      out.reachable = false;
+      for (const MatchStmtArm& arm : match.arms()) {
+        State arm_state = base;
+        push_scope(arm_state);
+        if (arm.pattern) bind_pattern(arm.pattern.get(), subject, arm_state);
+        if (arm.guard) (void)eval_expr(*arm.guard, arm_state);
+        if (arm.body) exec_block(*arm.body, arm_state);
+        pop_scope(arm_state);
+        if (arm_state.reachable) join_state(out, arm_state);
+      }
+      if (!match.exhaustive()) join_state(out, base);
+      if (!out.reachable) {
+        s.reachable = false;
+        return;
+      }
+      out.scopes = base.scopes;
+      s = out;
+      return;
+    }
+    case Stmt::Kind::Return: {
+      const auto& ret = static_cast<const ReturnStmt&>(stmt);
+      if (ret.has_value()) {
+        Provenance value = eval_expr(*ret.value(), s);
+        if (!muted) {
+          return_acc = has_return ? join_provenance(return_acc, value) : value;
+          has_return = true;
+        }
+      }
+      s.reachable = false;
+      return;
+    }
+    case Stmt::Kind::Break: {
+      if (!loop_frames.empty() && loop_frames.back()->is_loop) {
+        loop_frames.back()->break_states.push_back(s);
+      }
+      s.reachable = false;
+      return;
+    }
+    case Stmt::Kind::Continue: {
+      if (!loop_frames.empty() && loop_frames.back()->is_loop) {
+        loop_frames.back()->continue_states.push_back(s);
+      }
+      s.reachable = false;
+      return;
+    }
+    case Stmt::Kind::Resolve: {
+      const auto& resolve = static_cast<const ResolveStmt&>(stmt);
+      Provenance value = eval_expr(resolve.value(), s);
+      if (!attempt_frames.empty()) {
+        AttemptFrame* frame = attempt_frames.back();
+        if (!frame->has_value) {
+          frame->has_value = true;
+          frame->value = value;
+        } else {
+          frame->value = join_provenance(frame->value, value);
+        }
+        frame->resolved_states.push_back(s);
+      }
+      s.reachable = false;
+      return;
+    }
+    case Stmt::Kind::Fallback: {
+      const auto& fallback = static_cast<const FallbackStmt&>(stmt);
+      Provenance value = eval_expr(fallback.value(), s);
+      if (!attempt_frames.empty()) {
+        AttemptFrame* frame = attempt_frames.back();
+        if (!frame->has_value) {
+          frame->has_value = true;
+          frame->value = value;
+        } else {
+          frame->value = join_provenance(frame->value, value);
+        }
+        frame->resolved_states.push_back(s);
+      }
+      s.reachable = false;
+      return;
+    }
+    case Stmt::Kind::Goto: {
+      const auto& jump = static_cast<const GotoStmt&>(stmt);
+      saw_goto = true;
+      goto_label_states[jump.label()].push_back(s);
+      return;
+    }
+    case Stmt::Kind::Label: {
+      const auto& label = static_cast<const LabelStmt&>(stmt);
+      auto found = goto_label_states.find(label.name());
+      if (found != goto_label_states.end()) {
+        for (const State& from_goto : found->second) {
+          if (from_goto.reachable) join_state(s, from_goto);
+        }
+      }
+      if (label.body() != nullptr) exec_stmt(*label.body(), s);
+      return;
+    }
+    case Stmt::Kind::DeferredCleanup: {
+      const auto& cleanup = static_cast<const DeferredCleanupStmt&>(stmt);
+      if (!s.scopes.empty()) {
+        s.scopes.back().cleanups.push_back(&cleanup.expression());
+      } else {
+        State scratch = s;
+        (void)eval_expr(cleanup.expression(), scratch);
+      }
+      return;
+    }
+    case Stmt::Kind::TaskScope: {
+      const auto& scope = static_cast<const TaskScopeStmt&>(stmt);
+      exec_block(scope.body(), s);
+      return;
+    }
+    case Stmt::Kind::Timeout: {
+      const auto& timeout = static_cast<const TimeoutStmt&>(stmt);
+      (void)eval_expr(timeout.duration(), s);
+      exec_block(timeout.body(), s);
+      return;
+    }
+    case Stmt::Kind::Expression: {
+      const auto& expression = static_cast<const ExprStmt&>(stmt);
+      (void)eval_expr(expression.expr(), s);
+      return;
+    }
+    case Stmt::Kind::Verify:
+      return;
+  }
+}
+
+FunctionSummary ProvenanceEngine::Impl::Analyzer::finish() {
+  FunctionSummary summary;
+  summary.analyzed = true;
+  summary.symbol = symbol;
+  summary.fixed_violations = fixed_violations;
+  summary.obligations = obligations;
+  if (has_return) {
+    summary.return_value = return_acc;
+  } else {
+    summary.return_value = Provenance::constant("void");
+  }
+  if (!return_is_void && state.reachable) {
+    Provenance fallthrough = Provenance::unknown_value("fallthrough return");
+    summary.return_value = has_return
+                               ? join_provenance(summary.return_value, fallthrough)
+                               : fallthrough;
+  }
+  const std::size_t count =
+      decl != nullptr ? decl->parameters().size() : std::size_t{0};
+  summary.parameter_effects.resize(count);
+  summary.has_parameter_effects.assign(count, false);
+  ensure_state(state);
+  for (std::size_t i = 0; i < count; ++i) {
+    Provenance initial = i < initial_slots.size()
+                             ? initial_slots[i]
+                             : Provenance::constant("parameter");
+    Provenance final_slot = storage_value(state, static_cast<int>(i));
+    const bool slot_changed = !same_provenance(initial, final_slot);
+    bool pointee_changed = false;
+    Provenance pointee_final;
+    if (i < initial_pointees.size() && i < state.pointees.size()) {
+      if (!same_provenance(initial_pointees[i], state.pointees[i])) {
+        pointee_changed = true;
+        pointee_final = state.pointees[i];
+      }
+    }
+    if (pointee_changed) {
+      Provenance effect = pointee_final;
+      if (slot_changed) effect = join_provenance(effect, final_slot);
+      summary.parameter_effects[i] = effect;
+      summary.has_parameter_effects[i] = true;
+    } else if (slot_changed) {
+      summary.parameter_effects[i] = final_slot;
+      summary.has_parameter_effects[i] = true;
+    }
+  }
+  return summary;
+}
+
+// ------------------------------------------------------------- summary driver
+
+FunctionSummary ProvenanceEngine::Impl::ensure_summary(
+    const FunctionDecl* decl, const std::string& hint_symbol) {
+  if (decl == nullptr) {
+    FunctionSummary missing;
+    missing.analyzed = false;
+    missing.symbol = hint_symbol;
+    missing.return_value = Provenance::unknown_value("missing function summary");
+    return missing;
+  }
+  auto cached = summaries.find(decl);
+  if (cached != summaries.end()) {
+    bool needs_shape = summaries_without_shape.count(decl) != 0;
+    if (needs_shape &&
+        (closure_shapes.count(hint_symbol) != 0 ||
+         closure_shapes.count(symbol_of(decl)) != 0 ||
+         closure_shapes.count(decl->name()) != 0 ||
+         (decl->has_link_symbol() &&
+          closure_shapes.count(decl->link_symbol()) != 0))) {
+      summaries.erase(cached);
+      summaries_without_shape.erase(decl);
+    } else {
+      ++summary_cache_hits;
+      return cached->second;
+    }
+  }
+  const std::string resolved_symbol =
+      hint_symbol.empty() ? symbol_of(decl) : hint_symbol;
+  auto make_conservative = [&](const char* why) {
+    FunctionSummary fallback;
+    fallback.analyzed = false;
+    fallback.symbol = resolved_symbol;
+    fallback.return_value = Provenance::unknown_value(
+        std::string(why) + " '" + resolved_symbol + "'");
+    const std::size_t n = decl->parameters().size();
+    fallback.parameter_effects.resize(n);
+    fallback.has_parameter_effects.assign(n, false);
+    for (std::size_t i = 0; i < n; ++i) {
+      if (type_needs_pointer_effect(decl->parameters()[i])) {
+        fallback.parameter_effects[i] = Provenance::unknown_value(
+            "effect of " + resolved_symbol);
+        fallback.has_parameter_effects[i] = true;
+      }
+    }
+    return fallback;
+  };
+
+  if (analyzing.count(decl) != 0) {
+    return make_conservative("recursive call to");
+  }
+  if (!decl->has_body() || decl->is_external() ||
+      Impl::is_library_decl(decl) ||
+      (decl->is_generic() && !decl->is_monomorphized_instance())) {
+    return make_conservative("unavailable summary for");
+  }
+
+  analyzing.insert(decl);
+  ++summaries_computed;
+  ++functions_analyzed;
+  FunctionSummary summary;
+  {
+    Analyzer analyzer(*this, decl, resolved_symbol);
+    if (decl->has_body()) {
+      analyzer.exec_block(decl->body(), analyzer.state);
+    }
+    if (analyzer.saw_goto && !analyzer.goto_conservative) {
+      Analyzer conservative(*this, decl, resolved_symbol);
+      conservative.goto_conservative = true;
+      conservative.exec_block(decl->body(), conservative.state);
+      summary = conservative.finish();
+    } else {
+      summary = analyzer.finish();
+    }
+  }
+  analyzing.erase(decl);
+  const bool closure_like =
+      resolved_symbol.rfind("__nrq_closure_", 0) == 0 ||
+      decl->name().rfind("__nrq_closure_", 0) == 0;
+  if (closure_like &&
+      closure_shapes.count(resolved_symbol) == 0 &&
+      closure_shapes.count(decl->name()) == 0 &&
+      (!decl->has_link_symbol() ||
+       closure_shapes.count(decl->link_symbol()) == 0)) {
+    summaries_without_shape.insert(decl);
+  } else {
+    summaries_without_shape.erase(decl);
+  }
+  summaries.emplace(decl, summary);
+  return summary;
+}
+
+void ProvenanceEngine::Impl::run(std::vector<Program*> programs) {
+  const auto start = std::chrono::steady_clock::now();
+  std::vector<const FunctionDecl*> decls;
+  std::unordered_set<const FunctionDecl*> seen;
+  auto add_decl = [&](const FunctionDecl* decl) {
+    if (decl == nullptr) return;
+    if (!seen.insert(decl).second) return;
+    decls.push_back(decl);
+  };
+  for (Program* program : programs) {
+    if (program == nullptr) continue;
+    for (const std::unique_ptr<FunctionDecl>& function : program->functions()) {
+      add_decl(function.get());
+    }
+    for (const Program::MethodLink& link : program->methods()) {
+      add_decl(link.declaration);
+    }
+    for (const Program::ImplMethodLink& link : program->impl_methods()) {
+      add_decl(link.declaration);
+    }
+    for (const std::unique_ptr<ClassDecl>& cls : program->classes()) {
+      if (!cls) continue;
+      for (const std::unique_ptr<FunctionDecl>& method : cls->methods()) {
+        add_decl(method.get());
+      }
+    }
+    for (const std::unique_ptr<ImplDecl>& impl : program->impls()) {
+      if (!impl) continue;
+      for (const std::unique_ptr<FunctionDecl>& method : impl->methods()) {
+        add_decl(method.get());
+      }
+    }
+  }
+  for (const auto& entry : declaration_symbols) {
+    add_decl(entry.first);
+  }
+  std::sort(decls.begin(), decls.end(),
+            [&](const FunctionDecl* a, const FunctionDecl* b) {
+              const std::string sa = symbol_of(a);
+              const std::string sb = symbol_of(b);
+              if (sa != sb) return sa < sb;
+              const SourceLocation& la = a->location();
+              const SourceLocation& lb = b->location();
+              if (la.file != lb.file) return la.file < lb.file;
+              if (la.offset != lb.offset) return la.offset < lb.offset;
+              return a < b;
+            });
+
+  auto analyzable = [&](const FunctionDecl* decl) {
+    if (decl == nullptr || !decl->has_body() || decl->is_external()) return false;
+    if (Impl::is_library_decl(decl)) return false;
+    if (decl->is_generic() && !decl->is_monomorphized_instance()) return false;
+    return true;
+  };
+
+  for (const FunctionDecl* decl : decls) {
+    if (!analyzable(decl)) continue;
+    ensure_summary(decl, symbol_of(decl));
+  }
+
+  // Unresolved formal obligations are reported only at root functions: a
+  // function with no analyzed callers. Non-root obligations have already been
+  // instantiated and propagated (or proved safe) at their call sites.
+  for (const FunctionDecl* decl : decls) {
+    if (!analyzable(decl)) continue;
+    if (called_decls.count(decl) != 0) continue;
+    const std::string sym = symbol_of(decl);
+    if (is_generated_symbol(sym)) continue;
+    auto summary_it = summaries.find(decl);
+    if (summary_it == summaries.end() || !summary_it->second.analyzed) continue;
+    for (const SinkObligation& obligation : summary_it->second.obligations) {
+      report_root_obligation(obligation, sym);
+    }
+  }
+
+  const auto end = std::chrono::steady_clock::now();
+  elapsed_ms =
+      std::chrono::duration_cast<std::chrono::microseconds>(end - start)
+          .count() /
+      1000.0;
+}
+
+ProvenanceEngine::ProvenanceEngine(
+    DiagnosticEngine& diagnostics,
+    std::unordered_map<std::string, const FunctionDecl*> symbol_declarations,
+    std::unordered_map<const FunctionDecl*, std::string> declaration_symbols)
+    : impl_(std::make_unique<Impl>(diagnostics,
+                                   std::move(symbol_declarations),
+                                   std::move(declaration_symbols))) {}
+
+ProvenanceEngine::~ProvenanceEngine() = default;
+
+void ProvenanceEngine::run(std::vector<Program*> programs) {
+  if (!impl_) return;
+  impl_->run(std::move(programs));
+}
+
+std::size_t ProvenanceEngine::functions_analyzed() const {
+  return impl_ ? impl_->functions_analyzed : 0;
+}
+
+std::size_t ProvenanceEngine::summaries_computed() const {
+  return impl_ ? impl_->summaries_computed : 0;
+}
+
+std::size_t ProvenanceEngine::summary_cache_hits() const {
+  return impl_ ? impl_->summary_cache_hits : 0;
+}
+
+std::size_t ProvenanceEngine::violations_reported() const {
+  return impl_ ? impl_->violations_reported : 0;
+}
+
+std::size_t ProvenanceEngine::diagnostics_checked() const {
+  return impl_ ? impl_->diagnostics_checked : 0;
+}
+
+std::size_t ProvenanceEngine::memory_entries() const {
+  if (!impl_) return 0;
+  return impl_->summaries.size() + impl_->closure_shapes.size() +
+         impl_->reported.size() + impl_->contracts.size();
+}
+
+double ProvenanceEngine::elapsed_milliseconds() const {
+  return impl_ ? impl_->elapsed_ms : 0.0;
+}
+}  // namespace nve
+}  // namespace nirq
