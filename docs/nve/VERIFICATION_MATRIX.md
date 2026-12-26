@@ -1,12 +1,13 @@
-# NVE Verification Matrix (`1.178-beta`)
+# NVE Verification Matrix (`1.181-beta`)
 
 Status legend: **Implemented** = present and tested; **Rejected** = explicitly
 rejected with a stable diagnostic; **Partial** = implemented for a documented
 subset with the remaining cases conservative/deferred; **Deferred** = designed
 but not wired/tested in this milestone; **Not implemented** = out of scope for
 this milestone; **Conservative** = supported only in a restricted subset and
-otherwise fails closed. Phase 5 rows remain historical/maintained; Phase 6 rows
-are marked `1.178-beta`.
+otherwise fails closed; **Unsupported** = no corresponding API exists, so no
+sink is claimed. Phase 5 rows remain historical/maintained; Phase 6 rows are
+marked `1.178-beta` and Phase 6.1 rows `1.181-beta`.
 
 ## Requirements traceability
 
@@ -47,21 +48,25 @@ are marked `1.178-beta`.
 | Phase 5 | Runtime/hybrid/conditional/operation-form rejection rejected, never approximated | Rejected | `negative/nve_reject_{mode_runtime,mode_hybrid,conditional_unsupported,forbid_in_verify_unsupported}`, `NveRejection.UnsupportedForms` |
 | Phase 5 | Conditions must be `bool`; `old()`/`result` invalid; top-level never assumed; trust inherited | Implemented | `NveRejection.*`, `positive/nve_reject_contracts_trust`, `negative/nve_reject_{type_not_bool,old_invalid,result_invalid}` |
 | Phase 5 | Unsupported/unknown never inverted into accepted rejection | Implemented | `NveRejection.UnsupportedFailClosed`, `negative/nve_reject_unsupported_external`, `negative/nve_reject_alias_pointer_write_unproven` |
-| Phase 6 (`1.178-beta`) | Compile-time provenance model: 12 origins + `All`, 15 contexts, trust/requirement algebra, joins, traces, sensitive/unknown flags | Implemented | `Provenance.h`, `Provenance.cpp`; direct/indirect/branch/loop/cross-module fixtures |
+| Phase 6 (`1.178-beta`) | Compile-time provenance model: 12 origins + `All`, 16 contexts (15 + `NetworkPath` in `1.181-beta`), trust/requirement algebra, joins, traces, sensitive/unknown flags | Implemented | `Provenance.h`, `Provenance.cpp`; direct/indirect/branch/loop/cross-module fixtures |
 | Phase 6 (`1.178-beta`) | Source classification: constants, user, network, filesystem, database, environment, external/FFI, secret, serialized, process output, unknown | Implemented for cataloged APIs; `ExternalLibrary` reserved/conservative | Catalog in `Provenance.cpp`; `positive/nve_prov_validated_flows`, `negative/nve_prov_ffi_external_flow`, `negative/nve_prov_unknown_indirect` |
 | Phase 6 (`1.178-beta`) | Propagation through assignments, strings, arithmetic, conversions, containers, arguments, returns, closures, references, serialization, cross-module calls | Implemented for catalog/supported AST; Conservative for unknown targets/summaries | `negative/nve_prov_{indirect_cross_function,container_list_flow,alias_pointer_write,closure_capture_mutation,closure_escape,cross_module,loop_fixed_point,branch_join}` |
-| Phase 6 (`1.178-beta`) | Context-specific sanitization with explicit pre/postconditions; validation/normalization/escaping/encoding distinction; arbitrary user functions not sanitizers | Implemented for 6 reviewed `sanitize.*` contexts; all other contexts/transforms conservative | `lib/std/sanitize.nrqba`; `negative/nve_prov_{sanitizer_context_confusion,sanitizer_invalidated_by_transform,unreviewed_sanitizer}`; `positive/nve_prov_validated_flows` |
+| Phase 6 (`1.178-beta`) | Context-specific sanitization with explicit pre/postconditions; validation/normalization/escaping/encoding distinction; arbitrary user functions not sanitizers | Implemented for 8 reviewed `sanitize.*` contexts (6 + 2 URL sanitizers in `1.181-beta`); all other contexts/transforms conservative | `lib/std/sanitize.nrqba`; `negative/nve_prov_{sanitizer_context_confusion,sanitizer_invalidated_by_transform,unreviewed_sanitizer,url_sanitizer_confusion,url_sanitizer_invalidated}`; `positive/nve_prov_{validated_flows,url_dynamic_safe}` |
 | Phase 6 (`1.178-beta`) | Sensitive sinks: SQL, shell/process, filesystem paths, network destinations, memory index | Implemented (cataloged) | `negative/nve_prov_{direct_source_sink,sql_concatenated,sql_unsafe_identifier,ffi_external_flow,memory_index}`; `positive/nve_prov_sql_prepared` |
-| Phase 6 (`1.178-beta`) | Sensitive sinks: HTML/script rendering, network query, deserialization, dynamic code, authentication boundary | Deferred/Partial (context + sanitizer vocabulary exists; no standard-library sink wiring) | `Context` enum and context names in `Provenance.cpp`; documented limitation; not claimed as end-to-end |
+| Phase 6.1 (`1.181-beta`) | Network destinations, paths and queries: URL components, HTTP/TLS/socket destinations, dynamic query parameters, mutated request targets | Implemented | `negative/nve_prov_{url_host_flow,url_path_flow,url_query_flow,url_sanitizer_confusion,url_sanitizer_invalidated,http_destination_flow,http_request_mutation,http_upload_flow,tls_destination_flow,net_port_flow,url_query_o2}`; `positive/nve_prov_{url_dynamic_safe,network_constant_flows}` |
+| Phase 6.1 (`1.181-beta`) | Deserialization sources: JSON/TOML/archive/compression decoders are untrusted `SerializedData`; archive/compression file paths checked | Implemented for real decoder APIs | `negative/nve_prov_{json_deserialized_flow,toml_deserialized_flow,archive_entry_flow,archive_path_flow,compression_flow}`; `positive/nve_prov_{json_deserialized_sanitized,toml_deserialized_sanitized}` |
+| Phase 6.1 (`1.181-beta`) | Dynamic code and process boundaries: GPU shader compilation is `DynamicCode`; process argv is ordinary data; executable program is `ProcessProgram`; process output is a source | Implemented | `negative/nve_prov_{gpu_dynamic_code,process_program_flow}`; `positive/nve_prov_{gpu_constant_code,process_argv_safe}` |
+| Phase 6.1 (`1.181-beta`) | Filesystem streams and sensitive environment inputs: file chunks/paths, secret-like env vars, FFI and cross-module/container/closure URL flows | Implemented | `negative/nve_prov_{fs_file_read_flow,secret_env_flow,ffi_url_query_flow,url_cross_module,url_container_flow,url_closure_flow}`; `positive/nve_prov_{secret_env_sanitized,ffi_url_sanitized,url_cross_module_safe}` |
+| Phase 6.1 (`1.181-beta`) | HTML/script rendering and authentication/credential standard-library sinks | Unsupported (no such standard-library APIs exist; no fake sinks invented; contexts remain for FFI/future APIs) | Inventory in `reports/nve-1.181-beta.md`; documented in `SEMANTICS.md`/`IMPLEMENTATION_STATUS.md` |
 | Phase 6 (`1.178-beta`) | Interprocedural propagation across module/package boundaries using verified summaries and explicit external/FFI contracts | Implemented/Conservative | `FunctionSummary`, per-declaration cache, conservative library/external/generic/no-body summaries, recursion guard; `negative/nve_prov_cross_module`, `positive/nve_prov_cross_module_safe` |
 | Phase 6 (`1.178-beta`) | SQL protection via existing APIs: prepared parameter binding preferred, SQL syntax/identifier distinction, safe identifier handling, no new driver/runtime | Implemented for existing SQLite APIs | `negative/nve_prov_sql_concatenated`, `negative/nve_prov_sql_unsafe_identifier`, `positive/nve_prov_sql_prepared` |
-| Phase 6 (`1.178-beta`) | CFG/aliasing/closure/FFI/`attempt`/defer handling and adversarial erasure resistance | Implemented/Conservative | 20 negative + 6 positive `nve_prov_*` fixtures; unknown/FFI origins never erased |
+| Phase 6 (`1.178-beta`) | CFG/aliasing/closure/FFI/`attempt`/defer handling and adversarial erasure resistance | Implemented/Conservative | 45 negative + 16 positive `nve_prov_*` fixtures (61 total in `1.181-beta`); unknown/FFI origins never erased |
 | Phase 6 (`1.178-beta`) | Compile-time-only execution, no runtime metadata/TIR obligations/manifest entries, NVE proof/rejection and `NRQ3053` integrity preserved | Implemented | `TypeChecker.cpp` placement after `StaticVerifier`; `negative/nve_prov_verify_integrity_o2`, `positive/nve_prov_manifest_integrity_o2` |
 | Phase 6 (`1.178-beta`) | Structured `NRQ3060` diagnostics naming source, trace, sink and missing guarantee; deduplication | Implemented | `Diagnostic.h`, `DiagnosticRenderer.cpp`, negative fixture assertions |
-| Phase 6 (`1.178-beta`) | Compile-time/memory cost measurement | Implemented (stats line + measured report) | `NIRQOBA_PROVENANCE_STATS=1`, counters in `ProvenanceEngine`, `reports/nve-1.178-beta.md` |
+| Phase 6 (`1.178-beta`) | Compile-time/memory cost measurement | Implemented (stats line + measured reports) | `NIRQOBA_PROVENANCE_STATS=1`, counters in `ProvenanceEngine`, `reports/nve-1.178-beta.md`, `reports/nve-1.181-beta.md` |
 | Constraint | Later-phase features absent | Rejected/absent | No `runtime`/`hybrid`/`assume` accepted; no runtime/hybrid/conditional rejection policy or runtime provenance/taint checks; Phase 6 compile-time analysis only |
 | Constraint | HMMM+CDMM, ownership, architecture preserved | Implemented | No changes to memory model; pre-existing tests remain available |
-| Constraint | Windows x64 primary; Linux separate; macOS out of scope | Implemented | Windows x64 validation recorded for `1.175-beta` and `1.178-beta`; native Linux validation deferred in `TODO_FOR_LINUX.md`; macOS out of scope |
+| Constraint | Windows x64 primary; Linux separate; macOS out of scope | Implemented | Windows x64 validation recorded for `1.175-beta`, `1.178-beta` and `1.181-beta`; native Linux validation deferred in `TODO_FOR_LINUX.md`; macOS out of scope |
 
 ## Feature coverage matrix
 
@@ -121,13 +126,19 @@ are marked `1.178-beta`.
 | Provenance: modules/packages | `positive/nve_prov_cross_module_safe` | `negative/nve_prov_cross_module` | Cross-module pass-through and sanitizer summaries |
 | Provenance: `attempt`/defer/memory index | `positive/nve_prov_attempt_defer_safe` | `negative/nve_prov_attempt_fallback`, `negative/nve_prov_deferred_cleanup`, `negative/nve_prov_memory_index` | Handler/fallback joins, deferred cleanup execution, index context |
 | Provenance: NVE manifest/verification integrity | `positive/nve_prov_manifest_integrity_o2` | `negative/nve_prov_verify_integrity_o2` | `NRQ3060` with `NVE-MANIFEST-V3` intact at `-O2` and no `NRQ305*` errors |
+| Provenance 6.1: URL destination/path/query | `positive/nve_prov_url_dynamic_safe`, `positive/nve_prov_network_constant_flows` | `negative/nve_prov_url_{host,path,query}_flow`, `negative/nve_prov_url_query_o2` | Components checked separately; dynamic query params safe; `-O2` consistent |
+| Provenance 6.1: URL sanitizers | `positive/nve_prov_url_dynamic_safe`, `positive/nve_prov_url_cross_module_safe` | `negative/nve_prov_url_sanitizer_confusion`, `negative/nve_prov_url_sanitizer_invalidated` | Context-specific; transform invalidates; query sanitizer cannot satisfy path |
+| Provenance 6.1: HTTP/TLS/net | `positive/nve_prov_network_constant_flows`, `positive/nve_prov_process_argv_safe` | `negative/nve_prov_{http_destination_flow,http_request_mutation,http_upload_flow,http_file_path_flow,tls_destination_flow,net_port_flow}` | Pointee mutation, upload URL, file path, TLS/socket host+port |
+| Provenance 6.1: deserialization sources | `positive/nve_prov_{json_deserialized_sanitized,toml_deserialized_sanitized}` | `negative/nve_prov_{json_deserialized_flow,toml_deserialized_flow,archive_entry_flow,archive_path_flow,compression_flow}` | Parsing produces untrusted `SerializedData`; sanitization required for sink |
+| Provenance 6.1: dynamic code/process | `positive/nve_prov_{gpu_constant_code,process_argv_safe}` | `negative/nve_prov_{gpu_dynamic_code,process_program_flow}` | GPU compile `DynamicCode`; argv allowed; program rejected |
+| Provenance 6.1: fs/secret/interprocedural | `positive/nve_prov_{secret_env_sanitized,ffi_url_sanitized,url_cross_module_safe}` | `negative/nve_prov_{fs_file_read_flow,secret_env_flow,ffi_url_query_flow,url_cross_module,url_container_flow,url_closure_flow}` | File chunks, secret origins, FFI/container/closure/cross-module URL flows |
 
 ## Platform and build validation
 
 | Platform/config | Status |
 |---|---|
-| Windows x64 MSVC RelWithDebInfo (`check`, `build`, `run`, release/`--debug`, `-O0`, `-O2`) | `1.175-beta`: 91/91 `Nve` unit tests and 143/143 `nve_*` integration fixtures (51 positive, 92 negative), historical. `1.178-beta`: all 26/26 `nve_prov_*` fixtures pass (20 negative, 6 positive), including `-O2` integrity checks; targeted legacy batch 66/66 PASS; see `reports/nve-1.178-beta.md`. Full suite not rerun in this phase. |
-| Linux x86_64 | Not validated in `1.178-beta`; native validation is deferred in `TODO_FOR_LINUX.md` |
+| Windows x64 MSVC RelWithDebInfo (`check`, `build`, `run`, release/`--debug`, `-O0`, `-O2`) | `1.175-beta`: 91/91 `Nve` unit tests and 143/143 `nve_*` integration fixtures, historical. `1.178-beta`: 26/26 `nve_prov_*`. `1.181-beta`: 61/61 `nve_prov_*` (45 negative, 16 positive), 91/91 `Nve` unit tests, targeted standard-library batch 63/63, full repository suite result recorded in `reports/nve-1.181-beta.md`. |
+| Linux x86_64 | Not validated in `1.181-beta`; native validation is deferred in `TODO_FOR_LINUX.md` |
 | macOS | Out of scope / not validated |
 | Other architectures | Not validated |
 
