@@ -1,0 +1,10 @@
+{
+  "mode": "build",
+  "args": [],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3051",
+  "expect_stderr_contains": [
+    "ensure obligation 'result == 4' is contradicted",
+    "error[NRQ3051]"
+  ]
+}
