@@ -1,4 +1,4 @@
-// Conservative static verification engine for NVE 1.159-beta.
+// Conservative static verification engine for NVE 1.163-beta.
 //
 // The engine runs after Sema on a fully type-checked AST. It evaluates every
 // `require` and `assert` clause in a strict static `verify` block, records a

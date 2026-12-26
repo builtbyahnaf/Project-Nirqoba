@@ -3395,7 +3395,7 @@ struct StaticVerifier::Impl {
       outcome.guidance =
           "rewrite the obligation using supported scalar integer, boolean, "
           "nullability, fixed-array length, or pure scalar function "
-          "expressions; NVE 1.159-beta never assumes an unsupported condition";
+          "expressions; NVE 1.163-beta never assumes an unsupported condition";
       return outcome;
     }
     if (evaluated.value.kind == Value::Kind::Bool &&
@@ -3426,7 +3426,7 @@ struct StaticVerifier::Impl {
         outcome.guidance =
             "fix the program or the specification; a contradicted obligation "
             "cannot be discharged by adding assumptions or runtime checks in "
-            "NVE 1.159-beta";
+            "NVE 1.163-beta";
       }
       return outcome;
     }
@@ -3462,7 +3462,7 @@ struct StaticVerifier::Impl {
                     "condition is true or false";
       outcome.guidance =
           "narrow the operands with a proven guard or an earlier proven "
-          "'require' at this point; NVE 1.159-beta never converts an unproven "
+          "'require' at this point; NVE 1.163-beta never converts an unproven "
           "condition into an assumption";
     }
     if (!evaluated.note.empty() && evaluated.div_by_zero == false &&
@@ -3574,7 +3574,7 @@ struct StaticVerifier::Impl {
     obligation.inferred = "not analyzed";
     obligation.explanation =
         "the obligation is nested inside an unsupported '" + construct +
-        "' statement; NVE 1.159-beta cannot establish control flow through that "
+        "' statement; NVE 1.163-beta cannot establish control flow through that "
         "construct";
     obligation.guidance =
         "move the verify block into straight-line code, branches, early "

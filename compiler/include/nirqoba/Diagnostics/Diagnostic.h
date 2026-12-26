@@ -182,7 +182,7 @@ inline constexpr const char* kMissingPlatformModule = "NRQ2020";
 // condition, or a clause other than `require`/`assert`.
 inline constexpr const char* kInvalidVerifySyntax = "NRQ2021";
 // `verify runtime`, `verify hybrid`, or a clause such as `assume`/`ensure`
-// names an NVE construct that 1.159-beta does not implement.
+// names an NVE construct that 1.163-beta does not implement.
 inline constexpr const char* kUnsupportedVerifyMode = "NRQ2022";
 // High: `module.symbol` qualifies a public symbol that is already reachable
 // without qualification in this module through a whole-module import.
