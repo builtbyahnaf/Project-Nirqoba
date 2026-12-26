@@ -1,0 +1,12 @@
+import url;
+
+int function main() {
+    var string_owned raw = input();
+    let build = fn () -> string_owned {
+        return "q=" + raw;
+    };
+    let string_owned query = build();
+    let result.Result<url.Url, url.UrlError> made =
+        url.from_parts("https", "example.com", 443, "/search", query);
+    return 0;
+}
