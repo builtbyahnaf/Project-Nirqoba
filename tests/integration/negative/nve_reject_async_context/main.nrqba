@@ -1,0 +1,6 @@
+async int function f() {
+    verify { reject 1 == 2; }
+    return 0;
+}
+
+int function main() { return 0; }
