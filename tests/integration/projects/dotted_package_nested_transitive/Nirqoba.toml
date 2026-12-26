@@ -1,0 +1,11 @@
+# A dependency's nested submodule imports another dependency's nested submodule.
+[package]
+name = "dotted_package_nested_transitive"
+version = "0.1.0"
+
+[bin]
+name = "dotted_package_nested_transitive"
+path = "src/main.nrqba"
+
+[dependencies]
+mid = { path = "deps/mid" }

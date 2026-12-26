@@ -1,0 +1,5 @@
+module item;
+
+public int function item_value() {
+    return 21;
+}

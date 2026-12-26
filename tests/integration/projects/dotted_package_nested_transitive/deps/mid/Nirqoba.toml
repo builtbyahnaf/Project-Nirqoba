@@ -1,0 +1,10 @@
+[package]
+name = "mid"
+version = "0.1.0"
+
+[lib]
+name = "mid"
+path = "lib/mid/mid.nrqba"
+
+[dependencies]
+deep = { path = "../deep" }

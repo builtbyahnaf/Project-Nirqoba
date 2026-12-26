@@ -1,0 +1,7 @@
+[package]
+name = "deep"
+version = "0.1.0"
+
+[lib]
+name = "deep"
+path = "lib/deep/deep.nrqba"

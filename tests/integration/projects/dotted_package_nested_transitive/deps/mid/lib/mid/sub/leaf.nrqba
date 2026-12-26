@@ -1,0 +1,7 @@
+module leaf;
+
+import deep.nested.item as di;
+
+public int function leaf_value() {
+    return item_value() + 1;
+}

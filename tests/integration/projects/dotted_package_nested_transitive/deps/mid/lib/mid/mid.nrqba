@@ -1,0 +1,5 @@
+module mid;
+
+public int function mid_value() {
+    return 5;
+}

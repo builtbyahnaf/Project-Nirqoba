@@ -1,0 +1,6 @@
+import mid.sub.leaf;
+
+int function main() {
+    print(leaf_value());
+    return 0;
+}
