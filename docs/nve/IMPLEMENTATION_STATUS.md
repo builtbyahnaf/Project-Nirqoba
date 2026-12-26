@@ -1,11 +1,13 @@
-# NVE Implementation Status (`1.178-beta`)
+# NVE Implementation Status (`1.181-beta`)
 
-Milestone: **NVE Milestone 1.178-beta** (Phases 0-6; Phase 6 provenance and
-taint engine), with Phase 5 rejection and static verification maintained.
+Milestone: **NVE Milestone 1.181-beta** (Phases 0-6.1; Phase 6 provenance and
+taint engine plus Phase 6.1 standard-library sink coverage closure), with
+Phase 5 rejection and static verification maintained.
 Branch: `main`. Target: Windows x64 (`x86_64-pc-windows-msvc`).
 Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 4)
 -> `1.171-beta` (Phase 5) -> `1.175-beta` (maintenance) -> `1.178-beta`
-(Phase 6 provenance and taint engine).
+(Phase 6 provenance and taint engine) -> `1.181-beta` (Phase 6.1 standard-library
+sink coverage closure).
 
 ## Phase summary
 
@@ -18,7 +20,8 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
 | 4 | Contracts, `old()`, scoped/loop/object-state invariants, mutation-aware postconditions, call-site precondition discharge, compositional summaries | Complete for the supported static subset; unsupported forms fail closed |
 | 5 | Rejection engine: `verify { reject P; }`, standalone `reject { forbid P; }`, fail-closed negative proofs, `forbidden_state` diagnostics, trust/summary/refinement integration | Complete for the strict static subset; runtime/hybrid/conditional/operation-form rejection rejected with `NRQ2022`; unsupported forms fail closed |
 | Maintenance | `1.175-beta` compiler-correctness fixes: keep `VerifyObligation` markers for verify clauses after terminators; preserve generated link symbols for closures in non-root modules | Complete; TIR no longer drops vacuous obligations or double-qualifies closure symbols, covered by `nve_verify_unreachable_clauses`/`_o2` and closure fixtures |
-| 6 | Provenance and taint engine: origins, contexts, propagation, context-specific sanitizers, sensitive sinks, interprocedural summaries, FFI/external handling, SQL protection | Implemented for the reviewed catalog and standard-library APIs; `NRQ3060`; compile-time only and manifest/TIR-integrity preserving. Partial for sink families without standard-library bindings; runtime taint tracking deferred to Phase 7 |
+| 6 | Provenance and taint engine: origins, contexts, propagation, context-specific sanitizers, sensitive sinks, interprocedural summaries, FFI/external handling, SQL protection | Implemented for the reviewed catalog and standard-library APIs; `NRQ3060`; compile-time only and manifest/TIR-integrity preserving |
+| 6.1 | Standard-library sink coverage closure: URL destination/path/query components, HTTP/TLS/socket destinations, JSON/TOML/archive/compression deserialization sources, process argv versus program, filesystem stream reads, GPU shader dynamic code, URL sanitizers, pointer/borrow sink mutation | Implemented for real APIs in `1.181-beta`. Contexts with no standard-library API (HTML/JS rendering, executable-object deserialization, authentication/credentials) are explicitly documented as unsupported rather than given fake sinks; runtime taint tracking deferred to Phase 7 |
 | Later | Runtime verification/enforcement, hybrid mode, `assume`, runtime provenance checks (Phase 7), policies/effects, proof certificates | Not implemented; deliberately absent |
 
 ## What is implemented
@@ -143,17 +146,17 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
 - `Diagnostics/Diagnostic.h`: codes `NRQ2021`, `NRQ2022`, `NRQ3049`-`NRQ3053`
   (including `NRQ3051` category `forbidden_state` for rejected forbidden states).
 
-### Provenance and taint engine (Phase 6, `1.178-beta`)
+### Provenance and taint engine (Phase 6, `1.178-beta`; Phase 6.1 `1.181-beta`)
 
 - **Public model** (`compiler/include/nirqoba/NVE/Provenance.h`): origin
   masks (constant, user/network/filesystem/database/environment/external
-  library/FFI/secret/serialized/process-output/unknown), 15 sink/render
-  contexts, `TrustFormula`, per-context `Requirement`,
-  `ClosureBinding`/`ClosureInfo`, `Provenance`, `SinkObligation`,
-  `FunctionSummary`, pimpl `ProvenanceEngine` and measurement counters
-  (`functions_analyzed`, `summaries_computed`, `summary_cache_hits`,
-  `violations_reported`, `diagnostics_checked`, `memory_entries`,
-  `elapsed_milliseconds`).
+  library/FFI/secret/serialized/process-output/unknown), 16 sink/render
+  contexts (including `NetworkPath`), `TrustFormula`, per-context
+  `Requirement`, `ClosureBinding`/`ClosureInfo`, `Provenance`,
+  `SinkObligation`, `FunctionSummary`, pimpl `ProvenanceEngine` and
+  measurement counters (`functions_analyzed`, `summaries_computed`,
+  `summary_cache_hits`, `violations_reported`, `diagnostics_checked`,
+  `memory_entries`, `elapsed_milliseconds`).
 - **Analysis** (`compiler/lib/NVE/Provenance.cpp`): requirement/trust
   algebra, provenance join, reviewed standard-library/DB/FFI catalog,
   flow-sensitive state with deterministic slots and pointees, assignments,
@@ -166,12 +169,52 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
   recursion guard (uncached conservative summary), library/external/generic
   template/no-body conservative handling, FFI return/out-parameter/pointer
   writes, and closure shape summary refresh.
-- **Sanitizers** (`lib/std/sanitize.nrqba`): real implementations of
-  `html_text`, `html_attribute`, `js_string`, `sql_identifier`,
-  `path_segment` and `shell_argument`, each registered for exactly one
-  context. Arbitrary user functions, transforms, validation and normalization
-  never grant sanitizer guarantees; transforms invalidate earlier guarantees
-  unless the input was trusted.
+- **Phase 6.1 standard-library closure** (`1.181-beta`):
+  - **URL/network components:** `url.from_parts` checks scheme/host/port as
+    `NetworkDestination`, path as `NetworkPath` and query as `NetworkQuery`;
+    `http.get`/`post_text`/`request_create`/`send`/`open*`/`upload_file`,
+    TLS `connect*`, TCP/UDP connect/bind/send-to and `net.resolve*` check real
+    destination host/port arguments. `http.send(&request)` and other
+    pointer/borrow sink arguments join pointee fields and target-storage
+    provenance, so mutating `request.target.host` is detected. `http.send`,
+    `http.open*` and stream opens are also `NetworkInput` sources.
+  - **Dynamic URL parameters:** `http.Request_add_query` remains a documented
+    safe encoding boundary because it percent-encodes both name and value. New
+    reviewed `sanitize.url_query_value` (`NetworkQuery`) and
+    `sanitize.url_path_segment` (`NetworkPath`) sanitizers encode real
+    component-specific character sets and do not cross contexts.
+  - **Deserialization sources:** JSON parse/stringify helpers, TOML
+    parse/load/serializers, archive open/list/reader APIs, compression
+    inflate/gzip decoders and SPIR-V/shader-file loaders produce
+    `SerializedData`. Free serializers preserve pointee provenance. Archive,
+    compression, hash and GPU file APIs check filesystem paths.
+  - **Dynamic code and process:** `gpu_shader.compile_glsl_file` and
+    `compile_glsl_to_module` are real, catalogued `DynamicCode` sinks (source
+    path/entry) producing `ProcessOutput`; `process.Command_arg`/`args` are
+    ordinary argv data because the runtime invokes directly without a shell,
+    while `process.Command_new` remains the `ProcessProgram` sink and
+    `process.Command_run` is a `ProcessOutput` source.
+  - **Filesystem/GPU:** `fs.File_read_chunk` is a `FilesystemInput` source and
+    `fs.File_open_existing` is a path sink; GPU shader/cache write/load paths
+    and hash file paths are filesystem sinks; `is_library_decl` recognizes any
+    `/lib/` segment so shipped modules such as `lib/gpu` are catalogued.
+  - **Full-suite precision fixes:** compile-time (`comptime`) functions are
+    excluded from runtime provenance roots and conservative summaries (they
+    have no runtime frame and carry compile-time values), and FFI calls taint
+    only explicit `out`/address/pointer arguments rather than every plain value
+    lvalue passed to an extern (for example an owned string passed to a C
+    `ptr byte` input path). These fixed real false positives in
+    `positive/comptime_cross_module` and
+    `positive/qa_large_file_text_read_windows` without weakening FFI output or
+    memory-index checks.
+  - **Sanitizers** (`lib/std/sanitize.nrqba`): eight real implementations:
+    `html_text`, `html_attribute`, `js_string`, `sql_identifier`,
+    `path_segment`, `shell_argument`, `url_query_value` and
+    `url_path_segment`, each registered for exactly one context. Arbitrary
+    user functions, transforms, validation (`text_codec.valid_utf8`),
+    normalization and encoders (`url.percent_encode*`, `text_codec.sanitize_utf8`)
+    never grant sanitizer guarantees; transforms invalidate earlier guarantees
+    unless the input was trusted.
 - **SQL protection**: existing SQLite APIs only. `Database_exec` and
   `Database_prepare` are `SqlSyntax | SqlIdentifier` sinks;
   `Statement_bind_*` is constant/safe so legitimate bound values pass;
@@ -214,22 +257,29 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
   `nve_*` integration fixtures on Windows x64; those numbers are historical
   for `1.175-beta`.
 - Phase 6 (`1.178-beta`): 26 permanent `nve_prov_*` integration fixtures
-  under `tests/integration/{negative,positive}` — 20 negative and 6 positive
-  — covering direct/indirect flows, branch joins, loop fixed point, pointer
+  covering direct/indirect flows, branch joins, loop fixed point, pointer
   alias writes, list containers, closure capture mutation and escaping
   closures, sanitizer context confusion, unreviewed sanitizers, transform
   invalidation, SQL concatenation/unsafe identifier/prepared binding, FFI
   return/out-parameter, unknown indirect calls, `attempt` fallback, deferred
   cleanup, cross-module flows, memory index, and `-O2` NVE
-  manifest/verification integrity. All 26 pass
-  (`python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe
-  --filter 'nve_prov_' --skip-memory-model` -> 26/26 PASS). A targeted
-  legacy regression batch matching
-  `sqlite_persistence|std_process_altair|std_process_run|stdin_input_line|closure_|attempt_|collections_list|file_read|http_|fs_`
-  passes 66/66. No dedicated Phase 6 unit-test file was added; the engine is
-  covered by the integration fixture matrix and manual probes recorded in
-  `reports/nve-1.178-beta.md`. The full suite and Linux validation were not
-  rerun for this phase.
+  manifest/verification integrity.
+- Phase 6.1 (`1.181-beta`): 35 additional permanent `nve_prov_*` fixtures
+  (25 negative, 10 positive; 61 total: 45 negative, 16 positive) under
+  `tests/integration/{negative,positive}` cover URL destination/path/query,
+  URL sanitizer context confusion/invalidation, URL cross-module/container/
+  closure/FFI flows, HTTP destination/upload/file-path/request-target
+  mutation, TLS/socket-port destinations, process program versus argv/output,
+  JSON/TOML/archive/compression/deserialization sources and sanitized
+  positives, filesystem file-read streams, GPU dynamic code/constant code,
+  secret environment flows, sanitized secrets, constant network flows, FFI
+  value-argument non-taint and an `-O2` URL query consistency fixture. All 61
+  pass (`python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe
+  --filter 'nve_prov_' --skip-memory-model` -> 61/61 PASS). The targeted
+  standard-library batch matching
+  `std_(url|http|tls|net_|process|json|toml|archive|compression|hash|fs_|path_fs)`
+  passes 63/63. Complete NVE unit suite: 91/91 PASS. Full repository suite
+  and Linux validation results are recorded in `reports/nve-1.181-beta.md`.
 
 ### Benchmarks and documentation
 
@@ -241,12 +291,12 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
   `results-1.171-beta.json`, and methodology in its README.
 - Required documentation: `docs/nve/ARCHITECTURE.md`, `THREAT_MODEL.md`,
   `SEMANTICS.md`, `IMPLEMENTATION_STATUS.md`, `VERIFICATION_MATRIX.md`;
-  `TODO_FOR_LINUX.md`, `docs/VERSION_LOG_v2.md`; phase report
-  `reports/nve-1.178-beta.md` (with earlier `reports/nve-1.171-beta.md` and
+  `TODO_FOR_LINUX.md`, `docs/VERSION_LOG_v2.md`, `docs/TODO.md`; phase reports
+  `reports/nve-1.181-beta.md` and historical `reports/nve-1.178-beta.md`
+  (with earlier `reports/nve-1.171-beta.md` and
   `reports/dependency-closure-1.175-beta.md` historical). `docs/TODO.md`
-  was already locally modified before Phase 6 work began and is intentionally
-  left untouched to preserve those user edits; Phase 6 status/TODO is
-  recorded here and in the `1.178-beta` report.
+  contains pre-existing user changes that are preserved unstaged; the Phase
+  6.1 entry is appended without altering the user's hunks.
 - Phase 6 compile-time measurements (`NIRQOBA_PROVENANCE_STATS=1`, Windows
   x64 RelWithDebInfo, single `nirqoba check` per file; engine elapsed and
   sampled peak working set via 2 ms polling):
@@ -256,9 +306,10 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
   ~24.8 MB; `std_process_altair_orchestration` 4.08 ms / ~42.1 MB;
   synthetic 301-function scaling probe (300 cached calls) 2.7-3.8 ms /
   ~47.1 MB. Whole process wall time for single-file checks was ~60-155 ms,
-  dominated by frontend/LLVM/process startup rather than the engine. These
-  are compile-time-only costs; emitted programs carry no provenance data.
-  Methodology and caveats are in `reports/nve-1.178-beta.md`.
+  dominated by frontend/LLVM/process startup rather than the engine.   These are compile-time-only costs; emitted programs carry no provenance data.
+  Phase 6.1 benchmarks ordinary and provenance-heavy compilation against the
+  `1.155-beta` baseline and JSON/TOML/URL/network-heavy fixtures; measurements
+  and methodology are in `reports/nve-1.181-beta.md`.
 
 ## Known limitations (Phase 5 scope; not defects against `1.175-beta`)
 
@@ -298,30 +349,37 @@ trust assumptions:
   rejection is rejected (`NRQ2022`), not modeled; there is no runtime policy
   engine, counterexample witness or proof certificate.
 
-### Phase 6 provenance limitations (`1.178-beta`)
+### Phase 6/6.1 provenance limitations (`1.181-beta`)
 
 - **Catalog-based coverage.** Provenance facts are precise for the reviewed
-  standard-library/DB/process/filesystem/network/environment/JSON/list/builder
-  APIs and the six `sanitize.*` functions. Unmodeled library calls are
-  conservative transforms; unmodeled indirect calls and externals/FFI are
-  conservative `Unknown`/`Ffi` producers. User-wrapped sinks are enforced
-  through the wrapper's analyzed body or caller obligations, not through a
-  declarative annotation syntax.
-- **Context model vs wired sinks.** All 15 contexts exist and are named in
-  diagnostics/sanitizers, but standard-library sinks are currently wired for
-  SQL syntax/identifier, shell argument, process program, filesystem path,
-  network destination and memory index. HTML/JavaScript rendering sinks,
-  SQL value as a separate raw-text sink (values are protected via prepared
-  `Statement_bind_*`), network-query, deserialization, dynamic-code and
-  authentication-boundary sinks are **not** attached to standard-library APIs
-  in this milestone. `sanitize.*` support for HTML/JS exists as reviewed
-  context sanitizers but has no dedicated rendering sink to consume it yet.
-  This is classified **partial/deferred**, not implemented end-to-end.
-- **Sanitizer coverage.** Only `sanitize.html_text`, `html_attribute`,
-  `js_string`, `sql_identifier`, `path_segment` and `shell_argument`
-  have reviewed contracts. No numeric/encoding/URL/HTML-fragment sanitizer or
-  declarative custom-sanitizer contract exists; validation and normalization
-  are deliberately not treated as sanitization.
+  standard-library/DB/process/filesystem/network/environment/JSON/TOML/archive/
+  compression/GPU/list/builder APIs and the eight `sanitize.*` functions.
+  Unmodeled library calls are conservative transforms; unmodeled indirect
+  calls and externals/FFI are conservative `Unknown`/`Ffi` producers.
+  User-wrapped sinks are enforced through the wrapper's analyzed body or caller
+  obligations, not through a declarative annotation syntax.
+- **Contexts with no standard-library API.** All 16 contexts exist in the
+  model. Real standard-library sinks are wired for SQL syntax/identifier,
+  process program, filesystem path, network destination/path/query, dynamic
+  code and memory index (and reviewed shell/HTML/JS sanitizers remain
+  available for FFI boundaries). The standard library has no HTML, template or
+  script-rendering API, no executable-object deserialization API, and no
+  authentication/credential/permission API; `HtmlText`, `HtmlAttribute`,
+  `JavaScript`, `Deserialization` and `AuthBoundary` therefore have **no
+  standard-library sinks**, and no fake APIs or sinks were invented. Parsing
+  JSON/TOML/archives/compression/SPIR-V is modeled as untrusted
+  `SerializedData` propagation to concrete sinks rather than as a separate
+  `Deserialization` sink. TLS custom-CA configuration is not modeled as an
+  authentication decision. These are explicit unsupported families, not
+  optimistic defaults.
+- **Sanitizer coverage.** Reviewed contracts exist for `sanitize.html_text`,
+  `html_attribute`, `js_string`, `sql_identifier`, `path_segment`,
+  `shell_argument`, `url_query_value` and `url_path_segment`. There is no
+  numeric sanitizer, HTML-fragment sanitizer, complete-URL sanitizer or
+  declarative custom-sanitizer contract; validation, normalization, UTF-8
+  validation and general URL encoding are deliberately not sanitization.
+  `http.Request_add_query` is validated by its implementation's percent-
+  encoding of both name and value, not by a general-purpose query sink.
 - **Conservatism and precision.** Pointer/aggregate aliasing tracks concrete
   slots and otherwise degrades conservatively; closures called indirectly
   without known capture shapes use unknown captures; loops are unrolled to a
@@ -351,6 +409,6 @@ rejection policies, runtime enforcement, runtime provenance/taint checking
 certificates, verified lowering, advanced concurrency/termination/liveness
 reasoning, SMT/theorem proving, general SMT taint solving, cross-module
 summary persistence beyond link-symbol/declaration maps, and native Linux
-validation. Native Linux validation for `1.178-beta` is deferred in
+validation. Native Linux validation for `1.181-beta` is deferred in
 `TODO_FOR_LINUX.md`; macOS remains out of scope, and Windows x64 is the only
 validated target.
