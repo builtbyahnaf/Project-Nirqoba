@@ -1,0 +1,52 @@
+import input;
+
+// Portable TERMINAL source: feed a caller-supplied UTF-8/VT byte stream and
+// read typed keyboard/text events back. Physical key events stay separate from
+// text, and sequences can be split across feed() calls.
+
+void function dump(borrow ptr Source source) {
+    var Event event = source.next(0);
+    while (is_event(event)) {
+        print(event.sequence as int);
+        print(event_kind_name(event.kind));
+        print(event.key_code);
+        print(event.codepoint as int);
+        print(event.modifiers as int);
+        print(event.flags as int);
+        event = source.next(0);
+    }
+}
+
+int function main() {
+    var Source source = Source.open_terminal();
+    print(source.valid());
+    print(source.kind());
+
+    // "A", UTF-8 e-acute and UTF-8 CJK: three text events, one scalar each.
+    source.feed("A\xC3\xA9\xE4\xB8\xAD");
+    dump(&source);
+
+    // Up arrow split across two feeds: incomplete bytes stay pending.
+    print(source.feed("\e"));
+    print(source.feed("[A"));
+    dump(&source);
+
+    // Ctrl+Right cursor key and F5.
+    source.feed("\e[1;5C\e[15~");
+    dump(&source);
+
+    // Kitty keyboard protocol: press, repeat and release for 'a' with Shift.
+    source.feed("\e[97;1:1u\e[97;2:2u\e[97;1:3u");
+    dump(&source);
+
+    // A dangling ESC resolves at an idle boundary through flush().
+    source.feed("\e");
+    print(source.flush());
+    dump(&source);
+    print(source.malformed_count() as int);
+
+    source.destroy();
+    print(source.valid());
+    print(live_count());
+    return 0;
+}
