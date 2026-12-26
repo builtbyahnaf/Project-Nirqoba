@@ -100,6 +100,9 @@ add_executable(nirqoba_unit_tests
   unit/glob_test.cpp
   unit/process_test.cpp
   unit/runtime_shutdown_test.cpp
+  unit/input_lifecycle_test.cpp
+  unit/input_terminal_test.cpp
+  unit/input_window_test.cpp
 )
 
 if(WIN32)
