@@ -205,6 +205,19 @@ target_link_libraries(nirqoba
     nirqoba_runtime
 )
 
+# The compiler links user programs against the runtime and the opt-in static
+# archives at build time. Building just the `nirqoba` target must therefore
+# produce every archive the linker can request through `[build] link_libs`
+# (notably `nirqoba_image`, which graphics projects pull in via lib/gpu).
+add_dependencies(nirqoba
+  nirqoba_runtime
+  nirqoba_runtime_debug
+  nirqoba_sqlite
+  nirqoba_image
+  nirqoba_audio
+  nirqoba_font
+)
+
 # Recursive descent and the later AST walks keep hundreds of frames live while
 # checking deeply nested source. Reserve a larger Windows stack so the parser,
 # Sema and TIR bounds report diagnostics instead of overflowing the default
