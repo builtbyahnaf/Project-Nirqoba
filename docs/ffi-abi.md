@@ -160,3 +160,44 @@ On Windows x64:
 - No mocked FFI was used as ABI proof: each probe compiles and calls the real
   Windows APIs listed above.
 - Linux ABI and POSIX native calls are deferred to `TODO_FOR_LINUX.md`.
+
+## 8. Native input ABI (`1.167-beta`)
+
+The input runtime exposes a small C ABI in
+`runtime/include/nirqoba/runtime/input.h`; `lib/std/input.nrqba` binds it with
+`extern "C" __cdecl` and mirrors the event layout as `@repr(C) struct Event`.
+The API, event fields and error model are documented in `docs/input.md`.
+
+- **Opaque handles:** `nrq_input_create(kind)` returns a generation token as
+  `ptr void`. Callers never dereference it; stale, destroyed or unknown handles
+  are rejected with `NRQ_INPUT_ERR_INVALID`. `nrq_input_live_count()` supports
+  leak checks.
+- **Event layout:** `nrq_input_event` is 80 bytes with 8-byte alignment and is
+  mirrored field-for-field by `Event`. The header enforces the size with a
+  `static_assert`; the `event_bytes` benchmark metric checks the Nirqoba side.
+- **Call arguments:** the ABI uses only scalars, `ptr void` handles, byte
+  pointers with an explicit `int32` length, and a caller-owned
+  `nrq_input_event*` plus capacity for batched reads. Events are copied out as
+  plain values; no pointer into runtime memory escapes.
+- **Errors:** negative status codes (`NRQ_INPUT_ERR_*`) are returned and also
+  stored per thread, readable with `nrq_input_last_error()` and reset at the
+  start of each public call.
+- **Unicode:** UTF-16 units from Win32 console records and `WM_CHAR` are
+  combined into Unicode scalars inside the runtime (surrogate pairs are joined;
+  orphan surrogates become U+FFFD), so consumers receive lossless
+  `EVENT_TEXT` code points.
+- **Native calls and link dependencies:** Windows console decoding uses
+  `ReadConsoleInputW`, `GetConsoleMode`, `SetConsoleMode`,
+  `GetNumberOfConsoleInputEvents` and `WaitForSingleObject`; the runtime links
+  `user32` for the window decoder (`ScreenToClient` for wheel coordinates).
+  Applications keep their own `WndProc` and message pump and call
+  `window_feed`; core registers no window or callback.
+- **FFI interop in examples:** `examples/input/03_console_raw/main.nrqba`
+  allocates a private console and injects `KEY_EVENT`, `FOCUS_EVENT` and
+  `WINDOW_BUFFER_SIZE_EVENT` records with `WriteConsoleInputW`, then observes
+  the same decoded events through `Source`. `04_window_messages` exercises the
+  decoder through `window_feed` with Win32 message constants and `lParam`
+  packing.
+- **Platform status:** Windows x64 validated; the POSIX source-level backend
+  (`runtime/src/input_linux.cpp`) compiles on Linux targets but native
+  validation is deferred in `TODO_FOR_LINUX.md`.
