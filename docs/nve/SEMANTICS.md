@@ -118,9 +118,10 @@ recorded with `reachable = false` and `state = Proven` (vacuously), preserving a
 durable record of the clause. An assumed precondition on an unreachable path is
 not silently turned into a verified proof.
 
-## 4. Abstract values
+## 4. Abstract values and contract state
 
-The verifier tracks per-local-variable abstract state:
+The verifier tracks per-local-variable abstract state plus path-indexed state
+for aggregate and object paths:
 
 - **Integer range:** `Bottom` (no value), `Range([lo, hi])` or `Top` (any value
   of the declared integer type), parameterised by signedness and bit width
@@ -131,18 +132,32 @@ The verifier tracks per-local-variable abstract state:
   refinement is limited).
 - **Fixed string literal length:** exact length for string literals; variable
   string or owned-array `.length` is unknown.
-- **Unsupported marker:** a variable may carry an unsupported category and
-  reason (for example `unverified_call` for an external call result or
-  `unsupported_expression` for pointer/index reads). Unsupported state flows
-  through copies, assignments and merges.
-- **Address-taken / aliasing invalidation:** taking an address of a local or
-  calling an unverified function invalidates affected scalar facts conservatively.
+- **Unsupported marker:** a variable or path may carry an unsupported category
+  and reason (`mutation_invalidated`, `unverified_call`,
+  `unsupported_expression`, ...). Unsupported state flows through copies,
+  assignments and merges.
+- **State paths:** struct fields (`p.a`), `self` fields (`self.count`) and
+  fixed-array constant indices (`arr[0]`) are tracked as paths under their root
+  variable. Dynamic indices, pointer dereferences and mutable-reference aliases
+  are not modelled as paths; contract expressions using them are `unsupported`.
+- **Address-taken / aliasing invalidation:** taking an address of a local or a
+  write through a pointer invalidates affected facts conservatively with
+  category `mutation_invalidated`. A mutable reference that is not mutated is
+  left untouched; field access or mutation through a mutable reference in a
+  contract condition is `unsupported`.
+- **Entry snapshot for `old(...)`:** at function entry the engine borrows the
+  abstract `State` (a shallow snapshot of abstract ranges/truth values/state
+  paths), not a copy of any runtime object. `old(expression)` reads that
+  snapshot. This keeps `old()` cheap for large aggregates while still
+  reflecting entry precondition assumptions. The snapshot is never written back
+  to runtime state.
 - **Reachability:** a path is reachable or unreachable (`Bottom` facts mean
   unreachable).
 
 Global variables and function parameters start as unknown (`Top` integer, unknown
-bool/nullability) unless constrained by a proven branch guard or earlier
-obligation.
+bool/nullability) unless constrained by a proven branch guard, earlier
+obligation or an entry precondition/object invariant. Method `self` is tracked
+through its state paths.
 
 ## 5. Expression evaluation rules
 
@@ -151,7 +166,8 @@ Integer arithmetic is exact only when no input value can wrap or divide by zero:
 - `a + b`, `a - b`, `a * b`: if any representable input pair wraps/underflows
   the result type, the result range is `Top`, `wrapped = true`, and reason
   "integer arithmetic may wrap (overflow or underflow)". Otherwise the exact
-  interval is returned.
+  interval is returned. This applies to contract expressions as well as
+  ordinary obligations; overflow in a contract fails with category `overflow`.
 - `a / b`, `a % b`: if the divisor range contains zero, the result is unknown
   with `division_by_zero = true` and reason "divisor may be zero". Division of
   the signed minimum by `-1` is treated as wrapping/overflow.
@@ -172,40 +188,80 @@ Integer arithmetic is exact only when no input value can wrap or divide by zero:
   operand type's signedness and return `True`, `False` or `Unknown`. Type-mismatched
   comparisons are rejected earlier by Sema (`NRQ3015`).
 - Boolean `&&`, `||`, `!`: three-valued; the verifier also uses boolean guards to
-  refine variables (including negated conditions).
+  refine variables (including negated conditions) and contract conditions.
 - String literal `.length` yields the exact literal length. Variable `.length`
   for dynamic/owned arrays and strings yields unknown with explanation that
   `.length` is not a statically fixed array/string length.
-- Indexing (`p[0]`, `arr[i]`), pointer dereference, memory access and aggregate
-  field reads in obligations are `unsupported` (`unsupported_expression`).
-- Builtins and external calls are `unsupported` (`unverified_call`) unless they
-  are not calls; `length(arr)` is unverified. `nullptr` is a null pointer value;
-  pointer equality is analysed only with known null/non-null facts.
+- Struct field access (`p.a`, `self.count`) and fixed-array constant indexing
+  (`arr[0]`) are evaluated over tracked state paths. Dynamic indexing, pointer
+  dereference, memory access and mutable-reference field access in obligations
+  are `unsupported` (`unsupported_expression`).
+- Builtins and external calls are `unsupported` (`unverified_call`);
+  `length(arr)` is unverified. `nullptr` is a null pointer value; pointer
+  equality is analysed only with known null/non-null facts.
 - Comptime function calls are rejected by Sema before verification (`NRQ3015`).
+- `old(path)` evaluates `path` in the entry snapshot; `result` evaluates the
+  returned expression of the current `return` path. `old()` does not duplicate
+  side effects: side-effecting operands are not evaluated dynamically and are
+  reported as unsupported when they cannot be modelled.
 
 A condition evaluates to `Proven` when the expression truth is `True` under the
 incoming state, `Contradicted` when it is `False`, and `Unproven` when it is
 `Unknown`. If evaluation encounters an unsupported expression or a value marked
 unsupported, the obligation is `Unsupported` with the preserved category.
 
-## 6. Statement and control-flow rules
+## 6. Statement, contract and control-flow rules
 
 - **Assignments and declarations:** evaluate the initializer/right-hand side;
-  update or invalidate the variable's state. Mutation is reflected in later
-  obligations; earlier proofs are not reused after a mutation.
+  update or invalidate the variable/path state. Mutation is reflected in later
+  obligations, postconditions and invariants; earlier proofs are not reused
+  after a mutation. Mutating through a pointer invalidates address-taken locals
+  (`mutation_invalidated`).
 - **Branches:** analyse the condition in the current state; refine facts on the
   then-edge and the negated facts on the else-edge; analyse both branches and
   join states at the merge point. Integer ranges join by convex hull (widening to
   `Top` when bounds extend); unsupported state propagates through merges
   (identical category/reason kept, differing categories become generic
-  `unsupported_expression` with a generic reason).
+  `unsupported_expression` with a generic reason). A postcondition is checked
+  over the merged state at the return point.
 - **Loops:** the body is analysed conservatively. A loop with exact constant
   bounds and increments can converge to exact exit facts; otherwise mutation
-  inside the loop widens values to unknown, and obligations relying on
-  loop-computed equalities or unstated invariants are `Unproven`. The loop guard
-  refines facts inside the body (`while (i < n)` gives `i < n` in the body) and
-  `break` refines facts after the loop where the domain supports it. There is no
-  user-written loop-invariant clause in `1.159-beta`.
+  inside the loop widens values to unknown. The loop guard refines facts inside
+  the body (`while (i < n)` gives `i < n` in the body) and `break` refines facts
+  after the loop where the domain supports it.
+- **Loop invariants:** an `invariant` directly in a loop body is assumed on
+  entry to the body and must be proven at the declaration point**, at the end of
+  every body iteration (including `continue`), on every `break` path, and at
+  loop exit. Failing base, preservation or break obligations report the
+  invariant as not proven. An unproven loop invariant also makes the function's
+  compositional summary unusable.
+- **Scoped invariants:** an `invariant` in a nested block must be proven at its
+  declaration point, at normal block exit, and on every abrupt exit (`break`,
+  `return`, ...) that leaves an enclosing frame. A failure reports the invariant
+  as not proven at block exit or on the abrupt exit.
+- **Object-state invariants:** an `invariant` at method function scope requires
+  a `self` receiver. It is assumed as the method's entry condition and must be
+  proven at every successful return path of the method (including the implicit
+  void fall-through). `old(...)` inside it denotes the method's entry state;
+  bare state accesses denote the return state. A failure reports the invariant
+  as not proven at a return path.
+- **Preconditions (`require`):** at function scope a requirement is checked at
+  its declaration point. `Contradicted` fails with `NRQ3051`. If it is
+  `Unproven` at entry it becomes an assumed entry precondition (trust
+  `Assumed`, category `assumed_precondition`, rule `precondition_assumed`),
+  refines the function state and entry snapshot, and is not counted as a proof.
+  It is an obligation for every call site. A requirement in a nested block or
+  loop body is an ordinary local obligation and does not create a call
+  contract.
+- **Postconditions (`ensure`):** an `ensure` is deferred to the function driver
+  and checked at the end of every applicable successful return path, with
+  `result` bound to that path's returned expression and the current state
+  reflecting all mutations on that path. Early and multiple returns are each
+  checked; the aggregate obligation is proven only when every applicable
+  return path proves it. A postcondition contradicted or unproven on any
+  reachable return fails compilation. Failure/abort paths that do not return
+  successfully are not postcondition return points. `old(...)` always reads the
+  entry snapshot, so postconditions can compare entry and exit state.
 - **Early returns:** a path that returns is excluded from the fall-through state,
   so facts after `if (n < 0) { return ...; }` include `n >= 0`.
 - **Unreachable code:** once a branch condition is proven false, the branch body
@@ -213,18 +269,41 @@ unsupported, the obligation is `Unsupported` with the preserved category.
 - **Unsupported statements:** statements outside the supported subset (I/O,
   panics, unsupported control constructs, etc.) invalidate affected facts with
   category `unsupported_statement`; obligations depending on them become
-  `Unsupported`.
-- **Function calls:** a call to a pure scalar user function with a body is
-  evaluated through a summary. Summaries are only formed for functions without
-  pointers/aggregates, external or missing bodies, comptime, print/I/O, panic or
-  unsupported statements. Summary results carry the callee's return range and
-  failure reasons (for example `overflow`, `division_by_zero`); an internal
-  overflow or division-by-zero in the callee propagates as an unproven proof with
-  rule `function_summary`. Recursive calls are not summarised. An unverified
-  call makes the result `Unsupported/unverified_call`.
+  `Unsupported`. If unsupported control flow prevents proving a contract
+  condition, the contract fails closed; it is never treated as proven.
+- **Function calls and compositional summaries:** a call to a pure scalar user
+  function with a body is evaluated through a summary keyed by symbol and
+  argument ranges. Summaries reject pointers/aggregates, external or missing
+  bodies, comptime, print/I/O, panic, unsupported statements, and any contract
+  or invariant that is not proven on every return path
+  (`summary_unusable`). Summary results carry the callee's return range,
+  established postconditions and entry facts, and failure reasons (for example
+  `overflow`, `division_by_zero`); an internal failure in the callee propagates
+  as an unproven proof with rule `function_summary`. Recursive calls are not
+  summarised. An unverified call makes the result `Unsupported/unverified_call`.
+- **Call-site precondition discharge:** for a direct call to a known user
+  function, each function-scope `require` of the callee is evaluated at the call
+  site with the callee parameter bindings (including aggregate by-value copies)
+  and the caller's facts. A proven precondition produces a `call-site`
+  obligation carrying the callee clause's `contract_id` and source location at
+  the call expression. A contradicted/unproven preconditions fails in the
+  caller (`NRQ3051`/`NRQ3050`). If the caller relies on its own assumed
+  precondition, the call-site obligation is trust `Assumed`. A precondition
+  that references a callee-local binding is an internal obligation at its
+  declaration point and is not a call-site contract; it is never silently
+  treated as an argument constraint.
+- **Limits of call-site discharge:** method/receiver calls and indirect calls
+  are not discharged at the call site; their callee preconditions remain
+  recorded as `Assumed` in the callee. Callers cannot claim them as proofs.
+  Repeated identical call-site obligations are deduplicated in a loop, and
+  preconditions are cached per declaration while argument evaluation remains
+  per call site.
 - **Dependencies and summary cache:** obligations track earlier obligations that
-  contributed facts; function summary caches are keyed by symbol and argument
-  ranges and validated by definition/dependency fingerprints.
+  contributed facts; a proof depending on an assumed precondition is trust
+  `Assumed`. Function summary caches are keyed by symbol and argument ranges,
+  validated by definition/dependency fingerprints, invalidated when an
+  implementation or contract changes, and recursively invalidated for dependent
+  summaries. A stale or incomplete summary is never trusted.
 
 ## 7. Failure categories
 
@@ -239,10 +318,13 @@ Stable failure categories used in obligations and diagnostics include:
 | `unverified_call` | Call to external/builtin/impure/unverifiable function |
 | `unsupported_expression` | Expression outside the supported verification subset |
 | `unsupported_statement` | Statement outside the supported verification subset |
+| `mutation_invalidated` | A mutation or alias invalidated tracked state |
+| `assumed_precondition` | Entry precondition recorded as unproven trust `Assumed` (not a failure diagnostic on its own) |
 
 The `rule` field names the reasoning path that produced the state (for example
 `range_analysis`, `abstract_interpretation`, `function_summary`,
-`unsupported_expression`, `unreachable_path`).
+`precondition_assumed`, `contract_call_site`, `unsupported_expression`,
+`unreachable_path`).
 
 ## 8. Diagnostics contract
 
@@ -250,10 +332,12 @@ Every failed obligation produces a structured diagnostic with:
 
 - **Stable code:** `NRQ3050` unproven, `NRQ3051` contradicted, `NRQ3052`
   unsupported. Syntax/sema/integrity codes are `NRQ2021` (malformed verify
-  syntax), `NRQ2022` (unsupported mode/clause), `NRQ3049` (invalid context or
-  non-bool condition) and `NRQ3053` (pipeline integrity failure).
-- **Source location:** the clause keyword (`require`/`assert`) location and the
-  original source expression text.
+  syntax), `NRQ2022` (unsupported mode/clause), `NRQ3049` (invalid context,
+  placement, `old()`/`result` use, or non-bool condition) and `NRQ3053`
+  (pipeline integrity failure).
+- **Source location:** the clause keyword (`require`/`assert`/`ensure`/
+  `invariant`) or call expression location, and the original source expression
+  text.
 - **Proof status and failure category** in the headline.
 - **Help line:** proof status, failure category, rule, inferred values,
   explanation.
@@ -261,18 +345,27 @@ Every failed obligation produces a structured diagnostic with:
   contradiction, add a guard/earlier proven requirement for insufficient
   information, rewrite using supported expressions for unsupported cases).
 
-No diagnostic is emitted for proven obligations. Compilation exits with a
-non-zero status when any diagnostic error exists.
+No diagnostic is emitted for proven obligations or for an assumed entry
+precondition considered on its own (callers are still responsible for
+discharging it). Compilation exits with a non-zero status when any diagnostic
+error exists.
 
 ## 9. Non-evaluation and durability semantics
 
 - TIR `VerifyObligation` is a bookkeeping operation only; it emits no runtime
-  instructions. Verification conditions have no runtime evaluation semantics.
-- Each obligation is recorded in the function's durable verification table, in
-  TIR markers, MLIR `nirqoba.nve_obligations`/`nirqoba.nve_manifest` attributes
-  and in LLVM named metadata `nirqoba.nve`.
+  instructions. Verification conditions, `old()` snapshots and contract checks
+  have no runtime evaluation semantics.
+- Each obligation records its `contract_id` (stable clause identity) and
+  `contract_scope` (`function`, `scoped`, `loop`, `object`, `call-site`) and
+  trust classification (`Verified`, `Assumed`, `External`) in the function's
+  durable verification table, in TIR markers, MLIR
+  `nirqoba.nve_obligations`/`nirqoba.nve_manifest` attributes and LLVM named
+  metadata `nirqoba.nve`. Call-site obligations share the callee clause's
+  `contract_id` so both sides of a contract remain traceable through every
+  compiler stage.
 - The canonical manifest (`NVE-MANIFEST-V1`) is compared at six pipeline points;
-  any mismatch is `NRQ3053`. Thus an obligation cannot be silently dropped or
+  any mismatch is `NRQ3053`. Thus obligations, including contracts, invariants,
+  entry assumptions and call-site discharges, cannot be silently dropped or
   weakened by TIR lowering, MLIR passes, LLVM optimization, LTO or build mode.
 - Programs without obligations carry the canonical empty manifest and compile
-  normally.
+  normally; contract processing is skipped when a function has no clauses.
