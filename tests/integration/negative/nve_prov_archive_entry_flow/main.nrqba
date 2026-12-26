@@ -1,0 +1,28 @@
+import archive;
+import fs;
+import list;
+import string;
+
+int function main() {
+    let result.Result<list.List<uint8>, int> loaded =
+        fs.read_bytes("fixtures/archive.bin");
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> data_value): {
+            var list.List<uint8> data = data_value;
+            let result.Result<archive.ArchiveReader, int> opened =
+                archive.open_archive_bytes(&data);
+            switch (opened) {
+                case Result.Ok(archive.ArchiveReader reader_value): {
+                    var archive.ArchiveReader reader = reader_value;
+                    let list.List<string_owned> names = reader.names();
+                    let string entry = string.at(&names, 0);
+                    fs.remove_file(entry);
+                    return 0;
+                }
+                case Result.Err(int code): { return 0; }
+            }
+        }
+        case Result.Err(int code): { return 0; }
+    }
+    return 0;
+}

@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3060",
+  "expect_stderr_contains": [
+    "provenance violation",
+    "serialized data source",
+    "archive.open_archive_bytes",
+    "fs.remove_file",
+    "without a filesystem path sanitizer"
+  ]
+}
