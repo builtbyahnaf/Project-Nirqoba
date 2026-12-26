@@ -1344,7 +1344,7 @@ bool parse_command_line(int argc, const char* const* argv,
         }
         path = argv[idx++];
       } else {
-        path = arg.substr(10);
+        path = arg.substr(11);
       }
       if (path.empty()) {
         error_message = "empty path for '--dep-info'";
