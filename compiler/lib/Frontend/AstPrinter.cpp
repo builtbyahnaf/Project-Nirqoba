@@ -540,13 +540,25 @@ class Printer {
       }
       case Stmt::Kind::Verify: {
         const auto& verify = static_cast<const VerifyStmt&>(statement);
+        const bool standalone_reject = verify.is_standalone_reject();
         indent();
-        out_ << "verify\n";
+        out_ << (standalone_reject ? "reject\n" : "verify\n");
         ++depth_;
         for (const VerifyClause& clause : verify.clauses()) {
           indent();
-          out_ << (clause.kind == VerifyClauseKind::Require ? "require " : "assert ")
-               << expression(*clause.condition) << "\n";
+          const char* keyword = "assert";
+          if (standalone_reject) {
+            keyword = "forbid";
+          } else {
+            switch (clause.kind) {
+              case VerifyClauseKind::Require: keyword = "require"; break;
+              case VerifyClauseKind::Assert: keyword = "assert"; break;
+              case VerifyClauseKind::Ensure: keyword = "ensure"; break;
+              case VerifyClauseKind::Invariant: keyword = "invariant"; break;
+              case VerifyClauseKind::Reject: keyword = "reject"; break;
+            }
+          }
+          out_ << keyword << " " << expression(*clause.condition) << "\n";
         }
         --depth_;
         return;

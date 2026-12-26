@@ -4788,6 +4788,24 @@ StmtPtr Parser::parse_verify() {
       clause_kind = VerifyClauseKind::Ensure;
     } else if (has_clause_keyword && peek().text == "invariant") {
       clause_kind = VerifyClauseKind::Invariant;
+    } else if (has_clause_keyword && peek().text == "reject") {
+      clause_kind = VerifyClauseKind::Reject;
+      // `reject runtime` / `reject hybrid` are policy forms that need a
+      // runtime or hybrid engine. They are rejected as one explicit NRQ2022
+      // diagnostic instead of being parsed as a condition named `runtime`.
+      if (peek(1).kind == TokenKind::Identifier &&
+          (peek(1).text == "runtime" || peek(1).text == "hybrid")) {
+        const Token bad = advance();
+        const Token mode = advance();
+        error_at(mode, diag::kUnsupportedVerifyMode,
+                 "'" + bad.text + " " + mode.text +
+                     "' is not available in NVE 1.171-beta; rejection is "
+                     "strictly static and accepts only 'reject <bool-expr>;' "
+                     "clauses");
+        saw_error = true;
+        skip_clause();
+        continue;
+      }
     } else {
       has_clause_keyword = false;
     }
@@ -4804,10 +4822,13 @@ StmtPtr Parser::parse_verify() {
       const Token start_token = peek();
       const bool saved_old = allow_old_expression_;
       const bool saved_result = allow_result_expression_;
-      allow_old_expression_ =
-          clause_kind == VerifyClauseKind::Ensure ||
-          clause_kind == VerifyClauseKind::Invariant;
-      allow_result_expression_ = clause_kind == VerifyClauseKind::Ensure;
+      // Parse old(...)/result inside reject clauses too so Sema can report the
+      // precise context error instead of treating them as unknown identifiers.
+      allow_old_expression_ = clause_kind == VerifyClauseKind::Ensure ||
+                              clause_kind == VerifyClauseKind::Invariant ||
+                              clause_kind == VerifyClauseKind::Reject;
+      allow_result_expression_ = clause_kind == VerifyClauseKind::Ensure ||
+                                 clause_kind == VerifyClauseKind::Reject;
       ExprPtr condition = parse_expression();
       allow_old_expression_ = saved_old;
       allow_result_expression_ = saved_result;
@@ -4819,6 +4840,19 @@ StmtPtr Parser::parse_verify() {
         continue;
       }
       const Token& end_token = previous();
+      // Conditional rejection (`reject P if C` / `reject P when C`) needs a
+      // runtime or hybrid policy engine. Keep the static language honest and
+      // point the author at ordinary `if` control flow.
+      if (clause_kind == VerifyClauseKind::Reject &&
+          (peek().text == "if" || peek().text == "when")) {
+        error_at(peek(), diag::kUnsupportedVerifyMode,
+                 "conditional rejection with '" + peek().text +
+                     "' is not available in NVE 1.171-beta; guard static "
+                     "rejection with an ordinary 'if' statement instead");
+        saw_error = true;
+        skip_clause();
+        continue;
+      }
       const bool had_semicolon = check(TokenKind::Semicolon);
       if (!had_semicolon) {
         error_at(peek(), diag::kInvalidVerifySyntax,
@@ -4855,23 +4889,23 @@ StmtPtr Parser::parse_verify() {
 
     const bool unsupported_clause =
         check(TokenKind::Identifier) &&
-        (peek().text == "assume" || peek().text == "reject" ||
-         peek().text == "runtime" || peek().text == "hybrid");
+        (peek().text == "assume" || peek().text == "runtime" ||
+         peek().text == "hybrid" || peek().text == "forbid");
     if (unsupported_clause) {
       const Token bad = advance();
       error_at(bad, diag::kUnsupportedVerifyMode,
                "'" + bad.text +
-                   "' is not available in NVE 1.163-beta; a strict static verify "
-                   "block accepts only 'require', 'assert', 'ensure', and "
-                   "'invariant' clauses");
+                   "' is not available in NVE 1.171-beta as a verify clause; a "
+                   "strict static verify block accepts only 'require', "
+                   "'assert', 'ensure', 'invariant', and 'reject' clauses");
       saw_error = true;
       skip_clause();
       continue;
     }
 
     error_at(peek(), diag::kInvalidVerifySyntax,
-             "a verify block may contain only 'require', 'assert', 'ensure', and "
-             "'invariant' clauses");
+             "a verify block may contain only 'require', 'assert', 'ensure', "
+             "'invariant', and 'reject' clauses");
     saw_error = true;
     const std::size_t before = position_;
     skip_clause();
@@ -4887,9 +4921,139 @@ StmtPtr Parser::parse_verify() {
   if (clauses.empty() && !saw_error) {
     error_at(open, diag::kInvalidVerifySyntax,
              "a verify block must contain at least one clause ('require', "
-             "'assert', 'ensure', or 'invariant')");
+             "'assert', 'ensure', 'invariant', or 'reject')");
   }
   return make_unique<VerifyStmt>(keyword.location, move(clauses));
+}
+
+StmtPtr Parser::parse_reject() {
+  const Token keyword = advance();  // `reject`
+  const Token open = advance();     // `{`
+  std::vector<VerifyClause> clauses;
+  bool saw_error = false;
+
+  auto skip_clause = [&]() {
+    int depth = 0;
+    while (!check(TokenKind::EndOfFile)) {
+      if (check(TokenKind::LBrace)) {
+        ++depth;
+      } else if (check(TokenKind::RBrace)) {
+        if (depth == 0) break;
+        --depth;
+      } else if (check(TokenKind::Semicolon) && depth == 0) {
+        advance();
+        break;
+      }
+      advance();
+    }
+  };
+
+  while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
+    if (!(check(TokenKind::Identifier) && peek().text == "forbid")) {
+      error_at(peek(), diag::kInvalidVerifySyntax,
+               "a reject block may contain only 'forbid <bool-expr>;' "
+               "clauses");
+      saw_error = true;
+      const std::size_t before = position_;
+      skip_clause();
+      if (position_ == before) advance();
+      continue;
+    }
+    const Token clause_keyword = advance();  // `forbid`
+    if (check(TokenKind::Identifier) &&
+        (peek().text == "runtime" || peek().text == "hybrid")) {
+      const Token bad = advance();
+      error_at(bad, diag::kUnsupportedVerifyMode,
+               "'forbid " + bad.text +
+                   "' is not available in NVE 1.171-beta; rejection is "
+                   "strictly static");
+      saw_error = true;
+      skip_clause();
+      continue;
+    }
+    if (check(TokenKind::Semicolon)) {
+      error_at(peek(), diag::kInvalidVerifySyntax,
+               "expected a condition expression after '" + clause_keyword.text +
+                   "'");
+      advance();
+      saw_error = true;
+      continue;
+    }
+    const std::size_t expression_start = position_;
+    const Token start_token = peek();
+    const bool saved_old = allow_old_expression_;
+    const bool saved_result = allow_result_expression_;
+    allow_old_expression_ = true;
+    allow_result_expression_ = true;
+    ExprPtr condition = parse_expression();
+    allow_old_expression_ = saved_old;
+    allow_result_expression_ = saved_result;
+    const std::size_t expression_end = position_;
+    if (!condition) {
+      saw_error = true;
+      skip_clause();
+      if (position_ == expression_start) advance();
+      continue;
+    }
+    const Token& end_token = previous();
+    if (peek().text == "if" || peek().text == "when") {
+      error_at(peek(), diag::kUnsupportedVerifyMode,
+               "conditional rejection with '" + peek().text +
+                   "' is not available in NVE 1.171-beta; guard static "
+                   "rejection with an ordinary 'if' statement instead");
+      saw_error = true;
+      skip_clause();
+      continue;
+    }
+    const bool had_semicolon = check(TokenKind::Semicolon);
+    if (!had_semicolon) {
+      error_at(peek(), diag::kInvalidVerifySyntax,
+               "expected ';' after the forbidden-state condition");
+      saw_error = true;
+      skip_clause();
+    } else {
+      advance();
+    }
+    if (position_ == expression_start) advance();
+
+    VerifyClause clause;
+    clause.kind = VerifyClauseKind::Reject;
+    clause.location = clause_keyword.location;
+    clause.condition_location = start_token.location;
+    const std::size_t start_offset = start_token.location.offset;
+    const std::size_t end_offset =
+        end_token.location.offset + end_token.location.length;
+    if (!source_text_.empty() && start_offset <= end_offset &&
+        end_offset <= source_text_.size()) {
+      clause.source_text =
+          source_text_.substr(start_offset, end_offset - start_offset);
+    } else {
+      std::string joined;
+      const std::size_t limit =
+          expression_end <= tokens_.size() ? expression_end : tokens_.size();
+      for (std::size_t i = expression_start; i < limit; ++i) {
+        if (!joined.empty()) joined.push_back(' ');
+        joined += tokens_[i].text;
+      }
+      clause.source_text = std::move(joined);
+    }
+    clause.condition = std::move(condition);
+    clauses.push_back(std::move(clause));
+  }
+
+  if (!check(TokenKind::RBrace)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected '}' to close the reject block");
+  } else {
+    advance();
+  }
+  if (clauses.empty() && !saw_error) {
+    error_at(open, diag::kInvalidVerifySyntax,
+             "a reject block must contain at least one 'forbid' clause");
+  }
+  auto statement = make_unique<VerifyStmt>(keyword.location, move(clauses));
+  statement->set_standalone_reject(true);
+  return statement;
 }
 
 StmtPtr Parser::parse_statement() {
@@ -4914,7 +5078,7 @@ StmtPtr Parser::parse_statement() {
       const Token mode = advance();
       error_at(mode, diag::kUnsupportedVerifyMode,
                "'verify " + mode.text +
-                   "' is not available in NVE 1.163-beta; strict static "
+                   "' is not available in NVE 1.171-beta; strict static "
                    "'verify { ... }' is the only verification scope");
       if (check(TokenKind::LBrace)) {
         // Skip the unsupported block without parsing its clauses: a runtime or
@@ -4933,6 +5097,65 @@ StmtPtr Parser::parse_statement() {
         synchronize();
       }
       (void)keyword;
+      return nullptr;
+    }
+  }
+  // `reject { forbid P; ... }` is a standalone static rejection block.
+  // `reject runtime|hybrid { ... }` and conditional `reject <expr> if ...`
+  // forms are rejected explicitly with NRQ2022; `reject` stays contextual for
+  // ordinary identifiers that are not followed by a rejection form.
+  if (check(TokenKind::Identifier) && token.text == "reject") {
+    const Token& next = peek(1);
+    if (next.kind == TokenKind::LBrace) return parse_reject();
+    const bool mode_form =
+        next.kind == TokenKind::Identifier &&
+        (next.text == "runtime" || next.text == "hybrid");
+    const bool other_form = next.kind == TokenKind::Identifier && !mode_form;
+    if (mode_form || other_form) {
+      const Token keyword = advance();
+      const Token form = advance();
+      if (mode_form) {
+        error_at(form, diag::kUnsupportedVerifyMode,
+                 "'reject " + form.text +
+                     "' is not available in NVE 1.171-beta; rejection is "
+                     "strictly static: use 'reject { forbid P; }' or "
+                     "'verify { reject P; }' inside ordinary control flow");
+      } else {
+        error_at(keyword, diag::kUnsupportedVerifyMode,
+                 "standalone rejection accepts only 'reject { forbid P; ... }' "
+                 "in NVE 1.171-beta; conditional or operation-form rejection is "
+                 "not available, use 'verify { reject P; }' inside an ordinary "
+                 "'if' statement");
+      }
+      if (check(TokenKind::LBrace)) {
+        int depth = 0;
+        do {
+          if (check(TokenKind::LBrace)) {
+            ++depth;
+          } else if (check(TokenKind::RBrace)) {
+            --depth;
+          }
+          advance();
+        } while (depth > 0 && !check(TokenKind::EndOfFile));
+      } else if (mode_form) {
+        synchronize();
+      } else {
+        // Skip the unsupported rejection statement up to its ';' or the end of
+        // the enclosing statement without consuming an enclosing '}'.
+        int depth = 0;
+        while (!check(TokenKind::EndOfFile)) {
+          if (check(TokenKind::LBrace)) {
+            ++depth;
+          } else if (check(TokenKind::RBrace)) {
+            if (depth == 0) break;
+            --depth;
+          } else if (check(TokenKind::Semicolon) && depth == 0) {
+            advance();
+            break;
+          }
+          advance();
+        }
+      }
       return nullptr;
     }
   }

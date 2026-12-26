@@ -213,6 +213,7 @@ class Parser {
   StmtPtr parse_if();
   // Strict static verification scope: `verify { require cond; assert cond; }`.
   StmtPtr parse_verify();
+  StmtPtr parse_reject();
   StmtPtr parse_while();
   StmtPtr parse_for();
   StmtPtr parse_switch();
