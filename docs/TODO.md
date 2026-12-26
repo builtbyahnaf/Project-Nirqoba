@@ -2129,9 +2129,9 @@ the validated target; the remaining limits are intentional or deferred:
   and private-prefix CSI sequences and OSC/DCS strings are ignored. Plain
   terminal text emits `EVENT_TEXT` without key events, and key-up requires a
   protocol that reports releases (Kitty CSI-u, console records or window
-  messages). Mouse coordinates are reported as carried by the sequence, not
-  normalized to 0-based cells; mouse/focus reporting modes must be enabled by
-  the framework through output sequences. No alternate-screen,
+  messages). Terminal mouse coordinates are normalized to 0-based cells (SGR
+  parameters minus 1; legacy X10 bytes offset by 32 then minus 1); mouse/focus
+  reporting modes must be enabled by the framework through output sequences. No alternate-screen,
   synchronized-output, color or terminal-mode negotiation parsing is provided.
 - **Window decoder scope:** Win32 messages only, forwarded by the
   application's own `WndProc` and message pump. Core does not create windows,
