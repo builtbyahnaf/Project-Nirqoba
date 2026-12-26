@@ -828,6 +828,23 @@ struct StaticVerifier::Impl {
     SummaryState* summary_state = nullptr;
     std::vector<LoopTarget>* loop_stack = nullptr;
     std::set<std::string>* address_taken = nullptr;
+    // Immutable entry snapshot backing `old(...)`. It holds only the abstract
+    // value map (no AST objects and no aggregate copies), so taking it is a
+    // cheap shallow copy of the analysis state; preconditions and assumed
+    // object invariants refine it because they describe the entry state.
+    State* old_state = nullptr;
+    // Active return value backing `result` while a postcondition is checked.
+    bool result_active = false;
+    EvalResult active_result;
+  };
+
+  struct PathInfo {
+    bool supported = false;
+    bool untracked_root = false;
+    std::string key;
+    Type type;
+    std::string root;
+    std::string reason;
   };
 
   Impl(DiagnosticEngine& diagnostics_in,
@@ -837,6 +854,212 @@ struct StaticVerifier::Impl {
       : diagnostics(diagnostics_in),
         symbols(std::move(symbols_in)),
         declaration_symbols(std::move(declaration_symbols_in)) {}
+
+  // ---- state paths
+
+  static bool path_is_within(const std::string& key, const std::string& prefix) {
+    if (key == prefix) return true;
+    if (key.size() <= prefix.size()) return false;
+    if (key.compare(0, prefix.size(), prefix) != 0) return false;
+    const char next = key[prefix.size()];
+    return next == '.' || next == '[';
+  }
+
+  static void clear_subtree(State& state, const std::string& key) {
+    for (auto it = state.vars.begin(); it != state.vars.end();) {
+      if (it->first != key && path_is_within(it->first, key))
+        it = state.vars.erase(it);
+      else
+        ++it;
+    }
+  }
+
+  static void erase_subtree(State& state, const std::string& key) {
+    for (auto it = state.vars.begin(); it != state.vars.end();) {
+      if (path_is_within(it->first, key))
+        it = state.vars.erase(it);
+      else
+        ++it;
+    }
+  }
+
+  static void restore_subtree(State& state, const State& before,
+                              const std::string& key) {
+    erase_subtree(state, key);
+    for (const auto& entry : before.vars) {
+      if (path_is_within(entry.first, key))
+        state.vars.emplace(entry.first, entry.second);
+    }
+  }
+
+  static Type member_field_type(const Type& struct_type,
+                                const std::string& member) {
+    for (const auto& field : struct_type.struct_fields()) {
+      if (field.first == member) return field.second;
+    }
+    return Type::error();
+  }
+
+  static bool index_literal_value(const Expr& expr, long long& value) {
+    if (expr.kind() != Expr::Kind::IntegerLiteral) return false;
+    const auto& literal = static_cast<const IntegerLiteralExpr&>(expr);
+    if (literal.is_null_pointer() || literal.exceeds_signed_range()) return false;
+    value = literal.value();
+    return true;
+  }
+
+  PathInfo resolve_path(const Expr& expr, const State& state) const {
+    switch (expr.kind()) {
+      case Expr::Kind::Name: {
+        const auto& name = static_cast<const NameExpr&>(expr);
+        PathInfo info;
+        if (name.is_function_ref()) {
+          info.reason = "function values are not supported in verification obligations";
+          return info;
+        }
+        const auto found = state.vars.find(name.name());
+        if (found == state.vars.end()) {
+          info.untracked_root = true;
+          info.reason = "name '" + name.name() +
+                        "' is not a tracked local binding";
+          return info;
+        }
+        info.supported = true;
+        info.key = name.name();
+        info.type = name.type().is_valid()
+                        ? name.type()
+                        : (found->second.type.is_valid() ? found->second.type
+                                                         : Type::i64_type());
+        info.root = name.name();
+        return info;
+      }
+      case Expr::Kind::MemberAccess: {
+        const auto& member = static_cast<const MemberAccessExpr&>(expr);
+        PathInfo info;
+        if (member.is_enum_variant() || member.member() == "length") {
+          info.reason = "field access '" + member.member() +
+                        "' is not a state path";
+          return info;
+        }
+        if (member.is_tuple_access()) {
+          info.reason =
+              "tuple field access is not supported in verification obligations";
+          return info;
+        }
+        const Expr& base = member.base();
+        if (member.is_deref_access()) {
+          // Only the implicit `self` receiver has a tracked pointee. Other
+          // pointer field accesses depend on arbitrary alias information that
+          // the engine does not model.
+          if (base.kind() != Expr::Kind::Name ||
+              static_cast<const NameExpr&>(base).name() != "self") {
+            info.reason = "pointer field access '" + member.member() +
+                          "' is not supported in verification obligations; "
+                          "only the 'self' receiver's fields are tracked";
+            return info;
+          }
+        }
+        PathInfo base_path = resolve_path(base, state);
+        if (!base_path.supported) {
+          info.untracked_root = base_path.untracked_root;
+          info.reason = base_path.reason;
+          return info;
+        }
+        Type field_type;
+        if (member.is_deref_access()) {
+          if (!base_path.type.is_pointer()) {
+            info.reason = "field access '" + member.member() +
+                          "' has a non-pointer receiver";
+            return info;
+          }
+          const Type pointee = base_path.type.element_type();
+          if (!pointee.is_struct()) {
+            info.reason = "field access '" + member.member() +
+                          "' is not supported on this pointer type";
+            return info;
+          }
+          field_type = member_field_type(pointee, member.member());
+          if (!field_type.is_valid()) {
+            info.reason = "unknown field '" + member.member() + "' on '" +
+                          pointee.struct_name() + "'";
+            return info;
+          }
+        } else {
+          if (!base_path.type.is_struct()) {
+            info.reason = "field access '" + member.member() +
+                          "' is not supported in verification obligations";
+            return info;
+          }
+          field_type = member_field_type(base_path.type, member.member());
+          if (!field_type.is_valid()) {
+            info.reason = "unknown field '" + member.member() + "' on '" +
+                          base_path.type.struct_name() + "'";
+            return info;
+          }
+        }
+        info.supported = true;
+        info.key = base_path.key + "." + member.member();
+        info.type = member.type().is_valid() ? member.type() : field_type;
+        info.root = base_path.root;
+        return info;
+      }
+      case Expr::Kind::Index: {
+        const auto& index = static_cast<const IndexExpr&>(expr);
+        PathInfo info;
+        PathInfo base_path = resolve_path(index.base(), state);
+        if (!base_path.supported) {
+          info.untracked_root = base_path.untracked_root;
+          info.reason = base_path.reason;
+          return info;
+        }
+        if (base_path.type.is_pointer()) {
+          info.reason =
+              "pointer indexing is not supported in verification obligations; "
+              "only fixed-size array elements with a constant in-bounds index "
+              "are tracked";
+          return info;
+        }
+        if (!base_path.type.is_array()) {
+          info.reason =
+              "indexing is not supported on a non-array value in verification "
+              "obligations";
+          return info;
+        }
+        if (!base_path.type.array_length_symbol().empty() ||
+            base_path.type.array_length() == 0) {
+          info.reason =
+              "indexing an array without a statically fixed length is not "
+              "supported in verification obligations";
+          return info;
+        }
+        long long constant_index = 0;
+        if (!index_literal_value(index.index(), constant_index)) {
+          info.reason =
+              "array index in a verification obligation must be a "
+              "non-negative integer literal";
+          return info;
+        }
+        if (constant_index < 0 ||
+            static_cast<std::size_t>(constant_index) >=
+                base_path.type.array_length()) {
+          info.reason = "array index " + std::to_string(constant_index) +
+                        " is out of bounds for an array of length " +
+                        std::to_string(base_path.type.array_length());
+          return info;
+        }
+        info.supported = true;
+        info.key = base_path.key + "[" + std::to_string(constant_index) + "]";
+        info.type = base_path.type.element_type();
+        info.root = base_path.root;
+        return info;
+      }
+      default: {
+        PathInfo info;
+        info.reason = "expression is not a trackable state path";
+        return info;
+      }
+    }
+  }
 
   // ---- value/state utilities
 
@@ -881,9 +1104,21 @@ struct StaticVerifier::Impl {
   }
 
   void invalidate_address_taken(State& state, const std::string& note) const {
+    std::set<std::string> roots;
+    for (const auto& entry : state.vars) {
+      if (entry.second.address_taken &&
+          entry.first.find('.') == std::string::npos &&
+          entry.first.find('[') == std::string::npos)
+        roots.insert(entry.first);
+    }
+    if (roots.empty()) return;
     for (auto& entry : state.vars) {
-      if (entry.second.address_taken)
-        set_var_unknown(entry.second, note, "unverified_call");
+      for (const std::string& root : roots) {
+        if (path_is_within(entry.first, root)) {
+          set_var_unknown(entry.second, note, "unverified_call");
+          break;
+        }
+      }
     }
   }
 
@@ -1034,6 +1269,227 @@ struct StaticVerifier::Impl {
     }
   }
 
+  static VarState make_root_var(const Type& type, bool nullable_pointer,
+                                bool address_taken) {
+    VarState var;
+    var.type = type;
+    var.initialized = true;
+    var.address_taken = address_taken;
+    var.nullable_pointer = nullable_pointer && type.is_pointer();
+    var.mutable_binding = true;
+    if (type_is_int_like(type))
+      var.value = Value::integer_top(int_type_for(type));
+    else if (type.is_bool())
+      var.value = Value::bool_unknown();
+    else if (type.is_pointer())
+      var.value = var.nullable_pointer ? Value::pointer(false, false)
+                                       : Value::pointer(true, false);
+    else
+      var.value = Value::unknown();
+    return var;
+  }
+
+  static VarState& ensure_state_var(State& state, const std::string& key,
+                                    const Type& type) {
+    const auto found = state.vars.find(key);
+    if (found != state.vars.end()) return found->second;
+    const bool is_subpath = key.find('.') != std::string::npos ||
+                            key.find('[') != std::string::npos;
+    VarState var = make_root_var(type, is_subpath && type.is_pointer(), false);
+    return state.vars.emplace(key, std::move(var)).first->second;
+  }
+
+  struct PendingPathWrite {
+    std::string key;
+    Type type;
+    EvalResult value;
+  };
+
+  static EvalResult eval_result_from_var(const VarState& var) {
+    EvalResult result;
+    result.constant_only = false;
+    result.value = var.value;
+    result.deps = var.deps;
+    result.overflow = var.overflow;
+    result.div_by_zero = var.div_by_zero;
+    result.note = var.note;
+    if (var.unsupported) {
+      result.unsupported = true;
+      result.unsupported_category = var.unsupported_category;
+      result.unsupported_reason = var.unsupported_reason;
+    }
+    return result;
+  }
+
+  void copy_aggregate_path(const State& state, const std::string& source_key,
+                           const std::string& dest_key,
+                           std::vector<PendingPathWrite>& writes) const {
+    for (const auto& entry : state.vars) {
+      if (entry.first == source_key) continue;
+      if (!path_is_within(entry.first, source_key)) continue;
+      PendingPathWrite write;
+      write.key = dest_key + entry.first.substr(source_key.size());
+      write.type = entry.second.type;
+      write.value = eval_result_from_var(entry.second);
+      writes.push_back(std::move(write));
+    }
+  }
+
+  void collect_aggregate_initializer(const std::string& key, const Type& type,
+                                     const Expr& initializer,
+                                     const State& state, AnalysisContext& ctx,
+                                     std::vector<PendingPathWrite>& writes) {
+    if (type.is_struct()) {
+      if (initializer.kind() != Expr::Kind::StructInit) {
+        PathInfo source = resolve_path(initializer, state);
+        if (source.supported && source.type.is_struct() &&
+            source.type.struct_name() == type.struct_name()) {
+          copy_aggregate_path(state, source.key, key, writes);
+        }
+        return;
+      }
+      const auto& init = static_cast<const StructInitExpr&>(initializer);
+      if (init.is_uninitialized()) return;
+      const auto& fields = type.struct_fields();
+      std::vector<std::pair<std::string, const Expr*>> entries;
+      if (init.is_positional()) {
+        const auto& positional = init.positional_inits();
+        for (std::size_t i = 0; i < positional.size() && i < fields.size();
+             ++i) {
+          if (positional[i]) entries.emplace_back(fields[i].first, positional[i].get());
+        }
+      } else {
+        for (const auto& field : init.field_inits()) {
+          if (field.second) entries.emplace_back(field.first, field.second.get());
+        }
+      }
+      for (const auto& field : entries) {
+        const Type field_type = member_field_type(type, field.first);
+        if (!field_type.is_valid()) continue;
+        const std::string child = key + "." + field.first;
+        if (field_type.is_struct() || field_type.is_array()) {
+          collect_aggregate_initializer(child, field_type, *field.second, state,
+                                        ctx, writes);
+        } else {
+          PendingPathWrite write;
+          write.key = child;
+          write.type = field_type;
+          write.value = eval_expr(*field.second, state, ctx);
+          writes.push_back(std::move(write));
+        }
+      }
+      return;
+    }
+    if (type.is_array()) {
+      if (initializer.kind() != Expr::Kind::ArrayLiteral) {
+        PathInfo source = resolve_path(initializer, state);
+        if (source.supported && source.type.is_array() &&
+            source.type.array_length() == type.array_length() &&
+            source.type.element_type() == type.element_type()) {
+          copy_aggregate_path(state, source.key, key, writes);
+        }
+        return;
+      }
+      const auto& literal = static_cast<const ArrayLiteralExpr&>(initializer);
+      const Type element_type = type.element_type();
+      const std::size_t count =
+          std::min(literal.elements().size(), type.array_length());
+      for (std::size_t i = 0; i < count; ++i) {
+        if (!literal.elements()[i]) continue;
+        const std::string child = key + "[" + std::to_string(i) + "]";
+        if (element_type.is_struct() || element_type.is_array()) {
+          collect_aggregate_initializer(child, element_type,
+                                        *literal.elements()[i], state, ctx,
+                                        writes);
+        } else {
+          PendingPathWrite write;
+          write.key = child;
+          write.type = element_type;
+          write.value = eval_expr(*literal.elements()[i], state, ctx);
+          writes.push_back(std::move(write));
+        }
+      }
+    }
+  }
+
+  void assign_aggregate(const std::string& key, const Type& type,
+                        const Expr& initializer, State& state,
+                        AnalysisContext& ctx) {
+    std::vector<PendingPathWrite> writes;
+    collect_aggregate_initializer(key, type, initializer, state, ctx, writes);
+    clear_subtree(state, key);
+    VarState& root = ensure_state_var(state, key, type);
+    root.value = Value::unknown();
+    root.initialized = true;
+    for (PendingPathWrite& write : writes) {
+      VarState& var = ensure_state_var(state, write.key, write.type);
+      apply_eval_to_var(var, write.value);
+      var.initialized = true;
+    }
+  }
+
+  EvalResult eval_tracked_var(const VarState& var, const std::string& label) {
+    EvalResult result;
+    result.constant_only = false;
+    if (!var.initialized) {
+      result.value = Value::unknown();
+      result.note = "variable '" + label + "' is not definitely initialized";
+      return result;
+    }
+    if (var.unsupported) {
+      EvalResult unsupported = EvalResult::unsupported_result(
+          var.unsupported_category.empty() ? "unsupported_expression"
+                                           : var.unsupported_category,
+          var.unsupported_reason.empty()
+              ? "variable '" + label +
+                    "' is produced by an expression outside the supported "
+                    "verification subset"
+              : var.unsupported_reason);
+      unsupported.deps = var.deps;
+      unsupported.constant_only = false;
+      return unsupported;
+    }
+    result.value = var.value;
+    result.deps = var.deps;
+    result.overflow = var.overflow;
+    result.div_by_zero = var.div_by_zero;
+    result.note = var.note;
+    if (var.type.is_pointer()) result.used_nullability = true;
+    if (var.value.kind == Value::Kind::Pointer && var.value.pointer_known)
+      result.used_nullability = true;
+    return result;
+  }
+
+  EvalResult eval_resolved_path(const Expr& expr, const State& state) {
+    PathInfo info = resolve_path(expr, state);
+    if (!info.supported) {
+      if (info.untracked_root) {
+        EvalResult result;
+        result.constant_only = false;
+        const Type expr_type = expr.type().is_valid() ? expr.type() : Type::i64_type();
+        result.value = result_value_for_type(expr_type);
+        if (expr_type.is_pointer()) result.used_nullability = true;
+        result.note = info.reason;
+        return result;
+      }
+      return EvalResult::unsupported_result("unsupported_expression", info.reason);
+    }
+    const auto found = state.vars.find(info.key);
+    if (found == state.vars.end()) {
+      EvalResult result;
+      result.constant_only = false;
+      result.value = result_value_for_type(info.type);
+      if (info.type.is_pointer()) {
+        result.value = Value::pointer(false, false);
+        result.used_nullability = true;
+      }
+      result.note =
+          "state path '" + info.key + "' is not tracked at this program point";
+      return result;
+    }
+    return eval_tracked_var(found->second, info.key);
+  }
+
   // ---- expression evaluation
 
   EvalResult eval_expr(const Expr& expr, const State& state,
@@ -1132,21 +1588,36 @@ struct StaticVerifier::Impl {
       case Expr::Kind::Readonly:
         return eval_expr(static_cast<const ReadonlyExpr&>(expr).operand(),
                          state, ctx);
-      case Expr::Kind::Old:
-      case Expr::Kind::Result:
-        return EvalResult::unsupported_result(
-            "unsupported_expression",
-            "'old(...)' and 'result' are only supported in postconditions and "
-            "object-state invariants");
+      case Expr::Kind::Old: {
+        const auto& old = static_cast<const OldExpr&>(expr);
+        if (ctx.old_state == nullptr) {
+          return EvalResult::unsupported_result(
+              "unsupported_expression",
+              "'old(...)' is only available in an 'ensure' postcondition or "
+              "object-state 'invariant'");
+        }
+        // Evaluate against the immutable entry snapshot. The snapshot only
+        // holds abstract scalar/path values, so no aggregate object is copied.
+        AnalysisContext old_ctx = ctx;
+        old_ctx.old_state = nullptr;
+        old_ctx.result_active = false;
+        return eval_expr(old.operand(), *ctx.old_state, old_ctx);
+      }
+      case Expr::Kind::Result: {
+        if (!ctx.result_active) {
+          return EvalResult::unsupported_result(
+              "unsupported_expression",
+              "'result' is only available while checking an 'ensure' "
+              "postcondition at a successful return");
+        }
+        return ctx.active_result;
+      }
       case Expr::Kind::Is:
         return EvalResult::unsupported_result(
             "unsupported_expression",
             "pattern 'is' tests are not supported in verification obligations");
       case Expr::Kind::Index:
-        return EvalResult::unsupported_result(
-            "unsupported_expression",
-            "index expressions read memory and are not supported in verification "
-            "obligations");
+        return eval_resolved_path(expr, state);
       case Expr::Kind::StructInit:
       case Expr::Kind::TupleLiteral:
       case Expr::Kind::ArrayLiteral:
@@ -1202,18 +1673,19 @@ struct StaticVerifier::Impl {
           "unsupported_expression",
           "function values are not supported in verification obligations");
     }
-    EvalResult result;
-    result.constant_only = false;
     const auto found = state.vars.find(name.name());
     if (found == state.vars.end()) {
       // Not a tracked local: a global, a destructured binding, or a name from a
       // construct the engine does not model. Its value is unknown, not proof.
+      EvalResult result;
+      result.constant_only = false;
       if (expr_type_is_bool(name)) {
         result.value = Value::bool_unknown();
       } else if (type_is_int_like(name.type())) {
         result.value = Value::integer_top(int_type_for(name.type()));
       } else if (name.type().is_pointer()) {
         result.value = Value::pointer(false, false);
+        result.used_nullability = true;
       } else {
         result.value = Value::unknown();
       }
@@ -1221,36 +1693,7 @@ struct StaticVerifier::Impl {
                     "' is not a tracked local binding";
       return result;
     }
-    const VarState& var = found->second;
-    if (!var.initialized) {
-      result.value = Value::unknown();
-      result.note = "variable '" + name.name() +
-                    "' is not definitely initialized";
-      return result;
-    }
-    if (var.unsupported) {
-      EvalResult unsupported = EvalResult::unsupported_result(
-          var.unsupported_category.empty() ? "unsupported_expression"
-                                           : var.unsupported_category,
-          var.unsupported_reason.empty()
-              ? "variable '" + name.name() +
-                    "' is produced by an expression outside the supported "
-                    "verification subset"
-              : var.unsupported_reason);
-      unsupported.deps = var.deps;
-      unsupported.constant_only = false;
-      return unsupported;
-    }
-    result.value = var.value;
-    result.deps = var.deps;
-    result.overflow = var.overflow;
-    result.div_by_zero = var.div_by_zero;
-    result.note = var.note;
-    if (var.type.is_pointer()) result.used_nullability = true;
-    if (var.value.kind == Value::Kind::Pointer && var.value.pointer_known) {
-      result.used_nullability = true;
-    }
-    return result;
+    return eval_tracked_var(found->second, name.name());
   }
 
   static bool expr_type_is_bool(const Expr& expr) {
@@ -1703,10 +2146,7 @@ struct StaticVerifier::Impl {
       result.note = "'.length' is not a statically fixed array/string length";
       return result;
     }
-    return EvalResult::unsupported_result(
-        "unsupported_expression",
-        "field access '" + member.member() +
-            "' is not supported in verification obligations");
+    return eval_resolved_path(member, state);
   }
 
   // ---- function summaries
@@ -2258,16 +2698,18 @@ struct StaticVerifier::Impl {
         refine_comparison(binary, truth, state, ctx);
         return;
       }
-      case Expr::Kind::Name: {
-        const auto& name = static_cast<const NameExpr&>(condition);
-        auto found = state.vars.find(name.name());
-        if (found != state.vars.end() && found->second.type.is_bool()) {
-          if (found->second.value.kind == Value::Kind::Bool &&
-              found->second.value.bool_known) {
-            if (found->second.value.bool_value != truth)
+      case Expr::Kind::Name:
+      case Expr::Kind::MemberAccess:
+      case Expr::Kind::Index: {
+        PathInfo path = resolve_path(condition, state);
+        if (path.supported && path.type.is_bool()) {
+          VarState& var = ensure_state_var(state, path.key, path.type);
+          if (var.value.kind == Value::Kind::Bool &&
+              var.value.bool_known) {
+            if (var.value.bool_value != truth)
               state.reachable = false;
           } else {
-            found->second.value = Value::boolean(truth);
+            var.value = Value::boolean(truth);
           }
           return;
         }
@@ -2289,88 +2731,76 @@ struct StaticVerifier::Impl {
                                        BinaryOp op, const EvalResult& left,
                                        const EvalResult& right, State& state) {
     if (op == BinaryOp::Equal || op == BinaryOp::NotEqual) {
-      if (lhs_expr.kind() == Expr::Kind::Name &&
-          left.value.kind == Value::Kind::Int &&
-          right.value.kind == Value::Kind::Int) {
-        const std::string& name =
-            static_cast<const NameExpr&>(lhs_expr).name();
-        const IntType target = type_is_int_like(lhs_expr.type())
-                                   ? int_type_for(lhs_expr.type())
-                                   : left.value.range.type;
+      auto refine_equal = [&](const Expr& path_expr, const Value& other) {
+        if (other.kind != Value::Kind::Int) return;
+        PathInfo path = resolve_path(path_expr, state);
+        if (!path.supported || !type_is_int_like(path.type)) return;
+        ensure_state_var(state, path.key, path.type);
+        const IntType target = int_type_for(path.type);
         if (op == BinaryOp::Equal) {
-          constrain_int_var(state, name, right.value.range);
-        } else if (right.value.range.is_singleton()) {
-          constrain_ne_constant(state, name, right.value.range.lo, target);
+          constrain_int_var(state, path.key, other.range);
+        } else if (other.range.is_singleton()) {
+          constrain_ne_constant(state, path.key, other.range.lo, target);
         }
-      }
-      if (rhs_expr.kind() == Expr::Kind::Name &&
-          left.value.kind == Value::Kind::Int &&
-          right.value.kind == Value::Kind::Int) {
-        const std::string& name =
-            static_cast<const NameExpr&>(rhs_expr).name();
-        const IntType target = type_is_int_like(rhs_expr.type())
-                                   ? int_type_for(rhs_expr.type())
-                                   : right.value.range.type;
-        if (op == BinaryOp::Equal) {
-          constrain_int_var(state, name, left.value.range);
-        } else if (left.value.range.is_singleton()) {
-          constrain_ne_constant(state, name, left.value.range.lo, target);
-        }
-      }
+      };
+      if (left.value.kind == Value::Kind::Int)
+        refine_equal(lhs_expr, right.value);
+      if (right.value.kind == Value::Kind::Int)
+        refine_equal(rhs_expr, left.value);
       return;
     }
-    // Ordered comparison: refine a named integer operand against the other
-    // operand's range. Both bounds are derived from the pre-refinement ranges.
-    if (lhs_expr.kind() == Expr::Kind::Name &&
-        left.value.kind == Value::Kind::Int && right.value.kind == Value::Kind::Int) {
-      const std::string& name = static_cast<const NameExpr&>(lhs_expr).name();
-      const IntType type = left.value.range.type;
-      const IntRange other = right.value.range;
+    auto refine_ordered = [&](const Expr& path_expr, const Value& path_side,
+                              const Value& other, bool path_is_left) {
+      if (path_side.kind != Value::Kind::Int ||
+          other.kind != Value::Kind::Int)
+        return;
+      PathInfo path = resolve_path(path_expr, state);
+      if (!path.supported || !type_is_int_like(path.type)) return;
+      ensure_state_var(state, path.key, path.type);
+      const IntType type = path_side.range.type;
       const IntRange other_effective =
-          other.kind == IntRange::Kind::Top ? IntRange::full(other.type) : other;
-      if (!(other.type == type)) return;
+          other.range.kind == IntRange::Kind::Top
+              ? IntRange::full(other.range.type)
+              : other.range;
+      if (!(other.range.type == type)) return;
       switch (op) {
         case BinaryOp::Less:
-          constrain_upper(state, name, prev_int(other_effective.hi, type), type);
+          if (path_is_left)
+            constrain_upper(state, path.key, prev_int(other_effective.hi, type),
+                            type);
+          else
+            constrain_lower(state, path.key, next_int(other_effective.lo, type),
+                            type);
           break;
         case BinaryOp::LessEqual:
-          constrain_upper(state, name, other_effective.hi, type);
+          if (path_is_left)
+            constrain_upper(state, path.key, other_effective.hi, type);
+          else
+            constrain_lower(state, path.key, other_effective.lo, type);
           break;
         case BinaryOp::Greater:
-          constrain_lower(state, name, next_int(other_effective.lo, type), type);
+          if (path_is_left)
+            constrain_lower(state, path.key, next_int(other_effective.lo, type),
+                            type);
+          else
+            constrain_upper(state, path.key, prev_int(other_effective.hi, type),
+                            type);
           break;
         case BinaryOp::GreaterEqual:
-          constrain_lower(state, name, other_effective.lo, type);
+          if (path_is_left)
+            constrain_lower(state, path.key, other_effective.lo, type);
+          else
+            constrain_upper(state, path.key, other_effective.hi, type);
           break;
         default:
           break;
       }
+    };
+    if (left.value.kind == Value::Kind::Int &&
+        right.value.kind == Value::Kind::Int) {
+      refine_ordered(lhs_expr, left.value, right.value, true);
       if (!state.reachable) return;
-    }
-    if (rhs_expr.kind() == Expr::Kind::Name &&
-        left.value.kind == Value::Kind::Int && right.value.kind == Value::Kind::Int) {
-      const std::string& name = static_cast<const NameExpr&>(rhs_expr).name();
-      const IntType type = left.value.range.type;
-      const IntRange other = left.value.range;
-      const IntRange other_effective =
-          other.kind == IntRange::Kind::Top ? IntRange::full(other.type) : other;
-      if (!(other.type == type)) return;
-      switch (op) {
-        case BinaryOp::Less:
-          constrain_lower(state, name, next_int(other_effective.lo, type), type);
-          break;
-        case BinaryOp::LessEqual:
-          constrain_lower(state, name, other_effective.lo, type);
-          break;
-        case BinaryOp::Greater:
-          constrain_upper(state, name, prev_int(other_effective.hi, type), type);
-          break;
-        case BinaryOp::GreaterEqual:
-          constrain_upper(state, name, other_effective.hi, type);
-          break;
-        default:
-          break;
-      }
+      refine_ordered(rhs_expr, right.value, left.value, false);
     }
   }
 
@@ -2403,11 +2833,10 @@ struct StaticVerifier::Impl {
         return;
       }
       auto refine_pointer_name = [&](const Expr& expr, const Value& other) {
-        if (expr.kind() != Expr::Kind::Name) return;
         if (!other.pointer_known) return;
-        auto found = state.vars.find(static_cast<const NameExpr&>(expr).name());
-        if (found == state.vars.end()) return;
-        VarState& var = found->second;
+        PathInfo path = resolve_path(expr, state);
+        if (!path.supported || !path.type.is_pointer()) return;
+        VarState& var = ensure_state_var(state, path.key, path.type);
         if (!var.type.is_pointer() || !var.nullable_pointer) return;
         const bool required_null =
             want_equal ? other.pointer_null : !other.pointer_null;
@@ -2435,11 +2864,10 @@ struct StaticVerifier::Impl {
         return;
       }
       auto refine_bool_name = [&](const Expr& expr, const Value& other) {
-        if (expr.kind() != Expr::Kind::Name) return;
         if (other.kind != Value::Kind::Bool || !other.bool_known) return;
-        auto found = state.vars.find(static_cast<const NameExpr&>(expr).name());
-        if (found == state.vars.end()) return;
-        VarState& var = found->second;
+        PathInfo path = resolve_path(expr, state);
+        if (!path.supported || !path.type.is_bool()) return;
+        VarState& var = ensure_state_var(state, path.key, path.type);
         if (!var.type.is_bool()) return;
         const bool required = want_equal ? other.bool_value : !other.bool_value;
         if (var.value.kind == Value::Kind::Bool && var.value.bool_known &&
@@ -2770,47 +3198,74 @@ struct StaticVerifier::Impl {
       }
       analyze_statement(*child, state, ctx);
     }
-    for (const std::string& name : declared) {
-      const auto saved = before.vars.find(name);
-      if (saved == before.vars.end())
-        state.vars.erase(name);
-      else
-        state.vars[name] = saved->second;
-    }
+    for (const std::string& name : declared)
+      restore_subtree(state, before, name);
   }
 
   void analyze_variable_declaration(const VariableDeclarationStmt& declaration,
                                     State& state, AnalysisContext& ctx) {
-    VarState var;
-    var.type = declaration.has_annotation()
-                   ? declaration.annotation()
-                   : declaration.initializer().type();
-    if (!var.type.is_valid()) var.type = declaration.initializer().type();
-    var.initialized = true;
-    var.nullable_pointer = declaration.is_nullable() && var.type.is_pointer();
+    Type var_type = declaration.has_annotation()
+                        ? declaration.annotation()
+                        : declaration.initializer().type();
+    if (!var_type.is_valid()) var_type = declaration.initializer().type();
+    const bool aggregate = var_type.is_struct() || var_type.is_array();
+    const bool address_taken = ctx.address_taken != nullptr &&
+                               ctx.address_taken->count(declaration.name()) != 0;
+    VarState var = make_root_var(var_type, declaration.is_nullable(),
+                                 address_taken);
     var.mutable_binding = declaration.binding() == BindingKind::Var;
-    var.address_taken = ctx.address_taken != nullptr &&
-                        ctx.address_taken->count(declaration.name()) != 0;
-    if (type_is_int_like(var.type))
-      var.value = Value::integer_top(int_type_for(var.type));
-    else if (var.type.is_bool())
-      var.value = Value::bool_unknown();
-    else if (var.type.is_pointer())
-      var.value = var.nullable_pointer ? Value::pointer(false, false)
-                                       : Value::pointer(true, false);
-    else
-      var.value = Value::unknown();
-    if (state.reachable) {
-      EvalResult initializer =
-          eval_expr(declaration.initializer(), state, ctx);
-      note_summary_eval(ctx, initializer);
-      apply_eval_to_var(var, initializer);
-    }
+    var.initialized = true;
+    clear_subtree(state, declaration.name());
     state.vars[declaration.name()] = std::move(var);
+    if (!state.reachable) return;
+    if (aggregate) {
+      assign_aggregate(declaration.name(), var_type, declaration.initializer(),
+                       state, ctx);
+      return;
+    }
+    EvalResult initializer = eval_expr(declaration.initializer(), state, ctx);
+    note_summary_eval(ctx, initializer);
+    apply_eval_to_var(state.vars[declaration.name()], initializer);
   }
 
   void assign_variable(VarState& var, const EvalResult& value) {
     apply_eval_to_var(var, value);
+  }
+
+  // A write through a path the engine cannot resolve precisely may modify any
+  // element of the base aggregate and any local whose address was taken.
+  void invalidate_indirect_write(const Expr& target, State& state) const {
+    if (target.kind() == Expr::Kind::Index) {
+      const auto& index = static_cast<const IndexExpr&>(target);
+      PathInfo base = resolve_path(index.base(), state);
+      if (base.supported && base.type.is_array())
+        clear_subtree(state, base.key);
+    } else if (target.kind() == Expr::Kind::MemberAccess) {
+      const auto& member = static_cast<const MemberAccessExpr&>(target);
+      PathInfo base = resolve_path(member.base(), state);
+      if (base.supported && base.type.is_struct())
+        clear_subtree(state, base.key);
+    }
+    invalidate_address_taken(state, "mutation_invalidated");
+  }
+
+  void write_path(const PathInfo& path, const EvalResult& value, State& state,
+                  AnalysisContext& ctx) {
+    if (path.type.is_struct() || path.type.is_array()) {
+      clear_subtree(state, path.key);
+      for (auto it = state.vars.begin(); it != state.vars.end();) {
+        if (it->first != path.key && path_is_within(it->first, path.key))
+          it = state.vars.erase(it);
+        else
+          ++it;
+      }
+      return;
+    }
+    clear_subtree(state, path.key);
+    VarState& var = ensure_state_var(state, path.key, path.type);
+    apply_eval_to_var(var, value);
+    var.initialized = true;
+    (void)ctx;
   }
 
   void analyze_assignment(const AssignmentStmt& assignment, State& state,
@@ -2819,33 +3274,16 @@ struct StaticVerifier::Impl {
     EvalResult value = eval_expr(assignment.value(), state, ctx);
     note_summary_eval(ctx, value);
     const Expr& target = assignment.target();
-    if (target.kind() == Expr::Kind::Name) {
-      const std::string& name = static_cast<const NameExpr&>(target).name();
-      auto found = state.vars.find(name);
-      if (found == state.vars.end()) {
-        // A write to a non-local (global) or untracked binding. It cannot change
-        // tracked local scalars except through aliases, so invalidate any
-        // address-taken local conservatively.
-        invalidate_address_taken(state, "mutation_invalidated");
+    PathInfo path = resolve_path(target, state);
+    if (path.supported) {
+      if (path.type.is_struct() || path.type.is_array()) {
+        assign_aggregate(path.key, path.type, assignment.value(), state, ctx);
         return;
       }
-      VarState& var = found->second;
-      if (type_is_int_like(var.type) || var.type.is_bool() ||
-          var.type.is_pointer()) {
-        assign_variable(var, value);
-        var.initialized = true;
-      } else {
-        var.value = Value::unknown();
-        var.deps.clear();
-        var.unsupported = false;
-        var.unsupported_category.clear();
-        var.unsupported_reason.clear();
-      }
+      write_path(path, value, state, ctx);
       return;
     }
-    // A write through a field, element, or pointer: invalidate every local
-    // whose address may alias it. Arbitrary alias analysis is not claimed.
-    invalidate_address_taken(state, "mutation_invalidated");
+    invalidate_indirect_write(target, state);
   }
 
   void analyze_compound_assignment(const CompoundAssignmentStmt& assignment,
@@ -2854,62 +3292,53 @@ struct StaticVerifier::Impl {
     EvalResult rhs = eval_expr(assignment.value(), state, ctx);
     note_summary_eval(ctx, rhs);
     const Expr& target = assignment.target();
-    if (target.kind() == Expr::Kind::Name) {
-      const std::string& name = static_cast<const NameExpr&>(target).name();
-      auto found = state.vars.find(name);
-      if (found == state.vars.end()) {
-        invalidate_address_taken(state, "mutation_invalidated");
-        return;
-      }
-      VarState& var = found->second;
-      if (!type_is_int_like(var.type)) {
-        var.value = Value::unknown();
-        var.deps.clear();
-        return;
-      }
-      EvalResult current;
-      current.value = var.value;
-      current.overflow = var.overflow;
-      current.div_by_zero = var.div_by_zero;
-      current.deps = var.deps;
-      current.note = var.note;
-      EvalResult result =
-          apply_int_arithmetic(assignment.op(), current, rhs, var.type);
-      assign_variable(var, result);
+    PathInfo path = resolve_path(target, state);
+    if (!path.supported) {
+      invalidate_indirect_write(target, state);
       return;
     }
-    invalidate_address_taken(state, "mutation_invalidated");
+    if (!type_is_int_like(path.type)) {
+      clear_subtree(state, path.key);
+      VarState& var = ensure_state_var(state, path.key, path.type);
+      var.value = Value::unknown();
+      var.deps.clear();
+      var.unsupported = false;
+      var.unsupported_category.clear();
+      var.unsupported_reason.clear();
+      return;
+    }
+    EvalResult current = eval_resolved_path(target, state);
+    EvalResult result =
+        apply_int_arithmetic(assignment.op(), current, rhs, path.type);
+    clear_subtree(state, path.key);
+    VarState& var = ensure_state_var(state, path.key, path.type);
+    apply_eval_to_var(var, result);
+    var.initialized = true;
   }
 
   void handle_increment(const UnaryExpr& unary, State& state,
                         AnalysisContext& ctx) {
     if (!state.reachable) return;
     const Expr& operand = unary.operand();
-    if (operand.kind() != Expr::Kind::Name) {
-      invalidate_address_taken(state, "mutation_invalidated");
+    PathInfo path = resolve_path(operand, state);
+    if (!path.supported) {
+      invalidate_indirect_write(operand, state);
       return;
     }
-    const std::string& name = static_cast<const NameExpr&>(operand).name();
-    auto found = state.vars.find(name);
-    if (found == state.vars.end()) {
-      invalidate_address_taken(state, "mutation_invalidated");
-      return;
-    }
-    VarState& var = found->second;
-    if (!type_is_int_like(var.type)) return;
-    const IntType type = int_type_for(var.type);
-    EvalResult current;
-    current.value = var.value;
-    current.overflow = var.overflow;
-    current.div_by_zero = var.div_by_zero;
-    current.deps = var.deps;
+    if (!type_is_int_like(path.type)) return;
+    const IntType type = int_type_for(path.type);
+    EvalResult current = eval_resolved_path(operand, state);
     EvalResult one;
     one.value = Value::integer(IntRange::constant(type, 1));
     const bool increment = unary.op() == UnaryOp::PreIncrement ||
                            unary.op() == UnaryOp::PostIncrement;
     EvalResult result = apply_int_arithmetic(
-        increment ? BinaryOp::Add : BinaryOp::Subtract, current, one, var.type);
-    assign_variable(var, result);
+        increment ? BinaryOp::Add : BinaryOp::Subtract, current, one,
+        path.type);
+    clear_subtree(state, path.key);
+    VarState& var = ensure_state_var(state, path.key, path.type);
+    apply_eval_to_var(var, result);
+    var.initialized = true;
     (void)ctx;
   }
 

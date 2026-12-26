@@ -810,10 +810,7 @@ TEST(NveStaticVerifier, UnsupportedPointerDereferenceAndIndex) {
     VerifiedProgram result;
     check_program(result, wrap_main("  int[3] arr = [1, 2, 3];\n"
                                     "  verify { assert arr[0] == 1; }"));
-    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnsupported) !=
-                nullptr);
-    ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnsupported,
-                                         "failure category: unsupported_expression"));
+    ASSERT_FALSE(result.diag.has_errors());
   }
 }
 
