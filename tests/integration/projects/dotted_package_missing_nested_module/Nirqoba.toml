@@ -1,0 +1,11 @@
+# A deeply dotted import without an exact mapping reports the full module missing.
+[package]
+name = "dotted_package_missing_nested_module"
+version = "0.1.0"
+
+[bin]
+name = "dotted_package_missing_nested_module"
+path = "src/main.nrqba"
+
+[dependencies]
+pkg = { path = "deps/pkg" }

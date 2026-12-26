@@ -1,0 +1,6 @@
+import pkg.sub.missing as m;
+
+int function main() {
+    print(m.value());
+    return 0;
+}

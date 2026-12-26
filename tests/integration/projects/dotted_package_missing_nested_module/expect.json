@@ -1,0 +1,10 @@
+{
+  "mode": "project_build",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ3028",
+    "module 'pkg.sub.missing' not found",
+    "imported by 'main'",
+    "import chain: main -> pkg.sub.missing"
+  ]
+}
