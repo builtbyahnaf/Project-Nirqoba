@@ -1,4 +1,4 @@
-# NVE Verification Matrix (`1.159-beta`)
+# NVE Verification Matrix (`1.163-beta`)
 
 Status legend: **Implemented** = present and tested; **Rejected** = explicitly
 rejected with a stable diagnostic; **Not implemented** = out of scope for this
@@ -9,23 +9,33 @@ fails closed.
 
 | Area | Requirement | Status | Evidence |
 |---|---|---|---|
-| Phase 0 | Codebase recon/audit of integer, verification, TIR/MLIR/LLVM strata | Implemented | `reports/nve-1.159-beta.md` |
-| Phase 1 | Strict syntax `verify { require e; assert e; }` | Implemented | `NveStaticVerifier.MultipleClausesKeepStableIdsAndKinds`, `positive/nve_verify_proven_constants` |
+| Phase 0 | Codebase recon/audit of integer, verification, TIR/MLIR/LLVM strata | Implemented | `reports/nve-1.159-beta.md`, `reports/nve-1.163-beta.md` |
+| Phase 1 | Strict syntax `verify { require e; assert e; ensure e; invariant e; }` | Implemented | `NveContractVerification.*`, `positive/nve_verify_proven_constants`, `positive/nve_contract_*` |
 | Phase 1 | Malformed syntax diagnostics (`NRQ2021`) | Implemented | `nve_verify_syntax_*`, `MalformedVerifyBlocksUseNRQ2021` |
-| Phase 1 | Unsupported modes/clauses (`NRQ2022`) | Rejected | `nve_verify_mode_runtime`, `nve_verify_mode_hybrid`, `nve_verify_clause_ensure`, `nve_verify_clause_reject`, `UnsupportedClausesUseSingleNRQ2022` |
-| Phase 1 | Condition type/context checks (`NRQ3049`) | Implemented | `nve_verify_non_bool_condition`, `nve_verify_async_*`, `nve_verify_comptime_function` |
+| Phase 1 | Unsupported modes/clauses (`NRQ2022`) | Rejected | `nve_verify_mode_runtime`, `nve_verify_mode_hybrid`, `nve_verify_clause_reject`, `UnsupportedClausesUseSingleNRQ2022` |
+| Phase 1 | Condition type/context checks (`NRQ3049`) | Implemented | `nve_verify_non_bool_condition`, `nve_verify_async_*`, `nve_verify_comptime_function`, placement/`old()` fixtures |
 | Phase 1 | `verify` remains contextual keyword | Implemented | `VerifyStaysContextualKeyword`, `positive/nve_verify_identifier_keyword` |
-| Phase 2 | Durable obligation records and canonical manifest | Implemented | `NveVerificationIR.*` unit tests |
-| Phase 2 | TIR table/markers and tamper detection (`NRQ3053`) | Implemented | `NveTirIntegrity.*` |
+| Phase 2 | Durable obligation records and canonical manifest | Implemented | `NveVerificationIR.*` unit tests (`NVE-MANIFEST-V2`) |
+| Phase 2 | TIR table/markers and tamper detection (`NRQ3053`) | Implemented | `NveTirIntegrity.*`, `CallSiteObligationsSurviveLowering` |
 | Phase 2 | MLIR ancestor/per-function attributes and integrity checks | Implemented | `positive/nve_verify_runtime_nonevaluation`, `positive/nve_verify_optimized_ir_o2` |
 | Phase 2 | LLVM named metadata preserved through optimization | Implemented | `positive/nve_verify_optimized_ir_o2`, `positive/nve_verify_debug_ir` |
 | Phase 2 | Programs without obligations carry empty manifest | Implemented | `positive/nve_verify_no_obligations` |
-| Phase 3 | Four proof states only | Implemented | `ProofStateAndKindNamesRoundTrip`, `FailedObligationDefinition`, all unproven/contradicted/unsupported fixtures |
-| Phase 3 | Any non-proven obligation fails compilation | Implemented | `ContradictedObligationReportsNRQ3051`, `UnprovenRequireOnUnknownParameter` |
+| Phase 3 | Four proof states only, trust recorded separately | Implemented | `ProofStateAndKindNamesRoundTrip`, `FailedObligationDefinition`, all unproven/contradicted/unsupported fixtures |
+| Phase 3 | Any non-proven obligation fails compilation (except recorded entry assumption) | Implemented | `ContradictedObligationReportsNRQ3051`, `UnprovenRequireOnUnknownParameter`, `positive/nve_contract_precondition_assumed` |
 | Phase 3 | Structured diagnostics | Implemented | `nve_verify_contradicted_assert`, `nve_verify_unproven_parameter`, `nve_verify_unsupported_extern_call` |
 | Phase 3 | No runtime evaluation of conditions | Implemented | `nve_verify_runtime_nonevaluation`, runtime fixtures |
-| Constraint | Later-phase features absent | Rejected/absent | No `runtime`/`hybrid`/`reject`/`ensure` accepted; no runtime code |
-| Constraint | HMMM+CDMM, ownership, architecture preserved | Implemented | No changes to memory model; all pre-existing tests remain available |
+| Phase 4 | Preconditions: function `require`, entry assumption, call-site discharge, local-precondition exclusion | Implemented | `nve_contract_precondition_assumed`, `nve_contract_precondition_contradicted_local`, `nve_contract_call_site_*`, `CallSiteSkipsCalleeLocalPrecondition` |
+| Phase 4 | Postconditions and return guarantees on every applicable return path | Implemented | `nve_contract_postcondition_multiple_returns`, `nve_contract_postcondition_branch_merge`, `nve_contract_postcondition_contradicted_return` |
+| Phase 4 | Mutation-aware contracts, mutable references, aliasing | Implemented/Conservative | `nve_contract_postcondition_mutation`, `nve_contract_postcondition_mutation_fail`, `nve_contract_alias_pointer_write`, `nve_contract_mutable_ref_untouched`, `nve_contract_mutable_ref_unsupported` |
+| Phase 4 | Previous-state `old()` for scalar and aggregate paths, shallow snapshot | Implemented/Conservative | `nve_contract_postcondition_old_result`, `nve_contract_postcondition_mutation`, `nve_contract_old_*_invalid`, `OldStateSnapshot*` unit tests |
+| Phase 4 | Loop invariants (base, preservation, break, exit) | Implemented | `nve_contract_loop_invariant`, `nve_contract_loop_invariant_{base,preservation,break}_fail` |
+| Phase 4 | Scoped invariants (declaration, exit, abrupt exit) | Implemented | `nve_contract_scoped_invariant`, `nve_contract_scoped_invariant_{exit,break}_fail` |
+| Phase 4 | Object-state invariants (entry assumption, all returns, `old()`) | Implemented | `nve_contract_object_invariant`, `nve_contract_object_invariant_return_fail` |
+| Phase 4 | Compositional summaries, call propagation, stale/unusable summary handling | Implemented | `nve_contract_call_site_*`, `SummaryCacheReusedAndInvalidated`, `SummaryCacheInvalidationCascadesToDependents`, `nve_contract_call_site_summary_unusable_*` |
+| Phase 4 | External/impure calls and overflow in contracts fail closed | Implemented | `nve_contract_external_call_unsupported`, `nve_contract_impure_call_unsupported`, `nve_contract_overflow_postcondition` |
+| Phase 4 | Overhead controls and benchmark record | Implemented | `benchmarks/nve/README.md`, `benchmarks/nve/results.json` |
+| Constraint | Later-phase features absent | Rejected/absent | No `runtime`/`hybrid`/`assume`/`reject` accepted; no Phase 5 rejection engine or runtime checks |
+| Constraint | HMMM+CDMM, ownership, architecture preserved | Implemented | No changes to memory model; pre-existing tests remain available |
 | Constraint | Windows x64 primary; Linux separate; macOS out of scope | Implemented | Windows validation recorded; `TODO_FOR_LINUX.md` updated |
 
 ## Feature coverage matrix
