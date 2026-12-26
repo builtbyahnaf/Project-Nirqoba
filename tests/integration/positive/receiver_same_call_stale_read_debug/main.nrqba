@@ -1,0 +1,59 @@
+// Repeated direct calls on the same receiver must observe mutations made
+// through pointers reached from the receiver's state. LLVM's memory-effect
+// model places accesses through a pointer loaded out of argument memory in
+// "other" memory, not argmem.
+struct State { int count; int live; }
+class Counter {
+    private owned ptr State state;
+    public static function create() -> Counter {
+        var ptr State s = memory.allocate<State>(sizeof(State));
+        s.count = 0;
+        s.live = 1;
+        return Counter { state: s };
+    }
+    public function bump() -> void {
+        self.bump_rec(3);
+    }
+    // The work after the recursive call keeps this method non-tail-recursive,
+    // so LLVM keeps it outlined even at -O2 and its memory effects are
+    // observable across the repeated calls in main.
+    function bump_rec(int depth) -> void {
+        state_bump(&*self.state);
+        if (depth > 0) {
+            self.bump_rec(depth - 1);
+            state_bump(&*self.state);
+        }
+    }
+    public function stats() -> int {
+        return state_read(&*self.state);
+    }
+}
+void function state_bump(borrow mut ptr State s) { s.count = s.count + 1; }
+int function state_read(borrow ptr State s) { return s.count; }
+int function main() {
+    var Counter c = Counter.create();
+    var int total = 0;
+    c.bump();
+    total = total + c.stats();
+    c.bump();
+    total = total + c.stats();
+    c.bump();
+    total = total + c.stats();
+    c.bump();
+    total = total + c.stats();
+    c.bump();
+    total = total + c.stats();
+    c.bump();
+    total = total + c.stats();
+    c.bump();
+    total = total + c.stats();
+    c.bump();
+    total = total + c.stats();
+    c.bump();
+    total = total + c.stats();
+    c.bump();
+    total = total + c.stats();
+    print(total);
+    print(c.stats());
+    return 0;
+}
