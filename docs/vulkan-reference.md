@@ -74,7 +74,7 @@ You may also bind local project modules with `import "path/to/mod" as alias;` to
 1. **Three-tier dynamic dispatch:** Only `vkGetInstanceProcAddr` and `vkGetDeviceProcAddr` are statically linked (`extern "C" __stdcall`) against `vulkan-1.lib`. Every other entry point is resolved dynamically into:
    - `vulkan.VulkanGlobal`: pre-instance (`vkCreateInstance`).
    - `vulkan.VulkanInstance`: instance and physical-device entry points (`vkGetInstanceProcAddr`).
-   - `vulkan.VulkanDevice`: device, queue, swapchain, pipeline, command-buffer, and sync entry points (`vkGetDeviceProcAddr`).
+   - `vulkan.VulkanDevice`: device, queue, swapchain, pipeline, command-buffer, dynamic-rendering, and sync entry points (`vkGetDeviceProcAddr`, with core-then-`KHR` fallback for dynamic rendering).
 2. **Unowned opaque FFI handles:** All Vulkan handles (`VkInstance`, `VkDevice`, `VkSwapchainKHR`, etc.) alias `ptr void` (8 bytes on x64). CDMM never attempts `memory.deallocate` on them, so teardown is explicit in reverse creation order.
 3. **Local `@Nullable` variables:** Whenever a Vulkan handle variable starts as `nullptr` before being populated via an out-pointer, mark it `@Nullable`:
    ```nirqoba
@@ -221,7 +221,9 @@ public extern "C" __stdcall ptr void function vkGetDeviceProcAddr(
 );
 ```
 
-`loader.nrqba` exports `PFN_*` C function pointer type aliases for global (`vkCreateInstance`), instance/physical-device/surface (`vkDestroyInstance`, `vkEnumeratePhysicalDevices`, `vkGetPhysicalDeviceQueueFamilyProperties`, `vkCreateDevice`, `vkDestroySurfaceKHR`, `vkGetPhysicalDeviceSurfaceSupportKHR`, `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`, `vkGetPhysicalDeviceSurfaceFormatsKHR`, `vkGetPhysicalDeviceSurfacePresentModesKHR`), device/swapchain (`vkDestroyDevice`, `vkDeviceWaitIdle`, `vkGetDeviceQueue`, `vkCreateSwapchainKHR`, `vkDestroySwapchainKHR`, `vkGetSwapchainImagesKHR`, `vkAcquireNextImageKHR`, `vkQueuePresentKHR`), pipeline/renderpass/shader (`vkCreateImageView`, `vkDestroyImageView`, `vkCreateShaderModule`, `vkDestroyShaderModule`, `vkCreatePipelineLayout`, `vkDestroyPipelineLayout`, `vkCreateRenderPass`, `vkDestroyRenderPass`, `vkCreateGraphicsPipelines`, `vkDestroyPipeline`, `vkCreateFramebuffer`, `vkDestroyFramebuffer`), command recording (`vkCreateCommandPool`, `vkDestroyCommandPool`, `vkAllocateCommandBuffers`, `vkResetCommandBuffer`, `vkBeginCommandBuffer`, `vkEndCommandBuffer`, `vkCmdBeginRenderPass`, `vkCmdEndRenderPass`, `vkCmdBindPipeline`, `vkCmdSetViewport`, `vkCmdSetScissor`, `vkCmdPushConstants`, `vkCmdDraw`), and synchronization (`vkCreateSemaphore`, `vkDestroySemaphore`, `vkCreateFence`, `vkDestroyFence`, `vkWaitForFences`, `vkResetFences`, `vkQueueSubmit`).
+`loader.nrqba` exports `PFN_*` C function pointer type aliases for global (`vkCreateInstance`), instance/physical-device/surface (`vkDestroyInstance`, `vkEnumeratePhysicalDevices`, `vkGetPhysicalDeviceQueueFamilyProperties`, `vkCreateDevice`, `vkDestroySurfaceKHR`, `vkGetPhysicalDeviceSurfaceSupportKHR`, `vkGetPhysicalDeviceSurfaceCapabilitiesKHR`, `vkGetPhysicalDeviceSurfaceFormatsKHR`, `vkGetPhysicalDeviceSurfacePresentModesKHR`), device/swapchain (`vkDestroyDevice`, `vkDeviceWaitIdle`, `vkGetDeviceQueue`, `vkCreateSwapchainKHR`, `vkDestroySwapchainKHR`, `vkGetSwapchainImagesKHR`, `vkAcquireNextImageKHR`, `vkQueuePresentKHR`), pipeline/renderpass/shader (`vkCreateImageView`, `vkDestroyImageView`, `vkCreateShaderModule`, `vkDestroyShaderModule`, `vkCreatePipelineLayout`, `vkDestroyPipelineLayout`, `vkCreateRenderPass`, `vkDestroyRenderPass`, `vkCreateGraphicsPipelines`, `vkDestroyPipeline`, `vkCreateFramebuffer`, `vkDestroyFramebuffer`), command recording (`vkCreateCommandPool`, `vkDestroyCommandPool`, `vkAllocateCommandBuffers`, `vkResetCommandBuffer`, `vkBeginCommandBuffer`, `vkEndCommandBuffer`, `vkCmdBeginRenderPass`, `vkCmdEndRenderPass`, `vkCmdBeginRendering`/`vkCmdBeginRenderingKHR`, `vkCmdEndRendering`/`vkCmdEndRenderingKHR`, `vkCmdBindPipeline`, `vkCmdSetViewport`, `vkCmdSetScissor`, `vkCmdPushConstants`, `vkCmdDraw`), and synchronization (`vkCreateSemaphore`, `vkDestroySemaphore`, `vkCreateFence`, `vkDestroyFence`, `vkWaitForFences`, `vkResetFences`, `vkQueueSubmit`).
+
+The module-private helper `load_device_proc(dev, core_name, khr_name)` tries `vkGetDeviceProcAddr(dev, core_name)` first and falls back to the `KHR` alias when the core Vulkan 1.3 name is absent.
 
 ### 4.2 `vulkan.VulkanGlobal`
 
@@ -248,12 +250,15 @@ Stores `public vulkan_types.VkInstance handle` and 9 loaded instance `pfn_*` fun
 
 ### 4.4 `vulkan.VulkanDevice`
 
-Stores `public vulkan_types.VkDevice handle` and 40 device-level `pfn_*` function pointers loaded via `vkGetDeviceProcAddr`:
+Stores `public vulkan_types.VkDevice handle` and 42 device-level `pfn_*` function pointers: 40 core-required pointers loaded via `vkGetDeviceProcAddr`, plus 2 optional dynamic-rendering pointers loaded with the core-then-`KHR` fallback. The optional fields are deliberately excluded from `is_complete()` because they are absent on devices without Vulkan 1.3 or `VK_KHR_dynamic_rendering`.
 
 | Method | Signature / Behavior |
 |---|---|
-| `VulkanDevice.load(dev)` | Resolves all 40 device/command/swapchain/sync function pointers via `vkGetDeviceProcAddr`. |
-| `is_complete()` | Verifies `handle` and essential device, swapchain, pipeline, and queue functions are non-null. |
+| `VulkanDevice.load(dev)` | Resolves all 42 device/command/swapchain/sync function pointers; dynamic rendering probes `vkCmdBeginRendering`/`vkCmdEndRendering` first, then `vkCmdBeginRenderingKHR`/`vkCmdEndRenderingKHR`. |
+| `is_complete()` | Verifies `handle` and the 40 essential device, swapchain, pipeline, and queue functions are non-null; does not require the two optional dynamic-rendering pointers. |
+| `has_dynamic_rendering()` | Returns `true` only when `handle`, `pfn_cmd_begin_rendering`, and `pfn_cmd_end_rendering` are all non-null (entry-point availability, not physical-device feature support). |
+| `begin_rendering(command_buffer, info)` | Null-safe wrapper around `pfn_cmd_begin_rendering(command_buffer, info)`; no-op when the command buffer or entry point is null. |
+| `end_rendering(command_buffer)` | Null-safe wrapper around `pfn_cmd_end_rendering(command_buffer)`; no-op when the command buffer or entry point is null. |
 | `wait_idle()` | Calls `vkDeviceWaitIdle(handle) -> VkResult`. |
 | `get_queue(family_index, queue_index)` | Queries `vkGetDeviceQueue` and returns `VkQueue`. |
 | `acquire_next_image(swapchain, timeout, semaphore, fence, out_image_index)` | Calls `vkAcquireNextImageKHR` (`borrow mut ptr uint32 out_image_index`). |
@@ -267,7 +272,7 @@ Stores `public vulkan_types.VkDevice handle` and 40 device-level `pfn_*` functio
 | `wait_for_fence(fence)` / `reset_fence(fence)` | Waits indefinitely (`VK_WAIT_INFINITE`) on a single fence / resets a single fence. |
 | `destroy()` | Calls `vkDestroyDevice(handle, nullptr)` and nulls `self.handle`. |
 
-Direct command recording uses the public `pfn_*` fields on `VulkanDevice` (copied to local `let` bindings): `pfn_reset_command_buffer`, `pfn_begin_command_buffer`, `pfn_end_command_buffer`, `pfn_cmd_begin_render_pass`, `pfn_cmd_end_render_pass`, `pfn_cmd_bind_pipeline`, `pfn_cmd_set_viewport`, `pfn_cmd_set_scissor`, `pfn_cmd_push_constants`, `pfn_cmd_draw`, `pfn_destroy_render_pass`.
+Direct command recording uses the public `pfn_*` fields on `VulkanDevice` (copied to local `let` bindings): `pfn_reset_command_buffer`, `pfn_begin_command_buffer`, `pfn_end_command_buffer`, `pfn_cmd_begin_render_pass`, `pfn_cmd_end_render_pass`, `pfn_cmd_begin_rendering`, `pfn_cmd_end_rendering`, `pfn_cmd_bind_pipeline`, `pfn_cmd_set_viewport`, `pfn_cmd_set_scissor`, `pfn_cmd_push_constants`, `pfn_cmd_draw`, `pfn_destroy_render_pass`.
 
 ---
 
