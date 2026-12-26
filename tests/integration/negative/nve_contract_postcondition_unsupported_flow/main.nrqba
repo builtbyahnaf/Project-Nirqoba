@@ -1,0 +1,9 @@
+int function f(int n) {
+    verify { ensure result == 0; }
+    switch (n) {
+        case 0: { return 0; }
+        default: { return 1; }
+    }
+}
+
+int function main() { return f(0); }

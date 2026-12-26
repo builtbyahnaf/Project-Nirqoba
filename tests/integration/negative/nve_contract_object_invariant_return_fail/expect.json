@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3051",
+  "expect_stderr_contains": [
+    "invariant obligation 'self.count >= 0' is contradicted",
+    "proof status: contradicted"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ3050]",
+    "error[NRQ3052]"
+  ]
+}

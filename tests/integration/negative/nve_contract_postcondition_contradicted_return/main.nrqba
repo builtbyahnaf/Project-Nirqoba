@@ -1,0 +1,9 @@
+int function f(int which) {
+    verify { ensure result == 1; }
+    if (which == 0) {
+        return 0;
+    }
+    return 1;
+}
+
+int function main() { return f(1); }

@@ -1,0 +1,14 @@
+class Counter {
+    int count;
+
+    int function get(int which) {
+        verify { invariant self.count >= 0; }
+        if (which == 0) {
+            self.count = -1;
+            return 0;
+        }
+        return 0;
+    }
+}
+
+int function main() { return 0; }

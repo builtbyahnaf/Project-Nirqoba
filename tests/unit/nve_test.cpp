@@ -738,7 +738,7 @@ TEST(NveStaticVerifier, ContradictedObligationReportsNRQ3051) {
   ASSERT_FALSE(obligation.inferred.empty());
 }
 
-TEST(NveStaticVerifier, UnprovenRequireOnUnknownParameter) {
+TEST(NveStaticVerifier, TopLevelPreconditionIsAssumedNotProven) {
   VerifiedProgram result;
   check_program(result,
                 "int function positive(int x) {\n"
@@ -746,20 +746,17 @@ TEST(NveStaticVerifier, UnprovenRequireOnUnknownParameter) {
                 "  return x;\n"
                 "}\n" +
                     wrap_main("  return positive(1);"));
-  ASSERT_TRUE(result.diag.has_errors());
-  ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnproven) != nullptr);
-  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnproven,
-                                       "proof status: unproven"));
-  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnproven,
-                                       "failure category: insufficient_information"));
-  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnproven,
-                                       "x = unknown"));
+  ASSERT_FALSE(result.diag.has_errors());
   const FunctionVerification* verification =
       result.program->verification_for("positive");
   ASSERT_TRUE(verification != nullptr);
-  ASSERT_TRUE(verification->obligations.front().state == ProofState::Unproven);
-  ASSERT_EQ(verification->obligations.front().failure_category,
-            "insufficient_information");
+  ASSERT_EQ(verification->obligations.size(), 1u);
+  const Obligation& obligation = verification->obligations.front();
+  ASSERT_TRUE(obligation.state == ProofState::Unproven);
+  ASSERT_EQ(obligation.failure_category, "assumed_precondition");
+  ASSERT_EQ(obligation.rule, "precondition_assumed");
+  ASSERT_TRUE(obligation.trust == TrustClassification::Assumed);
+  ASSERT_EQ(obligation.contract_scope, "function");
 }
 
 TEST(NveStaticVerifier, UnsupportedExternCallDirectAndThroughVariable) {
@@ -1217,6 +1214,401 @@ TEST(NveStaticVerifier, VerifyStaysContextualKeyword) {
   check_program(result, wrap_main("  int verify = 3;\n  return verify;"));
   ASSERT_FALSE(result.diag.has_errors());
   ASSERT_TRUE(result.checked);
+}
+
+// ---------------------------------------------------- contract verification
+
+TEST(NveContractVerification, PostconditionProvenOnEveryReturnPath) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function f(int which) {\n"
+                "  verify { ensure result >= 0; }\n"
+                "  if (which == 0) { return 0; }\n"
+                "  return 1;\n"
+                "}\n" +
+                    wrap_main("  return f(1);"));
+  ASSERT_FALSE(result.diag.has_errors());
+  const FunctionVerification* verification =
+      result.program->verification_for("f");
+  ASSERT_TRUE(verification != nullptr);
+  ASSERT_EQ(verification->obligations.size(), 1u);
+  const Obligation& obligation = verification->obligations.front();
+  ASSERT_TRUE(obligation.kind == ObligationKind::Ensure);
+  ASSERT_TRUE(obligation.state == ProofState::Proven);
+  ASSERT_EQ(obligation.contract_scope, "function");
+  ASSERT_FALSE(obligation.contract_id.empty());
+  ASSERT_TRUE(obligation.trust == TrustClassification::Verified);
+  ASSERT_EQ(obligation.id, 1u);
+}
+
+TEST(NveContractVerification, PostconditionContradictedOnOneReturnPath) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function f(int which) {\n"
+                "  verify { ensure result == 1; }\n"
+                "  if (which == 0) { return 0; }\n"
+                "  return 1;\n"
+                "}\n" +
+                    wrap_main("  return f(1);"));
+  ASSERT_TRUE(result.diag.has_errors());
+  ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+              nullptr);
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyContradicted,
+                                       "failure category: contradicted"));
+  const FunctionVerification* verification =
+      result.program->verification_for("f");
+  ASSERT_TRUE(verification != nullptr);
+  ASSERT_EQ(verification->obligations.size(), 1u);
+  ASSERT_TRUE(verification->obligations.front().state ==
+              ProofState::Contradicted);
+}
+
+TEST(NveContractVerification, PostconditionUsesOldAndPropagatesTrust) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function bump(int x) {\n"
+                "  verify { require x == 5; ensure result == 6 && old(x) == 5; }\n"
+                "  x = 6;\n"
+                "  return x;\n"
+                "}\n" +
+                    wrap_main("  return bump(5);"));
+  ASSERT_FALSE(result.diag.has_errors());
+  const FunctionVerification* verification =
+      result.program->verification_for("bump");
+  ASSERT_TRUE(verification != nullptr);
+  ASSERT_EQ(verification->obligations.size(), 2u);
+  const Obligation& precondition = verification->obligations[0];
+  const Obligation& postcondition = verification->obligations[1];
+  ASSERT_EQ(precondition.id, 1u);
+  ASSERT_EQ(postcondition.id, 2u);
+  ASSERT_TRUE(precondition.kind == ObligationKind::Require);
+  ASSERT_TRUE(precondition.state == ProofState::Unproven);
+  ASSERT_EQ(precondition.failure_category, "assumed_precondition");
+  ASSERT_TRUE(precondition.trust == TrustClassification::Assumed);
+  ASSERT_TRUE(postcondition.kind == ObligationKind::Ensure);
+  ASSERT_TRUE(postcondition.state == ProofState::Proven);
+  // The postcondition depends on the assumed entry precondition, so it is a
+  // proof relative to that assumption, never an unconditional proof.
+  ASSERT_TRUE(postcondition.trust == TrustClassification::Assumed);
+  ASSERT_FALSE(postcondition.dependencies.empty());
+}
+
+TEST(NveContractVerification, OldOfStructParameterField) {
+  VerifiedProgram result;
+  check_program(result,
+                "struct Pair { int a; int b; }\n"
+                "int function f(Pair p) {\n"
+                "  verify { require p.a == 1 && p.b == 2; "
+                "ensure result == 4 && old(p.a) == 1 && p.b == 4; }\n"
+                "  p.a = 2;\n"
+                "  p.b = 4;\n"
+                "  return p.b;\n"
+                "}\n" +
+                    wrap_main("  return f(Pair { a: 1, b: 2 });"));
+  ASSERT_FALSE(result.diag.has_errors());
+  const FunctionVerification* verification =
+      result.program->verification_for("f");
+  ASSERT_TRUE(verification != nullptr);
+  bool found_postcondition = false;
+  for (const Obligation& obligation : verification->obligations) {
+    if (obligation.kind == ObligationKind::Ensure) {
+      found_postcondition = true;
+      ASSERT_TRUE(obligation.state == ProofState::Proven);
+    }
+  }
+  ASSERT_TRUE(found_postcondition);
+}
+
+TEST(NveContractVerification, OldOfLocalIsUnsupported) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function f() {\n"
+                "  var int x = 5;\n"
+                "  verify { ensure old(x) == 5; }\n"
+                "  return 0;\n"
+                "}\n" +
+                    wrap_main("  return f();"));
+  ASSERT_TRUE(result.diag.has_errors());
+  ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnsupported) != nullptr);
+  ASSERT_TRUE(diagnostic_help_contains(
+      result.diag, diag::kVerifyUnsupported,
+      "'old(...)' refers to state that does not exist at function entry"));
+  ASSERT_FALSE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+               nullptr);
+}
+
+TEST(NveContractVerification, ObjectInvariantCheckedOnEveryReturn) {
+  const std::string ok =
+      "class Counter {\n"
+      "  int count;\n"
+      "  int function get() {\n"
+      "    verify { invariant self.count >= 0; }\n"
+      "    self.count = 1;\n"
+      "    return self.count;\n"
+      "  }\n"
+      "}\n";
+  {
+    VerifiedProgram result;
+    check_program(result, ok +
+        "int function main() { return 0; }\n");
+    ASSERT_FALSE(result.diag.has_errors());
+    bool found = false;
+    for (const FunctionVerification& verification :
+         result.program->verifications()) {
+      for (const Obligation& obligation : verification.obligations) {
+        if (obligation.kind == ObligationKind::Invariant) {
+          found = true;
+          ASSERT_EQ(obligation.contract_scope, "object");
+          ASSERT_TRUE(obligation.state == ProofState::Proven);
+        }
+      }
+    }
+    ASSERT_TRUE(found);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "class Counter {\n"
+                  "  int count;\n"
+                  "  int function get(int which) {\n"
+                  "    verify { invariant self.count >= 0; }\n"
+                  "    if (which == 0) { self.count = -1; return 0; }\n"
+                  "    return 0;\n"
+                  "  }\n"
+                  "}\n"
+                  "int function main() { return 0; }\n");
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+  }
+}
+
+TEST(NveContractVerification, ScopedInvariantCheckedAtDeclarationAndExit) {
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function f() {\n"
+                  "  var int x = 0;\n"
+                  "  {\n"
+                  "    verify { invariant x == 0; }\n"
+                  "    x = 0;\n"
+                  "  }\n"
+                  "  return x;\n"
+                  "}\n" +
+                      wrap_main("  return f();"));
+    ASSERT_FALSE(result.diag.has_errors());
+    const FunctionVerification* verification =
+        result.program->verification_for("f");
+    ASSERT_TRUE(verification != nullptr);
+    ASSERT_EQ(verification->obligations.size(), 1u);
+    ASSERT_TRUE(verification->obligations.front().kind ==
+                ObligationKind::Invariant);
+    ASSERT_EQ(verification->obligations.front().contract_scope, "scoped");
+    ASSERT_TRUE(verification->obligations.front().state == ProofState::Proven);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function f() {\n"
+                  "  var int x = 0;\n"
+                  "  {\n"
+                  "    verify { invariant x == 0; }\n"
+                  "    x = 1;\n"
+                  "  }\n"
+                  "  return x;\n"
+                  "}\n" +
+                      wrap_main("  return f();"));
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+    const FunctionVerification* verification =
+        result.program->verification_for("f");
+    ASSERT_TRUE(verification != nullptr);
+    ASSERT_EQ(verification->obligations.size(), 1u);
+    ASSERT_EQ(verification->obligations.front().contract_scope, "scoped");
+    ASSERT_TRUE(verification->obligations.front().state ==
+                ProofState::Contradicted);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function f() {\n"
+                  "  var int x = 1;\n"
+                  "  {\n"
+                  "    verify { invariant x == 0; }\n"
+                  "    x = 0;\n"
+                  "  }\n"
+                  "  return x;\n"
+                  "}\n" +
+                      wrap_main("  return f();"));
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+  }
+}
+
+TEST(NveContractVerification, LoopInvariantBasePreservationAndBreak) {
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function f() {\n"
+                  "  var int i = 0;\n"
+                  "  while (i < 3) {\n"
+                  "    verify { invariant i >= 0 && i <= 3; }\n"
+                  "    i = i + 1;\n"
+                  "  }\n"
+                  "  return i;\n"
+                  "}\n" +
+                      wrap_main("  return f();"));
+    ASSERT_FALSE(result.diag.has_errors());
+    const FunctionVerification* verification =
+        result.program->verification_for("f");
+    ASSERT_TRUE(verification != nullptr);
+    ASSERT_EQ(verification->obligations.size(), 1u);
+    ASSERT_TRUE(verification->obligations.front().kind ==
+                ObligationKind::Invariant);
+    ASSERT_EQ(verification->obligations.front().contract_scope, "loop");
+    ASSERT_TRUE(verification->obligations.front().state == ProofState::Proven);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function f() {\n"
+                  "  var int i = -1;\n"
+                  "  while (i < 3) {\n"
+                  "    verify { invariant i >= 0; }\n"
+                  "    i = i + 1;\n"
+                  "  }\n"
+                  "  return i;\n"
+                  "}\n" +
+                      wrap_main("  return f();"));
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function f() {\n"
+                  "  var int i = 0;\n"
+                  "  while (i < 3) {\n"
+                  "    verify { invariant i == 0; }\n"
+                  "    i = i + 1;\n"
+                  "  }\n"
+                  "  return i;\n"
+                  "}\n" +
+                      wrap_main("  return f();"));
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function f() {\n"
+                  "  var int i = 0;\n"
+                  "  while (i < 3) {\n"
+                  "    verify { invariant i >= 0 && i <= 3; }\n"
+                  "    if (i == 1) { i = 5; break; }\n"
+                  "    i = i + 1;\n"
+                  "  }\n"
+                  "  return i;\n"
+                  "}\n" +
+                      wrap_main("  return f();"));
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+    const FunctionVerification* verification =
+        result.program->verification_for("f");
+    ASSERT_TRUE(verification != nullptr);
+    ASSERT_EQ(verification->obligations.size(), 1u);
+    ASSERT_TRUE(verification->obligations.front().state ==
+                ProofState::Contradicted);
+  }
+}
+
+TEST(NveContractVerification, UnsupportedControlFlowMakesPostconditionUnsupported) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function f(int n) {\n"
+                "  verify { ensure result == 0; }\n"
+                "  switch (n) {\n"
+                "    case 0: { return 0; }\n"
+                "    default: { return 1; }\n"
+                "  }\n"
+                "}\n" +
+                    wrap_main("  return f(0);"));
+  ASSERT_TRUE(result.diag.has_errors());
+  ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnsupported) != nullptr);
+  ASSERT_FALSE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+               nullptr);
+  const FunctionVerification* verification =
+      result.program->verification_for("f");
+  ASSERT_TRUE(verification != nullptr);
+  ASSERT_EQ(verification->obligations.size(), 1u);
+  ASSERT_TRUE(verification->obligations.front().kind == ObligationKind::Ensure);
+  ASSERT_TRUE(verification->obligations.front().state ==
+              ProofState::Unsupported);
+}
+
+TEST(NveContractVerification, AssumedPreconditionPropagatesTrustToDependentProof) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function f(int x) {\n"
+                "  verify { require x > 0; assert x > 0; }\n"
+                "  return x;\n"
+                "}\n" +
+                    wrap_main("  return f(1);"));
+  ASSERT_FALSE(result.diag.has_errors());
+  const FunctionVerification* verification =
+      result.program->verification_for("f");
+  ASSERT_TRUE(verification != nullptr);
+  ASSERT_EQ(verification->obligations.size(), 2u);
+  const Obligation& precondition = verification->obligations[0];
+  const Obligation& assertion = verification->obligations[1];
+  ASSERT_TRUE(precondition.trust == TrustClassification::Assumed);
+  ASSERT_TRUE(assertion.state == ProofState::Proven);
+  ASSERT_TRUE(assertion.trust == TrustClassification::Assumed);
+  bool depends = false;
+  for (std::uint64_t id : assertion.dependencies)
+    if (id == precondition.id) depends = true;
+  ASSERT_TRUE(depends);
+}
+
+TEST(NveContractVerification, OrdinaryFunctionRecordsNoContractObligations) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function add(int a, int b) { return a + b; }\n" +
+                    wrap_main("  return add(1, 2);"));
+  ASSERT_FALSE(result.diag.has_errors());
+  ASSERT_TRUE(result.program->verification_for("add") == nullptr);
+  ASSERT_TRUE(result.program->verification_for("main") == nullptr);
+}
+
+TEST(NveContractVerification, DeferredClauseIdsStayInSourceOrder) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function f(int x) {\n"
+                "  var int y = 0;\n"
+                "  verify { ensure result == y; }\n"
+                "  verify { assert x >= 0; }\n"
+                "  y = 1;\n"
+                "  return y;\n"
+                "}\n" +
+                    wrap_main("  return f(1);"));
+  ASSERT_TRUE(result.diag.has_errors());
+  const FunctionVerification* verification =
+      result.program->verification_for("f");
+  ASSERT_TRUE(verification != nullptr);
+  ASSERT_EQ(verification->obligations.size(), 2u);
+  // Source order: ensure (id 1) precedes assert (id 2), even though the
+  // postcondition is only checked at the return statement.
+  ASSERT_EQ(verification->obligations[0].id, 1u);
+  ASSERT_TRUE(verification->obligations[0].kind == ObligationKind::Ensure);
+  ASSERT_TRUE(verification->obligations[0].state == ProofState::Proven);
+  ASSERT_EQ(verification->obligations[1].id, 2u);
+  ASSERT_TRUE(verification->obligations[1].kind == ObligationKind::Assert);
+  ASSERT_TRUE(verification->obligations[1].state == ProofState::Unproven);
 }
 
 // -------------------------------------------------------------- TIR integrity

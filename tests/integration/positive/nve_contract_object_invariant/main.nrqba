@@ -1,0 +1,11 @@
+class Counter {
+    int count;
+
+    int function bump() {
+        verify { invariant self.count >= 0; ensure result >= 1; }
+        self.count = 1;
+        return self.count;
+    }
+}
+
+int function main() { return 0; }

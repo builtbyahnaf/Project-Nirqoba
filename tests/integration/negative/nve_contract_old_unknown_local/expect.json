@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3052",
+  "expect_stderr_contains": [
+    "ensure obligation 'old(x) == 5' is unsupported",
+    "'old(...)' refers to state that does not exist at function entry"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ3050]",
+    "error[NRQ3051]"
+  ]
+}

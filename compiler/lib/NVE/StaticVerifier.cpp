@@ -7,6 +7,7 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "nirqoba/NVE/IntegerDomain.h"
@@ -215,11 +216,6 @@ struct SummaryState {
   std::vector<EvalResult> returns;
 };
 
-struct LoopTarget {
-  std::vector<State> breaks;
-  std::vector<State> continues;
-};
-
 struct ProofOutcome {
   ProofState state = ProofState::Unproven;
   std::string category;
@@ -228,6 +224,77 @@ struct ProofOutcome {
   std::string explanation;
   std::string guidance;
   std::set<std::uint64_t> deps;
+
+  static int severity(ProofState value) {
+    switch (value) {
+      case ProofState::Proven: return 0;
+      case ProofState::Unproven: return 1;
+      case ProofState::Unsupported: return 2;
+      case ProofState::Contradicted: return 3;
+    }
+    return 1;
+  }
+
+  // Precedence for aggregating the outcome of one clause across paths:
+  // Contradicted > Unsupported > Unproven > Proven.
+  static ProofOutcome merge(const ProofOutcome& a, const ProofOutcome& b) {
+    const int sa = severity(a.state);
+    const int sb = severity(b.state);
+    ProofOutcome merged = sb > sa ? b : a;
+    merged.deps.insert(a.deps.begin(), a.deps.end());
+    merged.deps.insert(b.deps.begin(), b.deps.end());
+    return merged;
+  }
+};
+
+// Contract clauses of one function in source order with reserved obligation ids
+// and the contract roles that are not checked at their statement position.
+struct FunctionContracts {
+  std::unordered_map<const VerifyClause*, std::uint64_t> ids;
+  std::vector<const VerifyClause*> preconditions;
+  std::vector<const VerifyClause*> postconditions;
+  std::vector<const VerifyClause*> object_invariants;
+  std::uint64_t next_clause_id = 1;
+  bool has_loop_invariants = false;
+};
+
+struct DeferredRecord {
+  const VerifyClause* clause = nullptr;
+  bool checked = false;
+  ProofOutcome outcome;
+};
+
+struct ScopedInvariantEntry {
+  const VerifyClause* clause = nullptr;
+  std::string path;
+  bool checked = false;
+  ProofOutcome outcome;
+};
+
+struct ScopedFrame {
+  std::vector<ScopedInvariantEntry> entries;
+};
+
+struct LoopInvariantRuntime {
+  const VerifyClause* clause = nullptr;
+  std::string path;
+  bool checked = false;
+  ProofOutcome outcome;
+};
+
+struct LoopTarget {
+  std::vector<State> breaks;
+  std::vector<State> continues;
+  std::size_t scoped_frame_base = 0;
+  std::vector<LoopInvariantRuntime>* loop_invariants = nullptr;
+};
+
+struct FunctionAnalysisRuntime {
+  FunctionContracts contracts;
+  std::vector<DeferredRecord> deferred;
+  bool unsupported_control_flow = false;
+  std::unordered_set<std::uint64_t> assumed_obligation_ids;
+  std::unordered_set<std::string> call_site_obligations;
 };
 
 struct ModifiedSet {
@@ -759,7 +826,13 @@ std::uint64_t hash_statement(std::uint64_t hash, const Stmt& stmt) {
       for (const VerifyClause& clause :
            static_cast<const VerifyStmt&>(stmt).clauses()) {
         if (!clause.condition) continue;
-        hash = hash_mix(hash, clause.kind == VerifyClauseKind::Require ? 1 : 2);
+        hash = hash_mix(hash, static_cast<std::uint64_t>(clause.kind));
+        hash = hash_mix(hash, static_cast<std::uint64_t>(clause.scope));
+        hash = hash_text(hash, clause.source_text);
+        hash = hash_text(hash, clause.location.file);
+        hash = hash_mix(hash, static_cast<std::uint64_t>(clause.location.line));
+        hash = hash_mix(hash, static_cast<std::uint64_t>(clause.location.column));
+        hash = hash_mix(hash, static_cast<std::uint64_t>(clause.location.offset));
         hash = hash_expression(hash, *clause.condition);
       }
       return hash;
@@ -800,6 +873,102 @@ std::uint64_t definition_fingerprint(const FunctionDecl& function) {
   return hash;
 }
 
+// Pre-scan every statement (including control flow the verifier rejects) so
+// contract clauses receive stable source-order obligation ids and the driver
+// knows which clauses are deferred to a function exit or loop invariant.
+void collect_contracts_in_statement(const Stmt& statement,
+                                    FunctionContracts& contracts) {
+  auto visit_verify = [&](const VerifyStmt& verify) {
+    for (const VerifyClause& clause : verify.clauses()) {
+      if (!clause.condition) continue;
+      contracts.ids.emplace(&clause, contracts.next_clause_id++);
+      if (clause.kind == VerifyClauseKind::Require &&
+          clause.scope == VerifyClauseScope::FunctionScope) {
+        contracts.preconditions.push_back(&clause);
+      } else if (clause.kind == VerifyClauseKind::Ensure &&
+                 clause.scope == VerifyClauseScope::FunctionScope) {
+        contracts.postconditions.push_back(&clause);
+      } else if (clause.kind == VerifyClauseKind::Invariant &&
+                 clause.scope == VerifyClauseScope::ObjectState) {
+        contracts.object_invariants.push_back(&clause);
+      } else if (clause.kind == VerifyClauseKind::Invariant &&
+                 clause.scope == VerifyClauseScope::Loop) {
+        contracts.has_loop_invariants = true;
+      }
+    }
+  };
+  if (statement.kind() == Stmt::Kind::Verify) {
+    visit_verify(static_cast<const VerifyStmt&>(statement));
+    return;
+  }
+  switch (statement.kind()) {
+    case Stmt::Kind::Block:
+      for (const StmtPtr& child :
+           static_cast<const BlockStmt&>(statement).statements())
+        if (child) collect_contracts_in_statement(*child, contracts);
+      return;
+    case Stmt::Kind::If: {
+      const auto& branch = static_cast<const IfStmt&>(statement);
+      collect_contracts_in_statement(branch.then_branch(), contracts);
+      if (branch.has_else())
+        collect_contracts_in_statement(*branch.else_branch(), contracts);
+      return;
+    }
+    case Stmt::Kind::While:
+      collect_contracts_in_statement(
+          static_cast<const WhileStmt&>(statement).body(), contracts);
+      return;
+    case Stmt::Kind::DoWhile:
+      collect_contracts_in_statement(
+          static_cast<const DoWhileStmt&>(statement).body(), contracts);
+      return;
+    case Stmt::Kind::For: {
+      const auto& loop = static_cast<const ForStmt&>(statement);
+      if (loop.has_initializer())
+        collect_contracts_in_statement(*loop.initializer(), contracts);
+      collect_contracts_in_statement(loop.body(), contracts);
+      if (loop.has_step())
+        collect_contracts_in_statement(*loop.step(), contracts);
+      return;
+    }
+    case Stmt::Kind::ForIn:
+      collect_contracts_in_statement(
+          static_cast<const ForInStmt&>(statement).body(), contracts);
+      return;
+    case Stmt::Kind::Switch: {
+      for (const SwitchCase& arm :
+           static_cast<const SwitchStmt&>(statement).cases())
+        if (arm.body) collect_contracts_in_statement(*arm.body, contracts);
+      return;
+    }
+    case Stmt::Kind::Match: {
+      for (const MatchStmtArm& arm :
+           static_cast<const MatchStmt&>(statement).arms())
+        if (arm.body) collect_contracts_in_statement(*arm.body, contracts);
+      return;
+    }
+    case Stmt::Kind::Label: {
+      const auto& label = static_cast<const LabelStmt&>(statement);
+      if (label.body()) collect_contracts_in_statement(*label.body(), contracts);
+      return;
+    }
+    case Stmt::Kind::TaskScope:
+      collect_contracts_in_statement(
+          static_cast<const TaskScopeStmt&>(statement).body(), contracts);
+      return;
+    case Stmt::Kind::StreamFor:
+      collect_contracts_in_statement(
+          static_cast<const StreamForStmt&>(statement).body(), contracts);
+      return;
+    case Stmt::Kind::Timeout:
+      collect_contracts_in_statement(
+          static_cast<const TimeoutStmt&>(statement).body(), contracts);
+      return;
+    default:
+      return;
+  }
+}
+
 }  // namespace
 
 // ----------------------------------------------------------------- Impl
@@ -836,6 +1005,10 @@ struct StaticVerifier::Impl {
     // Active return value backing `result` while a postcondition is checked.
     bool result_active = false;
     EvalResult active_result;
+    // Per-function contract state shared by copies of this context (branches,
+    // loop passes): reserved ids, deferred postconditions and scoped frames.
+    FunctionAnalysisRuntime* runtime = nullptr;
+    std::vector<ScopedFrame>* scoped_frames = nullptr;
   };
 
   struct PathInfo {
@@ -1596,6 +1769,16 @@ struct StaticVerifier::Impl {
               "'old(...)' is only available in an 'ensure' postcondition or "
               "object-state 'invariant'");
         }
+        // The operand names pre-execution state. A path whose root binding
+        // does not exist at function entry (for example a local declared in
+        // the function body) has no old value and is rejected precisely.
+        PathInfo old_path = resolve_path(old.operand(), *ctx.old_state);
+        if (!old_path.supported) {
+          return EvalResult::unsupported_result(
+              "unsupported_expression",
+              "'old(...)' refers to state that does not exist at function "
+              "entry: " + old_path.reason);
+        }
         // Evaluate against the immutable entry snapshot. The snapshot only
         // holds abstract scalar/path values, so no aggregate object is copied.
         AnalysisContext old_ctx = ctx;
@@ -2289,6 +2472,27 @@ struct StaticVerifier::Impl {
             "function takes the address of a parameter";
       }
     }
+    FunctionAnalysisRuntime runtime;
+    collect_contracts_in_statement(declaration.body(), runtime.contracts);
+    const bool has_clauses = !runtime.contracts.ids.empty();
+    if (!runtime.contracts.postconditions.empty() ||
+        !runtime.contracts.object_invariants.empty()) {
+      for (const VerifyClause* clause : runtime.contracts.postconditions) {
+        DeferredRecord record;
+        record.clause = clause;
+        runtime.deferred.push_back(record);
+      }
+      for (const VerifyClause* clause : runtime.contracts.object_invariants) {
+        DeferredRecord record;
+        record.clause = clause;
+        runtime.deferred.push_back(record);
+      }
+    }
+    std::vector<ScopedFrame> frames;
+    State old_state;
+    const bool old_needed = !runtime.deferred.empty();
+    if (old_needed) old_state = state;
+
     AnalysisContext sub;
     sub.impl = this;
     sub.program = caller.program;
@@ -2301,8 +2505,25 @@ struct StaticVerifier::Impl {
     sub.summary_state = &summary_state;
     sub.loop_stack = &loops;
     sub.address_taken = &taken;
+    sub.runtime = &runtime;
+    sub.scoped_frames = has_clauses ? &frames : nullptr;
+    sub.old_state = old_needed ? &old_state : nullptr;
+    for (const VerifyClause* clause : runtime.contracts.object_invariants) {
+      if (clause == nullptr || !clause->condition) continue;
+      assume_condition_into_state(*clause->condition, state, sub);
+      if (old_needed) {
+        AnalysisContext old_ctx = sub;
+        old_ctx.dry = true;
+        old_ctx.summary_state = nullptr;
+        old_ctx.old_state = &old_state;
+        assume_condition_into_state(*clause->condition, old_state, old_ctx);
+      }
+    }
 
     analyze_block(declaration.body(), state, sub);
+    if (state.reachable) {
+      check_deferred_at_return(sub, state, false, EvalResult{});
+    }
     active_summary_symbols.erase(symbol);
 
     if (!summary_state.unusable) {
@@ -3063,8 +3284,21 @@ struct StaticVerifier::Impl {
     FunctionVerification& verification =
         ctx.program->verification_for_or_create(ctx.symbol, ctx.name);
     Obligation obligation;
-    obligation.id = verification.next_obligation_id++;
-    obligation.kind = obligation_kind_for(clause.kind);
+    const VerifyClause* clause_ptr = &clause;
+    if (ctx.runtime != nullptr) {
+      const auto reserved =
+          ctx.runtime->contracts.ids.find(clause_ptr);
+      if (reserved != ctx.runtime->contracts.ids.end()) {
+        obligation.id = reserved->second;
+        obligation.kind = obligation_kind_for(clause.kind);
+      } else {
+        obligation.id = verification.next_obligation_id++;
+        obligation.kind = obligation_kind_for(clause.kind);
+      }
+    } else {
+      obligation.id = verification.next_obligation_id++;
+      obligation.kind = obligation_kind_for(clause.kind);
+    }
     obligation.function_symbol = ctx.symbol;
     obligation.function_name = ctx.name;
     obligation.location =
@@ -3143,44 +3377,515 @@ struct StaticVerifier::Impl {
                                obligation.guidance);
   }
 
+  void fill_obligation_from_outcome(Obligation& obligation,
+                                    const ProofOutcome& outcome,
+                                    bool reachable,
+                                    AnalysisContext* ctx = nullptr) {
+    obligation.dependencies.assign(outcome.deps.begin(), outcome.deps.end());
+    obligation.state = outcome.state;
+    obligation.failure_category =
+        outcome.state == ProofState::Proven ? "" : outcome.category;
+    obligation.rule = outcome.rule;
+    obligation.inferred = outcome.inferred;
+    obligation.explanation = outcome.explanation;
+    obligation.guidance = outcome.guidance;
+    obligation.reachable = reachable;
+    if (outcome.state == ProofState::Proven) {
+      obligation.trust = TrustClassification::Verified;
+      if (ctx != nullptr && ctx->runtime != nullptr &&
+          !ctx->runtime->assumed_obligation_ids.empty()) {
+        for (std::uint64_t dependency : outcome.deps) {
+          if (ctx->runtime->assumed_obligation_ids.count(dependency) != 0) {
+            obligation.trust = TrustClassification::Assumed;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  void mark_summary_unusable(AnalysisContext& ctx, const std::string& reason) {
+    if (ctx.summary_state == nullptr) return;
+    ctx.summary_state->unusable = true;
+    if (ctx.summary_state->unusable_reason.empty())
+      ctx.summary_state->unusable_reason = reason;
+  }
+
+  // Refine a state with a condition assumed true. If the assumption contradicts
+  // already-known facts we keep the original state rather than marking the
+  // path unreachable: real execution still reaches it, and the obligation that
+  // produced the contradictory assumption is reported separately.
+  void assume_condition_into_state(const Expr& condition, State& state,
+                                   AnalysisContext& ctx) {
+    if (!state.reachable) return;
+    State assumed = state;
+    refine_condition(condition, true, assumed, ctx);
+    if (assumed.reachable) state = std::move(assumed);
+  }
+
+  void handle_scoped_invariant_declaration(const VerifyClause& clause,
+                                           State& state,
+                                           AnalysisContext& ctx) {
+    if (!state.reachable) {
+      if (ctx.record && !ctx.dry) record_vacuous_obligation(ctx, clause);
+      return;
+    }
+    if (ctx.dry) return;
+    if (ctx.summary_state != nullptr) {
+      ProofOutcome outcome = prove_condition(*clause.condition, state, ctx);
+      if (outcome.state != ProofState::Proven) {
+        mark_summary_unusable(ctx,
+                              "scoped invariant is not proven in the summary "
+                              "argument state");
+      } else {
+        refine_condition(*clause.condition, true, state, ctx);
+      }
+      if (ctx.scoped_frames != nullptr && !ctx.scoped_frames->empty()) {
+        ScopedInvariantEntry entry;
+        entry.clause = &clause;
+        entry.path = ctx.path;
+        entry.checked = false;
+        ctx.scoped_frames->back().entries.push_back(std::move(entry));
+      }
+      return;
+    }
+    if (!ctx.record) return;
+    ProofOutcome outcome = prove_condition(*clause.condition, state, ctx);
+    if (ctx.scoped_frames == nullptr || ctx.scoped_frames->empty()) {
+      // Defensive fallback: without an enclosing block frame the clause is
+      // still a mandatory obligation at this point.
+      Obligation obligation = make_obligation(ctx, clause);
+      fill_obligation_from_outcome(obligation, outcome, true, &ctx);
+      ctx.program->verification_for_or_create(ctx.symbol, ctx.name)
+          .obligations.push_back(obligation);
+      if (outcome.state != ProofState::Proven) report_failure(obligation);
+      return;
+    }
+    ScopedInvariantEntry entry;
+    entry.clause = &clause;
+    entry.path = ctx.path;
+    entry.checked = true;
+    entry.outcome = outcome;
+    ctx.scoped_frames->back().entries.push_back(std::move(entry));
+    if (outcome.state == ProofState::Proven)
+      refine_condition(*clause.condition, true, state, ctx);
+  }
+
+  LoopInvariantRuntime* find_loop_invariant(AnalysisContext& ctx,
+                                            const VerifyClause& clause) {
+    if (ctx.loop_stack == nullptr || ctx.loop_stack->empty()) return nullptr;
+    std::vector<LoopInvariantRuntime>* entries =
+        ctx.loop_stack->back().loop_invariants;
+    if (entries == nullptr) return nullptr;
+    for (LoopInvariantRuntime& entry : *entries) {
+      if (entry.clause == &clause) return &entry;
+    }
+    return nullptr;
+  }
+
+  void handle_loop_invariant_declaration(const VerifyClause& clause,
+                                         State& state,
+                                         AnalysisContext& ctx) {
+    if (!state.reachable) {
+      if (ctx.dry) return;
+      // Loop-hook invariants are finalized once by the loop driver with the
+      // base/preservation outcomes; only an un-hooked clause records here.
+      if (find_loop_invariant(ctx, clause) != nullptr) return;
+      if (ctx.record) record_vacuous_obligation(ctx, clause);
+      return;
+    }
+    if (ctx.dry) return;
+    ProofOutcome outcome = prove_condition(*clause.condition, state, ctx);
+    LoopInvariantRuntime* entry = find_loop_invariant(ctx, clause);
+    if (entry != nullptr) {
+      if (!entry->checked) {
+        entry->checked = true;
+        entry->outcome = outcome;
+      } else {
+        entry->outcome = ProofOutcome::merge(entry->outcome, outcome);
+      }
+    }
+    if (ctx.summary_state != nullptr) {
+      if (outcome.state != ProofState::Proven) {
+        mark_summary_unusable(
+            ctx, "loop invariant is not proven at its declaration point");
+      } else {
+        refine_condition(*clause.condition, true, state, ctx);
+      }
+      return;
+    }
+    if (!ctx.record) return;
+    if (entry == nullptr) {
+      // A loop-scope invariant outside our loop hook is still checked inline
+      // so it can never be silently ignored.
+      Obligation obligation = make_obligation(ctx, clause);
+      fill_obligation_from_outcome(obligation, outcome, true, &ctx);
+      ctx.program->verification_for_or_create(ctx.symbol, ctx.name)
+          .obligations.push_back(obligation);
+      if (outcome.state != ProofState::Proven) report_failure(obligation);
+      return;
+    }
+    if (outcome.state == ProofState::Proven)
+      refine_condition(*clause.condition, true, state, ctx);
+  }
+
+  std::vector<const VerifyClause*> direct_loop_invariants(
+      const BlockStmt& body) const {
+    std::vector<const VerifyClause*> clauses;
+    for (const StmtPtr& child : body.statements()) {
+      if (!child || child->kind() != Stmt::Kind::Verify) continue;
+      for (const VerifyClause& clause :
+           static_cast<const VerifyStmt&>(*child).clauses()) {
+        if (!clause.condition) continue;
+        if (clause.kind == VerifyClauseKind::Invariant &&
+            clause.scope == VerifyClauseScope::Loop)
+          clauses.push_back(&clause);
+      }
+    }
+    return clauses;
+  }
+
+  std::vector<LoopInvariantRuntime> make_loop_invariant_entries(
+      const std::vector<const VerifyClause*>& clauses,
+      AnalysisContext& ctx) const {
+    std::vector<LoopInvariantRuntime> entries;
+    entries.reserve(clauses.size());
+    for (const VerifyClause* clause : clauses) {
+      LoopInvariantRuntime entry;
+      entry.clause = clause;
+      entry.path = ctx.path + " > loop-invariant";
+      entries.push_back(std::move(entry));
+    }
+    return entries;
+  }
+
+  void assume_loop_invariants(
+      const std::vector<LoopInvariantRuntime>& entries, State& state,
+      AnalysisContext& ctx) {
+    for (const LoopInvariantRuntime& entry : entries) {
+      if (entry.clause == nullptr || !entry.clause->condition) continue;
+      assume_condition_into_state(*entry.clause->condition, state, ctx);
+    }
+  }
+
+  void check_loop_invariants_state(
+      std::vector<LoopInvariantRuntime>& entries, const State& state,
+      AnalysisContext& ctx) {
+    if (!state.reachable || ctx.dry) return;
+    for (LoopInvariantRuntime& entry : entries) {
+      if (entry.clause == nullptr || !entry.clause->condition) continue;
+      ProofOutcome outcome = prove_condition(*entry.clause->condition, state, ctx);
+      if (!entry.checked) {
+        entry.checked = true;
+        entry.outcome = outcome;
+      } else {
+        entry.outcome = ProofOutcome::merge(entry.outcome, outcome);
+      }
+    }
+  }
+
+  void finalize_loop_invariants(std::vector<LoopInvariantRuntime>& entries,
+                                State* exit_state, AnalysisContext& ctx) {
+    if (entries.empty() || ctx.dry) return;
+    for (LoopInvariantRuntime& entry : entries) {
+      if (entry.clause == nullptr || !entry.clause->condition) continue;
+      if (ctx.summary_state != nullptr) {
+        if (!entry.checked || entry.outcome.state != ProofState::Proven) {
+          mark_summary_unusable(ctx, "loop invariant is not proven");
+        } else if (exit_state != nullptr && exit_state->reachable) {
+          refine_condition(*entry.clause->condition, true, *exit_state, ctx);
+        }
+        continue;
+      }
+      if (!ctx.record) continue;
+      if (!entry.checked) {
+        AnalysisContext vacuous_ctx = ctx;
+        vacuous_ctx.path = entry.path;
+        record_vacuous_obligation(vacuous_ctx, *entry.clause);
+        continue;
+      }
+      AnalysisContext entry_ctx = ctx;
+      entry_ctx.path = entry.path;
+      Obligation obligation = make_obligation(entry_ctx, *entry.clause);
+      fill_obligation_from_outcome(obligation, entry.outcome, true, &ctx);
+      ctx.program->verification_for_or_create(ctx.symbol, ctx.name)
+          .obligations.push_back(obligation);
+      if (entry.outcome.state == ProofState::Proven) {
+        if (exit_state != nullptr && exit_state->reachable)
+          refine_condition(*entry.clause->condition, true, *exit_state, ctx);
+      } else {
+        report_failure(obligation);
+      }
+    }
+  }
+
   void analyze_verify(const VerifyStmt& verify, State& state,
                       AnalysisContext& ctx) {
     for (const VerifyClause& clause : verify.clauses()) {
       if (!clause.condition) continue;
-      if (!state.reachable) {
-        record_vacuous_obligation(ctx, clause);
+      // Deferred postconditions and object-state invariants are checked at
+      // every successful return by the function driver.
+      if (clause.kind == VerifyClauseKind::Ensure &&
+          clause.scope == VerifyClauseScope::FunctionScope)
+        continue;
+      if (clause.kind == VerifyClauseKind::Invariant &&
+          clause.scope == VerifyClauseScope::ObjectState)
+        continue;
+      if (clause.kind == VerifyClauseKind::Invariant &&
+          clause.scope == VerifyClauseScope::Loop) {
+        handle_loop_invariant_declaration(clause, state, ctx);
         continue;
       }
-      ProofOutcome outcome = prove_condition(*clause.condition, state, ctx);
-      Obligation obligation = make_obligation(ctx, clause);
-      obligation.dependencies.assign(outcome.deps.begin(), outcome.deps.end());
-      obligation.state = outcome.state;
-      obligation.failure_category =
-          outcome.state == ProofState::Proven ? "" : outcome.category;
-      obligation.rule = outcome.rule;
-      obligation.inferred = outcome.inferred;
-      obligation.explanation = outcome.explanation;
-      obligation.guidance = outcome.guidance;
-      obligation.reachable = true;
-      ctx.program->verification_for_or_create(ctx.symbol, ctx.name)
-          .obligations.push_back(std::move(obligation));
-      if (outcome.state == ProofState::Proven) {
-        if (clause.kind == VerifyClauseKind::Require) {
+      if (clause.kind == VerifyClauseKind::Invariant &&
+          clause.scope == VerifyClauseScope::ScopedBlock) {
+        handle_scoped_invariant_declaration(clause, state, ctx);
+        continue;
+      }
+      const bool top_level_precondition =
+          clause.kind == VerifyClauseKind::Require &&
+          clause.scope == VerifyClauseScope::FunctionScope;
+      if (!state.reachable) {
+        if (ctx.record && !ctx.dry) record_vacuous_obligation(ctx, clause);
+        continue;
+      }
+      if (ctx.summary_state != nullptr && !ctx.dry) {
+        ProofOutcome outcome = prove_condition(*clause.condition, state, ctx);
+        if (top_level_precondition) {
+          if (outcome.state == ProofState::Proven) {
+            refine_condition(*clause.condition, true, state, ctx);
+          } else {
+            mark_summary_unusable(
+                ctx, "function precondition is not proven for the summary "
+                     "argument ranges");
+          }
+        } else if (outcome.state != ProofState::Proven) {
+          mark_summary_unusable(
+              ctx, "obligation is not proven in the summary argument state");
+        } else if (clause.kind == VerifyClauseKind::Require) {
           refine_condition(*clause.condition, true, state, ctx);
+        }
+        continue;
+      }
+      if (!ctx.record || ctx.dry) continue;
+      ProofOutcome outcome = prove_condition(*clause.condition, state, ctx);
+      bool assumed_precondition = false;
+      if (top_level_precondition &&
+          outcome.state == ProofState::Unproven) {
+        assumed_precondition = true;
+        const std::string detail = outcome.explanation;
+        outcome.category = "assumed_precondition";
+        outcome.rule = "precondition_assumed";
+        outcome.explanation =
+            "precondition is assumed at function entry because the analysis "
+            "cannot establish it statically; every call site must discharge "
+            "it (original analysis: " + detail + ")";
+        outcome.guidance =
+            "prove this precondition at every call site or strengthen the "
+            "function's entry assumptions; NVE never counts an assumption as "
+            "a proof";
+      }
+      Obligation obligation = make_obligation(ctx, clause);
+      fill_obligation_from_outcome(obligation, outcome, true, &ctx);
+      if (assumed_precondition) {
+        obligation.trust = TrustClassification::Assumed;
+        if (ctx.runtime != nullptr)
+          ctx.runtime->assumed_obligation_ids.insert(obligation.id);
+      }
+      FunctionVerification& verification =
+          ctx.program->verification_for_or_create(ctx.symbol, ctx.name);
+      verification.obligations.push_back(obligation);
+      if (outcome.state == ProofState::Proven || assumed_precondition) {
+        refine_condition(*clause.condition, true, state, ctx);
+        if (top_level_precondition && ctx.old_state != nullptr) {
+          AnalysisContext old_ctx = ctx;
+          old_ctx.record = false;
+          old_ctx.dry = true;
+          old_ctx.summary_state = nullptr;
+          old_ctx.old_state = nullptr;
+          refine_condition(*clause.condition, true, *ctx.old_state, old_ctx);
+        }
+        if (clause.kind == VerifyClauseKind::Require) {
           std::set<std::string> names;
           collect_expr_names(*clause.condition, names);
           for (const std::string& name : names) {
             auto found = state.vars.find(name);
-            if (found != state.vars.end()) found->second.deps.insert(
-                ctx.program->verification_for_or_create(ctx.symbol, ctx.name)
-                    .obligations.back().id);
+            if (found != state.vars.end())
+              found->second.deps.insert(obligation.id);
+            // The entry snapshot is refined by the same assumed clause, so
+            // old(...) results derived from it inherit the dependency too.
+            if (ctx.old_state != nullptr) {
+              auto old_found = ctx.old_state->vars.find(name);
+              if (old_found != ctx.old_state->vars.end())
+                old_found->second.deps.insert(obligation.id);
+            }
           }
         }
-      } else {
-        report_failure(
-            ctx.program->verification_for_or_create(ctx.symbol, ctx.name)
-                .obligations.back());
       }
+      if (outcome.state != ProofState::Proven && !assumed_precondition)
+        report_failure(obligation);
+    }
+  }
+
+  void check_deferred_at_return(AnalysisContext& ctx, const State& state,
+                                bool has_result,
+                                const EvalResult& result) {
+    if (ctx.dry || ctx.runtime == nullptr) return;
+    if (ctx.summary_state != nullptr) {
+      for (DeferredRecord& record : ctx.runtime->deferred) {
+        if (record.clause == nullptr || !record.clause->condition) continue;
+        AnalysisContext clause_ctx = ctx;
+        if (record.clause->kind == VerifyClauseKind::Ensure && has_result) {
+          clause_ctx.result_active = true;
+          clause_ctx.active_result = result;
+        } else {
+          clause_ctx.result_active = false;
+        }
+        ProofOutcome outcome =
+            prove_condition(*record.clause->condition, state, clause_ctx);
+        if (outcome.state != ProofState::Proven)
+          mark_summary_unusable(
+              ctx, "contract is not proven on every return of the summary");
+      }
+      return;
+    }
+    if (!ctx.record) return;
+    for (DeferredRecord& record : ctx.runtime->deferred) {
+      if (record.clause == nullptr || !record.clause->condition) continue;
+      AnalysisContext clause_ctx = ctx;
+      if (record.clause->kind == VerifyClauseKind::Ensure && has_result) {
+        clause_ctx.result_active = true;
+        clause_ctx.active_result = result;
+      } else {
+        clause_ctx.result_active = false;
+      }
+      ProofOutcome outcome =
+          prove_condition(*record.clause->condition, state, clause_ctx);
+      if (!record.checked) {
+        record.checked = true;
+        record.outcome = outcome;
+      } else {
+        record.outcome = ProofOutcome::merge(record.outcome, outcome);
+      }
+    }
+  }
+
+  void check_scoped_frames_abrupt(AnalysisContext& ctx, const State& state,
+                                  std::size_t first_frame) {
+    if (ctx.scoped_frames == nullptr || ctx.dry) return;
+    if (state.reachable == false) return;
+    for (std::size_t index = first_frame;
+         index < ctx.scoped_frames->size(); ++index) {
+      for (ScopedInvariantEntry& entry :
+           (*ctx.scoped_frames)[index].entries) {
+        if (entry.clause == nullptr || !entry.clause->condition) continue;
+        if (ctx.summary_state != nullptr) {
+          ProofOutcome outcome =
+              prove_condition(*entry.clause->condition, state, ctx);
+          if (outcome.state != ProofState::Proven)
+            mark_summary_unusable(
+                ctx, "scoped invariant is not proven on an abrupt exit");
+          continue;
+        }
+        if (!ctx.record) continue;
+        ProofOutcome outcome =
+            prove_condition(*entry.clause->condition, state, ctx);
+        if (!entry.checked) {
+          entry.checked = true;
+          entry.outcome = outcome;
+        } else {
+          entry.outcome = ProofOutcome::merge(entry.outcome, outcome);
+        }
+      }
+    }
+  }
+
+  void finalize_scoped_frame(AnalysisContext& ctx, State& state,
+                             ScopedFrame&& frame) {
+    if (frame.entries.empty()) return;
+    for (ScopedInvariantEntry& entry : frame.entries) {
+      if (entry.clause == nullptr || !entry.clause->condition) continue;
+      if (ctx.summary_state != nullptr && !ctx.dry) {
+        if (!state.reachable) continue;
+        ProofOutcome outcome =
+            prove_condition(*entry.clause->condition, state, ctx);
+        if (outcome.state != ProofState::Proven)
+          mark_summary_unusable(
+              ctx, "scoped invariant is not proven at block exit");
+        continue;
+      }
+      if (!ctx.record || ctx.dry) continue;
+      if (state.reachable) {
+        ProofOutcome outcome =
+            prove_condition(*entry.clause->condition, state, ctx);
+        if (!entry.checked) {
+          entry.checked = true;
+          entry.outcome = outcome;
+        } else {
+          entry.outcome = ProofOutcome::merge(entry.outcome, outcome);
+        }
+      }
+      if (!entry.checked) {
+        AnalysisContext entry_ctx = ctx;
+        entry_ctx.path = entry.path;
+        record_vacuous_obligation(entry_ctx, *entry.clause);
+        continue;
+      }
+      AnalysisContext entry_ctx = ctx;
+      entry_ctx.path = entry.path;
+      Obligation obligation = make_obligation(entry_ctx, *entry.clause);
+      fill_obligation_from_outcome(obligation, entry.outcome, true, &ctx);
+      ctx.program->verification_for_or_create(ctx.symbol, ctx.name)
+          .obligations.push_back(obligation);
+      if (entry.outcome.state == ProofState::Proven) {
+        if (state.reachable)
+          refine_condition(*entry.clause->condition, true, state, ctx);
+      } else {
+        report_failure(obligation);
+      }
+    }
+  }
+
+  void finalize_deferred(FunctionAnalysisRuntime& runtime,
+                         AnalysisContext& ctx) {
+    for (DeferredRecord& record : runtime.deferred) {
+      if (record.clause == nullptr || !record.clause->condition) continue;
+      ProofOutcome outcome;
+      bool reachable = record.checked;
+      if (record.checked) {
+        outcome = record.outcome;
+      } else {
+        outcome.state = ProofState::Proven;
+        outcome.rule = "unreachable_path";
+        outcome.inferred = "unreachable";
+        outcome.explanation =
+            "control flow cannot reach a successful return of this function, "
+            "so the clause holds vacuously";
+        outcome.guidance.clear();
+      }
+      if (runtime.unsupported_control_flow &&
+          outcome.state != ProofState::Contradicted &&
+          outcome.state != ProofState::Unsupported) {
+        outcome.state = ProofState::Unsupported;
+        outcome.category = "unsupported_statement";
+        outcome.rule = "unsupported_context";
+        outcome.inferred = "not analyzed";
+        outcome.explanation =
+            "a reachable control-flow construct outside the supported "
+            "verification subset may bypass this clause; NVE never accepts an "
+            "unverified return path";
+        outcome.guidance =
+            "remove the unsupported control-flow construct or keep the "
+            "contract on analyzed control flow";
+      }
+      if (runtime.unsupported_control_flow &&
+          outcome.state == ProofState::Unsupported)
+        reachable = true;
+      Obligation obligation = make_obligation(ctx, *record.clause);
+      fill_obligation_from_outcome(obligation, outcome, reachable, &ctx);
+      FunctionVerification& verification =
+          ctx.program->verification_for_or_create(ctx.symbol, ctx.name);
+      verification.obligations.push_back(obligation);
+      if (outcome.state != ProofState::Proven) report_failure(obligation);
     }
   }
 
@@ -3189,6 +3894,9 @@ struct StaticVerifier::Impl {
   void analyze_block(const BlockStmt& block, State& state,
                      AnalysisContext& ctx) {
     State before = state;
+    const bool track_scoped =
+        ctx.scoped_frames != nullptr && !ctx.dry;
+    if (track_scoped) ctx.scoped_frames->emplace_back();
     std::set<std::string> declared;
     for (const StmtPtr& child : block.statements()) {
       if (!child) continue;
@@ -3197,6 +3905,11 @@ struct StaticVerifier::Impl {
             static_cast<const VariableDeclarationStmt&>(*child).name());
       }
       analyze_statement(*child, state, ctx);
+    }
+    if (track_scoped && !ctx.scoped_frames->empty()) {
+      ScopedFrame frame = std::move(ctx.scoped_frames->back());
+      ctx.scoped_frames->pop_back();
+      finalize_scoped_frame(ctx, state, std::move(frame));
     }
     for (const std::string& name : declared)
       restore_subtree(state, before, name);
@@ -3543,6 +4256,12 @@ struct StaticVerifier::Impl {
 
   void analyze_while(const WhileStmt& loop, State& state,
                      AnalysisContext& ctx) {
+    std::vector<const VerifyClause*> invariant_clauses;
+    if (!ctx.dry && ctx.runtime != nullptr &&
+        ctx.runtime->contracts.has_loop_invariants)
+      invariant_clauses = direct_loop_invariants(loop.body());
+    std::vector<LoopInvariantRuntime> loop_invariants =
+        make_loop_invariant_entries(invariant_clauses, ctx);
     if (!state.reachable) {
       State unreachable = state;
       AnalysisContext inner = ctx;
@@ -3554,14 +4273,18 @@ struct StaticVerifier::Impl {
       return;
     }
     const State pre = state;
+    check_loop_invariants_state(loop_invariants, pre, ctx);
     ModifiedSet modified = collect_modified(loop.body(), &loop.condition(), nullptr);
 
     State header = pre;
     bool converged = false;
     constexpr int kMaxIterations = 10;
+    const std::size_t frame_base =
+        ctx.scoped_frames != nullptr ? ctx.scoped_frames->size() : 0;
     for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
       State body_in = header;
       refine_condition(loop.condition(), true, body_in, ctx);
+      assume_loop_invariants(loop_invariants, body_in, ctx);
       std::vector<LoopTarget> dry_loops;
       AnalysisContext dry = ctx;
       dry.record = false;
@@ -3570,6 +4293,7 @@ struct StaticVerifier::Impl {
       dry.path = ctx.path + " > while-body";
       dry.loop_stack = &dry_loops;
       dry_loops.emplace_back();
+      dry_loops.back().scoped_frame_base = frame_base;
       State body_state = body_in;
       analyze_block(loop.body(), body_state, dry);
       State back = body_state;
@@ -3587,24 +4311,41 @@ struct StaticVerifier::Impl {
 
     State body_in = header;
     refine_condition(loop.condition(), true, body_in, ctx);
+    assume_loop_invariants(loop_invariants, body_in, ctx);
     AnalysisContext pass2 = ctx;
     pass2.path = ctx.path + " > while-body";
     std::vector<LoopTarget> pass2_loops;
     pass2.loop_stack = &pass2_loops;
     pass2_loops.emplace_back();
+    pass2_loops.back().scoped_frame_base = frame_base;
+    pass2_loops.back().loop_invariants =
+        loop_invariants.empty() ? nullptr : &loop_invariants;
     State body_state = body_in;
     analyze_block(loop.body(), body_state, pass2);
     LoopTarget& target = pass2_loops.back();
+    State back = body_state;
+    for (const State& continued : target.continues)
+      back = merge_states(back, continued);
+    check_loop_invariants_state(loop_invariants, back, ctx);
+    for (const State& broken : target.breaks)
+      check_loop_invariants_state(loop_invariants, broken, ctx);
     State exit = header;
     refine_condition(loop.condition(), false, exit, ctx);
     State result = exit;
     for (const State& broken : target.breaks)
       result = merge_states(result, broken);
     state = result;
+    finalize_loop_invariants(loop_invariants, &state, ctx);
   }
 
   void analyze_do_while(const DoWhileStmt& loop, State& state,
                         AnalysisContext& ctx) {
+    std::vector<const VerifyClause*> invariant_clauses;
+    if (!ctx.dry && ctx.runtime != nullptr &&
+        ctx.runtime->contracts.has_loop_invariants)
+      invariant_clauses = direct_loop_invariants(loop.body());
+    std::vector<LoopInvariantRuntime> loop_invariants =
+        make_loop_invariant_entries(invariant_clauses, ctx);
     if (!state.reachable) {
       State unreachable = state;
       AnalysisContext inner = ctx;
@@ -3616,12 +4357,16 @@ struct StaticVerifier::Impl {
       return;
     }
     const State pre = state;
+    check_loop_invariants_state(loop_invariants, pre, ctx);
     ModifiedSet modified = collect_modified(loop.body(), &loop.condition(), nullptr);
+    const std::size_t frame_base =
+        ctx.scoped_frames != nullptr ? ctx.scoped_frames->size() : 0;
     State header = pre;
     bool converged = false;
     constexpr int kMaxIterations = 10;
     for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
       State body_state = header;
+      assume_loop_invariants(loop_invariants, body_state, ctx);
       std::vector<LoopTarget> dry_loops;
       AnalysisContext dry = ctx;
       dry.record = false;
@@ -3630,6 +4375,7 @@ struct StaticVerifier::Impl {
       dry.path = ctx.path + " > do-body";
       dry.loop_stack = &dry_loops;
       dry_loops.emplace_back();
+      dry_loops.back().scoped_frame_base = frame_base;
       analyze_block(loop.body(), body_state, dry);
       State arrived = body_state;
       for (const State& continued : dry_loops.back().continues)
@@ -3650,18 +4396,27 @@ struct StaticVerifier::Impl {
     std::vector<LoopTarget> pass2_loops;
     pass2.loop_stack = &pass2_loops;
     pass2_loops.emplace_back();
+    pass2_loops.back().scoped_frame_base = frame_base;
+    pass2_loops.back().loop_invariants =
+        loop_invariants.empty() ? nullptr : &loop_invariants;
     State body_state = header;
+    assume_loop_invariants(loop_invariants, body_state, ctx);
     analyze_block(loop.body(), body_state, pass2);
     LoopTarget& target = pass2_loops.back();
     State arrived = body_state;
     for (const State& continued : target.continues)
       arrived = merge_states(arrived, continued);
+    refine_condition(loop.condition(), true, arrived, ctx);
+    check_loop_invariants_state(loop_invariants, arrived, ctx);
+    for (const State& broken : target.breaks)
+      check_loop_invariants_state(loop_invariants, broken, ctx);
     State exit = arrived;
     refine_condition(loop.condition(), false, exit, ctx);
     State result = exit;
     for (const State& broken : target.breaks)
       result = merge_states(result, broken);
     state = result;
+    finalize_loop_invariants(loop_invariants, &state, ctx);
   }
 
   void analyze_for(const ForStmt& loop, State& state, AnalysisContext& ctx) {
@@ -3675,6 +4430,12 @@ struct StaticVerifier::Impl {
       }
       analyze_statement(*loop.initializer(), state, ctx);
     }
+    std::vector<const VerifyClause*> invariant_clauses;
+    if (!ctx.dry && ctx.runtime != nullptr &&
+        ctx.runtime->contracts.has_loop_invariants)
+      invariant_clauses = direct_loop_invariants(loop.body());
+    std::vector<LoopInvariantRuntime> loop_invariants =
+        make_loop_invariant_entries(invariant_clauses, ctx);
     if (!state.reachable) {
       State unreachable = state;
       AnalysisContext inner = ctx;
@@ -3693,6 +4454,7 @@ struct StaticVerifier::Impl {
       return;
     }
     const State pre = state;
+    check_loop_invariants_state(loop_invariants, pre, ctx);
     ModifiedSet modified = collect_modified(
         loop.body(), loop.has_condition() ? loop.condition() : nullptr,
         loop.has_step() ? loop.step() : nullptr);
@@ -3704,6 +4466,8 @@ struct StaticVerifier::Impl {
         target.reachable = false;
       }
     };
+    const std::size_t frame_base =
+        ctx.scoped_frames != nullptr ? ctx.scoped_frames->size() : 0;
 
     State header = pre;
     bool converged = false;
@@ -3711,6 +4475,7 @@ struct StaticVerifier::Impl {
     for (int iteration = 0; iteration < kMaxIterations; ++iteration) {
       State body_in = header;
       condition_holds(true, body_in, ctx);
+      assume_loop_invariants(loop_invariants, body_in, ctx);
       std::vector<LoopTarget> dry_loops;
       AnalysisContext dry = ctx;
       dry.record = false;
@@ -3719,6 +4484,7 @@ struct StaticVerifier::Impl {
       dry.path = ctx.path + " > for-body";
       dry.loop_stack = &dry_loops;
       dry_loops.emplace_back();
+      dry_loops.back().scoped_frame_base = frame_base;
       State body_state = body_in;
       analyze_block(loop.body(), body_state, dry);
       State after_body = body_state;
@@ -3737,11 +4503,15 @@ struct StaticVerifier::Impl {
 
     State body_in = header;
     condition_holds(true, body_in, ctx);
+    assume_loop_invariants(loop_invariants, body_in, ctx);
     AnalysisContext pass2 = ctx;
     pass2.path = ctx.path + " > for-body";
     std::vector<LoopTarget> pass2_loops;
     pass2.loop_stack = &pass2_loops;
     pass2_loops.emplace_back();
+    pass2_loops.back().scoped_frame_base = frame_base;
+    pass2_loops.back().loop_invariants =
+        loop_invariants.empty() ? nullptr : &loop_invariants;
     State body_state = body_in;
     analyze_block(loop.body(), body_state, pass2);
     LoopTarget& target = pass2_loops.back();
@@ -3753,12 +4523,16 @@ struct StaticVerifier::Impl {
       step_ctx.path = ctx.path + " > for-step";
       analyze_statement(*loop.step(), after_body, step_ctx);
     }
+    check_loop_invariants_state(loop_invariants, after_body, ctx);
+    for (const State& broken : target.breaks)
+      check_loop_invariants_state(loop_invariants, broken, ctx);
     State exit = header;
     condition_holds(false, exit, ctx);
     State result = exit;
     for (const State& broken : target.breaks)
       result = merge_states(result, broken);
     state = result;
+    finalize_loop_invariants(loop_invariants, &state, ctx);
     if (!initializer_name.empty()) {
       const auto saved = before_init.vars.find(initializer_name);
       if (saved == before_init.vars.end())
@@ -3884,6 +4658,8 @@ struct StaticVerifier::Impl {
         invalidate_all_values(state, "unsupported_statement");
       return;
     }
+    if (!ctx.dry && state.reachable && ctx.runtime != nullptr)
+      ctx.runtime->unsupported_control_flow = true;
     record_nested_obligations(statement, ctx, state.reachable);
     if (state.reachable) invalidate_all_values(state, "unsupported_statement");
   }
@@ -3962,7 +4738,8 @@ struct StaticVerifier::Impl {
         analyze_block(static_cast<const BlockStmt&>(statement), state, ctx);
         return;
       case Stmt::Kind::Verify:
-        if (ctx.record)
+        if (ctx.record ||
+            (ctx.summary_state != nullptr && !ctx.dry))
           analyze_verify(static_cast<const VerifyStmt&>(statement), state, ctx);
         return;
       case Stmt::Kind::VariableDeclaration:
@@ -3991,24 +4768,32 @@ struct StaticVerifier::Impl {
         return;
       case Stmt::Kind::Break: {
         if (!state.reachable) return;
-        if (ctx.loop_stack != nullptr && !ctx.loop_stack->empty())
+        if (ctx.loop_stack != nullptr && !ctx.loop_stack->empty()) {
+          check_scoped_frames_abrupt(ctx, state,
+                                     ctx.loop_stack->back().scoped_frame_base);
           ctx.loop_stack->back().breaks.push_back(state);
+        }
         state.reachable = false;
         return;
       }
       case Stmt::Kind::Continue: {
         if (!state.reachable) return;
-        if (ctx.loop_stack != nullptr && !ctx.loop_stack->empty())
+        if (ctx.loop_stack != nullptr && !ctx.loop_stack->empty()) {
+          check_scoped_frames_abrupt(ctx, state,
+                                     ctx.loop_stack->back().scoped_frame_base);
           ctx.loop_stack->back().continues.push_back(state);
+        }
         state.reachable = false;
         return;
       }
       case Stmt::Kind::Return: {
         if (!state.reachable) return;
         const auto& ret = static_cast<const ReturnStmt&>(statement);
+        const bool has_value = ret.has_value();
+        EvalResult result;
+        if (has_value) result = eval_expr(*ret.value(), state, ctx);
         if (ctx.summary_state != nullptr && !ctx.dry) {
-          if (ret.has_value()) {
-            EvalResult result = eval_expr(*ret.value(), state, ctx);
+          if (has_value) {
             if (result.unsupported) {
               note_summary_eval(ctx, result);
               ctx.summary_state->unusable = true;
@@ -4017,6 +4802,9 @@ struct StaticVerifier::Impl {
             }
           }
         }
+        if (ctx.scoped_frames != nullptr && !ctx.dry)
+          check_scoped_frames_abrupt(ctx, state, 0);
+        check_deferred_at_return(ctx, state, has_value, result);
         state.reachable = false;
         return;
       }
@@ -4067,6 +4855,43 @@ struct StaticVerifier::Impl {
         var.value = Value::unknown();
       state.vars.emplace(parameter.name, std::move(var));
     }
+
+    // One linear pre-scan assigns stable ids for all clauses. Ordinary
+    // functions with no clauses skip every contract structure below.
+    FunctionAnalysisRuntime runtime;
+    collect_contracts_in_statement(function.body(), runtime.contracts);
+    const bool has_clauses = !runtime.contracts.ids.empty();
+    if (!runtime.contracts.postconditions.empty() ||
+        !runtime.contracts.object_invariants.empty()) {
+      runtime.deferred.reserve(runtime.contracts.postconditions.size() +
+                               runtime.contracts.object_invariants.size());
+      for (const VerifyClause* clause : runtime.contracts.postconditions) {
+        DeferredRecord record;
+        record.clause = clause;
+        runtime.deferred.push_back(record);
+      }
+      for (const VerifyClause* clause : runtime.contracts.object_invariants) {
+        DeferredRecord record;
+        record.clause = clause;
+        runtime.deferred.push_back(record);
+      }
+      std::sort(runtime.deferred.begin(), runtime.deferred.end(),
+                [&](const DeferredRecord& a, const DeferredRecord& b) {
+                  return runtime.contracts.ids.at(a.clause) <
+                         runtime.contracts.ids.at(b.clause);
+                });
+    }
+    if (has_clauses) {
+      FunctionVerification& record =
+          program.verification_for_or_create(symbol, function.name());
+      record.next_obligation_id = runtime.contracts.next_clause_id;
+    }
+
+    std::vector<ScopedFrame> frames;
+    State old_state;
+    const bool old_needed = !runtime.deferred.empty();
+    if (old_needed) old_state = state;
+
     SummaryState summary_state;
     // The top-level pass records obligations; it is not a summary analysis.
     std::vector<LoopTarget> loops;
@@ -4082,7 +4907,39 @@ struct StaticVerifier::Impl {
     ctx.summary_state = nullptr;
     ctx.loop_stack = &loops;
     ctx.address_taken = &taken;
+    ctx.runtime = &runtime;
+    ctx.scoped_frames = has_clauses ? &frames : nullptr;
+    ctx.old_state = old_needed ? &old_state : nullptr;
+
+    // Object-state invariants are the method's entry assumption; the final
+    // deferred check proves that every successful return preserves them.
+    for (const VerifyClause* clause : runtime.contracts.object_invariants) {
+      if (clause == nullptr || !clause->condition) continue;
+      assume_condition_into_state(*clause->condition, state, ctx);
+      if (old_needed) {
+        AnalysisContext old_ctx = ctx;
+        old_ctx.record = false;
+        old_ctx.dry = true;
+        old_ctx.summary_state = nullptr;
+        old_ctx.old_state = &old_state;
+        assume_condition_into_state(*clause->condition, old_state, old_ctx);
+      }
+    }
+
     analyze_block(function.body(), state, ctx);
+    if (state.reachable) {
+      // A void function can complete without an explicit `return`.
+      check_deferred_at_return(ctx, state, false, EvalResult{});
+      state.reachable = false;
+    }
+    finalize_deferred(runtime, ctx);
+
+    FunctionVerification& record =
+        program.verification_for_or_create(symbol, function.name());
+    std::sort(record.obligations.begin(), record.obligations.end(),
+              [](const Obligation& a, const Obligation& b) {
+                return a.id < b.id;
+              });
     (void)summary_state;
   }
 };

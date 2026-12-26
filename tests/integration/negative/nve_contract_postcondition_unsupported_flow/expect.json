@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3052",
+  "expect_stderr_contains": [
+    "ensure obligation 'result == 0' is unsupported",
+    "proof status: unsupported"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ3051]"
+  ]
+}
