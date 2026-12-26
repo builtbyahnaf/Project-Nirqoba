@@ -2696,6 +2696,19 @@ struct StaticVerifier::Impl {
 
     for (const VerifyClause* clause : clauses) {
       if (clause == nullptr || !clause->condition) continue;
+      // A function-scope precondition that mentions a callee-local binding is
+      // not a contract over call arguments: it is checked (or assumed) at its
+      // declaration point inside the callee, so callers cannot discharge it.
+      std::set<std::string> referenced;
+      collect_expr_names(*clause->condition, referenced);
+      bool references_callee_local = false;
+      for (const std::string& name : referenced) {
+        if (callee_state.vars.find(name) == callee_state.vars.end()) {
+          references_callee_local = true;
+          break;
+        }
+      }
+      if (references_callee_local) continue;
       if (record_mode && ctx.runtime != nullptr &&
           !ctx.runtime->call_site_obligations.insert({&call, clause}).second)
         continue;
