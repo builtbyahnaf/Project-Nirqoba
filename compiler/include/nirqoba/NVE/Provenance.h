@@ -69,10 +69,11 @@ constexpr ContextMask Deserialization = 1u << 11;
 constexpr ContextMask DynamicCode = 1u << 12;
 constexpr ContextMask AuthBoundary = 1u << 13;
 constexpr ContextMask MemoryIndex = 1u << 14;
-constexpr ContextMask All = (1u << 15) - 1u;
+constexpr ContextMask NetworkPath = 1u << 15;
+constexpr ContextMask All = (1u << 16) - 1u;
 }  // namespace Context
 
-constexpr std::size_t kContextCount = 15;
+constexpr std::size_t kContextCount = 16;
 
 // Closed symbolic trust formula over parameters. "trusted" means the value is
 // not attacker-influenced in any context (a compile-time constant, a reviewed

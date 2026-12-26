@@ -50,6 +50,7 @@ std::string context_name(ContextMask ctx) {
   if (ctx == Context::DynamicCode) return "dynamic code";
   if (ctx == Context::AuthBoundary) return "authentication boundary";
   if (ctx == Context::MemoryIndex) return "memory index";
+  if (ctx == Context::NetworkPath) return "network path";
   return "sensitive context";
 }
 
@@ -618,6 +619,8 @@ std::unordered_map<std::string, Contract> build_contracts() {
   add_sanitize("sanitize.sql_identifier", Context::SqlIdentifier);
   add_sanitize("sanitize.path_segment", Context::FilesystemPath);
   add_sanitize("sanitize.shell_argument", Context::ShellArgument);
+  add_sanitize("sanitize.url_query_value", Context::NetworkQuery);
+  add_sanitize("sanitize.url_path_segment", Context::NetworkPath);
 
   // SQLite database and statement operations.
   {

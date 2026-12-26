@@ -122,6 +122,56 @@ public string_owned function path_segment(string input) {
     return string_builder.build(sb);
 }
 
+// Percent-encodes every byte except ASCII letters, digits, '-', '_', '.' and
+// '~' for use as one URL query parameter name or value. Query delimiters
+// ('&', '=', '?', '#', '%', '+') and whitespace are always encoded, so the
+// result cannot add, split or terminate a query parameter. The result is not
+// a path segment or a complete URL and grants only the NetworkQuery context.
+public string_owned function url_query_value(string input) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        let bool safe = (code >= 48 && code <= 57) ||
+            (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
+            code == 45 || code == 95 || code == 46 || code == 126;
+        if (safe) {
+            append_byte(sb, code);
+        } else {
+            append_byte(sb, 37);
+            append_byte(sb, hex_upper((code >> 4) & 15));
+            append_byte(sb, hex_upper(code & 15));
+        }
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
+// Percent-encodes every byte except ASCII letters, digits, '_' and '-' for
+// use as one URL path segment. Separators, percent signs, dots and whitespace
+// are always encoded, so the result cannot introduce a new segment, a dot
+// traversal component, a query or a fragment. It is not a complete URL, host
+// or query and grants only the NetworkPath context.
+public string_owned function url_path_segment(string input) {
+    var sb = string_builder.new();
+    var int i = 0;
+    while (i < input.length) {
+        let int code = (input[i] as int) & 255;
+        let bool safe = (code >= 48 && code <= 57) ||
+            (code >= 65 && code <= 90) || (code >= 97 && code <= 122) ||
+            code == 95 || code == 45;
+        if (safe) {
+            append_byte(sb, code);
+        } else {
+            append_byte(sb, 37);
+            append_byte(sb, hex_upper((code >> 4) & 15));
+            append_byte(sb, hex_upper(code & 15));
+        }
+        i = i + 1;
+    }
+    return string_builder.build(sb);
+}
+
 // Wraps a value as one POSIX shell word: single quotes with every embedded
 // single quote written as the four-character sequence '\''.
 public string_owned function shell_argument(string input) {
