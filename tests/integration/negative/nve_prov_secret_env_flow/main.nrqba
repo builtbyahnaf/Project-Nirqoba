@@ -1,0 +1,14 @@
+import env;
+import fs;
+
+int function main() {
+    let result.Result<string_owned, int> token = env.var("PASSWORD");
+    switch (token) {
+        case Result.Ok(string_owned value): {
+            fs.remove_file(value);
+            return 0;
+        }
+        case Result.Err(int code): { return 0; }
+    }
+    return 0;
+}
