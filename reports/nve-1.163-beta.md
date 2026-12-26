@@ -82,3 +82,90 @@ code:
   - obligation records had no contract identity/scope/trust fields.
 - **Boundaries kept:** no runtime verification code, no rejection engine, no
   changes to HMMM/CDMM or ownership semantics, and no new dependencies.
+
+## Implemented architecture and semantics
+
+### Frontend, AST and Sema
+
+- Files: `compiler/include/nirqoba/Frontend/Ast.h`,
+  `compiler/lib/Frontend/Parser.cpp`, `compiler/lib/Frontend/AstPrinter.cpp`,
+  `compiler/lib/Sema/TypeChecker.cpp`, `compiler/lib/Frontend/Comptime.cpp`
+  (comptime/generic instantiation paths).
+- `VerifyClause` kinds: `require`, `assert`, `ensure`, `invariant`. `OldExpr`
+  and `ResultExpr` AST nodes carry `old(x)` and `result` in contract clauses.
+- Strict parsing keeps malformed blocks as `NRQ2021` and later-phase modes/
+  clauses (`verify runtime`, `verify hybrid`, `assume`, `reject`) as a single
+  `NRQ2022` with balanced block skipping.
+- `check_verify` enforces bool conditions, rejects comptime/async contexts,
+  classifies `invariant` as object-state (`self` method body), loop (loop body)
+  or scoped (nested block), rejects function-scope `invariant` without `self`,
+  rejects nested/loop `ensure`, and validates `old()`/`result` placement and
+  operands (`NRQ3049`).
+
+### Verification IR and pipeline
+
+- Files: `compiler/include/nirqoba/NVE/VerificationIR.h`,
+  `compiler/lib/NVE/VerificationIR.cpp`, `compiler/lib/TIR/Builder.cpp`,
+  `compiler/lib/TIR/Verifier.cpp`, `compiler/lib/TIR/Printing.cpp`,
+  `compiler/lib/MLIR/TirToMlir.cpp`, `compiler/lib/LLVM/LLVMEmitter.cpp`,
+  `compiler/lib/Driver/CompilationPipeline.cpp`.
+- Obligation records carry `contract_id`, `contract_scope` and trust in
+  addition to the Phase 2/3 fields. `contract_id` is `nve-<fnv1a64>` derived
+  from the function symbol, clause kind, scope, location and source.
+- Canonical `NVE-MANIFEST-V2` has 24 fields per record, sorted by
+  `function_symbol` then `id`, percent-encoded and digest-checked; the decoder
+  rejects malformed input and the comparator reports missing/extra/changed.
+- Contract metadata is preserved through TIR tables/markers, MLIR per-function
+  and module attributes and LLVM named metadata `nirqoba.nve`; stage integrity
+  checks report `NRQ3053` on mismatch.
+
+### Contract and invariant engine
+
+- Files: `compiler/include/nirqoba/NVE/StaticVerifier.h`,
+  `compiler/lib/NVE/StaticVerifier.cpp`,
+  `compiler/include/nirqoba/NVE/IntegerDomain.h`,
+  `compiler/lib/NVE/IntegerDomain.cpp`.
+- **Preconditions (`require`).** Function-scope `require` is checked at its
+  declaration point; a contradicted requirement fails `NRQ3051`. An unproven
+  entry precondition is recorded as `Unproven` with trust `Assumed`, category
+  `assumed_precondition`, rule `precondition_assumed`, and becomes a body fact.
+  Proofs that depend on it inherit trust `Assumed`. Direct non-method call sites
+  discharge callee function-scope preconditions and record call-site obligations
+  sharing the callee clause `contract_id` (deduplicated, cached per
+  declaration). Preconditions referencing callee-local bindings are internal
+  obligations and are not call-site contracts. Method/receiver and indirect
+  calls are not discharged at call sites; their callee clauses remain `Assumed`.
+- **Postconditions and return guarantees (`ensure`).** Deferred over every
+  applicable successful return path with `result` bound to that path's returned
+  expression. Early/multiple returns, branch merges and mutations are reflected;
+  one failing or unproven return path fails the postcondition. Non-returning
+  and failure paths are not postcondition return points.
+- **`old()`.** Backed by an immutable shallow abstract entry-state snapshot
+  (no runtime object copies). Supports trackable state paths: variables,
+  `field` paths and fixed-array constant indices; entry preconditions and
+  object invariants refine the snapshot. Nested `old()`, `result` inside
+  `old()` and non-trackable operands are rejected.
+- **Invariants.** Loop invariants are proven at base, preservation (including
+  `continue`), `break` and exit. Scoped invariants at declaration, normal exit
+  and abrupt exits. Object-state invariants (methods with `self`) are assumed at
+  entry and proven at every successful return. Unproven invariants fail
+  `NRQ3050`.
+- **Mutation, aliasing, externals.** Writes update tracked paths; writes through
+  pointers invalidate address-taken facts with category `mutation_invalidated`.
+  Pointer/mutable-reference field access in contracts is unsupported; mutable
+  references left untouched are not invalidated; external/impure calls in
+  contract paths are unsupported; overflow in contract expressions is reported
+  as `overflow`.
+- **Compositional summaries.** Pure scalar user-function summaries are keyed by
+  symbol and argument ranges, validated by definition/dependency fingerprints,
+  and invalidated with dependents when an implementation or contract changes.
+  A summary is unusable when any contract/invariant is not proven on every
+  path; call sites do not rely on unusable summaries. Summary results carry
+  return ranges, established contract facts and failure reasons.
+- **Overhead controls.** Functions without clauses skip contract collection,
+  scope frames, deferred contract state and entry snapshots; preconditions are
+  cached; summaries are reused across call sites; `old()` uses an abstract
+  snapshot rather than an object copy.
+- **Diagnostics.** `NRQ3050` (unproven), `NRQ3051` (contradicted), `NRQ3052`
+  (unsupported), `NRQ3053` (pipeline integrity), `NRQ3049` (placement/typing),
+  `NRQ2021`/`NRQ2022` (syntax/unsupported clauses).
