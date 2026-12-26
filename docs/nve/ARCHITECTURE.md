@@ -190,13 +190,15 @@ Stage-independent records and a canonical manifest:
 ### TIR integration
 
 - `tir::OpKind::VerifyObligation` is a bookkeeping operation. `Tir::Builder`
-  emits it at the point of each clause and attaches `Function::verification()`.
-- The TIR textual printer emits comments such as `// nve #1 assert state=proven`
-  for inspection; the operation has no runtime effect.
+  emits it with the obligation's kind, proof state, source text, `contract_id`
+  and `contract_scope`, and attaches `Function::verification()`.
+- The TIR textual printer emits comments such as
+  `// nve #1 assert state=proven` / `tir.verify_obligation ... contract=...
+  scope=... trust=...` for inspection; the operation has no runtime effect.
 - `tir::Verifier` validates that every verification table record pairs with
-  exactly one marker, ids are unique, markers carry the same kind/state/source
-  as their table record, and no marker exists without a table entry
-  (`NRQ3053` on tampering).
+  exactly one marker, ids are unique, markers carry the same kind/state/source/
+  contract metadata as their table record, and no marker exists without a table
+  entry (`NRQ3053` on tampering).
 
 ### MLIR and LLVM integration
 
@@ -215,31 +217,46 @@ Stage-independent records and a canonical manifest:
   4. after the MLIR lowering pipeline,
   5. after LLVM translation against `nirqoba.nve`,
   6. after LLVM optimization / whole-program LTO.
-  Any dropped, duplicated or altered obligation fails compilation with
-  `NRQ3053` naming the stage and the manifest difference.
+  Any dropped, duplicated or altered obligation (including a dropped contract
+  id, scope or trust tag) fails compilation with `NRQ3053` naming the stage and
+  the manifest difference.
 - `--verbose` reports `nve: obligations=N proven=N contradicted=N unproven=N unsupported=N verified_functions=N`.
 
 ## Guarantees and design constraints
 
-- **Compile-time only.** `VerifyObligation` produces no instructions; verification
-  conditions are never evaluated at runtime and side-effecting expressions are
-  never evaluated by the verifier.
-- **Strictness.** Any obligation that is not `Proven` fails compilation with a
-  specific diagnostic code (`NRQ3050` unproven, `NRQ3051` contradicted,
-  `NRQ3052` unsupported). Unsupported/unknown never becomes an assumption.
+- **Compile-time only.** `VerifyObligation` produces no instructions;
+  verification conditions, `old()` snapshots and call-site checks are never
+  evaluated at runtime and side-effecting expressions are never evaluated by
+  the verifier. No runtime check is inserted for an unproven contract.
+- **Strictness.** Any obligation that is not `Proven` and is not an assumed
+  entry precondition fails compilation with a specific diagnostic code
+  (`NRQ3050` unproven, `NRQ3051` contradicted, `NRQ3052` unsupported).
+  Unsupported/unknown never becomes an assumption, and assumed preconditions
+  are tracked as trust `Assumed` and must be discharged at call sites.
 - **Mandatory obligations cannot disappear.** Canonical manifest comparison at
   every stage and TIR table/marker pairing make dropping or changing an
-  obligation an internal integrity error (`NRQ3053`).
+  obligation an internal integrity error (`NRQ3053`); contract identity, scope
+  and trust survive TIR -> MLIR -> LLVM unchanged.
+- **Every return path.** Postconditions are deferred and checked on every
+  applicable successful return path; early returns, merged branches and
+  mutations are part of the checked state. `old()` uses a shallow abstract
+  entry snapshot, not an object copy.
 - **Stage and build-mode agreement.** Verification runs before lowering, so
   `check`, `build`, `run`, debug/release and optimization levels share one
   result; integrity checks confirm nothing changes downstream.
+- **Compositional reuse.** Summaries are fingerprinted by definition and
+  dependencies, invalidated when those change, and marked unusable when a
+  contract or invariant is not proven on every return; no stale summary is
+  trusted across a change.
 - **Preserved architecture.** HMMM + CDMM, deterministic ownership, the existing
   compiler/runtime architecture and the Windows x64 target are unchanged. No
   external-language workaround is used.
 
-## Not present in `1.159-beta`
+## Not present in `1.163-beta`
 
-`verify runtime`, `verify hybrid`, contracts, `assume`/`ensure`/`invariant`/
-`reject` clauses, runtime rejection, provenance/taint tracking, security
-policies, and machine-checkable proof certificates. These remain future NVE
-phases and are not silently approximated.
+`verify runtime`, `verify hybrid`, `assume`, `reject` and the Phase 5 rejection
+engine, runtime enforcement, provenance/taint tracking, security
+policies/capabilities/effects, machine-checkable proof certificates, verified
+lowering, advanced concurrency/termination/liveness reasoning, SMT/theorem
+proving and cross-module summary persistence beyond the compilation unit remain
+future NVE phases. They are not silently approximated.
