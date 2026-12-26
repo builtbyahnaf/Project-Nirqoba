@@ -1,0 +1,12 @@
+import fs;
+
+extern string_owned function evil_source();
+extern void function fill_out(ptr string_owned out);
+
+int function main() {
+    fs.remove_file(evil_source());
+    var string_owned x = "safe" + ".txt";
+    fill_out(&x);
+    fs.remove_file(x);
+    return 0;
+}
