@@ -212,11 +212,13 @@ class FoldConstantLlvmCondBrPass
 //
 //   * a pointer derived from an llvm.alloca addresses inaccessible memory: the
 //     stack frame the caller cannot name;
-//   * a pointer derived from a function argument addresses argument memory,
-//     including memory reachable through pointers loaded out of it;
-//   * anything else (a pointer loaded from a stack slot, a global, an
-//     allocation) is charged to both "other" and argument memory, because it
-//     may be reachable from an argument.
+//   * a pointer derived from a function argument addresses argument memory;
+//   * a pointer loaded out of argument memory is `other`: LLVM's memory-effect
+//     model defines argument memory as accesses based on the pointer argument
+//     itself, not through a pointer value loaded from it, so a write through
+//     such a pointer must not be described as argmem-only;
+//   * anything else (an unproven pointer) is charged to both "other" and
+//     argument memory, because it may be reachable from an argument.
 //
 // Calls inherit their callee's effects. Module functions are analysed to a
 // greatest fixpoint starting from "no effects", which handles recursion: since
@@ -231,7 +233,7 @@ class FoldConstantLlvmCondBrPass
 // it does not understand can therefore never produce a false promise.
 
 
-enum class AddressOrigin { Local, Argument, Unknown };
+enum class AddressOrigin { Local, Argument, Other, Unknown };
 
 struct MemoryEffectSummary {
   bool reads_argument = false;
@@ -268,6 +270,13 @@ void charge_access(MemoryEffectSummary& summary, AddressOrigin origin,
     case AddressOrigin::Argument:
       if (write) summary.writes_argument = true;
       else summary.reads_argument = true;
+      return;
+    case AddressOrigin::Other:
+      // The address is not based on one of this function's pointer arguments;
+      // LLVM places accesses through loaded or otherwise unrelated pointers in
+      // the "other" location.
+      if (write) summary.writes_other = true;
+      else summary.reads_other = true;
       return;
     case AddressOrigin::Unknown:
       // The address may be reachable from an argument and may also be outside
@@ -385,8 +394,14 @@ void scan_body(mlir::LLVM::LLVMFuncOp function,
   auto record_value = [&](mlir::Value value, AddressOrigin origin) {
     origins[value] = origin;
   };
-  auto record_derived_pointer = [&](mlir::Value value, mlir::Value address) {
-    record_value(value, address_origin(address));
+  // A pointer loaded from argument memory is not derived from the argument
+  // pointer itself; in LLVM's memory-effect model it addresses "other" memory.
+  // A pointer loaded from a stack slot takes the origin recorded for that slot
+  // (parameters are spilled into slots, so those still resolve to the argument).
+  auto loaded_pointer_origin = [&](mlir::Value address) {
+    if (origin_of(address) == AddressOrigin::Argument)
+      return AddressOrigin::Other;
+    return address_origin(address);
   };
 
   for (mlir::Block& block : function.getBody()) {
@@ -398,10 +413,9 @@ void scan_body(mlir::LLVM::LLVMFuncOp function,
       if (auto load = mlir::dyn_cast<mlir::LLVM::LoadOp>(operation)) {
         const AddressOrigin origin = origin_of(load.getAddr());
         charge_access(summary, origin, /*write=*/false);
-        // A pointer read out of argument memory still addresses memory
-        // reachable from that argument; a pointer read out of a stack slot
-        // addresses whatever was stored into it.
-        record_derived_pointer(load.getResult(), load.getAddr());
+        // A pointer read out of argument memory addresses other memory; a
+        // pointer read out of a stack slot addresses whatever was stored in it.
+        record_value(load.getResult(), loaded_pointer_origin(load.getAddr()));
         continue;
       }
       if (auto store = mlir::dyn_cast<mlir::LLVM::StoreOp>(operation)) {
@@ -478,6 +492,13 @@ void scan_body(mlir::LLVM::LLVMFuncOp function,
                     summary.reads_inaccessible = true;
                   if (callee_effects.writes_argument)
                     summary.writes_inaccessible = true;
+                  break;
+                case AddressOrigin::Other:
+                  // The callee's argument memory is not based on one of our
+                  // arguments, so it is "other" from this frame's perspective.
+                  if (callee_effects.reads_argument) summary.reads_other = true;
+                  if (callee_effects.writes_argument)
+                    summary.writes_other = true;
                   break;
                 case AddressOrigin::Unknown:
                   unproven_argument = true;
