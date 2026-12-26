@@ -1,0 +1,42 @@
+{
+  "name": "input",
+  "generated_at_utc": "2026-12-26T07:28:18.443577+00:00",
+  "compiler": "build/msvc-dev/bin/nirqoba.exe",
+  "platform": "win32",
+  "machine": "AMD64",
+  "metrics": {
+    "event_bytes": 80,
+    "queue_capacity": 1024,
+    "queue_bytes_per_source": 81920,
+    "terminal_feed_bytes": 102400,
+    "terminal_feed_events": 25600,
+    "terminal_feed_drain_ns": 1096100,
+    "terminal_feed_overflow": 0,
+    "terminal_read_events": 102400,
+    "terminal_read_feed_and_drain_ns": 3546600,
+    "terminal_read_overflow": 0,
+    "roundtrip_iterations": 10000,
+    "roundtrip_ok": 1,
+    "roundtrip_ns": 2306600,
+    "overflow_dropped": 4096,
+    "overflow_generated": 4096,
+    "overflow_last_sequence": 5120,
+    "overflow_feed_ns": 102000,
+    "lifecycle_iterations": 2000,
+    "lifecycle_ok": 1,
+    "lifecycle_ns": 44679800,
+    "window_available": 1,
+    "window_events": 204800,
+    "window_decode_drain_ns": 27632500,
+    "window_overflow": 0,
+    "cleanup_live_after": 0
+  },
+  "derived_metrics": {
+    "terminal_feed_ns_per_event": 42.82,
+    "terminal_read_ns_per_event": 34.63,
+    "roundtrip_avg_ns": 230.66,
+    "overflow_feed_ns_per_byte": 24.9,
+    "lifecycle_avg_ns": 22339.9,
+    "window_ns_per_event": 134.92
+  }
+}
