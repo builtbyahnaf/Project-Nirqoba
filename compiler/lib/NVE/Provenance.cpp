@@ -3751,7 +3751,7 @@ FunctionSummary ProvenanceEngine::Impl::ensure_summary(
     return make_conservative("recursive call to");
   }
   if (!decl->has_body() || decl->is_external() ||
-      Impl::is_library_decl(decl) ||
+      Impl::is_library_decl(decl) || decl->is_comptime() ||
       (decl->is_generic() && !decl->is_monomorphized_instance())) {
     return make_conservative("unavailable summary for");
   }
@@ -3842,6 +3842,11 @@ void ProvenanceEngine::Impl::run(std::vector<Program*> programs) {
   auto analyzable = [&](const FunctionDecl* decl) {
     if (decl == nullptr || !decl->has_body() || decl->is_external()) return false;
     if (Impl::is_library_decl(decl)) return false;
+    // A comptime function runs inside the compiler and has no runtime frame
+    // (TIR lowering skips it). Its parameters carry compile-time values, not
+    // attacker-controlled runtime data, so analyzing it as a runtime root
+    // would report false memory-index obligations for constant indexing.
+    if (decl->is_comptime()) return false;
     if (decl->is_generic() && !decl->is_monomorphized_instance()) return false;
     return true;
   };
