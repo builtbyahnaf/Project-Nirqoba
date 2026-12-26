@@ -3,6 +3,6 @@
   "expect_exit": 1,
   "expect_error_code": "NRQ2021",
   "expect_stderr_contains": [
-    "a verify block must contain at least one clause ('require', 'assert', 'ensure', or 'invariant')"
+    "a verify block must contain at least one clause ('require', 'assert', 'ensure', 'invariant', or 'reject')"
   ]
 }

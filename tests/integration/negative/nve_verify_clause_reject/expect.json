@@ -1,8 +1,15 @@
 {
   "mode": "check",
   "expect_exit": 1,
-  "expect_error_code": "NRQ2022",
+  "expect_error_code": "NRQ3051",
   "expect_stderr_contains": [
-    "'reject' is not available in NVE 1.163-beta"
+    "reject obligation 'x == 5' is contradicted",
+    "proof status: contradicted",
+    "failure category: forbidden_state",
+    "error[NRQ3051]"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ2022]",
+    "error[NRQ3050]"
   ]
 }
