@@ -779,26 +779,29 @@ std::unordered_map<std::string, Contract> build_contracts() {
 
   // HTTP client and server.
   {
+    // Convenience helpers construct the Request from the URL argument.
     Contract c = source_contract(Origin::NetworkInput);
     sink(c, 0, Context::NetworkDestination);
     add("http.get", c);
     add("http.post_text", c);
-    add("http.open", c);
-    add("http.open_with_client", c);
   }
   {
     Contract c = constant_contract();
     sink(c, 1, Context::NetworkDestination);
     add("http.request_create", c);
     add("http.Request_create", c);
-    add("http.Request_create_with_client", c);
   }
-  add("http.send", source_contract(Origin::NetworkInput));
-  add("http.Client_send", source_contract(Origin::NetworkInput));
   {
-    Contract c = constant_contract();
+    // Sending/opening consumes a Request. A Request built by a reviewed
+    // constructor starts trusted; direct mutation through public target fields
+    // taints the request value and is rejected here.
+    Contract c = source_contract(Origin::NetworkInput);
     sink(c, 0, Context::NetworkDestination);
-    add("http.Client_send_to", c);
+    add("http.send", c);
+    add("http.Client_send", c);
+    add("http.open", c);
+    add("http.open_with_client", c);
+    add("http.HttpStream_open", c);
   }
   {
     Contract c = constant_contract();
@@ -807,6 +810,9 @@ std::unordered_map<std::string, Contract> build_contracts() {
   }
   add_constant("http.Request_set_body_text");
   add_constant("http.Request_set_body_bytes");
+  // Request.add_query percent-encodes both the parameter name and value with
+  // url.percent_encode before appending them, so dynamic query parameters are
+  // an intentional safe encoding boundary and cannot alter the destination.
   add_constant("http.Request_add_query");
   add_constant("http.Request_set_header");
   add_constant("http.Request_add_header");
@@ -838,33 +844,65 @@ std::unordered_map<std::string, Contract> build_contracts() {
     sink(c, 2, Context::FilesystemPath);
     add("http.download_to_file", c);
   }
+  {
+    Contract c = source_contract(Origin::NetworkInput);
+    sink(c, 1, Context::NetworkDestination);
+    sink(c, 2, Context::FilesystemPath);
+    add("http.upload_file", c);
+  }
   add_constant("http.is_valid_header_name");
   add_constant("http.is_valid_header_value");
   add_constant("http.is_supported_method");
 
-  // Network sockets and destinations.
+  // Network sockets and destinations. Host and port are both destination
+  // components; parsing/validating an address is not itself a sink.
   for (const char* name : {
-           "net.TcpStream_connect", "net.tcp_connect", "net.tcp_connect_timeout",
-           "net.TcpStream_bind", "net.UdpSocket_bind", "net.UdpSocket_send_to",
-           "net.UdpSocket_send_text_to", "net.resolve", "net.resolve_family",
-           "net.parse_socket_address"}) {
+           "net.TcpStream_connect", "net.TcpListener_bind", "net.UdpSocket_bind",
+           "net.tcp_connect", "net.tcp_connect_timeout"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::NetworkDestination);
+    sink(c, 1, Context::NetworkDestination);
+    add(name, c);
+  }
+  for (const char* name : {"net.UdpSocket_send_to",
+                           "net.UdpSocket_send_text_to"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::NetworkDestination);
+    sink(c, 1, Context::NetworkDestination);
+    add(name, c);
+  }
+  for (const char* name : {"net.resolve", "net.resolve_family"}) {
     Contract c = constant_contract();
     sink(c, 0, Context::NetworkDestination);
     add(name, c);
   }
+  add_transform("net.parse_socket_address");
   for (const char* name : {
            "net.TcpStream_read", "net.TcpStream_read_with_timeout",
-           "net.UdpSocket_receive_from", "net.TcpStream_write",
-           "net.TcpStream_write_text", "net.TcpStream_close",
-           "net.UdpSocket_close", "net.UdpSocket_receive_text_from",
-           "net.tls_connect", "net.TcpStream_peer_address"}) {
-    if (std::string(name).find("read") != std::string::npos ||
-        std::string(name).find("receive") != std::string::npos ||
-        std::string(name).find("peer") != std::string::npos) {
-      add(name, source_contract(Origin::NetworkInput));
-    } else {
-      add_constant(name);
-    }
+           "net.UdpSocket_receive_from", "net.UdpSocket_receive_text_from",
+           "net.TcpStream_peer_address"}) {
+    add(name, source_contract(Origin::NetworkInput));
+  }
+  for (const char* name : {
+           "net.TcpStream_write", "net.TcpStream_write_text",
+           "net.TcpStream_close", "net.UdpSocket_close",
+           "net.TcpStream_is_open", "net.TcpListener_accept"}) {
+    add_constant(name);
+  }
+
+  // TLS network destinations and stream reads. CA trust configuration is not
+  // modeled as an authentication decision yet; see THREAT_MODEL limitations.
+  for (const char* name : {
+           "tls.connect", "tls.connect_with_config",
+           "tls.TlsStream_connect", "tls.TlsStream_connect_default"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::NetworkDestination);
+    sink(c, 1, Context::NetworkDestination);
+    add(name, c);
+  }
+  for (const char* name : {"tls.TlsStream_read",
+                           "tls.TlsStream_read_with_timeout"}) {
+    add(name, source_contract(Origin::NetworkInput));
   }
 
   // JSON serialization and accessors.
@@ -980,8 +1018,9 @@ std::unordered_map<std::string, Contract> build_contracts() {
            "path.relative", "path.drive", "path.is_absolute", "path.is_unc",
            "url.percent_encode", "url.percent_encode_path",
            "url.percent_encode_query", "url.percent_decode", "url.parse",
-           "url.parse_with_depth", "url.format", "url.from_parts",
+           "url.parse_with_depth", "url.format",
            "url.resolve", "url.is_valid_host", "url.clone",
+           "text_codec.sanitize_utf8", "text_codec.valid_utf8",
            "result.result_unwrap_or", "option.option_unwrap_or",
            "result.unwrap_or", "option.unwrap_or"}) {
     add_transform(name);
