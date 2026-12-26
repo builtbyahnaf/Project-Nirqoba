@@ -937,10 +937,13 @@ using StmtPtr = std::unique_ptr<Stmt>;
 //               path; may use `result` and `old(...)`
 //   invariant - scoped, loop, or object-state invariant depending on the
 //               context Sema records in `scope`
+//   reject    - static prohibition: the boolean forbidden-state predicate
+//               must be proven false (written as `reject P;` inside `verify`
+//               or as `forbid P;` inside a standalone `reject { ... }`)
 //
 // `source_text` is the exact original source slice of the condition; lowering
 // never evaluates it at runtime, it only carries the obligation for integrity.
-enum class VerifyClauseKind { Require, Assert, Ensure, Invariant };
+enum class VerifyClauseKind { Require, Assert, Ensure, Invariant, Reject };
 
 // The contract context Sema assigns to a clause. `Ensure` is always
 // `FunctionScope`; `Invariant` becomes `ScopedBlock` in a nested block,
@@ -970,8 +973,15 @@ class VerifyStmt : public Stmt {
   const std::vector<VerifyClause>& clauses() const { return clauses_; }
   std::vector<VerifyClause>& clauses() { return clauses_; }
 
+  // True when the statement was written as a standalone `reject { forbid ...; }`
+  // block rather than inside `verify { reject ...; }`. This affects only debug
+  // printing; obligation identity comes from the clause kind and source span.
+  bool is_standalone_reject() const { return standalone_reject_; }
+  void set_standalone_reject(bool value) { standalone_reject_ = value; }
+
  private:
   std::vector<VerifyClause> clauses_;
+  bool standalone_reject_ = false;
 };
 
 class BlockStmt : public Stmt {
