@@ -1599,7 +1599,11 @@ class ImportDecl {
   bool is_selective() const { return !item_name_.empty() && !resolved_as_module_; }
   bool is_aliased() const { return !alias_.empty(); }
   bool is_path_import() const { return is_path_import_; }
-  bool is_dotted() const { return dotted_path_.find('.') != std::string::npos; }
+  // A string-literal path import may contain dots in a filename; only
+  // identifier dotted paths participate in package-submodule resolution.
+  bool is_dotted() const {
+    return !is_path_import_ && dotted_path_.find('.') != std::string::npos;
+  }
   bool resolved_as_module() const { return resolved_as_module_; }
   bool has_resolved_module() const { return !resolved_module_.empty(); }
   void set_resolved_module(std::string name) { resolved_module_ = std::move(name); }

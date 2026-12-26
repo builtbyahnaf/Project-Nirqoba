@@ -3581,8 +3581,10 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
       s.resize(s.size() - ext.size());
     }
     // A dotted package import binds its final segment (`nirqoba_graphics.render`
-    // -> `render`); a path import binds the file stem after the last separator.
-    const size_t separator = s.find_last_of("/\\.");
+    // -> `render`); a path import binds the file name after the last path
+    // separator, keeping dots that belong to the filename itself.
+    const size_t separator =
+        import.is_dotted() ? s.find_last_of('.') : s.find_last_of("/\\");
     return separator == string::npos ? s : s.substr(separator + 1);
   };
   for (const auto& unit : modules) {
