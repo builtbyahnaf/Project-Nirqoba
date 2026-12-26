@@ -1,0 +1,23 @@
+import fs;
+
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+enum FileError { Denied }
+
+Result<string_owned, FileError> function read_res(int mode) {
+    if (mode == 0) {
+        return Result<string_owned, FileError>.Ok("safe" + ".txt");
+    }
+    return Result<string_owned, FileError>.Err(FileError.Denied);
+}
+
+int function main() {
+    let string_owned v = attempt read_res(1) fetch_error {
+        error_type Denied: fallback input();
+    };
+    fs.remove_file(v);
+    return 0;
+}
