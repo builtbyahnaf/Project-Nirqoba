@@ -1,0 +1,18 @@
+{
+  "mode": "build",
+  "args": ["-O2"],
+  "expect_exit": 0,
+  "expect_ir_contains": [
+    "!nirqoba.nve",
+    "NVE-MANIFEST-V3",
+    "|main|main|1|assert|proven|"
+  ],
+  "expect_ir_counts": {
+    "NVE-MANIFEST-V3": 1,
+    "|main|main|1|assert|proven|": 1
+  },
+  "expect_stderr_not_contains": [
+    "error[NRQ305",
+    "error[NRQ3060]"
+  ]
+}

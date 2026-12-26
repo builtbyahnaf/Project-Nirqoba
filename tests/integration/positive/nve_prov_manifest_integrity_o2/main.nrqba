@@ -1,0 +1,10 @@
+import fs;
+import sanitize;
+
+int function main() {
+    int x = 5;
+    verify { assert x + 1 == 6; }
+    var string_owned p = sanitize.path_segment(input());
+    fs.remove_file("out/" + p);
+    return 0;
+}
