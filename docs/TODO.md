@@ -2229,3 +2229,58 @@ the validated target; the remaining limits are intentional or deferred:
 - **Scope boundary:** Phase 6 provenance/taint is not started. Native Linux
   validation for `1.171-beta` is deferred in `TODO_FOR_LINUX.md`; macOS remains
   out of scope; Windows x64 is the only validated target.
+
+## Compiler correctness and Vulkan dependency closure (`1.175-beta`) status and limitations
+
+`1.175-beta` closes the reproducible compiler-correctness and shared Vulkan
+dependency gaps tracked for the standalone Graphics consumer. The numeric
+project version remains `0.431.0`; only `NIRQOBA_VERSION_LABEL` changed.
+Windows x64 is the only validated target; see
+`reports/dependency-closure-1.175-beta.md` for full evidence.
+
+- **NVE `NRQ3053` after terminators (fixed):** static verification records
+  vacuous obligations for verify clauses in unreachable code, but TIR lowering
+  skipped statements after `return`/`break`/`continue` without emitting their
+  `VerifyObligation` marker, so TIR table/marker pairing failed with
+  `NRQ3053`. Metadata-only markers are now emitted before the block
+  terminator, preserving the terminator requirement (`NRQ4003`). A related
+  non-root-module closure bug double-qualified generated closure link symbols
+  and failed the same integrity check; closure declarations now retain their
+  generated module-prefixed link symbol.
+- **Repeated receiver-call stale reads (fixed):** lowering classified
+  accesses through pointers loaded from argument memory as
+  `AddressOrigin::Argument`, so callee `argmem` effects on pointers reached
+  through other memory were not propagated to `reads_other`/`writes_other`.
+  Pointer-loaded accesses are now `AddressOrigin::Other`, with
+  `loaded_pointer_origin` propagating callee `argmem` effects for non-argument
+  origins. Same-receiver repeat calls now reload state at `-O0`, `-O2` and
+  `-O2 --ipo=minimal`, including large-function stress fixtures. This is a
+  memory-effect correctness fix, not a general optimizer audit.
+- **Dotted package imports (fixed gaps):** nested package directories map
+  recursively to dotted submodule keys (depth 8), unknown three-or-more-segment
+  dotted imports report `NRQ3028` for the full path, and string-literal path
+  imports keep dotted filename stems. Ambiguous unqualified access reports
+  `NRQ3042` with sorted candidates; private declarations remain hidden. See
+  the dotted-import section above for remaining syntax limits.
+- **Shared Vulkan dynamic rendering (addressed for bindings only):**
+  `lib/vulkan` now declares the five core/KHR structures, aliases, sTypes,
+  flags, resolve modes and layouts, and loads the two commands with core-then-
+  KHR fallback as optional dispatch entries. Compile-time x64 ABI checks and an
+  installed-driver dispatch probe cover the bindings. This does not claim
+  device support, enable the feature/extension automatically, provide a
+  physical-device feature/core-version query helper, migrate the swapchain
+  wrapper, or migrate the standalone Graphics render-pass implementation.
+- **Validation (`1.175-beta`, Windows x64, fresh RelWithDebInfo rebuild):**
+  NVE unit 91/91; NVE integration 143/143 (51 positive, 92 negative); stale
+  receiver-call fixtures 5/5; import selection 50/50; Vulkan selection 27/27
+  (ABI fixture always, runtime dispatch fixture against the installed Intel
+  Iris Xe Vulkan 1.4 ICD); Graphics integration 47/47 in a temporary copy using
+  the updated shared `lib/` junctions. The runtime dispatch fixture skips when
+  no ICD is present. No Vulkan SDK/headers or validation layers were
+  installed, so validation-layer-clean execution is not claimed.
+- **Unresolved/deferred:** native Linux validation for `1.175-beta` is deferred
+  in `TODO_FOR_LINUX.md`; macOS and non-Windows-x64 targets remain
+  unvalidated. NVE Phase 6 provenance/taint is not started. The Graphics
+  repository itself was not modified; its pre-existing dirty `README.md` and
+  `scratch/` were preserved. Windows installer work and unrelated pre-existing
+  compiler/CLI changes remain outside this milestone.
