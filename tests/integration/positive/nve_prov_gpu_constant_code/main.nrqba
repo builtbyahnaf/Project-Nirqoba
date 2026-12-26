@@ -1,0 +1,10 @@
+import gpu_shader;
+
+int function main() {
+    let result.Result<gpu_shader.ShaderCompileResult, gpu_shader.ShaderDiagnostic> compiled =
+        gpu_shader.compile_glsl_file(
+            "shader.vert", gpu_shader.SHADER_GLSL_VERTEX, "main", "out.spv");
+    let result.Result<gpu_shader.ShaderModule, gpu_shader.ShaderDiagnostic> loaded =
+        gpu_shader.load_shader_module_file("out.spv");
+    return 0;
+}
