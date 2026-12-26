@@ -89,3 +89,45 @@ NirqoTUI owns its terminal backend, input processing, output serialization,
 frame pacing, alternate-screen handling, and session management. See
 `docs/nirqotui-integration.md` for integration guidance and `TODO_FOR_LINUX.md`
 for the deferred POSIX backend requirements.
+
+## 6. `1.167-beta` native input layer
+
+`1.167-beta` adds core input primitives (`lib/std/input.nrqba`, runtime
+`runtime/include/nirqoba/runtime/input.h`) that supersede the earlier boundary
+where every parser was left to the framework. Sections 3 and 5 above remain the
+`1.143-beta` baseline; this section records what core now supplies and what
+stays with NirqoTUI.
+
+- **Terminal input interpretation now lives in core** for the documented
+  sequence families: UTF-8 text with deterministic U+FFFD recovery, arrow and
+  editing keys, F1-F20, xterm modifier parameters, SS3 F1-F4, Kitty CSI-u
+  press/repeat/release, focus reports, `CSI 8;rows;cols t` resize reports, SGR
+  mouse and legacy X10 mouse (press, release, drag/motion, wheel, X1/X2 and
+  modifiers). Unknown well-formed CSI, private-prefix CSI, OSC and DCS are
+  ignored; malformed input increments `malformed_count()` without poisoning the
+  source. Details are in `docs/input.md`.
+- **Console input** gains a native Windows source (`Source.open_console()`):
+  `ReadConsoleInputW` records decode to the same typed events (key down/up,
+  repeat count and flag, Unicode text, mouse, resize, focus), replacing the
+  lossy `ReadConsoleInputA` single-char path for new integrations. The legacy
+  `std/terminal` `poll_key` is unchanged for backward compatibility.
+- **Console raw mode** is available on console sources: save-once, idempotent
+  enable/restore and automatic restore on destroy or runtime shutdown. It still
+  changes only input buffering, not the output code page, cursor, alternate
+  screen or window title.
+- **Window messages** can be forwarded to `window_feed` for key, text, repeat,
+  mouse, wheel, resize, focus and close decoding without core creating a window
+  or owning the message pump.
+- **Still NirqoTUI's responsibility:** enabling terminal reporting modes
+  (mouse and focus reports, bracketed paste) through output sequences, routing
+  and filtering of the event stream, widget interaction and focus state, text
+  editing, layout and rendering, frame pacing, style/SGR serialization, the
+  cursor/alternate-screen/code-page session guard, bracketed-paste
+  interpretation (`EVENT_PASTE` is reserved and not yet emitted), mouse
+  coordinate normalization and any polling loop that reads bytes or messages
+  from the OS and feeds them in.
+- **Platform status:** Windows x64 validated; the Linux terminal/console backend
+  is source-level only with native validation deferred (`TODO_FOR_LINUX.md`);
+  `WINDOW` is Win32-only and reports `ERR_UNSUPPORTED` elsewhere; macOS is not
+  supported. The `1.143-beta` legacy `std/terminal` capability contract above
+  is unchanged.
