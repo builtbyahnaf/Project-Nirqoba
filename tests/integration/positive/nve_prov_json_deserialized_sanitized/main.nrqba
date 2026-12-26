@@ -1,0 +1,18 @@
+import fs;
+import json;
+import sanitize;
+
+int function main() {
+    let result.Result<json.JsonDocument, json.JsonError> parsed = json.parse(input());
+    switch (parsed) {
+        case Result.Ok(json.JsonDocument document): {
+            var json.JsonDocument doc = document;
+            let string_owned rendered = json.stringify(&doc);
+            let string_owned safe_name = sanitize.path_segment(rendered);
+            fs.remove_file(safe_name);
+            return 0;
+        }
+        case Result.Err(json.JsonError error): { return 0; }
+    }
+    return 0;
+}
