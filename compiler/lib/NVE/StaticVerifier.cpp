@@ -2595,14 +2595,48 @@ struct StaticVerifier::Impl {
     return outcome;
   }
 
+  static ObligationKind obligation_kind_for(VerifyClauseKind kind) {
+    switch (kind) {
+      case VerifyClauseKind::Require: return ObligationKind::Require;
+      case VerifyClauseKind::Ensure: return ObligationKind::Ensure;
+      case VerifyClauseKind::Invariant: return ObligationKind::Invariant;
+      case VerifyClauseKind::Assert: break;
+    }
+    return ObligationKind::Assert;
+  }
+
+  static std::string clause_scope_name(VerifyClauseScope scope) {
+    switch (scope) {
+      case VerifyClauseScope::FunctionScope: return "function";
+      case VerifyClauseScope::ScopedBlock: return "scoped";
+      case VerifyClauseScope::Loop: return "loop";
+      case VerifyClauseScope::ObjectState: return "object";
+      case VerifyClauseScope::CallSite: return "call-site";
+    }
+    return "function";
+  }
+
+  static std::string contract_identity(const std::string& function_symbol,
+                                       const std::string& kind,
+                                       const std::string& scope,
+                                       const SourceLocation& location,
+                                       const std::string& source) {
+    std::ostringstream text;
+    text << function_symbol << "|" << kind << "|" << scope << "|"
+         << location.file << "|" << location.line << ":" << location.column
+         << "@" << location.offset << "|" << source;
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "%016llx",
+                  static_cast<unsigned long long>(fnv1a64(text.str())));
+    return std::string("nve-") + buffer;
+  }
+
   Obligation make_obligation(AnalysisContext& ctx, const VerifyClause& clause) {
     FunctionVerification& verification =
         ctx.program->verification_for_or_create(ctx.symbol, ctx.name);
     Obligation obligation;
     obligation.id = verification.next_obligation_id++;
-    obligation.kind = clause.kind == VerifyClauseKind::Require
-                          ? ObligationKind::Require
-                          : ObligationKind::Assert;
+    obligation.kind = obligation_kind_for(clause.kind);
     obligation.function_symbol = ctx.symbol;
     obligation.function_name = ctx.name;
     obligation.location =
@@ -2615,6 +2649,11 @@ struct StaticVerifier::Impl {
             ? clause.condition->type().to_string()
             : "bool";
     obligation.control_flow_context = ctx.path;
+    obligation.contract_scope = clause_scope_name(clause.scope);
+    obligation.contract_id = contract_identity(
+        ctx.symbol, obligation_kind_name(obligation.kind),
+        obligation.contract_scope, obligation.location, obligation.source_text);
+    obligation.trust = TrustClassification::Verified;
     return obligation;
   }
 

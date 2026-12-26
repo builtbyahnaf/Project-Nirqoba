@@ -467,11 +467,96 @@ void TirBuilder::lower_module(const string& symbol_prefix, const Program& progra
                   ? function->name()
                   : symbol_prefix + "." + function->name();
     current_verification_ = program.verification_for(symbol);
-    current_verification_clause_ = 0;
+    emitted_verification_ids_.clear();
     lower_function(*function, symbol, module);
   }
   current_verification_ = nullptr;
-  current_verification_clause_ = 0;
+  emitted_verification_ids_.clear();
+}
+
+void TirBuilder::emit_verification_marker(tir::Function& function,
+                                          const nve::Obligation& obligation,
+                                          const SourceLocation& location) {
+  tir::Op marker;
+  marker.kind = tir::OpKind::VerifyObligation;
+  marker.location = location;
+  marker.verification_id = static_cast<int>(obligation.id);
+  marker.verification_kind = nve::obligation_kind_name(obligation.kind);
+  marker.verification_state = nve::proof_state_name(obligation.state);
+  marker.verification_source = obligation.source_text;
+  marker.verification_contract = obligation.contract_id;
+  marker.verification_scope = obligation.contract_scope;
+  marker.verification_trust = nve::trust_classification_name(obligation.trust);
+  emitted_verification_ids_.insert(marker.verification_id);
+  function.add_operation(std::move(marker));
+}
+
+const nve::Obligation* TirBuilder::find_verification_obligation(
+    VerifyClauseKind kind, VerifyClauseScope scope,
+    const SourceLocation& location, const std::string& source) const {
+  if (current_verification_ == nullptr) return nullptr;
+  std::string kind_name;
+  switch (kind) {
+    case VerifyClauseKind::Require: kind_name = "require"; break;
+    case VerifyClauseKind::Assert: kind_name = "assert"; break;
+    case VerifyClauseKind::Ensure: kind_name = "ensure"; break;
+    case VerifyClauseKind::Invariant: kind_name = "invariant"; break;
+  }
+  std::string scope_name;
+  switch (scope) {
+    case VerifyClauseScope::FunctionScope: scope_name = "function"; break;
+    case VerifyClauseScope::ScopedBlock: scope_name = "scoped"; break;
+    case VerifyClauseScope::Loop: scope_name = "loop"; break;
+    case VerifyClauseScope::ObjectState: scope_name = "object"; break;
+    case VerifyClauseScope::CallSite: scope_name = "call-site"; break;
+  }
+  for (const nve::Obligation& obligation : current_verification_->obligations) {
+    if (obligation.id >
+        static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+      continue;
+    if (emitted_verification_ids_.count(static_cast<int>(obligation.id)) != 0)
+      continue;
+    if (nve::obligation_kind_name(obligation.kind) != kind_name) continue;
+    if (obligation.contract_scope != scope_name) continue;
+    if (obligation.source_text != source) continue;
+    if (obligation.location.file != location.file ||
+        obligation.location.line != location.line ||
+        obligation.location.column != location.column ||
+        obligation.location.offset != location.offset)
+      continue;
+    return &obligation;
+  }
+  return nullptr;
+}
+
+std::vector<const nve::Obligation*> TirBuilder::call_site_obligations_at(
+    const SourceLocation& location) const {
+  std::vector<const nve::Obligation*> matches;
+  if (current_verification_ == nullptr) return matches;
+  for (const nve::Obligation& obligation : current_verification_->obligations) {
+    if (obligation.id >
+        static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+      continue;
+    if (emitted_verification_ids_.count(static_cast<int>(obligation.id)) != 0)
+      continue;
+    if (obligation.contract_scope != "call-site") continue;
+    if (obligation.location.file != location.file ||
+        obligation.location.line != location.line ||
+        obligation.location.column != location.column ||
+        obligation.location.offset != location.offset)
+      continue;
+    matches.push_back(&obligation);
+  }
+  return matches;
+}
+
+void TirBuilder::emit_call_site_verification_markers(
+    const CallExpr& call, tir::Function& function) {
+  if (current_verification_ == nullptr) return;
+  for (const nve::Obligation* obligation :
+       call_site_obligations_at(call.location())) {
+    emit_verification_marker(function, *obligation, obligation->location);
+  }
 }
 
 void TirBuilder::lower_function(const FunctionDecl& function, const string& symbol,
@@ -5384,32 +5469,19 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       // run time, so verification introduces no side effects or UB.
       const auto& verify = static_cast<const VerifyStmt&>(statement);
       for (const VerifyClause& clause : verify.clauses()) {
-        tir::Op marker;
-        marker.kind = tir::OpKind::VerifyObligation;
-        marker.location = clause.condition_location.is_valid()
-                              ? clause.condition_location
-                              : clause.location;
-        marker.verification_kind = clause.kind == VerifyClauseKind::Require
-                                       ? "require"
-                                       : "assert";
-        marker.verification_source = clause.source_text;
-        if (current_verification_ == nullptr ||
-            current_verification_clause_ >=
-                current_verification_->obligations.size()) {
+        const SourceLocation marker_location =
+            clause.condition_location.is_valid() ? clause.condition_location
+                                                 : clause.location;
+        const nve::Obligation* obligation = find_verification_obligation(
+            clause.kind, clause.scope, marker_location, clause.source_text);
+        if (obligation == nullptr) {
           diagnostics_.error(
               diag::kVerifyPipelineIntegrity, statement.location(),
               "internal: verify clause has no matching NVE obligation record "
               "in function '" + function.name() + "'");
           return;
         }
-        const nve::Obligation& obligation =
-            current_verification_->obligations[current_verification_clause_++];
-        marker.verification_id = static_cast<int>(obligation.id);
-        marker.verification_kind = nve::obligation_kind_name(obligation.kind);
-        marker.verification_state = nve::proof_state_name(obligation.state);
-        if (marker.verification_source.empty())
-          marker.verification_source = obligation.source_text;
-        function.add_operation(std::move(marker));
+        emit_verification_marker(function, *obligation, marker_location);
       }
       return;
     }
@@ -8609,6 +8681,7 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         op.external_calling_convention = call.external_calling_convention();
       }
       function.add_operation(std::move(op));
+      emit_call_site_verification_markers(call, function);
       for (const tir::Value& temporary : released_arguments)
         emit_owned_text_release(function, call.location(), temporary);
       return result;

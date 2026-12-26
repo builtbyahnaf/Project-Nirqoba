@@ -18,8 +18,9 @@ namespace nirq {
 
 namespace nve {
 
-// The four proof states of NVE 1.159-beta. There is deliberately no
-// "assumed" or "runtime-enforced" state in this milestone.
+// The four proof states of NVE. There is deliberately no "runtime-enforced"
+// state in this milestone. Trust in a contract assumption is recorded
+// separately in TrustClassification so an assumption never looks like a proof.
 enum class ProofState {
   Proven,
   Contradicted,
@@ -30,6 +31,19 @@ enum class ProofState {
 enum class ObligationKind {
   Require,
   Assert,
+  Ensure,
+  Invariant,
+};
+
+// How an obligation or contract claim is justified:
+//   Verified - established by the static engine or written by verified code
+//   Assumed  - a precondition assumed inside a callee when the caller cannot
+//              prove it; never counted as Proven
+//   External - comes from an external/unverified boundary; never a proof
+enum class TrustClassification {
+  Verified,
+  Assumed,
+  External,
 };
 
 // One verification obligation. Field names are part of the durable manifest
@@ -62,6 +76,14 @@ struct Obligation {
   std::string guidance;
   // False when the obligation sits on a path the engine proved unreachable.
   bool reachable = true;
+  // Stable contract identity carried through every compiler stage. It names
+  // the clause (function text, kind, source span, and source digest) so an
+  // obligation can be matched to its contract even if lowering reorders it.
+  std::string contract_id;
+  // Contract scope: "function", "scoped", "loop", "object", or "call-site".
+  std::string contract_scope = "function";
+  // Trust classification of this obligation. Assumptions are never proofs.
+  TrustClassification trust = TrustClassification::Verified;
 };
 
 struct FunctionVerification {
@@ -86,8 +108,11 @@ VerificationSummary summarize_verifications(
 
 std::string proof_state_name(ProofState state);
 std::string obligation_kind_name(ObligationKind kind);
+std::string trust_classification_name(TrustClassification trust);
 bool parse_proof_state(const std::string& text, ProofState& state);
 bool parse_obligation_kind(const std::string& text, ObligationKind& kind);
+bool parse_trust_classification(const std::string& text,
+                                TrustClassification& trust);
 bool obligation_failed(const Obligation& obligation);
 
 // Stable digest and canonical single-line manifest encoding. The encoding

@@ -1405,6 +1405,14 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
                                 " has no source expression");
           ok = false;
         }
+        if (obligation.contract_id.empty() ||
+            obligation.contract_scope.empty()) {
+          diagnostics.error(kVerification, obligation.location,
+                            "internal: NVE obligation " +
+                                std::to_string(obligation.id) +
+                                " has no contract identity or scope");
+          ok = false;
+        }
       }
     }
     std::unordered_map<int, int> verification_markers;
@@ -1433,7 +1441,11 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
       const nve::Obligation& obligation = *found->second;
       if (op.verification_kind != nve::obligation_kind_name(obligation.kind) ||
           op.verification_state != nve::proof_state_name(obligation.state) ||
-          op.verification_source != obligation.source_text) {
+          op.verification_source != obligation.source_text ||
+          op.verification_contract != obligation.contract_id ||
+          op.verification_scope != obligation.contract_scope ||
+          op.verification_trust !=
+              nve::trust_classification_name(obligation.trust)) {
         diagnostics.error(kVerification, op.location,
                           "internal: verify obligation marker #" +
                               std::to_string(op.verification_id) +

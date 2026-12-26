@@ -261,7 +261,10 @@ string print_tir(const tir::Module& module, bool include_locations) {
           break;
         case tir::OpKind::VerifyObligation:
           out << " #" << op.verification_id << " kind=" << op.verification_kind
-              << " state=" << op.verification_state << " \""
+              << " state=" << op.verification_state
+              << " contract=" << op.verification_contract
+              << " scope=" << op.verification_scope
+              << " trust=" << op.verification_trust << " \""
               << escape(op.verification_source) << "\"";
           break;
       }
@@ -309,6 +312,9 @@ string print_tir(const tir::Module& module, bool include_locations) {
             << " state=" << nve::proof_state_name(obligation.state)
             << " rule=" << obligation.rule
             << " category=" << obligation.failure_category
+            << " contract=" << obligation.contract_id
+            << " scope=" << obligation.contract_scope
+            << " trust=" << nve::trust_classification_name(obligation.trust)
             << " expr=\"" << escape(obligation.source_text) << "\""
             << " location=" << obligation.location.file << ":"
             << obligation.location.line << ":" << obligation.location.column

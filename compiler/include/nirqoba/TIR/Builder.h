@@ -80,10 +80,22 @@ class TirBuilder {
 
   void lower_function(const FunctionDecl& function, const std::string& symbol,
                       tir::Module& module);
-  // NVE verification record of the function currently being lowered, and the
-  // next obligation index to pair with the next verify clause marker.
+  // NVE verification record of the function currently being lowered. Verify
+  // clause and call-site markers are matched to records by kind, scope, source
+  // span and expression text instead of a positional index, so reordered or
+  // repeated clauses cannot silently pair with the wrong obligation.
   const nve::FunctionVerification* current_verification_ = nullptr;
-  std::size_t current_verification_clause_ = 0;
+  std::unordered_set<int> emitted_verification_ids_;
+  void emit_verification_marker(tir::Function& function,
+                                const nve::Obligation& obligation,
+                                const SourceLocation& location);
+  void emit_call_site_verification_markers(const CallExpr& call,
+                                           tir::Function& function);
+  const nve::Obligation* find_verification_obligation(
+      VerifyClauseKind kind, VerifyClauseScope scope,
+      const SourceLocation& location, const std::string& source) const;
+  std::vector<const nve::Obligation*> call_site_obligations_at(
+      const SourceLocation& location) const;
   // Recursion bounds for nested statements and expressions. The parser keeps
   // source under its own lower limit, so this is a backstop against generated
   // trees exhausting the builder's stack. Expression lowering has much larger

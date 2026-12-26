@@ -11,7 +11,7 @@ namespace nve {
 
 namespace {
 
-constexpr const char* kManifestVersion = "NVE-MANIFEST-V1";
+constexpr const char* kManifestVersion = "NVE-MANIFEST-V2";
 
 bool is_unreserved(unsigned char c) {
   return std::isalnum(c) != 0 || c == '_' || c == '.' || c == '-';
@@ -120,8 +120,19 @@ std::string obligation_kind_name(ObligationKind kind) {
   switch (kind) {
     case ObligationKind::Require: return "require";
     case ObligationKind::Assert: return "assert";
+    case ObligationKind::Ensure: return "ensure";
+    case ObligationKind::Invariant: return "invariant";
   }
   return "assert";
+}
+
+std::string trust_classification_name(TrustClassification trust) {
+  switch (trust) {
+    case TrustClassification::Verified: return "verified";
+    case TrustClassification::Assumed: return "assumed";
+    case TrustClassification::External: return "external";
+  }
+  return "verified";
 }
 
 bool parse_proof_state(const std::string& text, ProofState& state) {
@@ -135,11 +146,30 @@ bool parse_proof_state(const std::string& text, ProofState& state) {
 bool parse_obligation_kind(const std::string& text, ObligationKind& kind) {
   if (text == "require") { kind = ObligationKind::Require; return true; }
   if (text == "assert") { kind = ObligationKind::Assert; return true; }
+  if (text == "ensure") { kind = ObligationKind::Ensure; return true; }
+  if (text == "invariant") { kind = ObligationKind::Invariant; return true; }
+  return false;
+}
+
+bool parse_trust_classification(const std::string& text,
+                                TrustClassification& trust) {
+  if (text == "verified") { trust = TrustClassification::Verified; return true; }
+  if (text == "assumed") { trust = TrustClassification::Assumed; return true; }
+  if (text == "external") { trust = TrustClassification::External; return true; }
   return false;
 }
 
 bool obligation_failed(const Obligation& obligation) {
-  return obligation.state != ProofState::Proven;
+  if (obligation.state == ProofState::Proven) return false;
+  // A precondition assumed inside a callee is not a proof, but it is also not
+  // reported as a failed obligation at the definition; callers must discharge
+  // it. Contradictions and unsupported forms still fail.
+  if (obligation.state == ProofState::Unproven &&
+      obligation.kind == ObligationKind::Require &&
+      obligation.trust == TrustClassification::Assumed) {
+    return false;
+  }
+  return true;
 }
 
 std::uint64_t fnv1a64(const std::string& text) {
@@ -191,7 +221,10 @@ std::string encode_obligation_record(const Obligation& obligation) {
       << "|" << percent_encode(obligation.inferred)
       << "|" << percent_encode(obligation.explanation)
       << "|" << percent_encode(obligation.guidance)
-      << "|" << (obligation.reachable ? "1" : "0");
+      << "|" << (obligation.reachable ? "1" : "0")
+      << "|" << percent_encode(obligation.contract_id)
+      << "|" << percent_encode(obligation.contract_scope)
+      << "|" << trust_classification_name(obligation.trust);
   return out.str();
 }
 
@@ -267,8 +300,8 @@ bool decode_manifest(const std::string& manifest,
     const std::string record = records.substr(
         start, semicolon == std::string::npos ? std::string::npos : semicolon - start);
     const std::vector<std::string> fields = split_fields(record);
-    // O + 20 fields = 21 entries.
-    if (fields.size() != 21 || fields[0] != "O") return false;
+    // O + 23 fields = 24 entries (V2 adds contract identity, scope, trust).
+    if (fields.size() != 24 || fields[0] != "O") return false;
     Obligation obligation;
     obligation.function_symbol = percent_decode(fields[1]);
     obligation.function_name = percent_decode(fields[2]);
@@ -295,6 +328,9 @@ bool decode_manifest(const std::string& manifest,
     obligation.guidance = percent_decode(fields[19]);
     obligation.reachable = fields[20] == "1";
     if (fields[20] != "0" && fields[20] != "1") return false;
+    obligation.contract_id = percent_decode(fields[21]);
+    obligation.contract_scope = percent_decode(fields[22]);
+    if (!parse_trust_classification(fields[23], obligation.trust)) return false;
     obligations.push_back(obligation);
     ++decoded_count;
     if (semicolon == std::string::npos) break;

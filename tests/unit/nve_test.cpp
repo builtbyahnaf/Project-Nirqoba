@@ -477,6 +477,9 @@ TEST(NveVerificationIR, ManifestRoundTripPreservesEveryField) {
   Obligation first = make_obligation(1, ProofState::Proven, "x == 5");
   first.dependencies = {7, 9};
   first.reachable = false;
+  first.contract_id = "nve-0123456789abcdef";
+  first.contract_scope = "loop";
+  first.trust = TrustClassification::Assumed;
   Obligation second = make_obligation(2, ProofState::Contradicted,
                                       "a|b;c\nd \"quoted\" %41");
   second.kind = ObligationKind::Require;
@@ -484,6 +487,9 @@ TEST(NveVerificationIR, ManifestRoundTripPreservesEveryField) {
   second.rule = "range_analysis";
   second.function_symbol = "mod.fn";
   second.function_name = "fn";
+  second.contract_id = "nve-fedcba9876543210";
+  second.contract_scope = "call-site";
+  second.trust = TrustClassification::External;
 
   FunctionVerification verification;
   verification.function_symbol = "main";
@@ -491,7 +497,7 @@ TEST(NveVerificationIR, ManifestRoundTripPreservesEveryField) {
   verification.obligations = {first, second};
 
   const std::string manifest = encode_manifest({verification});
-  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V1|", 0) == 0);
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V2|", 0) == 0);
   ASSERT_TRUE(manifest.find('\n') == std::string::npos);
 
   std::vector<Obligation> decoded;
@@ -502,12 +508,18 @@ TEST(NveVerificationIR, ManifestRoundTripPreservesEveryField) {
   ASSERT_EQ(decoded[0].dependencies[0], 7u);
   ASSERT_EQ(decoded[0].dependencies[1], 9u);
   ASSERT_FALSE(decoded[0].reachable);
+  ASSERT_EQ(decoded[0].contract_id, "nve-0123456789abcdef");
+  ASSERT_EQ(decoded[0].contract_scope, "loop");
+  ASSERT_EQ(decoded[0].trust, TrustClassification::Assumed);
   ASSERT_EQ(decoded[1].source_text, second.source_text);
   ASSERT_EQ(decoded[1].kind, ObligationKind::Require);
   ASSERT_EQ(decoded[1].state, ProofState::Contradicted);
   ASSERT_EQ(decoded[1].failure_category, "contradicted");
   ASSERT_EQ(decoded[1].rule, "range_analysis");
   ASSERT_EQ(decoded[1].function_symbol, "mod.fn");
+  ASSERT_EQ(decoded[1].contract_id, "nve-fedcba9876543210");
+  ASSERT_EQ(decoded[1].contract_scope, "call-site");
+  ASSERT_EQ(decoded[1].trust, TrustClassification::External);
   ASSERT_EQ(decoded[1].location.line, 4u);
   ASSERT_EQ(decoded[1].location.column, 21u);
   ASSERT_EQ(decoded[1].explanation, "explanation text");
@@ -664,6 +676,40 @@ TEST(NveStaticVerifier, MultipleClausesKeepStableIdsAndKinds) {
   ASSERT_EQ(verification.obligations[1].id, 2u);
   ASSERT_TRUE(verification.obligations[1].kind == ObligationKind::Assert);
   ASSERT_EQ(verification.obligations[1].source_text, "x == 5");
+}
+
+TEST(NveStaticVerifier, ContractMetadataCarriesIdentityScopeTrust) {
+  auto check_once = [](VerifiedProgram& result) {
+    check_program(result, wrap_main(
+                             "  int x = 5;\n"
+                             "  verify { require x > 0; assert x == 5; }"));
+    ASSERT_FALSE(result.diag.has_errors());
+  };
+  VerifiedProgram first;
+  check_once(first);
+  VerifiedProgram second;
+  check_once(second);
+  const Obligation& a = first.program->verifications().front().obligations[0];
+  const Obligation& b = second.program->verifications().front().obligations[0];
+  ASSERT_EQ(a.contract_id, b.contract_id);
+  ASSERT_EQ(a.contract_id.rfind("nve-", 0), 0u);
+  ASSERT_EQ(a.contract_id.size(), 20u);
+  ASSERT_EQ(a.contract_scope, "function");
+  ASSERT_EQ(a.trust, TrustClassification::Verified);
+  ASSERT_FALSE(a.rule.empty());
+}
+
+TEST(NveVerificationIR, AssumedPreconditionIsNotAProofOrFailure) {
+  Obligation assumed;
+  assumed.kind = ObligationKind::Require;
+  assumed.state = ProofState::Unproven;
+  assumed.trust = TrustClassification::Assumed;
+  ASSERT_FALSE(obligation_failed(assumed));
+  assumed.trust = TrustClassification::Verified;
+  ASSERT_TRUE(obligation_failed(assumed));
+  assumed.state = ProofState::Contradicted;
+  assumed.trust = TrustClassification::Assumed;
+  ASSERT_TRUE(obligation_failed(assumed));
 }
 
 TEST(NveStaticVerifier, ContradictedObligationReportsNRQ3051) {
@@ -1121,9 +1167,6 @@ TEST(NveStaticVerifier, UnsupportedClausesUseSingleNRQ2022) {
   };
   const std::vector<Case> cases = {
       {"verify { assume n > 0; }", "assume"},
-      {"verify { ensure n > 0; }", "ensure"},
-      {"verify { invariant n > 0; }", "invariant"},
-      {"verify { old(n) > 0; }", "old"},
       {"verify { reject n > 0; }", "reject"},
   };
   for (const Case& entry : cases) {

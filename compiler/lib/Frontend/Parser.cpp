@@ -4914,7 +4914,7 @@ StmtPtr Parser::parse_statement() {
       const Token mode = advance();
       error_at(mode, diag::kUnsupportedVerifyMode,
                "'verify " + mode.text +
-                   "' is not available in NVE 1.159-beta; strict static "
+                   "' is not available in NVE 1.163-beta; strict static "
                    "'verify { ... }' is the only verification scope");
       if (check(TokenKind::LBrace)) {
         // Skip the unsupported block without parsing its clauses: a runtime or

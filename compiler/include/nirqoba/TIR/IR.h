@@ -317,6 +317,11 @@ struct Op {
   std::string verification_kind;
   std::string verification_state;
   std::string verification_source;
+  // Stable contract identity, scope ("function", "scoped", "loop", "object",
+  // "call-site") and trust classification ("verified", "assumed", "external").
+  std::string verification_contract;
+  std::string verification_scope;
+  std::string verification_trust;
 };
 
 class Function {
