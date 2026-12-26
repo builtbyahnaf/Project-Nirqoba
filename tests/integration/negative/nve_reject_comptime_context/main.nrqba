@@ -1,0 +1,6 @@
+comptime int function f(int n) {
+    reject { forbid n == 0; }
+    return n;
+}
+
+int function main() { return 0; }
