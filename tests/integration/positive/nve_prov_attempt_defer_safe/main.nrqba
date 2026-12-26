@@ -1,0 +1,49 @@
+import fs;
+import sanitize;
+
+enum Result<T, E> {
+    Ok(T),
+    Err(E)
+}
+
+enum FileError { Denied }
+
+Result<string_owned, FileError> function read_res(int mode) {
+    if (mode == 0) {
+        return Result<string_owned, FileError>.Ok("safe" + ".txt");
+    }
+    return Result<string_owned, FileError>.Err(FileError.Denied);
+}
+
+void function cleanup_sink(string_owned p) {
+    fs.remove_file(p);
+}
+
+void function attempt_safe(int mode) {
+    let string_owned v = attempt read_res(mode) fetch_error {
+        error_type Denied: fallback sanitize.path_segment(input());
+    };
+    fs.remove_file(v);
+}
+
+void function grouped_safe() {
+    let string_owned v = attempt {
+        resolve attempt read_res(0);
+    } fetch_error {
+        error_type Denied: fallback sanitize.path_segment(input());
+    };
+    fs.remove_file(v);
+}
+
+void function defer_safe() {
+    var string_owned p = sanitize.path_segment(input());
+    defer cleanup_sink(p);
+    p = sanitize.path_segment(input());
+}
+
+int function main() {
+    attempt_safe(0);
+    grouped_safe();
+    defer_safe();
+    return 0;
+}
