@@ -1,12 +1,15 @@
-# NVE Threat Model (`1.171-beta`)
+# NVE Threat Model (`1.175-beta`)
 
-This document states what NVE `1.171-beta` protects, what it explicitly does
+This document states what NVE `1.175-beta` protects, what it explicitly does
 not protect, and the assumptions behind the static verification, contract and
-rejection-policy pipeline.
+rejection-policy pipeline. The protection scope is the NVE Phase 5 milestone
+(`1.171-beta`); `1.175-beta` is a compiler-correctness maintenance update
+that keeps unreachable-clause markers and non-root-module closure link symbols
+intact through TIR lowering.
 
 ## Scope
 
-NVE `1.171-beta` is a **strict static verification** milestone with function
+NVE `1.175-beta` is a **strict static verification** release with function
 contracts and the Phase 5 **static rejection engine**. It proves `require`,
 `assert`, `ensure`, `invariant` and negative `reject`/`forbid` conditions
 written in `verify { ... }` and `reject { ... }` blocks at compile time over a
@@ -68,11 +71,11 @@ control of the compiler executable.
 | T5 | Unsupported/unknown value silently widens into a proof through mutation, merges, aliasing or contract refinement | `VarState` carries unsupported category/reason through assignments, path writes, eval and branch joins; pointer writes invalidate address-taken facts (`mutation_invalidated`); pointer/mutable-ref contract access is unsupported; unknown arithmetic yields `Top` with overflow/divzero reasons | `nve_verify_adversarial_assert_after_unsupported`, `nve_verify_unsupported_merge_propagation`, `nve_contract_alias_pointer_write`, `nve_contract_mutable_ref_unsupported`, unproven overflow/divzero fixtures |
 | T6 | Arithmetic overflow/underflow/division-by-zero hidden by algebra or wrapping in a contract | Interval arithmetic checks every representable input; any possible wrap or zero divisor makes the relation unproven with category `overflow` or `division_by_zero`; narrow casts that may truncate are unproven | `NveIntegerDomain.*`, `nve_verify_adversarial_overflow_rewrite`, `nve_verify_unproven_overflow_*`, `nve_contract_overflow_postcondition` |
 | T7 | Function summary lies, is stale after a definition/contract change, or hides an unproven obligation | Summaries cover only pure scalar user functions with bodies, reject externs/comptime/pointers/aggregates/impure operations, are validated by definition/dependency fingerprints with dependent invalidation, and become unusable when a contract/invariant is not proven on every return; unusable summaries cannot discharge call-site preconditions | `nve_verify_unsupported_impure_summary`, `nve_contract_call_site_summary_unusable_pre/post`, `SummaryCacheReusedAndInvalidated`, `SummaryCacheInvalidationCascadesToDependents`, `SummaryUnusableWhenContractNotProvenForArguments` |
-| T8 | Obligations, contract identity, scope, trust or rejection records removed, reordered or altered in TIR/MLIR/LLVM | TIR verifier checks table/marker pairing and contract metadata (`NRQ3053`); canonical manifest `NVE-MANIFEST-V3` (adds obligation kind `reject`; same 24-field layout) with FNV-1a digest and percent-encoded fields is re-derived and compared at TIR, MLIR translation, MLIR optimization, MLIR lowering, LLVM translation and LLVM optimization/LTO | `NveTirIntegrity.*`, `NveVerificationIR.*`, `CallSiteObligationsSurviveLowering`, `NveRejection.ManifestRoundTripAndTamper`, `negative/nve_reject_consistency_*` |
+| T8 | Obligations, contract identity, scope, trust or rejection records removed, reordered or altered in TIR/MLIR/LLVM | TIR verifier checks table/marker pairing and contract metadata (`NRQ3053`); canonical manifest `NVE-MANIFEST-V3` (adds obligation kind `reject`; same 24-field layout) with FNV-1a digest and percent-encoded fields is re-derived and compared at TIR, MLIR translation, MLIR optimization, MLIR lowering, LLVM translation and LLVM optimization/LTO. `1.175-beta` also emits metadata-only markers before block terminators for verification statements after `return`/`break`/`continue` and preserves generated module-prefixed link symbols for non-root-module closures, closing two paths that previously dropped or mismatched obligations | `NveTirIntegrity.*`, `NveVerificationIR.*`, `CallSiteObligationsSurviveLowering`, `nve_verify_unreachable_clauses`/`_o2`, `nve_verify_closure_nonroot_module`/`_o2`, `NveRejection.ManifestRoundTripAndTamper`, `negative/nve_reject_consistency_*` |
 | T9 | Build mode or optimization level changes acceptance | Verification completes before lowering; the same static result is used for `check`, `build`, `run`, release/debug and `-O0`/`-O2`; manifest persists in optimized IR | `positive/nve_verify_runtime_*`, `positive/nve_contract_consistency_*`, `negative/nve_contract_consistency_*_contradicted` |
 | T10 | Diagnostics hide why a proof failed or mislead a fix | Each failure carries a stable code (`NRQ3050`/`NRQ3051`/`NRQ3052`), location, original expression, proof status, failure category, rule, inferred values, explanation and suggestion; contradicted vs unproven vs unsupported use distinct codes | `NveStaticVerifier.*`, diagnostic assertions throughout negative fixtures |
 | T11 | Programs without `verify` blocks break, gain spurious failures, or pay contract-processing cost | Empty manifest is always emitted and checked; contract collection, scope frames, deferred contract state and entry snapshots are skipped for functions with no clauses; programs without obligations compile and run normally with no runtime NVE behaviour | `positive/nve_verify_no_obligations`, `OrdinaryFunctionRecordsNoContractObligations`, `benchmarks/nve/results.json` |
-| T12 | Malformed manifests accepted or compared loosely | `decode_manifest` checks header version (`NVE-MANIFEST-V2`), digest, 24-field count and percent-decoding; `compare_manifests` reports missing/extra/changed; tampered manifests are rejected | `NveVerificationIR.ManifestDetectsTamperingAndMalformedInput`, `CompareManifestsReportsMissingExtraChanged` |
+| T12 | Malformed manifests accepted or compared loosely | `decode_manifest` checks header version (`NVE-MANIFEST-V3`), digest, 24-field count and percent-decoding; `compare_manifests` reports missing/extra/changed; tampered manifests are rejected | `NveVerificationIR.ManifestDetectsTamperingAndMalformedInput`, `CompareManifestsReportsMissingExtraChanged` |
 | T13 | An assumed precondition or assumed-dependent proof is presented as proven, or a callee precondition is skipped by its caller | Entry `require` that is unproven is recorded `Unproven` with trust `Assumed` and category `assumed_precondition`; proofs depending on it — including reject proofs — inherit trust `Assumed`; direct call sites discharge function-scope preconditions and record call-site obligations sharing the clause `contract_id`; callee-local preconditions are internal, not caller assumptions; method/receiver and indirect calls are explicitly documented as not discharged at the call site and remain `Assumed` | `AssumedPreconditionPropagatesTrustToDependentProof`, `CallSitePreconditionProvenAndLinkedToClause`, `CallSitePreconditionContradictedAtCaller`, `CallSiteSkipsCalleeLocalPrecondition`, `nve_contract_call_site_local_precondition_fail` |
 | T14 | A postcondition or invariant is checked on only one return path or against mutated state using stale entry facts | `ensure` and object invariants are deferred and merged over every applicable successful return path; loop/scoped invariant checks cover base/preservation/break/exit and abrupt exits; `old()` reads an immutable entry snapshot while bare names read the current path state | `PostconditionProvenOnEveryReturnPath`, `PostconditionContradictedOnOneReturnPath`, `ObjectInvariantCheckedOnEveryReturn`, `LoopInvariantBasePreservationAndBreak`, `ScopedInvariantCheckedAtDeclarationAndExit`, `nve_contract_*_fail` |
 | T15 | A forbidden state is silently accepted, downgraded to a warning, or admitted as an entry assumption | Rejection subjects are never added to the assumed-precondition fact set; a true forbidden predicate is `Contradicted` category `forbidden_state` (`NRQ3051`); unknown/unsupported predicates fail closed (`NRQ3050`/`NRQ3052`); summary use is blocked unless every reject clause is `Proven`; accepted rejection leaves state refined with `P=false` and emits zero runtime code | `NveRejection.*`, `negative/nve_reject_unproven`, `negative/nve_reject_mutation_contradicted`, `negative/nve_reject_standalone_contradicted`, `negative/nve_reject_loop_unproven` |
@@ -81,7 +84,7 @@ control of the compiler executable.
 
 ## Explicit non-goals and limits
 
-- **No runtime enforcement.** NVE `1.171-beta` never inserts checks. A condition
+- **No runtime enforcement.** NVE `1.175-beta` never inserts checks. A condition
   that cannot be proven statically — and a forbidden predicate that cannot be
   proven false — is a compile-time error, not a runtime check or rejection.
 - **No runtime, hybrid or conditional rejection policy.** Rejection is static
@@ -116,8 +119,11 @@ control of the compiler executable.
 - **FFI and external functions are unverified.** Any call with no body is
   `unsupported/unverified_call` unless it is a recognised builtin with an exact
   model; external/impure calls in contract paths are unsupported.
-- **Windows x64 only.** Linux is not validated for this milestone; macOS is out
-  of scope. `TODO_FOR_LINUX.md` records the deferred work.
+- **Windows x64 only.** Linux is not validated for `1.175-beta`; macOS is out
+  of scope. `TODO_FOR_LINUX.md` records the deferred work. The `1.175-beta`
+  Windows x64 qualification passes 91/91 `Nve` unit tests and 143/143 `nve_*`
+  integration fixtures (51 positive, 92 negative), including the two
+  unreachable-clause marker fixtures and non-root-module closure fixtures.
 - **Residual risk:** a defect in the verifier's modeling of an expression,
   contract scoping/caching, or the integrity checks is a correctness bug, not a
   designed bypass; unit, integration, adversarial and integrity tests are the
