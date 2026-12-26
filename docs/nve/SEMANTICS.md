@@ -1,15 +1,18 @@
-# NVE Semantics (`1.175-beta`)
+# NVE Semantics (`1.178-beta`)
 
 This document defines the syntax, typing, proof states, trust classification,
 abstract evaluation rules and diagnostic contract of strict static verification
-with contracts, invariants and static rejection policies in NVE. The supported
-language semantics are those of the NVE Phase 5 milestone (`1.171-beta`);
-`1.175-beta` is a compiler-correctness maintenance release that preserves
-existing semantics while fixing marker emission for unreachable clauses.
+with contracts, invariants and static rejection policies in NVE, plus the
+Phase 6 provenance and taint semantics introduced in `1.178-beta`. Phase 5
+semantics remain those of `1.171-beta`; `1.175-beta` was a
+compiler-correctness maintenance update, and `1.178-beta` adds the
+compile-time provenance layer without changing Phase 5 rules.
 
 NVE remains a **strict static verification** system. Contracts, invariants and
 rejection policies are checked at compile time and are never emitted as runtime
 checks, runtime rejections or assumptions about unverified conditions.
+Provenance analysis is likewise compile-time only: a confirmed violation is a
+compile error (`NRQ3060`), never runtime metadata or a runtime check.
 
 ## 1. Surface syntax and placement
 
@@ -413,7 +416,7 @@ error exists.
 - Programs without obligations carry the canonical empty manifest and compile
   normally; contract processing is skipped when a function has no clauses.
 
-## 10. Rejection engine boundary (`1.171-beta`, maintained in `1.175-beta`)
+## 10. Rejection engine boundary (`1.171-beta`, maintained in `1.175-beta` and `1.178-beta`)
 
 Phase 5 is a strict static rejection engine, not a runtime policy system:
 
@@ -432,3 +435,214 @@ Phase 5 is a strict static rejection engine, not a runtime policy system:
   expressed with ordinary control flow. `assume` remains absent.
 - Rejection records use obligation kind `reject` in `NVE-MANIFEST-V3` and
   survive TIR/MLIR/LLVM integrity checks unchanged.
+
+## 11. Provenance and taint semantics (Phase 6, `1.178-beta`)
+
+Phase 6 is a **compile-time taint/provenance analysis**, not runtime taint
+tracking. It runs after static verification on a fully typed AST and reports
+confirmed unsafe source-to-sink flows as `NRQ3060`. It does not alter
+contract proof states, reject clauses, verification tables, `NVE-MANIFEST-V3`
+or lowering; no value carries runtime provenance metadata and no check or
+allocation is inserted.
+
+### 11.1 Origins and contexts
+
+Origins are a bitmask (not mutually exclusive; joins union them):
+
+| Origin | Meaning in the reviewed catalog |
+|---|---|
+| `Constant` | Compile-time constants, literals and trusted reviewed platform results |
+| `UserInput` | `input` |
+| `NetworkInput` | HTTP response/stream/download results and network read/receive/peer/address results |
+| `FilesystemInput` | `fs.read_text`, `fs.read_bytes`, `fs.list_dir`, `fs.walk`, `fs.read_dir` |
+| `DatabaseResult` | `sqlite.Statement_col_*` query results |
+| `Environment` | `env.args`, `env.entries`, `env.var` |
+| `ExternalLibrary` | Reserved/diagnostic origin for unmodeled external-library influence |
+| `Ffi` | Returns, out-parameters and pointer writes of extern/FFI calls |
+| `Secret` | Environment variable names recognized as secret-like (`*secret*`, `*token*`, `*password*`, `*key*`, etc.) |
+| `SerializedData` | `json.parse`, `json.parse_with_depth`, `json.parse_file` |
+| `ProcessOutput` | `process.run` and process output/stream read results |
+| `Unknown` | Unknown/unmodeled indirect or external influence, missing summaries or unanalyzable values |
+
+Contexts are also a bitmask. Each context has an independent sanitization
+requirement: `SqlSyntax`, `SqlIdentifier`, `SqlValue`, `HtmlText`,
+`HtmlAttribute`, `JavaScript`, `ShellArgument`, `ProcessProgram`,
+`FilesystemPath`, `NetworkDestination`, `NetworkQuery`,
+`Deserialization`, `DynamicCode`, `AuthBoundary` and `MemoryIndex`.
+Safety is never shared between contexts: escaping for HTML text does not make
+a value safe for a filesystem path, shell argument, SQL syntax or memory index.
+
+### 11.2 Value semantics and joins
+
+The abstract value is a `Provenance` record:
+
+- A **constant** is safe (unconditional requirement) in every context and has
+  trust `Always`.
+- A **source** has its origin bits set, no parameter dependency, trust
+  `Impossible`, and an unsatisfiable requirement in every context. A value is
+  `sensitive` when it comes from secret, database, user or network input.
+- A **parameter** at position `i` has origin dependency bit `i`, trust
+  `Params`, and requirement `safe_from(i)` in every context. For an
+  aggregate/pointer parameter the pointee slot is bound to the corresponding
+  pointee parameter mask, so writes through a formal pointer affect the
+  caller's argument.
+- **Concatenation** (string concatenation, `string.join`, `path.join`,
+  variants, containers) unions origins and parameter dependencies and
+  conjoins trust and requirements, preserving all input facts and adding no
+  extra trust requirement.
+- **Transforms** (string/path/URL helpers, conversions, indexing commits,
+  unmodeled library calls) preserve origins, dependencies and trust, but
+  require the input to be trusted for the target context: each per-context
+  requirement becomes `trust_to_req(input.trust)` and field/target detail is
+  cleared for the result. A transform therefore invalidates earlier sanitizer
+  guarantees unless the input was already trusted; applying
+  `string.replace` after `sanitize.path_segment` loses the filesystem-path
+  guarantee.
+- **Sanitization** sets the target context's requirement to unconditional,
+  carries `trust_to_req(input.trust)` for every other context, and preserves
+  origins, dependencies and trust. Thus `sanitize.path_segment(x)` is safe
+  for `FilesystemPath` on every path, remains unsafe in every other context
+  unless `x` was trusted, and does not turn `x` into a trusted value.
+- **Join** (branch/merge, `attempt` fallback, loop fixed point, call
+  alternatives) unions origins, parameter dependencies and alias targets;
+  conjoins requirements and trust; and merges traces and field maps. A value
+  is safe in a context only when every reaching path is safe. A closure /
+  function-reference mismatch across a join degrades to `Unknown` with an
+  unsatisfiable requirement.
+
+### 11.3 Propagation and control flow
+
+- **Variables, fields, containers and builders:** slots are deterministic per
+  declaration. Assignments replace facts; field paths and aggregate fields are
+  tracked where the AST exposes them. List `push/insert/extend/set` and string
+  builder append/push operations add provenance to the container; reads and
+  `at/get/pop` return the joined element provenance. `list_clear` resets.
+- **References and aliases:** address-of and pointer assignment record
+  concrete target slots; writes through pointers update every possible target
+  and pointer-derived reads join target facts. Unknown targets conservatively
+  affect reachable facts without erasing earlier origins.
+- **Closures and captured state:** closures retain capture bindings; by-cell
+  captures read/write the original slot, by-value captures read their snapshot.
+  Calling a closure joins capture field values with the current environment,
+  closure summaries computed before shape registration are refreshed, and a
+  closure value escaping in a return/container keeps its captured provenance.
+- **Interprocedural calls, modules and packages:** user functions are analyzed
+  and summarized per declaration; summaries include return provenance,
+  formal parameter write effects and formal sink obligations. Call sites
+  instantiate requirements with actual argument provenance and apply write
+  effects to actual lvalue/target slots. Cross-module/cross-package calls use
+  the same resolved symbols and summaries. Catalog entries apply only to
+  library declarations; a user function with the same name wins and is
+  analyzed from its body.
+- **Missing/unsupported summaries:** externals, body-less declarations,
+  generic templates and library/generated functions receive conservative
+  summaries; unmodeled indirect calls return `Unknown` and require all inputs
+  to be safe; FFI calls return `Ffi | Unknown` and write `Ffi | Unknown`
+  into out-parameters and pointer arguments. Missing knowledge never erases
+  origins.
+- **Recursion:** recursive calls use a conservative summary that is not
+  cached, so a recursive caller cannot rely on a stale in-progress summary.
+- **Branches, loops, early returns, goto:** branches and `attempt` fallback
+  join all reachable outcomes; early returns merge into function exit.
+  Loops iterate a muted fixed point (cap 24 rounds) so facts grow to a stable
+  conservative state, then a final unmuted pass reports sink obligations
+  once. `goto` leaves the enclosing flow in a conservative join.
+  `defer` expressions execute at scope exit in reverse declaration order, and
+  all reachable `attempt` handler arms (inline or grouped) join with the
+  success/fallback states; the implicit error binding is available in inline
+  arms.
+- **Memory indexing:** indexing a string/array with an untrusted index checks
+  the `MemoryIndex` context at the index expression, while the element value
+  itself keeps the container's provenance.
+
+### 11.4 Sanitization and non-sanitizers
+
+Reviewed sanitizers are the six functions in `lib/std/sanitize.nrqba`, each
+mapped to exactly one context:
+
+| Function | Context | Contract (summary) |
+|---|---|---|
+| `sanitize.html_text` | `HtmlText` | Escapes `& < > " ' NUL` to named/numeric HTML references; other bytes copied |
+| `sanitize.html_attribute` | `HtmlAttribute` | HTML text escaping plus backtick/equal and whitespace escaping for quoted attributes |
+| `sanitize.js_string` | `JavaScript` | Emits only unreserved ASCII `[A-Za-z0-9_.-]`; every other byte as `\xHH` (also escapes `< > &`) |
+| `sanitize.sql_identifier` | `SqlIdentifier` | Double-quotes a complete SQL identifier token, doubles embedded quotes, drops NUL |
+| `sanitize.path_segment` | `FilesystemPath` | Percent-encodes every byte except `[A-Za-z0-9_-]`; single relative segment with no separator/traversal |
+| `sanitize.shell_argument` | `ShellArgument` | Single-quotes a POSIX shell word, replacing embedded `'` with `'\''`, dropping NUL |
+
+Only these reviewed names convey sanitization guarantees. Validation,
+normalization, escaping for a different context, encoding, general string
+transforms (`string.replace`, `to_upper`, `path.normalize`, URL helpers)
+and arbitrary user-written functions are **not** sanitizers. A user function
+that merely returns its argument is a pass-through transform and preserves
+the input's untrusted requirements, never its caller's expectation of safety.
+Sanitization requirements are context-specific: using an HTML sanitizer
+before a filesystem sink is rejected as missing the filesystem-path guarantee.
+Residual risk remains if a sink's API semantics differ from the reviewed
+contract; the contracts are explicit and fixture-tested.
+
+### 11.5 Sink checking and SQL protection
+
+A sink check evaluates each context alternative in the sink's mask. If any
+alternative has an unconditional requirement, the sink is safe. For remaining
+alternatives:
+
+- An **unsatisfiable** requirement (concrete untrusted value) is reported
+  immediately at the sink location and fails compilation with `NRQ3060`.
+- A **formal** (parameter-dependent) requirement is recorded as a
+  `SinkObligation` in the current function summary; at call sites it is
+  instantiated with actual arguments, reported when it becomes concrete and
+  otherwise propagated. A root function with no callers that still has an
+  unresolved parameter obligation reports the input as `"untrusted input"`.
+  Functions marked as library/generated, externals, generic templates and
+  declarations without bodies are not analyzed as roots.
+
+SQL protection uses existing SQLite APIs only:
+
+- `sqlite.Database_exec` and `sqlite.Database_prepare` take a SQL text
+  argument that is a sink for `SqlSyntax | SqlIdentifier`. A value is safe if
+  it is a constant, an unrelated trusted value, or an expression that has the
+  exact required guarantee; any externally influenced executable SQL syntax
+  (including concatenation of input with query fragments) fails.
+- Prepared parameter binding (`sqlite.Statement_bind_text`,
+  `bind_int`, `bind_int32`, `bind_int64`, `bind_double`, `bind_blob`,
+  `bind_null`, `bind_text_copy`, `bind_bool`) is a constant/safe API and
+  does not treat the bound value as SQL. Legitimate external data passed as a
+  bound value is accepted.
+- `sanitize.sql_identifier` satisfies `SqlIdentifier` for reviewed
+  identifier positions (for example after a trusted prefix in
+  `CREATE TABLE`/`SELECT ... FROM`), while it does not make a value safe as
+  arbitrary SQL syntax (`SqlSyntax`) or in other contexts.
+- No new database driver or runtime engine is introduced; the protection is
+  the existing API catalog plus static provenance checks.
+
+Other catalog sink families include: filesystem paths for `fs.*`,
+`sqlite.Database_open`, `process.Command_*` path arguments,
+`http.download_to_file`, `json.parse_file`; shell arguments for
+`process.Command_arg(s)`; process program for `process.Command_new`;
+network destinations for HTTP client/request and socket/resolve APIs; memory
+indices for string/array indexing; and SQL contexts above. HTML/JavaScript
+sinks, network-query sinks, deserialization sinks, dynamic-code sinks and
+authentication-boundary sinks are represented in the context model and
+sanitizer vocabulary but are not yet attached to standard-library APIs.
+
+### 11.6 Diagnostics and summary reuse
+
+A confirmed violation is one `NRQ3060` error formatted as:
+
+```
+provenance violation: <sources> source reaches sink '<sink>' through <trace> without a <context> sanitizer (missing <context> sanitizer guarantee)
+```
+
+`<sources>` names the origin(s); `<trace>` is the transformation chain from
+source to sink (for example `input + sanitize.path_segment + call 'string.replace'`);
+multiple failing contexts are joined with `" or "` in the missing-guarantee
+clause. Diagnostics are deduplicated by file, offset, line, column, sink and
+context so loop fixed-point and repeated branches do not duplicate reports.
+
+Summaries are reused across call sites within a compilation unit through a
+per-declaration cache with hit accounting; a summary is only instantiated at
+its call sites and never silently converted into unconditional safety for a
+different argument. Violations reported during muted loop iterations are
+deferred to the final pass, while summaries carry the same formal obligations
+as non-loop code.
+
