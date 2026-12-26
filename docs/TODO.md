@@ -2048,14 +2048,30 @@ as historical records and are not deleted.
 
 ## Standalone Nirqoba Graphics (`lib/nirqoba_graphics`) requirements
 
-- **Vulkan bindings: dynamic rendering.** The standalone graphics
-  library's `0.3.0-beta` milestone records a missing shared-binding
-  capability: `lib/vulkan` does not expose `vkCmdBeginRendering`,
-  `vkCmdEndRendering`, `VkRenderingInfo`, or `VkRenderingAttachmentInfo`
-  (and no dynamic-rendering feature/core-version query). Render passes in
-  that library therefore remain on `VkRenderPass`/`VkFramebuffer`
-  objects; expose the dynamic-rendering commands and structures here so
-  the pass implementation can move to them without a public API change.
+- **Vulkan bindings: dynamic rendering — shared bindings addressed in
+  `1.175-beta`.** The standalone graphics library's `0.3.0-beta` milestone
+  records a missing shared-binding capability: `lib/vulkan` does not expose
+  `vkCmdBeginRendering`, `vkCmdEndRendering`, `VkRenderingInfo`, or
+  `VkRenderingAttachmentInfo` (and no dynamic-rendering feature/core-version
+  query). Render passes in that library therefore remain on
+  `VkRenderPass`/`VkFramebuffer` objects; expose the dynamic-rendering
+  commands and structures here so the pass implementation can move to them
+  without a public API change.
+  **Addressed:** `lib/vulkan/types.nrqba` declares the five core
+  `VK_KHR_dynamic_rendering`/`Vulkan 1.3` structures, aliases, sTypes,
+  rendering flags, resolve modes, layouts and constants;
+  `lib/vulkan/loader.nrqba` loads `vkCmdBeginRendering`/
+  `vkCmdEndRendering` with `KHR`-alias fallback and exposes
+  `has_dynamic_rendering()`, null-safe `begin_rendering()`/`end_rendering()`
+  wrappers and optional PFN fields excluded from `is_complete()`. Compile-time
+  x64 ABI checks live in `vulkan_dynamic_rendering_bindings`; installed-driver
+  dispatch probing lives in `vulkan_dynamic_rendering_runtime` (skipped when no
+  ICD is present). **Remaining boundary:** `has_dynamic_rendering()` reports
+  entry-point availability only; enabling `VkPhysicalDeviceDynamicRenderingFeatures`
+  or the extension and querying API version/device feature support remain
+  caller-owned, and no dedicated feature/core-version query helper was added.
+  The swapchain wrapper and render-pass convenience API are unchanged; the
+  standalone Graphics pass implementation can now migrate separately.
 
 ## Nirqoba Verified Execution (`1.159-beta`) limitations and deferred work
 
