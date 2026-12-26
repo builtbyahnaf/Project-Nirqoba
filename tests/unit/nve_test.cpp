@@ -1,5 +1,5 @@
-// NVE 1.163-beta unit tests: integer domain, verification IR, static verifier
-// through Sema, and TIR obligation integrity.
+// NVE 1.171-beta unit tests: integer domain, verification IR, static verifier
+// through Sema, rejection engine, contracts, and TIR obligation integrity.
 
 #include "test_harness.h"
 
@@ -498,7 +498,7 @@ TEST(NveVerificationIR, ManifestRoundTripPreservesEveryField) {
   verification.obligations = {first, second};
 
   const std::string manifest = encode_manifest({verification});
-  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V2|", 0) == 0);
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V3|", 0) == 0);
   ASSERT_TRUE(manifest.find('\n') == std::string::npos);
 
   std::vector<Obligation> decoded;
@@ -711,6 +711,12 @@ TEST(NveVerificationIR, AssumedPreconditionIsNotAProofOrFailure) {
   assumed.state = ProofState::Contradicted;
   assumed.trust = TrustClassification::Assumed;
   ASSERT_TRUE(obligation_failed(assumed));
+  // Rejection obligations never get the assumed-precondition exemption.
+  Obligation assumed_reject;
+  assumed_reject.kind = ObligationKind::Reject;
+  assumed_reject.state = ProofState::Unproven;
+  assumed_reject.trust = TrustClassification::Assumed;
+  ASSERT_TRUE(obligation_failed(assumed_reject));
 }
 
 TEST(NveStaticVerifier, ContradictedObligationReportsNRQ3051) {
@@ -1162,7 +1168,6 @@ TEST(NveStaticVerifier, UnsupportedClausesUseSingleNRQ2022) {
   };
   const std::vector<Case> cases = {
       {"verify { assume n > 0; }", "assume"},
-      {"verify { reject n > 0; }", "reject"},
   };
   for (const Case& entry : cases) {
     VerifiedProgram result;
@@ -2143,4 +2148,525 @@ TEST(NveTirIntegrity, MissingMarkerIsRejectedWithNRQ3053) {
   ASSERT_TRUE(diagnostic != nullptr);
   ASSERT_TRUE(diagnostic->message.find("no VerifyObligation marker") !=
               std::string::npos);
+}
+
+// --------------------------------------------------------- rejection engine
+
+TEST(NveVerificationIR, RejectKindRoundTripsAndManifestsUseV3) {
+  ASSERT_EQ(obligation_kind_name(ObligationKind::Reject), "reject");
+  ObligationKind parsed = ObligationKind::Assert;
+  ASSERT_TRUE(parse_obligation_kind("reject", parsed));
+  ASSERT_TRUE(parsed == ObligationKind::Reject);
+  ASSERT_FALSE(parse_obligation_kind("assume", parsed));
+
+  FunctionVerification verification;
+  verification.function_symbol = "main";
+  verification.function_name = "main";
+  Obligation obligation =
+      make_obligation(1, ProofState::Proven, "x == 5");
+  obligation.kind = ObligationKind::Reject;
+  obligation.contract_scope = "function";
+  verification.obligations.push_back(obligation);
+
+  const std::string manifest = encode_manifest({verification});
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V3|", 0) == 0);
+  ASSERT_TRUE(manifest.find("|main|main|1|reject|proven|") !=
+              std::string::npos);
+  std::vector<Obligation> decoded;
+  ASSERT_TRUE(decode_manifest(manifest, decoded));
+  ASSERT_EQ(decoded.size(), 1u);
+  ASSERT_TRUE(decoded[0].kind == ObligationKind::Reject);
+
+  // Changing the obligation kind text must invalidate the digest.
+  std::string tampered = manifest;
+  const std::size_t kind_position = tampered.find("|reject|");
+  ASSERT_TRUE(kind_position != std::string::npos);
+  tampered.replace(kind_position, std::string("|reject|").size(),
+                   "|assert|");
+  ASSERT_FALSE(decode_manifest(tampered, decoded));
+}
+
+TEST(NveRejection, ProvenFalseObligationRecordedWithoutRuntimeCode) {
+  VerifiedProgram result;
+  check_program(result, wrap_main(
+                           "  int x = 5;\n"
+                           "  verify { reject x == 6; }"));
+  ASSERT_FALSE(result.diag.has_errors());
+  ASSERT_TRUE(result.checked);
+  ASSERT_EQ(result.program->verifications().size(), 1u);
+  const FunctionVerification& verification =
+      result.program->verifications().front();
+  ASSERT_EQ(verification.obligations.size(), 1u);
+  const Obligation& obligation = verification.obligations.front();
+  ASSERT_TRUE(obligation.kind == ObligationKind::Reject);
+  ASSERT_TRUE(obligation.state == ProofState::Proven);
+  ASSERT_EQ(obligation.source_text, "x == 6");
+  ASSERT_EQ(obligation.type_info, "bool");
+  ASSERT_EQ(obligation.contract_scope, "function");
+  ASSERT_TRUE(obligation.failure_category.empty());
+  ASSERT_TRUE(obligation.reachable);
+  ASSERT_TRUE(obligation.trust == TrustClassification::Verified);
+  ASSERT_FALSE(obligation.rule.empty());
+  ASSERT_TRUE(obligation.guidance.empty());
+}
+
+TEST(NveRejection, StandaloneRejectBlockRecordsEachForbidClause) {
+  VerifiedProgram result;
+  check_program(result, wrap_main(
+                           "  int x = 5;\n"
+                           "  reject { forbid x == 6; forbid x > 10; }"));
+  ASSERT_FALSE(result.diag.has_errors());
+  const FunctionVerification& verification =
+      result.program->verifications().front();
+  ASSERT_EQ(verification.obligations.size(), 2u);
+  for (const Obligation& obligation : verification.obligations) {
+    ASSERT_TRUE(obligation.kind == ObligationKind::Reject);
+    ASSERT_TRUE(obligation.state == ProofState::Proven);
+    ASSERT_EQ(obligation.contract_scope, "function");
+    ASSERT_TRUE(obligation.failure_category.empty());
+  }
+  ASSERT_EQ(verification.obligations[0].id, 1u);
+  ASSERT_EQ(verification.obligations[1].id, 2u);
+  ASSERT_EQ(verification.obligations[0].source_text, "x == 6");
+  ASSERT_EQ(verification.obligations[1].source_text, "x > 10");
+}
+
+TEST(NveRejection, ContradictedForbiddenStateReportsNRQ3051) {
+  VerifiedProgram result;
+  check_program(result, wrap_main(
+                           "  int x = 5;\n"
+                           "  verify { reject x == 5; }"));
+  ASSERT_TRUE(result.diag.has_errors());
+  ASSERT_TRUE(result.checked == false);
+  const Diagnostic* diagnostic =
+      find_diagnostic(result.diag, diag::kVerifyContradicted);
+  ASSERT_TRUE(diagnostic != nullptr);
+  ASSERT_TRUE(diagnostic_message_contains(
+      result.diag, diag::kVerifyContradicted,
+      "reject obligation 'x == 5' is contradicted"));
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyContradicted,
+                                       "proof status: contradicted"));
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyContradicted,
+                                       "failure category: forbidden_state"));
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyContradicted,
+                                       "inferred: x = 5"));
+  ASSERT_FALSE(diagnostic->suggestion.empty());
+  ASSERT_FALSE(find_diagnostic(result.diag, diag::kVerifyUnproven) != nullptr);
+  const Obligation& obligation =
+      result.program->verifications().front().obligations.front();
+  ASSERT_TRUE(obligation.kind == ObligationKind::Reject);
+  ASSERT_TRUE(obligation.state == ProofState::Contradicted);
+  ASSERT_EQ(obligation.failure_category, "forbidden_state");
+  ASSERT_TRUE(obligation.trust == TrustClassification::Verified);
+  ASSERT_TRUE(obligation.reachable);
+  ASSERT_FALSE(obligation.explanation.empty());
+  ASSERT_FALSE(obligation.guidance.empty());
+}
+
+TEST(NveRejection, TopLevelRejectIsNeverAssumed) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function f(int x) {\n"
+                "  verify { reject x == 5; }\n"
+                "  return 0;\n"
+                "}\n" +
+                    wrap_main("  return f(1);"));
+  ASSERT_TRUE(result.diag.has_errors());
+  const Diagnostic* diagnostic =
+      find_diagnostic(result.diag, diag::kVerifyUnproven);
+  ASSERT_TRUE(diagnostic != nullptr);
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnproven,
+                                       "failure category: insufficient_information"));
+  ASSERT_FALSE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+               nullptr);
+  const FunctionVerification* verification =
+      result.program->verification_for("f");
+  ASSERT_TRUE(verification != nullptr);
+  ASSERT_EQ(verification->obligations.size(), 1u);
+  const Obligation& obligation = verification->obligations.front();
+  ASSERT_TRUE(obligation.kind == ObligationKind::Reject);
+  ASSERT_TRUE(obligation.state == ProofState::Unproven);
+  ASSERT_EQ(obligation.failure_category, "insufficient_information");
+  ASSERT_EQ(obligation.contract_scope, "function");
+  ASSERT_TRUE(obligation.trust == TrustClassification::Verified);
+  ASSERT_TRUE(obligation.explanation.find("cannot prove that the forbidden-") !=
+              std::string::npos);
+}
+
+TEST(NveRejection, UnsupportedRejectFailsClosed) {
+  VerifiedProgram result;
+  check_program(result,
+                "extern int function external(int x);\n" +
+                    wrap_main("  verify { reject external(5) == 5; }"));
+  ASSERT_TRUE(result.diag.has_errors());
+  ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnsupported) !=
+              nullptr);
+  ASSERT_FALSE(find_diagnostic(result.diag, diag::kVerifyUnproven) != nullptr);
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnsupported,
+                                       "proof status: unsupported"));
+  ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyUnsupported,
+                                       "failure category: unverified_call"));
+  const Obligation& obligation =
+      result.program->verifications().front().obligations.front();
+  ASSERT_TRUE(obligation.kind == ObligationKind::Reject);
+  ASSERT_TRUE(obligation.state == ProofState::Unsupported);
+  ASSERT_EQ(obligation.failure_category, "unverified_call");
+  ASSERT_TRUE(obligation.explanation.find(
+                  "cannot analyze the forbidden-state predicate") !=
+              std::string::npos);
+}
+
+TEST(NveRejection, BranchEarlyReturnAndUnreachablePaths) {
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function f(int x) {\n"
+                  "  if (x > 0) { verify { reject x <= 0; } }\n"
+                  "  if (x < 0) { return 0; }\n"
+                  "  verify { reject x < 0; }\n"
+                  "  return 0;\n"
+                  "}\n" +
+                      wrap_main("  return f(1);"));
+    ASSERT_FALSE(result.diag.has_errors());
+    const FunctionVerification* verification =
+        result.program->verification_for("f");
+    ASSERT_TRUE(verification != nullptr);
+    ASSERT_EQ(verification->obligations.size(), 2u);
+    for (const Obligation& obligation : verification->obligations) {
+      ASSERT_TRUE(obligation.kind == ObligationKind::Reject);
+      ASSERT_TRUE(obligation.state == ProofState::Proven);
+      ASSERT_TRUE(obligation.reachable);
+    }
+  }
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  int x = 5;\n"
+                             "  if (x > 0) { verify { reject x > 0; } }"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  int x = 5;\n"
+                             "  if (x < 0) { verify { reject x > 100; } }"));
+    ASSERT_FALSE(result.diag.has_errors());
+    const Obligation& obligation =
+        result.program->verifications().front().obligations.front();
+    ASSERT_TRUE(obligation.kind == ObligationKind::Reject);
+    ASSERT_TRUE(obligation.state == ProofState::Proven);
+    ASSERT_FALSE(obligation.reachable);
+    ASSERT_EQ(obligation.rule, "unreachable_path");
+  }
+}
+
+TEST(NveRejection, MutationInvalidatesEarlierRejectProof) {
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  var int x = 0;\n"
+                             "  x = 5;\n"
+                             "  verify { reject x == 5; }"));
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  var int x = 5;\n"
+                             "  verify { reject x == 6; }\n"
+                             "  x = 6;\n"
+                             "  verify { reject x == 6; }"));
+    ASSERT_TRUE(result.diag.has_errors());
+    const FunctionVerification& verification =
+        result.program->verifications().front();
+    ASSERT_EQ(verification.obligations.size(), 2u);
+    ASSERT_TRUE(verification.obligations[0].state == ProofState::Proven);
+    ASSERT_TRUE(verification.obligations[1].state == ProofState::Contradicted);
+    ASSERT_EQ(verification.obligations[1].failure_category, "forbidden_state");
+  }
+}
+
+TEST(NveRejection, LoopWithoutInvariantStaysUnproven) {
+  VerifiedProgram result;
+  check_program(result, wrap_main(
+                           "  var i = 0;\n"
+                           "  while (i < 10) {\n"
+                           "    verify { reject i >= 0; }\n"
+                           "    i = i + 1;\n"
+                           "  }"));
+  ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyUnproven) != nullptr);
+  ASSERT_FALSE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+               nullptr);
+}
+
+TEST(NveRejection, ContractsInteractWithoutBypassingRejection) {
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function positive(int x) {\n"
+                  "  verify { require x > 0; reject x <= 0; }\n"
+                  "  return x;\n"
+                  "}\n" +
+                      wrap_main("  return positive(1);"));
+    ASSERT_FALSE(result.diag.has_errors());
+    const FunctionVerification* verification =
+        result.program->verification_for("positive");
+    ASSERT_TRUE(verification != nullptr);
+    ASSERT_EQ(verification->obligations.size(), 2u);
+    const Obligation& precondition = verification->obligations[0];
+    const Obligation& rejection = verification->obligations[1];
+    ASSERT_TRUE(precondition.kind == ObligationKind::Require);
+    ASSERT_TRUE(rejection.kind == ObligationKind::Reject);
+    ASSERT_TRUE(rejection.state == ProofState::Proven);
+    // The reject proof depends on the assumed entry precondition, so it is
+    // reported with assumed trust rather than as an unconditional proof.
+    ASSERT_TRUE(rejection.trust == TrustClassification::Assumed);
+    bool depends = false;
+    for (std::uint64_t id : rejection.dependencies)
+      if (id == precondition.id) depends = true;
+    ASSERT_TRUE(depends);
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function positive(int x) {\n"
+                  "  verify { require x > 0; reject x > 0; }\n"
+                  "  return 0;\n"
+                  "}\n" +
+                      wrap_main("  return positive(1);"));
+    ASSERT_TRUE(result.diag.has_errors());
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kVerifyContradicted) !=
+                nullptr);
+    ASSERT_TRUE(diagnostic_help_contains(result.diag, diag::kVerifyContradicted,
+                                         "failure category: forbidden_state"));
+    const FunctionVerification* verification =
+        result.program->verification_for("positive");
+    ASSERT_TRUE(verification != nullptr);
+    ASSERT_EQ(verification->obligations.size(), 2u);
+    const Obligation& rejection = verification->obligations[1];
+    ASSERT_TRUE(rejection.kind == ObligationKind::Reject);
+    ASSERT_TRUE(rejection.state == ProofState::Contradicted);
+    ASSERT_EQ(rejection.failure_category, "forbidden_state");
+  }
+}
+
+TEST(NveRejection, SummaryProofIncludesRejectClauses) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function safe_guard(int x) {\n"
+                "  if (x < 0) { return 0; }\n"
+                "  verify { reject x < 0; }\n"
+                "  return x + 1;\n"
+                "}\n" +
+                    wrap_main("  verify { assert safe_guard(5) == 6; }"));
+  ASSERT_FALSE(result.diag.has_errors());
+  const FunctionVerification* verification =
+      result.program->verification_for("safe_guard");
+  ASSERT_TRUE(verification != nullptr);
+  bool found_reject = false;
+  for (const Obligation& obligation : verification->obligations) {
+    if (obligation.kind == ObligationKind::Reject) {
+      found_reject = true;
+      ASSERT_TRUE(obligation.state == ProofState::Proven);
+    }
+  }
+  ASSERT_TRUE(found_reject);
+}
+
+TEST(NveRejection, UnsupportedAndConditionalFormsUseNRQ2022) {
+  struct Case {
+    std::string snippet;
+    std::string needle;
+  };
+  const std::vector<Case> cases = {
+      {"verify { reject runtime { forbid x == 5; } }", "reject runtime"},
+      {"verify { reject hybrid { forbid x == 5; } }", "reject hybrid"},
+      {"verify { reject x == 5 if x > 0; }", "conditional rejection"},
+      {"verify { forbid x == 5; }", "forbid"},
+      {"reject runtime { forbid x == 5; }", "reject runtime"},
+      {"reject hybrid { forbid x == 5; }", "reject hybrid"},
+      {"reject { forbid x == 5 when x > 0; }", "conditional rejection"},
+      {"reject x += 1 if x == uint.MAX;", "conditional or operation-form"},
+  };
+  for (const Case& entry : cases) {
+    VerifiedProgram result;
+    result.program = parse_source(
+        wrap_main("  int x = 5;\n  " + entry.snippet), result.diag);
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kUnsupportedVerifyMode) !=
+                nullptr);
+    ASSERT_TRUE(diagnostic_message_contains(
+        result.diag, diag::kUnsupportedVerifyMode, entry.needle));
+    ASSERT_FALSE(find_diagnostic(result.diag, diag::kUnexpectedToken) != nullptr);
+    ASSERT_FALSE(find_diagnostic(result.diag, diag::kExpectedToken) != nullptr);
+  }
+}
+
+TEST(NveRejection, MalformedRejectSyntaxUsesNRQ2021) {
+  struct Case {
+    std::string snippet;
+    std::string needle;
+  };
+  const std::vector<Case> cases = {
+      {"verify { reject ; }", "after 'reject'"},
+      {"reject { }", "at least one 'forbid'"},
+      {"reject { assert x == 5; }", "may contain only 'forbid"},
+      {"reject { forbid ; }", "after 'forbid'"},
+      {"reject { forbid x == 5 }", "expected ';'"},
+  };
+  for (const Case& entry : cases) {
+    VerifiedProgram result;
+    result.program = parse_source(
+        wrap_main("  int x = 5;\n  " + entry.snippet), result.diag);
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kInvalidVerifySyntax) !=
+                nullptr);
+    ASSERT_TRUE(diagnostic_message_contains(result.diag,
+                                            diag::kInvalidVerifySyntax,
+                                            entry.needle));
+  }
+}
+
+TEST(NveRejection, TypeAndContextChecksApplyToReject) {
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  int n = 5;\n"
+                             "  verify { reject n; }"));
+    ASSERT_TRUE(diagnostic_message_contains(result.diag,
+                                            diag::kInvalidVerifyContext,
+                                            "'reject' condition must be 'bool'"));
+  }
+  {
+    VerifiedProgram result;
+    check_program(result, wrap_main(
+                             "  int x = 5;\n"
+                             "  verify { reject old(x) == 5; }"));
+    ASSERT_TRUE(diagnostic_message_contains(
+        result.diag, diag::kInvalidVerifyContext,
+        "'old(...)' is only valid in an 'ensure' postcondition"));
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "int function f() {\n"
+                  "  verify { reject result == 0; }\n"
+                  "  return 1;\n"
+                  "}\n" +
+                      wrap_main("  return f();"));
+    ASSERT_TRUE(diagnostic_message_contains(
+        result.diag, diag::kInvalidVerifyContext,
+        "'result' is only valid in an 'ensure' postcondition"));
+  }
+}
+
+TEST(NveRejection, AsyncAndComptimeRejectAreRejected) {
+  {
+    VerifiedProgram result;
+    result.program = parse_source(
+        "async int function f() {\n"
+        "  verify { reject 1 == 2; }\n"
+        "  return 0;\n"
+        "}\n" +
+            wrap_main("  return 0;"),
+        result.diag);
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kInvalidVerifyContext) !=
+                nullptr);
+    ASSERT_TRUE(diagnostic_message_contains(
+        result.diag, diag::kInvalidVerifyContext, "async"));
+    ASSERT_FALSE(find_diagnostic(result.diag, diag::kAsyncUnsupported) !=
+                 nullptr);
+  }
+  {
+    VerifiedProgram result;
+    result.program = parse_source(
+        "async int function f() {\n"
+        "  reject { forbid 1 == 2; }\n"
+        "  return 0;\n"
+        "}\n" +
+            wrap_main("  return 0;"),
+        result.diag);
+    ASSERT_TRUE(find_diagnostic(result.diag, diag::kInvalidVerifyContext) !=
+                nullptr);
+    ASSERT_TRUE(diagnostic_message_contains(
+        result.diag, diag::kInvalidVerifyContext, "async"));
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "comptime int function f(int n) {\n"
+                  "  verify { reject n == 0; }\n"
+                  "  return n;\n"
+                  "}\n" +
+                      wrap_main("  return f(1);"));
+    ASSERT_TRUE(diagnostic_message_contains(result.diag,
+                                            diag::kInvalidVerifyContext,
+                                            "compile-time function"));
+  }
+  {
+    VerifiedProgram result;
+    check_program(result,
+                  "comptime int function f(int n) {\n"
+                  "  reject { forbid n == 0; }\n"
+                  "  return n;\n"
+                  "}\n" +
+                      wrap_main("  return f(1);"));
+    ASSERT_TRUE(diagnostic_message_contains(result.diag,
+                                            diag::kInvalidVerifyContext,
+                                            "'reject' is not supported in a "
+                                            "compile-time function"));
+  }
+}
+
+TEST(NveRejection, TirMarkersManifestAndTamperingForReject) {
+  DiagnosticEngine diag;
+  auto program = parse_source(
+      wrap_main("  int x = 5;\n  verify { reject x == 6; }"), diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*program));
+  ASSERT_FALSE(diag.has_errors());
+
+  const std::string manifest = encode_manifest(program->verifications());
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V3|", 0) == 0);
+  ASSERT_TRUE(manifest.find("|main|main|1|reject|proven|") !=
+              std::string::npos);
+
+  TirBuilder builder(diag);
+  auto module = builder.lower(*program);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  ASSERT_FALSE(diag.has_errors());
+
+  tir::Function* main_function = nullptr;
+  for (auto& function : module->functions()) {
+    if (function && function->name() == "main") main_function = function.get();
+  }
+  ASSERT_TRUE(main_function != nullptr);
+  ASSERT_TRUE(main_function->verification() != nullptr);
+  ASSERT_EQ(main_function->verification()->obligations.size(), 1u);
+  ASSERT_TRUE(main_function->verification()->obligations.front().kind ==
+              nve::ObligationKind::Reject);
+  std::size_t markers = 0;
+  for (const tir::Op& op : main_function->operations()) {
+    if (op.kind != tir::OpKind::VerifyObligation) continue;
+    ++markers;
+    ASSERT_EQ(op.verification_kind, "reject");
+    ASSERT_EQ(op.verification_state, "proven");
+    ASSERT_EQ(op.verification_source, "x == 6");
+    ASSERT_EQ(op.verification_scope, "function");
+  }
+  ASSERT_EQ(markers, 1u);
+  const std::string printed = print_tir(*module);
+  ASSERT_TRUE(printed.find("// nve #1 reject state=proven") !=
+              std::string::npos);
+
+  nve::FunctionVerification altered = *main_function->verification();
+  ASSERT_FALSE(altered.obligations.empty());
+  altered.obligations[0].kind = nve::ObligationKind::Assert;
+  main_function->set_verification(altered);
+  DiagnosticEngine verify_diag;
+  ASSERT_FALSE(verify_tir_module(*module, verify_diag));
+  ASSERT_TRUE(find_diagnostic(verify_diag, "NRQ3053") != nullptr);
 }
