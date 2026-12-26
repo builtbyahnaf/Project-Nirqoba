@@ -1,0 +1,8 @@
+import fs;
+import provhelper;
+
+int function main() {
+    var string_owned p = provhelper.passthrough(input());
+    fs.remove_file(p);
+    return 0;
+}

@@ -1,0 +1,5 @@
+module provhelper;
+
+public string_owned function passthrough(string_owned value) {
+    return value;
+}
