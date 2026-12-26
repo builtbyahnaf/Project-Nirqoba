@@ -24834,6 +24834,9 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     auto c_decl = make_unique<FunctionDecl>(
         final_return, c_symbol, move(c_params), closure.take_body(),
         closure.location(), Visibility::Private);
+    // Generated symbols already carry their module prefix, so lowering must
+    // emit the exact name instead of qualifying it a second time.
+    c_decl->set_link_symbol(c_symbol);
     pending_closure_functions_.push_back(
         PendingClosureFunction{current_program_, move(c_decl)});
 
@@ -24857,6 +24860,7 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     auto thunk_decl = make_unique<FunctionDecl>(
         final_return, fn_symbol, move(thunk_params), move(thunk_body),
         closure.location(), Visibility::Private);
+    thunk_decl->set_link_symbol(fn_symbol);
     pending_closure_functions_.push_back(
         PendingClosureFunction{current_program_, move(thunk_decl)});
   } else {
@@ -24905,6 +24909,7 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     auto impl_decl = make_unique<FunctionDecl>(
         final_return, fn_symbol, move(impl_params), closure.take_body(),
         closure.location(), Visibility::Private);
+    impl_decl->set_link_symbol(fn_symbol);
     pending_closure_functions_.push_back(
         PendingClosureFunction{current_program_, move(impl_decl)});
     closure.set_captures(move(captures));
@@ -24961,10 +24966,12 @@ std::string TypeChecker::ensure_function_ref_thunk(const FunctionSignature& sig,
     body->statements().push_back(make_unique<ReturnStmt>(location, move(forward)));
   }
 
-  pending_closure_functions_.push_back(PendingClosureFunction{
-      current_program_, make_unique<FunctionDecl>(
-                           sig.return_type, thunk_sym, move(params),
-                           move(body), location, Visibility::Private)});
+  auto thunk = make_unique<FunctionDecl>(
+      sig.return_type, thunk_sym, move(params), move(body), location,
+      Visibility::Private);
+  thunk->set_link_symbol(thunk_sym);
+  pending_closure_functions_.push_back(
+      PendingClosureFunction{current_program_, move(thunk)});
   return thunk_sym;
 }
 

@@ -1,0 +1,33 @@
+module closure_checks;
+
+public int function capturing(int x) {
+    let f = |int z| -> int {
+        if (z <= 0) { return 0; }
+        verify { assert z > 0; }
+        return z + x;
+    };
+    return f(1);
+}
+
+public int function capture_free(int x) {
+    let g = |int z| -> int {
+        if (z < 0) { return 0; }
+        verify { assert z >= 0; }
+        return z * 2;
+    };
+    return g(x);
+}
+
+public int function nested(int base) {
+    let outer = |int x| -> int {
+        if (x <= 0) { return 0; }
+        let inner = |int y| -> int {
+            if (y <= 0) { return 0; }
+            verify { assert y > 0; }
+            return base + x + y;
+        };
+        verify { assert x > 0; }
+        return inner(2);
+    };
+    return outer(3);
+}

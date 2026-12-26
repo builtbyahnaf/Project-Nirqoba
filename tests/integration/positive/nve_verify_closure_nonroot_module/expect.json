@@ -1,0 +1,9 @@
+{
+  "mode": "build_and_run",
+  "module_paths": ["modules"],
+  "expect_exit": 0,
+  "expect_stdout": "4\n10\n15\n",
+  "expect_stderr_not_contains": [
+    "error[NRQ305"
+  ]
+}

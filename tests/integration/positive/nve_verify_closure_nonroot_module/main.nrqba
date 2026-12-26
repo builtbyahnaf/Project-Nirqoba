@@ -1,0 +1,8 @@
+import closure_checks;
+
+int function main() {
+    print(capturing(3));
+    print(capture_free(5));
+    print(nested(10));
+    return 0;
+}

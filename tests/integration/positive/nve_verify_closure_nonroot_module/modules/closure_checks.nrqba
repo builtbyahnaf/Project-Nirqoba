@@ -1,0 +1,39 @@
+module closure_checks;
+
+// A capturing closure in a non-root module keeps its verify obligation under
+// the same symbol Sema and TIR use for the generated closure function.
+public int function capturing(int x) {
+    let f = |int z| -> int {
+        if (z <= 0) { return 0; }
+        verify { assert z > 0; }
+        return z + x;
+    };
+    return f(1);
+}
+
+// Capture-free closures synthesize both a direct C-ABI function and a
+// closure-ABI thunk; both symbols must survive module qualification intact.
+public int function capture_free(int x) {
+    let g = |int z| -> int {
+        if (z < 0) { return 0; }
+        verify { assert z >= 0; }
+        return z * 2;
+    };
+    return g(x);
+}
+
+// A verify clause in a closure nested inside another closure exercises the
+// same generated-symbol mapping at a deeper scope.
+public int function nested(int base) {
+    let outer = |int x| -> int {
+        if (x <= 0) { return 0; }
+        let inner = |int y| -> int {
+            if (y <= 0) { return 0; }
+            verify { assert y > 0; }
+            return base + x + y;
+        };
+        verify { assert x > 0; }
+        return inner(2);
+    };
+    return outer(3);
+}
