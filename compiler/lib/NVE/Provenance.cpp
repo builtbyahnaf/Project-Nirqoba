@@ -1140,6 +1140,58 @@ std::unordered_map<std::string, Contract> build_contracts() {
   }
   add("string_builder.build", pass_arg_contract(0));
 
+  // GPU shader compilation is a real external-code compilation boundary.
+  // Source path and entry point are dynamic-code inputs; output path is a
+  // filesystem path. Parsing SPIR-V or loading shader files produces
+  // untrusted serialized/filesystem data rather than trust.
+  {
+    Contract c = source_contract(Origin::ProcessOutput);
+    sink(c, 0, Context::DynamicCode);
+    sink(c, 2, Context::DynamicCode);
+    sink(c, 3, Context::FilesystemPath);
+    add("gpu_shader.compile_glsl_file", c);
+    add("gpu_shader.compile_glsl_to_module", c);
+  }
+  for (const char* name : {"gpu_shader.parse_spirv_words",
+                           "gpu_shader.parse_spirv_bytes"}) {
+    add(name, source_contract(Origin::SerializedData));
+  }
+  for (const char* name : {"gpu_shader.load_shader_module_file",
+                           "gpu_shader.read_shader_cache_file"}) {
+    Contract c = source_contract(Origin::SerializedData);
+    sink(c, 0, Context::FilesystemPath);
+    add(name, c);
+  }
+  for (const char* name : {"gpu_shader.write_shader_source",
+                           "gpu_shader.write_shader_cache_file",
+                           "gpu_shader.ShaderHotReloader_create",
+                           "gpu_shader.ShaderDependencySet_add_file",
+                           "gpu_shader.load_shader_source"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    add(name, c);
+  }
+
+  // URL construction has distinct destination, path and query boundary
+  // contexts. A full URL is a NetworkDestination; dynamic query/path data
+  // needs the matching component sanitizer instead of destination trust.
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::NetworkDestination);
+    sink(c, 1, Context::NetworkDestination);
+    sink(c, 2, Context::NetworkDestination);
+    sink(c, 3, Context::NetworkPath);
+    sink(c, 4, Context::NetworkQuery);
+    add("url.from_parts", c);
+  }
+  for (const char* name : {
+           "hash.sha256_file", "hash.sha256_file_with_buffer",
+           "hash.sha512_file", "hash.sha512_file_with_buffer"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    add(name, c);
+  }
+
   // Text and path helpers are transformations, never sanitizers.
   add("string.join", concat_contract());
   add("path.join", concat_contract());
