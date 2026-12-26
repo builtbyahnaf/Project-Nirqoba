@@ -1,0 +1,10 @@
+int function main() {
+    var int i = 0;
+    while (i < 3) {
+        verify { invariant i >= 0 && i <= 3; }
+        verify { reject i < 0; }
+        i = i + 1;
+    }
+    verify { reject i < 0; }
+    return 0;
+}
