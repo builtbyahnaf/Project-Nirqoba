@@ -1,0 +1,10 @@
+import pkg as p;
+import pkg.sub.leaf as l;
+import pkg.sub.deeper.deep as d;
+
+int function main() {
+    print(l.leaf_value());
+    print(d.deep_value());
+    print(p.root_value());
+    return 0;
+}

@@ -1,0 +1,11 @@
+# Nested package directories map to dotted submodule names.
+[package]
+name = "dotted_package_nested_dirs"
+version = "0.1.0"
+
+[bin]
+name = "dotted_package_nested_dirs"
+path = "src/main.nrqba"
+
+[dependencies]
+pkg = { path = "deps/pkg" }

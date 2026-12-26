@@ -1,0 +1,4 @@
+module unused_deep;
+
+// Deliberately unparseable: only named nested submodules are loaded.
+this is not valid nirqoba at all

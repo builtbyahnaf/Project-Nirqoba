@@ -1,0 +1,5 @@
+module deep;
+
+public int function deep_value() {
+    return 17;
+}
