@@ -2284,3 +2284,33 @@ Windows x64 is the only validated target; see
   repository itself was not modified; its pre-existing dirty `README.md` and
   `scratch/` were preserved. Windows installer work and unrelated pre-existing
   compiler/CLI changes remain outside this milestone.
+
+## NVE Phase 6.1 standard-library sink coverage closure (`1.181-beta`) status and limitations
+
+`1.181-beta` closes the deferred Phase 6 standard-library source, sink and
+sanitizer wiring. It keeps the engine compile-time-only, adds no runtime
+metadata, and preserves Phase 5 proofs/rejections and `NVE-MANIFEST-V3`
+integrity. Full evidence is in `reports/nve-1.181-beta.md`.
+
+- **Implemented real API coverage:** URL destination/path/query components via
+  `url.from_parts` and the new `sanitize.url_query_value`/`url_path_segment`
+  sanitizers; HTTP/TLS/socket destination host and port sinks plus
+  pointer/borrow request-target mutation checks; JSON/TOML/archive/compression
+  decoders as untrusted `SerializedData` sources; GPU shader compilation as a
+  `DynamicCode` sink; process argv as ordinary data while `Command_new` stays
+  the executable-program sink and `Command_run` is a `ProcessOutput` source;
+  `fs.File_read_chunk`/`File_open_existing`; archive/compression/hash/GPU file
+  paths; and reviewed `lib/` path recognition.
+- **Explicit unsupported families (no fake APIs or sinks):** the standard
+  library has no HTML/template/script-rendering API, no eval or
+  executable-object deserialization API, and no authentication/credential/
+  permission API. `HtmlText`, `HtmlAttribute`, `JavaScript`, `Deserialization`
+  and `AuthBoundary` therefore have no invented standard-library sinks; parsing
+  is tracked as untrusted `SerializedData` propagation to concrete sinks.
+  TLS custom-CA trust configuration is not modeled as an authentication
+  decision. No runtime taint/enforcement or Phase 7 feature is introduced.
+- **Validation:** 61/61 `nve_prov_*` fixtures, 91/91 NVE unit tests, targeted
+  standard-library batch 63/63, and the full repository regression suite were
+  run on Windows x64 for `1.181-beta` (see the report for exact totals). Native
+  Linux validation remains deferred in `TODO_FOR_LINUX.md`; macOS is out of
+  scope. Pre-existing local edits in this file were preserved.
