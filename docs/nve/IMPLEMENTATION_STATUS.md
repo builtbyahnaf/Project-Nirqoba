@@ -1,8 +1,8 @@
-# NVE Implementation Status (`1.159-beta`)
+# NVE Implementation Status (`1.163-beta`)
 
-Milestone: **NVE Milestone 1.159-beta** (Phase 0-3).
+Milestone: **NVE Milestone 1.163-beta** (Phase 0-4).
 Branch: `main`. Target: Windows x64 (`x86_64-pc-windows-msvc`).
-Version label: `1.155-beta` -> `1.159-beta`.
+Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 4).
 
 ## Phase summary
 
@@ -10,41 +10,48 @@ Version label: `1.155-beta` -> `1.159-beta`.
 |---|---|---|
 | 0 | Codebase recon and audit of existing integer/verification/compiler strata | Complete; findings recorded in `reports/nve-1.159-beta.md` and `docs/nve/ARCHITECTURE.md` |
 | 1 | Formal semantics, strict `verify { require ...; assert ...; }` syntax and sema | Complete for strict static subset; later-phase syntax rejected |
-| 2 | Verification IR preserved through AST -> TIR -> MLIR -> LLVM with integrity checks | Complete |
+| 2 | Verification IR preserved through AST -> TIR -> MLIR -> LLVM with integrity checks | Complete; manifest extended to `NVE-MANIFEST-V2` with contract metadata |
 | 3 | Conservative static verification engine and structured diagnostics | Complete for supported subset; documented limitations remain |
-| Later | Runtime verification, hybrid mode, contracts, `assume`/`ensure`/`invariant`/`reject`, provenance/taint | Not implemented; deliberately absent |
+| 4 | Contracts, `old()`, scoped/loop/object-state invariants, mutation-aware postconditions, call-site precondition discharge, compositional summaries | Complete for the supported static subset; unsupported forms fail closed |
+| Later | Runtime verification, hybrid mode, `assume`, `reject`/rejection engine, provenance/taint, policies/effects, proof certificates | Not implemented; deliberately absent |
 
 ## What is implemented
 
 ### Frontend and semantics
 
-- `VerifyStmt`/`VerifyClause` AST nodes; parser `parse_verify` accepting
-  `require`/`assert` with `;` and rejecting malformed/empty/non-clause forms
-  (`NRQ2021`).
+- `VerifyStmt`/`VerifyClause` AST nodes (kinds `require`, `assert`, `ensure`,
+  `invariant`) plus `OldExpr`/`ResultExpr`; parser `parse_verify` accepts the
+  four clause kinds with `;`, rejecting empty/malformed forms (`NRQ2021`).
 - Single-diagnostic rejection of `verify runtime`, `verify hybrid` and unknown
-  clauses (`NRQ2022`), with balanced block skipping.
+  clauses such as `assume`/`reject` (`NRQ2022`), with balanced block skipping.
 - Contextual `verify` keyword (usable as identifier).
 - `check_verify`: `bool` condition check, rejects comptime and async contexts
-  (`NRQ3049`), including nested `verify` inside async functions before
-  coroutine lowering.
-- `AstPrinter` and comptime/generic-instantiation paths handle `VerifyStmt`.
+  (`NRQ3049`), rejects nested/loop `ensure`, classifies `invariant` as
+  object-state (`self` method body), loop (direct loop body) or scoped (nested
+  block), rejects function-scope `invariant` without `self`, and enforces
+  `old()`/`result` placement and operand restrictions (`NRQ3049`).
+- `AstPrinter` and comptime/generic-instantiation paths handle `VerifyStmt` and
+  the new contract expressions.
 
 ### Verification IR and pipeline
 
 - `compiler/include/nirqoba/NVE/VerificationIR.h` and
   `compiler/lib/NVE/VerificationIR.cpp`: obligation/function records, four proof
-  states, two obligation kinds, summary counting, FNV-1a 64-bit digest,
-  percent-encoded canonical manifest (`NVE-MANIFEST-V1`), decoder and manifest
-  comparison.
+  states, four obligation kinds, three trust classifications, summary counting,
+  FNV-1a 64-bit digest, percent-encoded canonical manifest
+  (`NVE-MANIFEST-V2`, 24 fields including `contract_id`, `contract_scope`,
+  trust), decoder and manifest comparison.
 - TIR: `OpKind::VerifyObligation`, function verification table,
-  `tir::Builder` emission, `tir::Printing` inspection comments,
-  `tir::Verifier` table/marker/source consistency checks (`NRQ3053`).
+  `tir::Builder` emission with contract metadata, `tir::Printing` inspection
+  comments, `tir::Verifier` table/marker/source/contract consistency checks
+  (`NRQ3053`).
 - `TirToMlir`: per-function `nirqoba.nve_obligations`, always-present module
   `nirqoba.nve_manifest`, no runtime code for obligations.
 - `LLVMEmitter`: LLVM named metadata `nirqoba.nve`.
-- `CompilationPipeline`: expected manifest derived from Sema results and
-  checked at TIR lowering, MLIR translation, MLIR optimization, MLIR lowering,
-  LLVM translation and LLVM optimization/LTO; verbose `nve:` summary.
+- `CompilationPipeline`: expected manifest derived from Sema/verification
+  results and checked at TIR lowering, MLIR translation, MLIR optimization,
+  MLIR lowering, LLVM translation and LLVM optimization/LTO; verbose `nve:`
+  summary.
 
 ### Static engine
 
