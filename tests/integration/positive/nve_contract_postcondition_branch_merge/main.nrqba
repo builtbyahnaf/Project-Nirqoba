@@ -1,0 +1,12 @@
+int function choose(int which) {
+    var int r = 0;
+    verify { ensure result >= 0; }
+    if (which > 0) {
+        r = 5;
+    } else {
+        r = 7;
+    }
+    return r;
+}
+
+int function main() { return choose(1); }

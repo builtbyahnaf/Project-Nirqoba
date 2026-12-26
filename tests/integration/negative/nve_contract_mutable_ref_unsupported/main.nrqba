@@ -1,0 +1,8 @@
+struct Pair { int a; int b; }
+
+void function mutate(borrow mut Pair* p) {
+    verify { ensure p.a == 2; }
+    p.a = 1;
+}
+
+int function main() { return 0; }

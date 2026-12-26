@@ -1,0 +1,6 @@
+int function keep(borrow mut int* p) {
+    verify { ensure result == 5; }
+    return 5;
+}
+
+int function main() { return 0; }

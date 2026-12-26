@@ -1,0 +1,10 @@
+int function bump(int x) {
+    verify {
+        require x == 1;
+        ensure old(x) == 1 && x == 1;
+    }
+    x = 2;
+    return x;
+}
+
+int function main() { return bump(1); }
