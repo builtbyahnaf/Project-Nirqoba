@@ -1,0 +1,7 @@
+import http;
+
+int function main() {
+    let result.Result<http.Response, http.HttpError> uploaded =
+        http.upload_file("POST", input(), "payload.txt", "text/plain");
+    return 0;
+}
