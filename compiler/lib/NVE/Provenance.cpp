@@ -675,19 +675,19 @@ std::unordered_map<std::string, Contract> build_contracts() {
   add_constant("process.stream_stdin");
   add_constant("process.stream_stdout");
   add_constant("process.stream_stderr");
-  {
-    Contract c = constant_contract();
-    sink(c, 0, Context::ShellArgument);
-    add("process.Command_arg", c);
-    add("process.Command_args", c);
-  }
+  // Process arguments are passed directly as argv by CreateProcessW with the
+  // runtime's argv quoting rules. They are ordinary data, not shell words and
+  // not executable code, so they are not checked against ShellArgument or
+  // ProcessProgram. Only Command_new selects the executable program.
+  add_constant("process.Command_arg");
+  add_constant("process.Command_args");
   add_constant("process.Command_inherit_environment");
   add_constant("process.Command_set_env");
   add_constant("process.Command_remove_env");
   add_constant("process.Command_set_stdio");
   add_constant("process.Command_clear_stdin");
   add_constant("process.Command_spawn");
-  add_pass("process.Command_run", -1);
+  add("process.Command_run", source_contract(Origin::ProcessOutput));
   add_pass("process.Command_output_file", -1);
   add("process.Command_output_file_path", pass_arg_contract(-1));
   {
@@ -732,9 +732,12 @@ std::unordered_map<std::string, Contract> build_contracts() {
 
   // Filesystem sources and path sinks.
   for (const char* name : {"fs.read_text", "fs.read_bytes", "fs.list_dir",
-                           "fs.walk", "fs.read_dir"}) {
+                           "fs.walk", "fs.read_dir",
+                           "fs.File_read_chunk"}) {
     Contract c = source_contract(Origin::FilesystemInput);
-    sink(c, 0, Context::FilesystemPath);
+    if (std::string(name) != "fs.File_read_chunk") {
+      sink(c, 0, Context::FilesystemPath);
+    }
     add(name, c);
   }
   add_constant("fs.current_dir");
@@ -752,7 +755,7 @@ std::unordered_map<std::string, Contract> build_contracts() {
            "fs.create_dir", "fs.create_dir_all", "fs.exists", "fs.is_file",
            "fs.is_dir", "fs.link_count", "fs.metadata", "fs.modified_time_ms",
            "fs.set_readonly", "fs.file_type", "fs.open_file",
-           "fs.File_open", "fs.truncate"}) {
+           "fs.File_open", "fs.File_open_existing", "fs.truncate"}) {
     Contract c = constant_contract();
     sink(c, 0, Context::FilesystemPath);
     add(name, c);
