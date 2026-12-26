@@ -1,4 +1,4 @@
-# NVE Verification Matrix (`1.163-beta`)
+# NVE Verification Matrix (`1.171-beta`)
 
 Status legend: **Implemented** = present and tested; **Rejected** = explicitly
 rejected with a stable diagnostic; **Not implemented** = out of scope for this
@@ -12,10 +12,10 @@ fails closed.
 | Phase 0 | Codebase recon/audit of integer, verification, TIR/MLIR/LLVM strata | Implemented | `reports/nve-1.159-beta.md`, `reports/nve-1.163-beta.md` |
 | Phase 1 | Strict syntax `verify { require e; assert e; ensure e; invariant e; }` | Implemented | `NveContractVerification.*`, `positive/nve_verify_proven_constants`, `positive/nve_contract_*` |
 | Phase 1 | Malformed syntax diagnostics (`NRQ2021`) | Implemented | `nve_verify_syntax_*`, `MalformedVerifyBlocksUseNRQ2021` |
-| Phase 1 | Unsupported modes/clauses (`NRQ2022`) | Rejected | `nve_verify_mode_runtime`, `nve_verify_mode_hybrid`, `nve_verify_clause_reject`, `UnsupportedClausesUseSingleNRQ2022` |
+| Phase 1 | Unsupported modes/clauses (`NRQ2022`) | Rejected | `nve_verify_mode_runtime`, `nve_verify_mode_hybrid`, `nve_reject_mode_*`, `nve_reject_conditional_*`, `nve_reject_forbid_in_verify_*`, `UnsupportedClausesUseSingleNRQ2022`, `NveRejection.UnsupportedForms` |
 | Phase 1 | Condition type/context checks (`NRQ3049`) | Implemented | `nve_verify_non_bool_condition`, `nve_verify_async_*`, `nve_verify_comptime_function`, placement/`old()` fixtures |
 | Phase 1 | `verify` remains contextual keyword | Implemented | `VerifyStaysContextualKeyword`, `positive/nve_verify_identifier_keyword` |
-| Phase 2 | Durable obligation records and canonical manifest | Implemented | `NveVerificationIR.*` unit tests (`NVE-MANIFEST-V2`) |
+| Phase 2 | Durable obligation records and canonical manifest | Implemented | `NveVerificationIR.*` unit tests (`NVE-MANIFEST-V3`) |
 | Phase 2 | TIR table/markers and tamper detection (`NRQ3053`) | Implemented | `NveTirIntegrity.*`, `CallSiteObligationsSurviveLowering` |
 | Phase 2 | MLIR ancestor/per-function attributes and integrity checks | Implemented | `positive/nve_verify_runtime_nonevaluation`, `positive/nve_verify_optimized_ir_o2` |
 | Phase 2 | LLVM named metadata preserved through optimization | Implemented | `positive/nve_verify_optimized_ir_o2`, `positive/nve_verify_debug_ir` |
@@ -34,7 +34,15 @@ fails closed.
 | Phase 4 | Compositional summaries, call propagation, stale/unusable summary handling | Implemented | `nve_contract_call_site_*`, `SummaryCacheReusedAndInvalidated`, `SummaryCacheInvalidationCascadesToDependents`, `nve_contract_call_site_summary_unusable_*` |
 | Phase 4 | External/impure calls and overflow in contracts fail closed | Implemented | `nve_contract_external_call_unsupported`, `nve_contract_impure_call_unsupported`, `nve_contract_overflow_postcondition` |
 | Phase 4 | Overhead controls and benchmark record | Implemented | `benchmarks/nve/README.md`, `benchmarks/nve/results.json` |
-| Constraint | Later-phase features absent | Rejected/absent | No `runtime`/`hybrid`/`assume`/`reject` accepted; no Phase 5 rejection engine or runtime checks |
+| Phase 5 | Strict static rejection syntax `verify { reject P; }` and `reject { forbid P; }` | Implemented | `NveRejection.*`, `positive/nve_reject_clause_proven`, `positive/nve_reject_control_flow` |
+| Phase 5 | Negative-proof semantics: false -> `Proven` + refinement + no runtime code; true -> `forbidden_state`/`NRQ3051`; unknown -> `NRQ3050`; unsupported -> `NRQ3052` | Implemented | `NveRejection.ProvenFalseRefinesStateWithoutRuntimeCode`, `NveRejection.ContradictedForbiddenStateUsesNRQ3051`, `nve_reject_clause_proven`, `nve_reject_unproven`, `nve_reject_unsupported_external` |
+| Phase 5 | Reject placement/type/`old()`/`result`/async/comptime checks (`NRQ3049`, `NRQ2021`) | Implemented | `nve_reject_{type_not_bool,old_invalid,result_invalid,async_context,comptime_context,syntax_missing_semicolon,standalone_empty}` |
+| Phase 5 | Rejection integrated with branches, early returns, unreachable paths, loops, mutation/aliasing, contracts/trust, summaries | Implemented/Conservative | `positive/nve_reject_{control_flow,loop_proven,mutation_tracks_state,contracts_trust,o0_build_and_run,optimized_ir_o2,debug_ir}`, `negative/nve_reject_{loop_unproven,mutation_contradicted,alias_pointer_write_unproven,standalone_contradicted}` |
+| Phase 5 | Reject records survive TIR/MLIR/LLVM under `NVE-MANIFEST-V3`; tamper detection | Implemented | `NveRejection.*`, `NveTirIntegrity.*`, `negative/nve_reject_consistency_{debug,release,o0,o2}` |
+| Phase 5 | Runtime/hybrid/conditional/operation-form rejection rejected, never approximated | Rejected | `negative/nve_reject_{mode_runtime,mode_hybrid,conditional_unsupported,forbid_in_verify_unsupported}`, `NveRejection.UnsupportedForms` |
+| Phase 5 | Conditions must be `bool`; `old()`/`result` invalid; top-level never assumed; trust inherited | Implemented | `NveRejection.*`, `positive/nve_reject_contracts_trust`, `negative/nve_reject_{type_not_bool,old_invalid,result_invalid}` |
+| Phase 5 | Unsupported/unknown never inverted into accepted rejection | Implemented | `NveRejection.UnsupportedFailClosed`, `negative/nve_reject_unsupported_external`, `negative/nve_reject_alias_pointer_write_unproven` |
+| Constraint | Later-phase features absent | Rejected/absent | No `runtime`/`hybrid`/`assume` accepted; no runtime/hybrid/conditional rejection policy, provenance/taint (Phase 6) or runtime checks |
 | Constraint | HMMM+CDMM, ownership, architecture preserved | Implemented | No changes to memory model; pre-existing tests remain available |
 | Constraint | Windows x64 primary; Linux separate; macOS out of scope | Implemented | Windows validation recorded; `TODO_FOR_LINUX.md` updated |
 
@@ -79,12 +87,18 @@ fails closed.
 | Contract overflow | ? | `nve_contract_overflow_postcondition` | Overflow in a contract expression fails `NRQ3050` category `overflow` |
 | Compositional summaries | `nve_contract_call_site_proven`, `nve_contract_call_site_aggregate`, `nve_contract_call_site_dedup_loop`, `nve_contract_call_site_dead_branch` | `nve_contract_call_site_summary_unusable_pre`, `nve_contract_call_site_summary_unusable_post` | Fingerprint-validated cache, dependent invalidation, unusable summaries rejected as proof sources |
 | Contract build-mode consistency | `nve_contract_consistency_release`, `nve_contract_consistency_debug`, `nve_contract_consistency_o0`, `nve_contract_consistency_o2` | `nve_contract_consistency_release_contradicted`, `nve_contract_consistency_debug_contradicted`, `nve_contract_consistency_o0_contradicted`, `nve_contract_consistency_o2_contradicted` | Same result before lowering; contract metadata preserved in optimized IR |
+| Rejection: proven false / refinement | `nve_reject_clause_proven`, `nve_reject_mutation_tracks_state`, `nve_reject_control_flow`, `nve_reject_loop_proven`, `nve_reject_standalone_*` (positive) | — | Predicate false -> `Proven`, state refined `P=false`, zero runtime code |
+| Rejection: contradiction | — | `nve_reject_standalone_contradicted`, `nve_reject_mutation_contradicted`, `nve_reject_clause_proven` (negative) | Predicate true -> `NRQ3051`, category `forbidden_state` |
+| Rejection: unproven/unsupported | — | `nve_reject_unproven`, `nve_reject_loop_unproven`, `nve_reject_unsupported_external`, `nve_reject_alias_pointer_write_unproven` | `NRQ3050`/`NRQ3052`; fail closed, never assumed |
+| Rejection: contracts/trust/summaries | `nve_reject_contracts_trust` | — | Trust inherited as `Assumed`; summary usable only when all reject clauses proven |
+| Rejection: syntax/type/context/policy forms | — | `nve_reject_syntax_missing_semicolon`, `nve_reject_standalone_empty`, `nve_reject_type_not_bool`, `nve_reject_old_invalid`, `nve_reject_result_invalid`, `nve_reject_{async,comptime}_context`, `nve_reject_{mode_runtime,mode_hybrid,conditional_unsupported,forbid_in_verify_unsupported}` | `NRQ2021`/`NRQ2022`/`NRQ3049` with no approximation |
+| Rejection: build-mode consistency | `nve_reject_o0_build_and_run`, `nve_reject_optimized_ir_o2`, `nve_reject_debug_ir` | `nve_reject_consistency_{debug,release,o0,o2}` | Manifest V3 records preserved through TIR/MLIR/LLVM |
 
 ## Platform and build validation
 
 | Platform/config | Status |
 |---|---|
-| Windows x64 MSVC RelWithDebInfo (`check`, `build`, `run`, release/`--debug`, `-O0`, `-O2`) | Validated (see report) |
+| Windows x64 MSVC RelWithDebInfo (`check`, `build`, `run`, release/`--debug`, `-O0`, `-O2`) | Validated (see `reports/nve-1.171-beta.md`) |
 | Linux x86_64 | Not validated in this milestone; deferred in `TODO_FOR_LINUX.md` |
 | macOS | Out of scope / not validated |
 | Other architectures | Not validated |
@@ -99,3 +113,8 @@ fails closed.
 | Unsupported expression/call/value | `Unsupported` | Fails `NRQ3052` |
 | Unreachable path | `Proven` (vacuous, `reachable=false`) | Continues, record retained |
 | Unproven function-entry `require` | `Unproven`, trust `Assumed`, category `assumed_precondition` | Continues as entry assumption; every call site must discharge it; never counted as a proof |
+| Reject predicate proven false | `Proven` (state refined `P=false`, zero runtime code) | Continues |
+| Reject predicate proven true | `Contradicted`, category `forbidden_state` | Fails `NRQ3051` |
+| Reject predicate unknown | `Unproven` | Fails `NRQ3050` |
+| Reject predicate unsupported | `Unsupported` | Fails `NRQ3052` |
+| Reject on unreachable path | `Proven` (vacuous, `reachable=false`) | Continues, record retained |

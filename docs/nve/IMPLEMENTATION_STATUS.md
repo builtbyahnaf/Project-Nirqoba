@@ -1,8 +1,9 @@
-# NVE Implementation Status (`1.163-beta`)
+# NVE Implementation Status (`1.171-beta`)
 
-Milestone: **NVE Milestone 1.163-beta** (Phase 0-4).
+Milestone: **NVE Milestone 1.171-beta** (Phases 0-5; Phase 5 rejection engine).
 Branch: `main`. Target: Windows x64 (`x86_64-pc-windows-msvc`).
-Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 4).
+Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 4)
+-> `1.171-beta` (Phase 5).
 
 ## Phase summary
 
@@ -13,23 +14,31 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
 | 2 | Verification IR preserved through AST -> TIR -> MLIR -> LLVM with integrity checks | Complete; manifest extended to `NVE-MANIFEST-V2` with contract metadata |
 | 3 | Conservative static verification engine and structured diagnostics | Complete for supported subset; documented limitations remain |
 | 4 | Contracts, `old()`, scoped/loop/object-state invariants, mutation-aware postconditions, call-site precondition discharge, compositional summaries | Complete for the supported static subset; unsupported forms fail closed |
-| Later | Runtime verification, hybrid mode, `assume`, `reject`/rejection engine, provenance/taint, policies/effects, proof certificates | Not implemented; deliberately absent |
+| 5 | Rejection engine: `verify { reject P; }`, standalone `reject { forbid P; }`, fail-closed negative proofs, `forbidden_state` diagnostics, trust/summary/refinement integration | Complete for the strict static subset; runtime/hybrid/conditional/operation-form rejection rejected with `NRQ2022`; unsupported forms fail closed |
+| Later | Runtime verification, hybrid mode, `assume`, provenance/taint (Phase 6), policies/effects, proof certificates | Not implemented; deliberately absent |
 
 ## What is implemented
 
 ### Frontend and semantics
 
 - `VerifyStmt`/`VerifyClause` AST nodes (kinds `require`, `assert`, `ensure`,
-  `invariant`) plus `OldExpr`/`ResultExpr`; parser `parse_verify` accepts the
-  four clause kinds with `;`, rejecting empty/malformed forms (`NRQ2021`).
-- Single-diagnostic rejection of `verify runtime`, `verify hybrid` and unknown
-  clauses such as `assume`/`reject` (`NRQ2022`), with balanced block skipping.
-- Contextual `verify` keyword (usable as identifier).
-- `check_verify`: `bool` condition check, rejects comptime and async contexts
-  (`NRQ3049`), rejects nested/loop `ensure`, classifies `invariant` as
-  object-state (`self` method body), loop (direct loop body) or scoped (nested
-  block), rejects function-scope `invariant` without `self`, and enforces
-  `old()`/`result` placement and operand restrictions (`NRQ3049`).
+  `invariant`, `reject`, with standalone-reject flag for
+  `reject { forbid ...; }`) plus `OldExpr`/`ResultExpr`; parser `parse_verify`
+  accepts the five verify clause kinds with `;` and `parse_reject` accepts a
+  standalone `reject { forbid ...; }` block, rejecting empty/malformed forms
+  (`NRQ2021`).
+- Single-diagnostic rejection of `verify runtime`, `verify hybrid`, unknown
+  clauses such as `assume`, `reject runtime/hybrid`, `forbid runtime/hybrid`,
+  conditional `reject/forbid ... if|when`, operation-form `reject` and `forbid`
+  inside `verify` (`NRQ2022`), with balanced block skipping.
+- Contextual `verify` and `reject` keywords (usable as identifiers).
+- `check_verify`: `bool` condition check including reject/forbid, rejects
+  comptime and async contexts (`NRQ3049`), rejects nested/loop `ensure`,
+  classifies `invariant` as object-state (`self` method body), loop (direct
+  loop body) or scoped (nested block), rejects function-scope `invariant`
+  without `self`, enforces reject/forbid placement like local
+  `require`/`assert`, and enforces `old()`/`result` placement and operand
+  restrictions (`NRQ3049`) including their invalidity in reject clauses.
 - `AstPrinter` and comptime/generic-instantiation paths handle `VerifyStmt` and
   the new contract expressions.
 
@@ -37,10 +46,10 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
 
 - `compiler/include/nirqoba/NVE/VerificationIR.h` and
   `compiler/lib/NVE/VerificationIR.cpp`: obligation/function records, four proof
-  states, four obligation kinds, three trust classifications, summary counting,
-  FNV-1a 64-bit digest, percent-encoded canonical manifest
-  (`NVE-MANIFEST-V2`, 24 fields including `contract_id`, `contract_scope`,
-  trust), decoder and manifest comparison.
+  states, five obligation kinds (including `Reject`), three trust
+  classifications, summary counting, FNV-1a 64-bit digest, percent-encoded
+  canonical manifest (`NVE-MANIFEST-V3`, same 24 fields including
+  `contract_id`, `contract_scope`, trust), decoder and manifest comparison.
 - TIR: `OpKind::VerifyObligation`, function verification table,
   `tir::Builder` emission with contract metadata, `tir::Printing` inspection
   comments, `tir::Verifier` table/marker/source/contract consistency checks
@@ -103,46 +112,65 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
   symbol and argument ranges, validated by definition/dependency fingerprints,
   and invalidated (with dependents) when an implementation or contract changes.
   A summary is unusable when any contract/invariant is not proven on every
-  path; call sites do not rely on an unusable summary. Summary results carry
-  return ranges, established contract facts and failure reasons.
+  path, and a summary containing reject clauses is usable only when every
+  reject clause is `Proven`; call sites do not rely on an unusable summary.
+  Summary results carry return ranges, established contract facts and failure
+  reasons.
+- **Rejection engine (Phase 5):** `verify { reject P; }` and
+  `reject { forbid P; }` require `P` (type `bool`) to be **provably false** at
+  the clause point. Predicate false -> `Proven`, state refined with `P=false`,
+  zero runtime code; predicate true -> `Contradicted` category
+  `forbidden_state` and `NRQ3051`; unknown -> `Unproven` (`NRQ3050`);
+  unmodelable/impure/external -> `Unsupported` (`NRQ3052`) preserving the
+  underlying category. Reject clauses use the existing abstract interpreter,
+  ranges, branch refinement, early returns, loops, mutation/alias
+  invalidation, contracts and summaries; unreachable reject clauses are
+  vacuous `Proven` (`reachable=false`); accepted proofs depending on assumed
+  preconditions inherit trust `Assumed`; reject clauses never receive the
+  top-level `require` assumption exemption. Diagnostics use
+  `reject obligation '...'` wording and guidance.
 - **Overhead controls:** functions without clauses skip contract collection,
   scope frames, deferred contract state and entry snapshots; precondition
   results are cached; summaries are reused across call sites; `old()` uses an
   abstract snapshot rather than an object copy.
-- `Diagnostics/Diagnostic.h`: codes `NRQ2021`, `NRQ2022`, `NRQ3049`-`NRQ3053`.
+- `Diagnostics/Diagnostic.h`: codes `NRQ2021`, `NRQ2022`, `NRQ3049`-`NRQ3053`
+  (including `NRQ3051` category `forbidden_state` for rejected forbidden states).
 
 ### Tests
 
-- Unit suite `tests/unit/nve_test.cpp`: 75 tests in `NveIntegerDomain`,
+- Unit suite `tests/unit/nve_test.cpp`: 91 tests in `NveIntegerDomain`,
   `NveVerificationIR`, `NveStaticVerifier`, `NveContractVerification`,
-  `NveTirIntegrity` suites, wired into `tests/CMakeLists.txt`, including
-  contract identities, trust, `old()`/`result`, invariants, call-site
-  discharge, summary cache reuse/invalidation and dependency cascade.
-- Integration fixtures: 39 positive and 71 negative `nve_*` fixtures under
-  `tests/integration/{positive,negative}` (including 19 positive and 32
-  negative `nve_contract_*` fixtures) covering preconditions (valid,
-  contradicted, assumed, deduplicated), postconditions (valid, contradicted,
-  multiple/early returns, branch merge, mutation, `old()` scalar/aggregate),
-  scoped/loop/object-state invariants (positive and base/preservation/continue/break/exit
-  failures), aliasing/mutable refs, external/impure calls, overflow,
-  placement/malformed/`old()` validation, call-site propagation, summary
-  unusable cases, release/debug/`-O0`/`-O2` consistency, plus all earlier
-  `nve_verify_*` syntax, sema, range, summary, IR metadata and runtime
-  non-evaluation coverage.
+  `NveTirIntegrity` and `NveRejection` suites, wired into
+  `tests/CMakeLists.txt`, including contract identities, trust, `old()`/`result`,
+  invariants, call-site discharge, summary cache reuse/invalidation,
+  dependency cascade, manifest V3 roundtrip/tamper, rejection outcome
+  inversion, branch refinement, standalone forbid blocks, mutation/aliasing,
+  loops, contracts/trust, summaries, unsupported/conditional forms and
+  async/comptime/type/context validation.
+- Integration fixtures: 47 positive and 92 negative `nve_*` fixtures under
+  `tests/integration/{positive,negative}` (including 8 positive and 21 negative
+  `nve_reject_*` fixtures) covering rejection proven/unproven/contradicted/
+  unsupported outcomes, standalone reject blocks, control flow/early returns/
+  unreachable paths, loops, mutation/aliasing invalidation, contracts/trust,
+  summaries, unsupported/conditional modes, malformed syntax, type/context/
+  `old()`/`result`, async/comptime, TIR markers and `NVE-MANIFEST-V3`
+  consistency at debug/release/`-O0`/`-O2`, plus all earlier `nve_verify_*`
+  and `nve_contract_*` coverage.
 
 ### Benchmarks and documentation
 
 - `benchmarks/nve/` compile-time and peak-memory harness comparing the
-  `1.155-beta` baseline compiler (`1a86180b`) with this milestone on ordinary,
-  verified, contract-heavy and call-heavy corpora (median of seven runs and
-  peak working set), with measurements in `results.json` and methodology in
-  its README.
+  `1.155-beta` baseline compiler (`1a86180b`) and the previous `1.163-beta`
+  record with this milestone on ordinary, verified, contract-heavy and
+  call-heavy corpora (median of seven runs and peak working set), with
+  historical measurements in `results.json`, milestone measurements in
+  `results-1.171-beta.json`, and methodology in its README.
 - Required documentation: `docs/nve/ARCHITECTURE.md`, `THREAT_MODEL.md`,
   `SEMANTICS.md`, `IMPLEMENTATION_STATUS.md`, `VERIFICATION_MATRIX.md`;
   roadmap implementation status; `docs/TODO.md`, `TODO_FOR_LINUX.md`,
-  `docs/VERSION_LOG_v2.md`; phase report `reports/nve-1.163-beta.md`.
+  `docs/VERSION_LOG_v2.md`; phase report `reports/nve-1.171-beta.md`.
 
-## Known limitations (not defects against `1.163-beta` scope)
+## Known limitations (not defects against `1.171-beta` scope)
 
 The verifier is deliberately conservative. The following are **not** proven in
 this milestone and fail compilation with `NRQ3050`/`NRQ3052`, or are documented
@@ -168,13 +196,18 @@ trust assumptions:
 - `old()` only accepts trackable state paths at function entry; nested `old()`,
   `result` inside `old()`, and arbitrary expression copies are rejected.
 - Recursive calls are not summarised; summaries are per compilation unit.
-- Unreachable paths are vacuous (recorded, not an error) by design.
+- Unreachable paths — including unreachable reject clauses — are vacuous
+  (recorded, not an error) by design.
+- Rejection is strictly static and supports only `verify { reject P; }` and
+  standalone `reject { forbid P; }`. Runtime/hybrid/conditional/operation-form
+  rejection is rejected (`NRQ2022`), not modeled; there is no runtime policy
+  engine, counterexample witness or proof certificate.
 
 ## Explicitly absent (future NVE phases)
 
-`verify runtime`, `verify hybrid`, `assume`, `reject` and the Phase 5 rejection
-engine/runtime enforcement, provenance and taint tracking, security
-policies/capabilities/effects, machine-checkable proof certificates, verified
-lowering, advanced concurrency/termination/liveness reasoning, SMT/theorem
-proving, cross-module summary persistence beyond link-symbol declaration maps,
-and native Linux validation.
+`verify runtime`, `verify hybrid`, `assume`, runtime/hybrid/conditional
+rejection policies, runtime enforcement, provenance and taint tracking
+(Phase 6), security policies/capabilities/effects, machine-checkable proof
+certificates, verified lowering, advanced concurrency/termination/liveness
+reasoning, SMT/theorem proving, cross-module summary persistence beyond
+link-symbol declaration maps, and native Linux validation.
