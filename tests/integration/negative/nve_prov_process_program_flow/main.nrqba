@@ -1,0 +1,7 @@
+import process;
+
+int function main() {
+    let result.Result<process.Command, int> made =
+        process.Command.new(input());
+    return 0;
+}
