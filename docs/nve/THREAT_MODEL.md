@@ -62,33 +62,49 @@ control of the compiler executable.
 | T5 | Unsupported/unknown value silently widens into a proof through mutation, merges, aliasing or contract refinement | `VarState` carries unsupported category/reason through assignments, path writes, eval and branch joins; pointer writes invalidate address-taken facts (`mutation_invalidated`); pointer/mutable-ref contract access is unsupported; unknown arithmetic yields `Top` with overflow/divzero reasons | `nve_verify_adversarial_assert_after_unsupported`, `nve_verify_unsupported_merge_propagation`, `nve_contract_alias_pointer_write`, `nve_contract_mutable_ref_unsupported`, unproven overflow/divzero fixtures |
 | T6 | Arithmetic overflow/underflow/division-by-zero hidden by algebra or wrapping in a contract | Interval arithmetic checks every representable input; any possible wrap or zero divisor makes the relation unproven with category `overflow` or `division_by_zero`; narrow casts that may truncate are unproven | `NveIntegerDomain.*`, `nve_verify_adversarial_overflow_rewrite`, `nve_verify_unproven_overflow_*`, `nve_contract_overflow_postcondition` |
 | T7 | Function summary lies, is stale after a definition/contract change, or hides an unproven obligation | Summaries cover only pure scalar user functions with bodies, reject externs/comptime/pointers/aggregates/impure operations, are validated by definition/dependency fingerprints with dependent invalidation, and become unusable when a contract/invariant is not proven on every return; unusable summaries cannot discharge call-site preconditions | `nve_verify_unsupported_impure_summary`, `nve_contract_call_site_summary_unusable_pre/post`, `SummaryCacheReusedAndInvalidated`, `SummaryCacheInvalidationCascadesToDependents`, `SummaryUnusableWhenContractNotProvenForArguments` |
-| T8 | Obligations removed, reordered or altered in TIR/MLIR/LLVM | TIR verifier checks table/marker pairing (`NRQ3053`); canonical manifest with FNV-1a digest and percent-encoded fields is re-derived and compared at TIR, MLIR translation, MLIR optimization, MLIR lowering, LLVM translation and LLVM optimization/LTO | `NveTirIntegrity.*`, `NveVerificationIR.*` |
-| T9 | Build mode or optimization level changes acceptance | Verification completes before lowering; the same static result is used for `check`, `build`, `run`, debug/release and `-O0`/`-O2`; manifest persists in optimized IR | `positive/nve_verify_runtime_*`, `positive/nve_verify_optimized_ir_o2`, `positive/nve_verify_debug_ir`, `negative/nve_verify_optimization_*`, `negative/nve_verify_debug_build_contradicted` |
+| T8 | Obligations, contract identity, scope or trust removed, reordered or altered in TIR/MLIR/LLVM | TIR verifier checks table/marker pairing and contract metadata (`NRQ3053`); canonical manifest `NVE-MANIFEST-V2` with FNV-1a digest and percent-encoded fields (24 per record) is re-derived and compared at TIR, MLIR translation, MLIR optimization, MLIR lowering, LLVM translation and LLVM optimization/LTO | `NveTirIntegrity.*`, `NveVerificationIR.*`, `CallSiteObligationsSurviveLowering` |
+| T9 | Build mode or optimization level changes acceptance | Verification completes before lowering; the same static result is used for `check`, `build`, `run`, release/debug and `-O0`/`-O2`; manifest persists in optimized IR | `positive/nve_verify_runtime_*`, `positive/nve_contract_consistency_*`, `negative/nve_contract_consistency_*_contradicted` |
 | T10 | Diagnostics hide why a proof failed or mislead a fix | Each failure carries a stable code (`NRQ3050`/`NRQ3051`/`NRQ3052`), location, original expression, proof status, failure category, rule, inferred values, explanation and suggestion; contradicted vs unproven vs unsupported use distinct codes | `NveStaticVerifier.*`, diagnostic assertions throughout negative fixtures |
-| T11 | Programs without `verify` blocks break or gain spurious failures | Empty manifest is always emitted and checked; programs without obligations compile and run normally with no runtime NVE behaviour | `positive/nve_verify_no_obligations` |
-| T12 | Malformed manifests accepted or compared loosely | `decode_manifest` checks header version, digest, field count and percent-decoding; `compare_manifests` reports missing/extra/changed; tampered manifests are rejected | `NveVerificationIR.ManifestDetectsTamperingAndMalformedInput`, `CompareManifestsReportsMissingExtraChanged` |
+| T11 | Programs without `verify` blocks break, gain spurious failures, or pay contract-processing cost | Empty manifest is always emitted and checked; contract collection, scope frames, deferred contract state and entry snapshots are skipped for functions with no clauses; programs without obligations compile and run normally with no runtime NVE behaviour | `positive/nve_verify_no_obligations`, `OrdinaryFunctionRecordsNoContractObligations`, `benchmarks/nve/results.json` |
+| T12 | Malformed manifests accepted or compared loosely | `decode_manifest` checks header version (`NVE-MANIFEST-V2`), digest, 24-field count and percent-decoding; `compare_manifests` reports missing/extra/changed; tampered manifests are rejected | `NveVerificationIR.ManifestDetectsTamperingAndMalformedInput`, `CompareManifestsReportsMissingExtraChanged` |
+| T13 | An assumed precondition or assumed-dependent proof is presented as proven, or a callee precondition is skipped by its caller | Entry `require` that is unproven is recorded `Unproven` with trust `Assumed` and category `assumed_precondition`; proofs depending on it inherit trust `Assumed`; direct call sites discharge function-scope preconditions and record call-site obligations sharing the clause `contract_id`; callee-local preconditions are internal, not caller assumptions; method/receiver and indirect calls are explicitly documented as not discharged at the call site and remain `Assumed` | `AssumedPreconditionPropagatesTrustToDependentProof`, `CallSitePreconditionProvenAndLinkedToClause`, `CallSitePreconditionContradictedAtCaller`, `CallSiteSkipsCalleeLocalPrecondition`, `nve_contract_call_site_local_precondition_fail` |
+| T14 | A postcondition or invariant is checked on only one return path or against mutated state using stale entry facts | `ensure` and object invariants are deferred and merged over every applicable successful return path; loop/scoped invariant checks cover base/preservation/break/exit and abrupt exits; `old()` reads an immutable entry snapshot while bare names read the current path state | `PostconditionProvenOnEveryReturnPath`, `PostconditionContradictedOnOneReturnPath`, `ObjectInvariantCheckedOnEveryReturn`, `LoopInvariantBasePreservationAndBreak`, `ScopedInvariantCheckedAtDeclarationAndExit`, `nve_contract_*_fail` |
 
 ## Explicit non-goals and limits
 
-- **No runtime enforcement.** NVE `1.159-beta` never inserts checks. A condition
-  that cannot be proven statically is a compile-time error, not a runtime check.
-- **No provenance or taint tracking**, security policies, reject clauses,
-  contracts, `assume`/`ensure`/`invariant`, or external proof certificates.
-- **No memory-safety proof.** Pointer dereferences, indexing, object ownership,
-  borrowing, allocation lifetimes and aggregate contents are rejected as
-  unsupported in obligations rather than modelled.
-- **No cross-function invariant or loop-invariant inference.** Summaries cover
-  pure scalar calls with exact ranges; dynamic loops generally leave values
-  unknown. Constant-bounded loops with exact iterations can be analysed.
+- **No runtime enforcement.** NVE `1.163-beta` never inserts checks. A condition
+  that cannot be proven statically is a compile-time error, not a runtime check
+  or rejection.
+- **No provenance or taint tracking**, security policies/capabilities/effects,
+  `assume`, `reject`, Phase 5 rejection engine, or external proof certificates.
+- **No memory-safety proof.** Pointer dereferences, dynamic indexing, mutable
+  reference field access, object ownership, borrowing, allocation lifetimes and
+  aggregate contents not represented as tracked state paths are rejected as
+  unsupported in obligations rather than modelled. Mutation through pointers
+  invalidates local facts conservatively.
+- **No deep or arbitrary `old()`.** `old()` is limited to trackable state paths
+  at function entry and reads a shallow abstract snapshot; nested `old()`,
+  `result` inside `old()`, and copying arbitrary expressions or heap objects are
+  rejected.
+- **Limited compositionality.** Summaries are pure-scalar, per compilation unit,
+  fingerprinted and invalidated; method/receiver and indirect calls do not
+  discharge preconditions at call sites, and recursive calls are not
+  summarised. Unproven contracts make a summary unusable rather than being
+  trusted.
+- **No cross-function invariant or loop-invariant inference.** Explicit loop,
+  scoped and object-state invariants are checked; dynamic loops generally leave
+  values unknown unless the domain can establish the invariant. Termination,
+  liveness and concurrency reasoning are absent.
 - **Nullability and string/array length support is deliberately narrow.**
   `@Nullable` nullness is not yet refined by guards, fixed-array `.length` is a
   type error (`NRQ3015`), and variable `.length` is unproven; string literal
   `.length` is proven.
 - **FFI and external functions are unverified.** Any call with no body is
   `unsupported/unverified_call` unless it is a recognised builtin with an exact
-  model.
+  model; external/impure calls in contract paths are unsupported.
 - **Windows x64 only.** Linux is not validated for this milestone; macOS is out
   of scope. `TODO_FOR_LINUX.md` records the deferred work.
-- **Residual risk:** a defect in the verifier's modeling of an expression or in
-  the integrity checks is a correctness bug, not a designed bypass; unit,
-  integration, adversarial and integrity tests are the current evidence.
+- **Residual risk:** a defect in the verifier's modeling of an expression,
+  contract scoping/caching, or the integrity checks is a correctness bug, not a
+  designed bypass; unit, integration, adversarial and integrity tests are the
+  current evidence.
