@@ -409,7 +409,7 @@ TEST(CliTest, ParsesLinkLibAndLinkArgFlags) {
                           "--link-arg=/OPT:REF"};
     CommandLineOptions opts;
     std::string err;
-    ASSERT_TRUE(parse_command_line(11, argv, opts, err));
+    ASSERT_TRUE(parse_command_line(12, argv, opts, err));
     ASSERT_EQ(opts.link_libs.size(), 2u);
     ASSERT_EQ(opts.link_libs[0], "user32");
     ASSERT_EQ(opts.link_libs[1], "gdi32.lib");
