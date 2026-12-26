@@ -1,0 +1,7 @@
+import net;
+
+int function main() {
+    let result.Result<net.TcpStream, net.NetError> made =
+        net.tcp_connect("127.0.0.1", input().length);
+    return 0;
+}
