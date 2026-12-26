@@ -1,35 +1,68 @@
-# NVE Semantics (`1.159-beta`)
+# NVE Semantics (`1.163-beta`)
 
-This document defines the syntax, typing, proof states, abstract evaluation
-rules and diagnostic contract of strict static verification in NVE
-`1.159-beta`.
+This document defines the syntax, typing, proof states, trust classification,
+abstract evaluation rules and diagnostic contract of strict static verification
+with contracts and invariants in NVE `1.163-beta`.
 
-## 1. Surface syntax
+NVE remains a **strict static verification** system. Contracts and invariants
+are checked at compile time and are never emitted as runtime checks, runtime
+rejections or assumptions about unverified conditions.
 
-`verify` is a statement and a contextual keyword. Only the strict static block
-form is accepted:
+## 1. Surface syntax and placement
+
+`verify` is a statement and a contextual keyword. The strict static block form
+is accepted with four clause kinds:
 
 ```
 verify-statement ::= "verify" "{" verify-clause+ "}"
-verify-clause    ::= ("require" | "assert") expression ";"
+verify-clause    ::= ("require" | "assert" | "ensure" | "invariant")
+                     expression ";"
 ```
 
-Rules:
+Rules common to all clauses:
 
 - At least one clause is required; an empty block is `NRQ2021`.
-- Only `require` and `assert` are accepted.
+- Only `require`, `assert`, `ensure` and `invariant` are accepted.
 - Every clause condition must end with `;` (`NRQ2021`).
 - `verify runtime { ... }` and `verify hybrid { ... }` are explicitly rejected
   with `NRQ2022` (single diagnostic, no cascading parser errors).
-- Other clause keywords (`assume`, `ensure`, `invariant`, `reject`, ...) are
-  rejected with `NRQ2022`.
+- `assume` and `reject`, and any other clause keyword, are rejected with
+  `NRQ2022`; they are not accepted merely to parse them.
 - `verify` may be used as an ordinary identifier elsewhere in a program.
-- A `verify` block is not permitted in an `async` function (top-level or nested)
-  or in a `comptime` function (`NRQ3049`).
+- A `verify` block is not permitted in an `async` function (top-level or
+  nested) or in a `comptime` function (`NRQ3049`).
 
-`require` and `assert` both express mandatory obligations. In `1.159-beta`
-neither is an assumption and neither triggers runtime behaviour; both must be
-proven. The distinction is preserved in obligation records and diagnostics.
+Placement depends on the clause kind and on the block role:
+
+- A `verify` block written directly in a function body has role
+  *function body*. `require` and `assert` there are function-scope clauses.
+- `ensure` is only valid in a function-body `verify` block. In a nested block
+  or loop body it reports `NRQ3049` rather than being silently checked at the
+  wrong point.
+- `invariant` uses the block role to select its scope:
+  - directly in a method body with a `self` receiver: an **object-state
+    invariant**;
+  - directly in a loop body: a **loop invariant**;
+  - in a nested block: a **scoped invariant**.
+  A function-body `invariant` in a function without `self` is rejected with
+  `NRQ3049` (use a nested block for a scoped invariant).
+- `require`/`assert` in a loop body or nested block are checked in that local
+  scope; they are not function entry preconditions or exit postconditions.
+
+`old(...)` and `result` are restricted to the clauses where their meaning is
+well defined:
+
+- `old(expression)` is only valid in an `ensure` postcondition or an
+  object-state `invariant`; elsewhere it reports `NRQ3049`.
+- The operand of `old(...)` must be a trackable state path: a variable, a
+  field access, or a fixed-array constant index rooted at a variable. Nested
+  `old(old(...))` and `result` inside `old(...)` are rejected (`NRQ3049`).
+- `result` is only valid in an `ensure` postcondition and only in a non-void
+  function (`NRQ3049`).
+
+Omitting `assume` is deliberate: no source construct can introduce a proof
+fact. Preconditions are the only entry assumptions, and they are recorded with
+trust classification `Assumed`, never as `Proven`.
 
 ## 2. Typing rules
 
@@ -37,13 +70,15 @@ proven. The distinction is preserved in obligation records and diagnostics.
   offending keyword and condition type.
 - Clauses are type-checked as part of the enclosing function before verification.
 - `verify` blocks are checked in runtime function bodies only.
+- `old(...)` preserves the type of its operand and `result` has the enclosing
+  function's return type; conditions still have to be `bool`.
 - Conditions are never evaluated at runtime, so expression side effects inside a
   condition (calls, writes) are not permitted to become proof facts: impure or
   unverified calls are classified `unsupported`.
 
-## 3. Proof states
+## 3. Proof states and trust classification
 
-Exactly four states exist:
+Exactly four proof states exist:
 
 | State | Meaning | Diagnostic |
 |---|---|---|
@@ -52,17 +87,36 @@ Exactly four states exist:
 | `Unproven` | The condition may be true or false given the available facts | `NRQ3050` |
 | `Unsupported` | The condition contains an expression, call or statement outside the supported verification subset, or comes from such a value | `NRQ3052` |
 
-There is no `Assumed`, `Runtime`, `Unknown`, `Timeout` or `Warning` state.
+There is no `Runtime`, `Unknown`, `Timeout` or `Warning` state. Trust is stored
+separately from proof state so an assumption can never look like a proof:
 
-**Strictness law:** compilation succeeds only when every `require` and `assert`
-in every function is `Proven`. An `Unproven` or `Unsupported` obligation never
-degrades into `Proven`; an `Unsupported` value is never treated as satisfying a
-predicate, even under negation.
+- `Verified`: established by the static engine, or depending only on verified
+  obligations.
+- `Assumed`: a function-entry precondition that the analysis cannot establish
+  from the function's own body, or a proof that depends on such an assumption.
+  Every non-method call site of that function must still discharge the
+  precondition (see section 6); a caller that fails to do so is rejected.
+- `External`: reserved for an external/unverified boundary; external calls are
+  rejected in contract expressions rather than trusted.
+
+A `require` that is `Contradicted` at its declaration point always fails with
+`NRQ3051`. A top-level function precondition that is `Unproven` at entry is
+recorded as `Unproven` with trust `Assumed` (rule `precondition_assumed`) and
+the clause becomes an entry fact for the function body; it is not reported as a
+proof and does not exempt callers. In particular, an uncalled function still
+records the assumption in its verification table and manifest.
+
+**Strictness law:** compilation succeeds only when every reachable obligation
+that is not an assumed function-entry precondition is `Proven`, and every call
+site discharges the callee's signalable preconditions. An `Unproven` or
+`Unsupported` obligation never degrades into `Proven`; an `Unsupported` value is
+never treated as satisfying a predicate, even under negation.
 
 Obligations on statically unreachable paths (for example after a proven false
 branch guard, or after a function summary establishes an unreachable call) are
 recorded with `reachable = false` and `state = Proven` (vacuously), preserving a
-durable record of the clause.
+durable record of the clause. An assumed precondition on an unreachable path is
+not silently turned into a verified proof.
 
 ## 4. Abstract values
 
