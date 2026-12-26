@@ -1,0 +1,6 @@
+int function f() {
+    verify { reject result == 0; }
+    return 1;
+}
+
+int function main() { return f(); }
