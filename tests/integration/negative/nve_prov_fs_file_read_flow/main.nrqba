@@ -1,0 +1,24 @@
+import fs;
+import list;
+import string;
+
+int function main() {
+    let result.Result<fs.File, int> opened = fs.File.open_existing("fixtures/payload.bin");
+    switch (opened) {
+        case Result.Ok(fs.File file_value): {
+            var fs.File file = file_value;
+            let result.Result<list.List<uint8>, int> chunk = file.read_chunk(16);
+            switch (chunk) {
+                case Result.Ok(list.List<uint8> bytes_value): {
+                    var list.List<uint8> bytes = bytes_value;
+                    let uint8 first = list.list_get<uint8>(&bytes, 0);
+                    fs.remove_file(string.from_int(first as int));
+                    return 0;
+                }
+                case Result.Err(int code): { return 0; }
+            }
+        }
+        case Result.Err(int code): { return 0; }
+    }
+    return 0;
+}

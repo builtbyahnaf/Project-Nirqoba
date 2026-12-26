@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3060",
+  "expect_stderr_contains": [
+    "provenance violation",
+    "filesystem input source",
+    "fs.File_read_chunk",
+    "fs.remove_file",
+    "without a filesystem path sanitizer"
+  ]
+}
