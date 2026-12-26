@@ -9,7 +9,6 @@
 
 #include "input_internal.h"
 
-#ifndef _WIN32
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -17,9 +16,6 @@
 #include <poll.h>
 #include <termios.h>
 #include <unistd.h>
-#else
-#error "input_linux.cpp is only compiled for Linux targets"
-#endif
 
 #include <mutex>
 #include <new>
