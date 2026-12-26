@@ -1,0 +1,7 @@
+import http;
+
+int function main() {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create("GET", input());
+    return 0;
+}
