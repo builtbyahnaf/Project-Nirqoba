@@ -1,15 +1,23 @@
-# NVE Compile-Time and Memory Benchmark (`1.163-beta`)
+# NVE Compile-Time and Memory Benchmark (`1.163-beta` / `1.171-beta`)
 
-This benchmark compares the `1.163-beta` candidate compiler (NVE Phase 4:
-contracts, `old()`, invariants, and compositional summaries) against the
+This benchmark compares the candidate compiler (NVE Phase 4 contracts in
+`1.163-beta`; Phase 5 rejection engine in `1.171-beta`) against the
 `1.155-beta` baseline (commit `1a86180b`) for compilation time and peak process
-working set. It measures ordinary code without `verify` blocks plus three
-verification corpora of increasing contract complexity.
+working set. It measures ordinary code without `verify` blocks plus four
+verification corpora of increasing contract/policy complexity.
+
+Historical measurements:
+
+- `results.json`: `1.163-beta` candidate versus the `1.155-beta` baseline
+  (Phase 4 corpora, median of 7 runs).
+- `results-1.171-beta.json`: `1.171-beta` candidate versus the same `1.155-beta`
+  baseline (Phase 4 corpora plus the new reject-heavy corpus, median of 11 runs
+  with 2 warmups because the shared host showed multi-run timing noise).
 
 ## Corpora
 
-`run_benchmark.py` generates four fixed source files; SHA-256 digests and
-function/obligation counts are recorded in `results.json`.
+`run_benchmark.py` generates five fixed source files; SHA-256 digests and
+function/obligation counts are recorded in the results JSON.
 
 1. **Ordinary** (`baseline_program`): 120 scalar functions with arithmetic,
    branches, mutation, and constant-bounded loops, plus `main`. No `verify`
@@ -24,6 +32,12 @@ function/obligation counts are recorded in `results.json`.
    `leaf_*` functions and 60 `mid_*` functions that call them. `main` calls
    every `mid_*` twice, so callee summaries are computed once and reused across
    call sites (540 obligations including call sites).
+5. **Reject-heavy** (`reject_heavy_program`, added for `1.171-beta`): the same
+   function bodies as the contract-heavy corpus, each with two `reject`
+   clauses and one standalone `reject { forbid ...; }` clause over a locally
+   known constant (360 rejection obligations). All predicates are provably
+   false at their clause points, so the corpus measures accepted rejection
+   analysis and manifest V3 handling without any runtime code.
 
 The same generated source is used for every compiler and repetition.
 
@@ -37,6 +51,8 @@ The same generated source is used for every compiler and repetition.
   candidate only.
 - `call_heavy_program_check` and `call_heavy_program_build_o2_ir`: candidate
   only.
+- `reject_heavy_program_check` and `reject_heavy_program_build_o2_ir`:
+  candidate only.
 
 The `check` workload is `nirqoba check <source>`. The build workload is
 `nirqoba build <source> --out-dir <tmp> --emit=llvm-raw -O2`. The baseline
@@ -54,10 +70,13 @@ compiler predates NVE and cannot compile the verification corpora.
   Both the median and the overall peak across samples are recorded.
 - stdout is written to a temporary file; for `build --emit=llvm-raw` its SHA-256
   is recorded to check that repeated runs emit the same IR.
-- Results are written to `benchmarks/nve/results.json`. Values depend on the
-  host, build configuration, and background load; treat `results.json` as the
-  measured record for this milestone on this machine, not as a portable
-  performance guarantee. Single-run host noise can exceed small differences.
+- Results are written to the path given by `--out` (default
+  `benchmarks/nve/results.json`; use `benchmarks/nve/results-1.171-beta.json`
+  for the Phase 5 milestone). Values depend on the host, build configuration,
+  and background load; treat the JSON as the measured record for that milestone
+  on this machine, not as a portable performance guarantee. Single-run host
+  noise can exceed small differences (the `1.171-beta` run used 11 repetitions
+  and 2 warmups for this reason).
 - Soundness is never traded for performance: verification skips contract
   processing for code without `verify` blocks, but every obligation in a
   contract-bearing function is still discharged or reported.
@@ -71,7 +90,7 @@ the repository root:
 python benchmarks/nve/run_benchmark.py `
   --baseline ..\nirqoba-baseline-1155\build\msvc-dev\bin\nirqoba.exe `
   --candidate build\msvc-dev\bin\nirqoba.exe `
-  --out benchmarks/nve/results.json
+  --out benchmarks/nve/results-1.171-beta.json
 ```
 
 The script exits non-zero if a compiler is missing, a workload fails, or it is
