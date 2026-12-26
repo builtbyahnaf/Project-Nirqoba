@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "nirqoba/Diagnostics/Diagnostic.h"
@@ -51,39 +52,61 @@ fs::path canonical_root(const Manifest& manifest) {
   return ec ? manifest.root : canonical;
 }
 
-// A library directory's sibling `.nrqba` files are its package submodules:
+// A library directory's `.nrqba` files are its package submodules:
 // `lib/nirqoba_graphics/core.nrqba` is reachable as `nirqoba_graphics.core`
-// when the library publishes `nirqoba_graphics`. Mappings are sorted by file
-// name so the graph is deterministic and independent of directory iteration.
+// when the library publishes `nirqoba_graphics`, and files in nested
+// directories keep every path segment: `lib/pkg/sub/leaf.nrqba` is
+// `pkg.sub.leaf`. The walk is bounded like the module-directory search and
+// sorted so the graph is deterministic and independent of directory iteration.
+void collect_submodule_files(const fs::path& directory, const string& prefix,
+                             const fs::path& library, int depth,
+                             vector<pair<string, fs::path>>& modules_out) {
+  if (depth > 8 || !fs::is_directory(directory)) return;
+  vector<fs::path> entries;
+  error_code ec;
+  for (const auto& entry : fs::directory_iterator(directory, ec)) {
+    if (ec) break;
+    entries.push_back(entry.path());
+  }
+  sort(entries.begin(), entries.end());
+  for (const fs::path& path : entries) {
+    error_code entry_ec;
+    if (fs::is_directory(path, entry_ec)) {
+      const string segment = path.filename().string();
+      if (segment.empty() || segment == "." || segment == "..") continue;
+      collect_submodule_files(path, prefix + "." + segment, library,
+                              depth + 1, modules_out);
+      continue;
+    }
+    if (!fs::is_regular_file(path, entry_ec)) continue;
+    if (path.extension() != ".nrqba") continue;
+    if (path == library) continue;
+    const string stem = path.stem().string();
+    if (stem.empty()) continue;
+    // A direct sibling named after the package would map to `pkg.pkg` and
+    // duplicate the package root, so it stays unregistered like before.
+    if (depth == 0 && stem == prefix) continue;
+    modules_out.emplace_back(prefix + "." + stem, path);
+  }
+}
+
 void add_submodule_mappings(const string& package_name,
                             const fs::path& library,
                             vector<ProjectModule>& modules) {
   const fs::path directory = library.parent_path();
   if (!fs::is_directory(directory)) return;
-  vector<fs::path> files;
-  error_code ec;
-  for (const auto& entry : fs::directory_iterator(directory, ec)) {
-    if (ec) break;
-    const fs::path file = entry.path();
-    error_code file_ec;
-    if (!fs::is_regular_file(file, file_ec)) continue;
-    if (file.extension() != ".nrqba") continue;
-    if (file == library) continue;
-    files.push_back(file);
-  }
+  vector<pair<string, fs::path>> files;
+  collect_submodule_files(directory, package_name, library, 0, files);
   sort(files.begin(), files.end());
-  for (const fs::path& file : files) {
-    const string stem = file.stem().string();
-    if (stem.empty() || stem == package_name) continue;
+  for (const auto& [name, file] : files) {
     bool exists = false;
     for (const ProjectModule& module : modules) {
-      if (module.name == package_name + "." + stem && module.file == file) {
+      if (module.name == name && module.file == file) {
         exists = true;
         break;
       }
     }
-    if (!exists)
-      modules.push_back(ProjectModule{package_name + "." + stem, file});
+    if (!exists) modules.push_back(ProjectModule{name, file});
   }
 }
 
