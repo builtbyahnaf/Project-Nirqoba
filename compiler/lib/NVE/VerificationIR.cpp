@@ -11,7 +11,7 @@ namespace nve {
 
 namespace {
 
-constexpr const char* kManifestVersion = "NVE-MANIFEST-V2";
+constexpr const char* kManifestVersion = "NVE-MANIFEST-V3";
 
 bool is_unreserved(unsigned char c) {
   return std::isalnum(c) != 0 || c == '_' || c == '.' || c == '-';
@@ -122,6 +122,7 @@ std::string obligation_kind_name(ObligationKind kind) {
     case ObligationKind::Assert: return "assert";
     case ObligationKind::Ensure: return "ensure";
     case ObligationKind::Invariant: return "invariant";
+    case ObligationKind::Reject: return "reject";
   }
   return "assert";
 }
@@ -148,6 +149,7 @@ bool parse_obligation_kind(const std::string& text, ObligationKind& kind) {
   if (text == "assert") { kind = ObligationKind::Assert; return true; }
   if (text == "ensure") { kind = ObligationKind::Ensure; return true; }
   if (text == "invariant") { kind = ObligationKind::Invariant; return true; }
+  if (text == "reject") { kind = ObligationKind::Reject; return true; }
   return false;
 }
 
@@ -300,7 +302,8 @@ bool decode_manifest(const std::string& manifest,
     const std::string record = records.substr(
         start, semicolon == std::string::npos ? std::string::npos : semicolon - start);
     const std::vector<std::string> fields = split_fields(record);
-    // O + 23 fields = 24 entries (V2 adds contract identity, scope, trust).
+    // O + 23 fields = 24 entries (V2 added contract identity, scope and trust;
+    // V3 adds the reject obligation kind without changing the field layout).
     if (fields.size() != 24 || fields[0] != "O") return false;
     Obligation obligation;
     obligation.function_symbol = percent_decode(fields[1]);

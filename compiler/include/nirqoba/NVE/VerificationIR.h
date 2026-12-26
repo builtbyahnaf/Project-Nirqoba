@@ -33,6 +33,7 @@ enum class ObligationKind {
   Assert,
   Ensure,
   Invariant,
+  Reject,
 };
 
 // How an obligation or contract claim is justified:
@@ -47,7 +48,8 @@ enum class TrustClassification {
 };
 
 // One verification obligation. Field names are part of the durable manifest
-// encoding; add new fields at the end and bump the manifest version.
+// encoding; add new fields or obligation kinds at the end and bump the manifest
+// version.
 struct Obligation {
   std::uint64_t id = 0;
   ObligationKind kind = ObligationKind::Assert;
