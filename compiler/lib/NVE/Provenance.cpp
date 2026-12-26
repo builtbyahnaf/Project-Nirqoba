@@ -3012,9 +3012,14 @@ Provenance ProvenanceEngine::Impl::Analyzer::eval_call(const CallExpr& call,
   if (external) {
     for (std::size_t i = 0; i < call.arguments().size(); ++i) {
       bool is_out = call.is_external_out_parameter(i);
-      bool pointer_arg = call.arguments()[i]->type().is_pointer() ||
-                         !explicit_args[i].targets.empty() ||
-                         explicit_lvalues[i].valid;
+      // Only an explicit `out` argument, an address-of/pointer value, or a
+      // pointer-derived target can be written through by the callee. A plain
+      // variable argument passed by value (including an owned string handed to
+      // a C `ptr byte` input parameter such as CreateFileA's path) is an
+      // lvalue expression but is not an output slot, so it must not be tainted.
+      const Type& argument_type = call.arguments()[i]->type();
+      bool pointer_arg = type_is_pointer_like(argument_type) ||
+                         !explicit_args[i].targets.empty();
       if (!is_out && !pointer_arg) continue;
       Provenance ffi_value = Provenance::source(Origin::Ffi | Origin::Unknown,
                                                 "FFI output");
