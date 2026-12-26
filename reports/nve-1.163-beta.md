@@ -169,3 +169,62 @@ code:
 - **Diagnostics.** `NRQ3050` (unproven), `NRQ3051` (contradicted), `NRQ3052`
   (unsupported), `NRQ3053` (pipeline integrity), `NRQ3049` (placement/typing),
   `NRQ2021`/`NRQ2022` (syntax/unsupported clauses).
+
+## Tests and validation
+
+### Unit tests
+
+`tests/unit/nve_test.cpp` (wired into `tests/CMakeLists.txt`) has 75 tests in
+the `NveIntegerDomain`, `NveVerificationIR`, `NveStaticVerifier`,
+`NveContractVerification` and `NveTirIntegrity` suites. Phase 4 coverage
+includes:
+
+- precondition assumption and trust propagation to dependent proofs;
+- call-site discharge, contradiction, unproven callers, aggregate arguments,
+  loop deduplication and skipping callee-local preconditions;
+- postconditions proven on every return path, contradicted on one path,
+  unsupported control flow, deferred clause ids in source order;
+- `old()` with `result`, struct parameter fields, unsupported locals, invalid
+  nested/`result` uses;
+- object-state invariants on every return, scoped invariants, loop invariant
+  base/preservation/break, ordinary clause-free functions recording no contract
+  obligations;
+- summary cache reuse, invalidation, dependency cascade and unusable summaries
+  when contracts are not proven;
+- call-site obligations surviving lowering, tampered TIR record/marker
+  detection (`NRQ3053`).
+
+Command run: `build/msvc-dev/tests/nirqoba_unit_tests.exe Nve` -> **75/75
+passed**.
+
+### Integration fixtures
+
+Under `tests/integration/{positive,negative}/`:
+
+- 39 positive and 70 negative `nve_*` fixtures in total;
+- 19 positive and 31 negative `nve_contract_*` fixtures covering preconditions
+  (assumed, contradicted local, call site proven/guarded/aggregate/dedup/local
+  precondition/contradicted/unproven), postconditions (`old()`/`result`,
+  multiple returns, branch merge, mutation, contradicted return, unsupported
+  flow, loop/nested `ensure`), invariants (loop base/preservation/break, scoped
+  exit/break, object-state return), aliasing/pointer writes, mutable references,
+  external/impure calls, overflow, `old()` validity, summary unusable cases,
+  placement/malformed clauses, and release/debug/`-O0`/`-O2` consistency.
+
+Command run: `python tests/run_tests.py --compiler
+build/msvc-dev/bin/nirqoba.exe --skip-memory-model --filter nve` -> **115/115
+passed** (all 109 `nve_*` fixtures, including all 50 `nve_contract_*` fixtures,
+plus unrelated fixtures matched because their names contain the substring
+`nve`, e.g. `*conversion*`). The full unrelated suite was not re-run for this
+report.
+
+### Version and tooling checks
+
+- `build/msvc-dev/bin/nirqoba.exe --version` prints
+  `Nirqoba version 1.163-beta` (LLVM/MLIR `23.1.4`, target
+  `x86_64-pc-windows-msvc`).
+- Release/debug/`-O0`/`-O2` consistency is covered by the
+  `nve_contract_consistency_*` fixtures.
+- No full-suite or complete-test-suite runs were repeated during this
+  milestone's finalization; focused Nve suites were run after the last code and
+  fixture changes.
