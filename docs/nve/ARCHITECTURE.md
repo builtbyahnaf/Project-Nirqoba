@@ -1,20 +1,31 @@
-# NVE Architecture (`1.175-beta`)
+# NVE Architecture (`1.178-beta`)
 
 This document describes how Nirqoba Verified Execution (NVE) is integrated
-into the compiler. It covers the NVE Phase 5 milestone (`1.171-beta`) and the
-`1.175-beta` compiler-correctness maintenance update, including the static
-engine, contracts and invariants, the rejection engine, the verification IR,
-the lowering pipeline and the integrity checks that keep verification
+into the compiler. It covers NVE Phase 5 (`1.171-beta`), the `1.175-beta`
+compiler-correctness maintenance update and the **Phase 6 provenance and taint
+engine** (`1.178-beta`), including the static engine, contracts and
+invariants, the rejection engine, the verification IR, the lowering pipeline,
+the provenance analysis layer and the integrity checks that keep verification
 obligations visible from source to LLVM IR.
 
-NVE Phase 5 (introduced in `1.171-beta` and maintained in `1.175-beta`) implements **strict static verification** including function
+NVE Phase 5 (introduced in `1.171-beta` and maintained in `1.175-beta` and
+`1.178-beta`) implements **strict static verification** including function
 contracts, `old()`, loop/scoped/object-state invariants, mutation-aware
 postconditions, compositional summaries and the **Phase 5 rejection engine**
 (`verify { reject P; }` and standalone `reject { forbid P; }`). Verification
 conditions and rejection policies are checked at compile time and are never
-emitted as runtime code. There is no runtime checker, hybrid mode, assumption
-clause, provenance/taint system, runtime policy engine or proof-certificate
-system in this milestone.
+emitted as runtime code.
+
+NVE Phase 6 (`1.178-beta`) adds a **compile-time provenance and taint
+engine**. It classifies data origins, propagates provenance through the typed
+AST with a flow-sensitive, path- and alias-aware analysis, enforces
+context-specific reviewed sanitizer contracts, and reports confirmed
+source-to-sensitive-sink flows with `NRQ3060`. It runs after static
+verification, attaches no runtime metadata to values, adds no TIR obligations
+or verification-table entries, and therefore leaves `NVE-MANIFEST-V3`
+integrity and existing NVE proofs/rejections untouched. There is no runtime
+taint tracking, runtime checker, hybrid mode, assumption clause, runtime
+policy engine or proof-certificate system in this milestone.
 
 ## Pipeline position
 
@@ -27,6 +38,9 @@ Lexer / Parser  -> VerifyStmt, VerifyClause, OldExpr, ResultExpr
 Sema / TypeChecker -> check_verify
   |               NRQ3049 placement, condition type, old()/result restrictions
   |               run_static_verification -> nve::StaticVerifier
+  |               then nve::ProvenanceEngine (Phase 6, fully typed AST)
+  |               NRQ3060 provenance violations (source, trace, sink, missing guarantee)
+  |               no runtime metadata, no TIR obligations, no manifest entries
 Program::verifications() -> durable nve::FunctionVerification / Obligation
   |                          contract_id, contract_scope, trust classification
   |                          NRQ3050 / NRQ3051 / NRQ3052 diagnostics
@@ -202,6 +216,101 @@ reachability. Key properties:
   deferred postcondition/invariant state and entry snapshots, so non-verify
   compilation pays no contract-processing cost.
 
+### Provenance engine (Phase 6, `compiler/include/nirqoba/NVE/Provenance.h`, `lib/NVE/Provenance.cpp`)
+
+Phase 6 adds a compile-time-only provenance/taint analyzer in namespace
+`nve`, implemented behind a pimpl `ProvenanceEngine`. `TypeChecker::
+run_static_verification` constructs and runs it after `nve::StaticVerifier`
+on the fully typed AST for every concrete program, so the analysis sees
+resolved symbols, types, modules and closures. It reports confirmed violations
+through `DiagnosticEngine` using `NRQ3060` (`diag::
+kProvenanceViolation`, NVE diagnostic formatting in `DiagnosticRenderer`);
+compilation fails with the same status as an NVE rejection. Because it adds
+no traits, TIR operations, function verification entries or manifest fields,
+TIR/MLIR/LLVM lowering and `NVE-MANIFEST-V3` integrity checks are unchanged.
+
+The public model exposes:
+
+- **Origins** (`OriginMask`): `Constant`, `UserInput`, `NetworkInput`,
+  `FilesystemInput`, `DatabaseResult`, `Environment`, `ExternalLibrary`,
+  `Ffi`, `Secret`, `SerializedData`, `ProcessOutput`, `Unknown` and
+  `All`.
+- **Sink/render contexts** (`ContextMask`): `SqlSyntax`, `SqlIdentifier`,
+  `SqlValue`, `HtmlText`, `HtmlAttribute`, `JavaScript`,
+  `ShellArgument`, `ProcessProgram`, `FilesystemPath`,
+  `NetworkDestination`, `NetworkQuery`, `Deserialization`,
+  `DynamicCode`, `AuthBoundary` and `MemoryIndex`.
+- **Symbolic trust/requirements**: `TrustFormula` (`Always`,
+  `Impossible`, `Params`), and a per-context `Requirement`
+  (unconditional, unsatisfiable, or an AND/OR combination of parameter
+  safety/trust requirements). A requirement records what would have to be
+  true of a function's callers for a value to be safe in that context, which
+  is how interprocedural summaries stay context-sensitive without runtime
+  metadata.
+- **Value facts**: `Provenance` carries origins, parameter dependencies,
+  trust, per-context requirements, trace, sensitive/unknown flags, alias
+  targets, field-sensitive members, closure capture bindings and
+  function-reference identity. `ClosureBinding`/`ClosureInfo` retain
+  by-cell and by-value captures and the owner analysis frame.
+- **Sinks and summaries**: `SinkObligation` records a sink context
+  alternative, instantiated requirements, value trace/origins and location;
+  `FunctionSummary` records return provenance, parameter write effects,
+  sink obligations, fixed violations and symbol identity.
+
+The engine is organized as:
+
+1. **Algebra** — requirement/trust normalization, conjunction/disjunction,
+   `trust_to_req`, parameter instantiation, provenance join (union of origins,
+   parameter deps and alias targets; conjunction of trust/requirements; trace
+   and field merge; closure/reference mismatch degrades to `Unknown` and an
+   unsatisfiable requirement) and source/sanitizer/transform/concatenation
+   constructors.
+2. **Reviewed catalog** — explicit contracts for SQLite database/statement
+   APIs, process command creation/arguments/output, filesystem read/write
+   and path operations, environment access, HTTP/network client and socket
+   operations, JSON parse/stringify and document mutation, list and string
+   builder mutation, text/path/URL helpers and the reviewed `sanitize.*`
+   functions. Catalog entries apply only to library declarations; a user
+   declaration with the same name shadows the catalog entry and is analyzed
+   from its body. Unmodeled library calls fall back to a conservative
+   transform; unmodeled indirect/external calls produce `Unknown` and FFI
+   origins on returns and out-parameters/pointers.
+3. **Analyzer state** — deterministic per-declaration variable slots,
+   separate pointee slots for pointer targets, lexically scoped bindings and
+   deferred cleanups, reachability and goto-conservative handling, loop
+   fixed-point iterations (muted until stable, capped, followed by a final
+   unmuted pass to avoid duplicate diagnostics), `attempt` error-handler
+   joins and `defer` execution at scope exit in reverse order.
+4. **Interprocedural summaries** — summaries are computed per concrete
+   function (skipping externals, generic templates, declarations without
+   bodies and library/generated functions), cached by declaration, and
+   instantiated at call sites to substitute argument requirements and
+   propagate parameter write effects. Recursion uses a conservative
+   non-cached summary so a stale recursive summary is never trusted.
+   Closure shapes are cached and summaries computed before a closure shape is
+   observed are refreshed; indirect closure calls pass capture values
+   defensively so taint is not erased.
+5. **Sink checking and diagnostics** — a sink context mask may list
+   alternatives; any unconditional alternative makes the value safe. An
+   unsatisfiable alternative is reported immediately at the sink location;
+   satisfiable formal alternatives are stored in the summary and propagated
+   to call sites. Root functions with no callers report unresolved parameter
+   obligations as `"untrusted input"`. Diagnostics are deduplicated by
+   location, sink and context and name the source, transformation trace, sink
+   and missing sanitizer guarantee (`NRQ3060`).
+6. **Reviewed sanitizer library** — `lib/std/sanitize.nrqba` implements
+   `html_text`, `html_attribute`, `js_string`, `sql_identifier`,
+   `path_segment` and `shell_argument` with real escaping behavior, each
+   registered for exactly one context. The catalog never treats arbitrary
+   user functions, validation, normalization or general string transforms as
+   sanitizers; transforms invalidate target-context guarantees.
+
+Compile-time measurement is available without affecting emitted code:
+setting `NIRQOBA_PROVENANCE_STATS=1` prints one stderr line
+`NVE-PROVENANCE-STATS analyzed=... summaries=... cache_hits=...
+violations=... diagnostics_checked=... memory_entries=... elapsed_ms=...`.
+The counters and elapsed time are exposed by `ProvenanceEngine`.
+
 ### Verification IR (`compiler/include/nirqoba/NVE/VerificationIR.h`, `lib/NVE/VerificationIR.cpp`)
 
 Stage-independent records and a canonical manifest:
@@ -304,17 +413,29 @@ Stage-independent records and a canonical manifest:
   dependencies, invalidated when those change, and marked unusable when a
   contract or invariant is not proven on every return; no stale summary is
   trusted across a change.
+- **Compile-time provenance soundness.** A value is safe in a context only
+  when every reaching path either originates from a trusted/constant value or
+  carries the reviewed sanitizer guarantee for that exact context. Unknown,
+  missing or unsupported summaries and unmodeled operations add `Unknown`
+  and never erase earlier origins. Transforms invalidate sanitizer guarantees
+  they do not preserve. Confirmed flows fail compilation with `NRQ3060`;
+  no runtime provenance metadata, checks or allocations are inserted.
 - **Preserved architecture.** HMMM + CDMM, deterministic ownership, the existing
   compiler/runtime architecture and the Windows x64 target are unchanged. No
   external-language workaround is used.
 
-## Not present in `1.175-beta`
+## Not present in `1.178-beta`
 
-`verify runtime`, `verify hybrid`, `assume`, runtime/hybrid/conditional rejection
-policies, runtime enforcement, provenance/taint tracking (Phase 6),
-security policies/capabilities/effects, machine-checkable proof certificates,
-verified lowering, advanced concurrency/termination/liveness reasoning,
-SMT/theorem proving and cross-module summary persistence beyond the compilation
-unit remain future NVE phases. They are not silently approximated. Native Linux
-validation for `1.175-beta` is deferred in `TODO_FOR_LINUX.md`; macOS remains
-out of scope, and Windows x64 is the only validated target.
+`verify runtime`, `verify hybrid`, `assume`, runtime/hybrid/conditional
+rejection policies, runtime enforcement, runtime provenance checks/tracking
+(Phase 7), security policies/capabilities/effects, machine-checkable proof
+certificates, verified lowering, advanced concurrency/termination/liveness
+reasoning, SMT/theorem proving, general SMT-based taint solving and
+cross-module summary persistence beyond the compilation unit remain future NVE
+phases. They are not silently approximated. Phase 6 coverage is limited to the
+reviewed catalog and contexts listed above; HTML/JavaScript sinks,
+network-query sinks, deserialization sinks, dynamic-code sinks and
+authentication-boundary sinks are not wired to standard-library APIs in this
+milestone even though the context/sanitizer vocabulary exists. Native Linux
+validation for `1.178-beta` is deferred in `TODO_FOR_LINUX.md`; macOS
+remains out of scope, and Windows x64 is the only validated target.
