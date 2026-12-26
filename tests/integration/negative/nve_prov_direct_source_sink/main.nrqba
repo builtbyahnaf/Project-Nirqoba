@@ -1,0 +1,7 @@
+import fs;
+
+int function main() {
+    var string_owned p = input();
+    fs.remove_file(p);
+    return 0;
+}
