@@ -1292,8 +1292,10 @@ bool ProvenanceEngine::Impl::is_library_decl(const FunctionDecl* decl) {
   for (char& ch : file) {
     if (ch == '\\') ch = '/';
   }
-  return file.find("lib/std/") != std::string::npos ||
-         file.find("lib/sqlite/") != std::string::npos ||
+  // Match a lib/ path segment at any depth so absolute Windows/POSIX
+  // source paths to lib/std, lib/sqlite, lib/gpu and other shipped modules
+  // are all recognized as reviewed library declarations.
+  return file.find("/lib/") != std::string::npos ||
          file.rfind("lib/", 0) == 0;
 }
 
