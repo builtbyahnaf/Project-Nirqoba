@@ -1,0 +1,13 @@
+import sqlite;
+
+int function main() {
+    switch (sqlite.Database.open_memory()) {
+        case Result.Ok(sqlite.Database opened_db): {
+            var sqlite.Database db = opened_db;
+            let string_owned ident = "t_" + input();
+            db.exec("CREATE TABLE " + ident + "(x TEXT);");
+            return 0;
+        }
+        case Result.Err(sqlite.SqliteError e): { return 1; }
+    }
+}
