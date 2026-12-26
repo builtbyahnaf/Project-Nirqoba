@@ -100,6 +100,7 @@ add_library(nirqoba_compiler_lib STATIC
   lib/NVE/VerificationIR.cpp
   lib/NVE/IntegerDomain.cpp
   lib/NVE/StaticVerifier.cpp
+  lib/NVE/Provenance.cpp
 
   # TIR
   lib/TIR/IR.cpp
