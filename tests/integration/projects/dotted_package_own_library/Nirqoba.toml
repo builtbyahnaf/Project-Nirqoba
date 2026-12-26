@@ -1,0 +1,12 @@
+# A project's own published library gets the same nested submodule mappings.
+[package]
+name = "dotted_package_own_library"
+version = "0.1.0"
+
+[bin]
+name = "dotted_package_own_library"
+path = "src/main.nrqba"
+
+[lib]
+name = "mylib"
+path = "lib/mylib/mylib.nrqba"

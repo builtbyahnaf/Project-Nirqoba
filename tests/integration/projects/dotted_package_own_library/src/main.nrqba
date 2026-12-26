@@ -1,0 +1,8 @@
+import mylib as m;
+import mylib.sub.leaf as l;
+
+int function main() {
+    print(l.leaf_value());
+    print(m.root_value());
+    return 0;
+}
