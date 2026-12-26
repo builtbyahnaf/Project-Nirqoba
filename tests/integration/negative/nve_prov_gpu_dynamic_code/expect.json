@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3060",
+  "expect_stderr_contains": [
+    "provenance violation",
+    "user input source",
+    "gpu_shader.compile_glsl_file",
+    "without a dynamic code sanitizer"
+  ]
+}
