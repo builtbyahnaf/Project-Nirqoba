@@ -1,12 +1,14 @@
-# NVE Semantics (`1.178-beta`)
+# NVE Semantics (`1.181-beta`)
 
 This document defines the syntax, typing, proof states, trust classification,
 abstract evaluation rules and diagnostic contract of strict static verification
 with contracts, invariants and static rejection policies in NVE, plus the
-Phase 6 provenance and taint semantics introduced in `1.178-beta`. Phase 5
+Phase 6 provenance and taint semantics introduced in `1.178-beta` and the
+Phase 6.1 standard-library coverage closure in `1.181-beta`. Phase 5
 semantics remain those of `1.171-beta`; `1.175-beta` was a
-compiler-correctness maintenance update, and `1.178-beta` adds the
-compile-time provenance layer without changing Phase 5 rules.
+compiler-correctness maintenance update, `1.178-beta` adds the compile-time
+provenance layer without changing Phase 5 rules, and `1.181-beta` connects
+additional real standard-library APIs without changing the algebra.
 
 NVE remains a **strict static verification** system. Contracts, invariants and
 rejection policies are checked at compile time and are never emitted as runtime
@@ -416,7 +418,7 @@ error exists.
 - Programs without obligations carry the canonical empty manifest and compile
   normally; contract processing is skipped when a function has no clauses.
 
-## 10. Rejection engine boundary (`1.171-beta`, maintained in `1.175-beta` and `1.178-beta`)
+## 10. Rejection engine boundary (`1.171-beta`, maintained in `1.175-beta`, `1.178-beta` and `1.181-beta`)
 
 Phase 5 is a strict static rejection engine, not a runtime policy system:
 
@@ -436,7 +438,7 @@ Phase 5 is a strict static rejection engine, not a runtime policy system:
 - Rejection records use obligation kind `reject` in `NVE-MANIFEST-V3` and
   survive TIR/MLIR/LLVM integrity checks unchanged.
 
-## 11. Provenance and taint semantics (Phase 6, `1.178-beta`)
+## 11. Provenance and taint semantics (Phase 6, `1.178-beta`; Phase 6.1, `1.181-beta`)
 
 Phase 6 is a **compile-time taint/provenance analysis**, not runtime taint
 tracking. It runs after static verification on a fully typed AST and reports
@@ -454,23 +456,26 @@ Origins are a bitmask (not mutually exclusive; joins union them):
 | `Constant` | Compile-time constants, literals and trusted reviewed platform results |
 | `UserInput` | `input` |
 | `NetworkInput` | HTTP response/stream/download results and network read/receive/peer/address results |
-| `FilesystemInput` | `fs.read_text`, `fs.read_bytes`, `fs.list_dir`, `fs.walk`, `fs.read_dir` |
+| `FilesystemInput` | `fs.read_text`, `fs.read_bytes`, `fs.list_dir`, `fs.walk`, `fs.read_dir`, `fs.File_read_chunk` |
 | `DatabaseResult` | `sqlite.Statement_col_*` query results |
 | `Environment` | `env.args`, `env.entries`, `env.var` |
 | `ExternalLibrary` | Reserved/diagnostic origin for unmodeled external-library influence |
 | `Ffi` | Returns, out-parameters and pointer writes of extern/FFI calls |
 | `Secret` | Environment variable names recognized as secret-like (`*secret*`, `*token*`, `*password*`, `*key*`, etc.) |
-| `SerializedData` | `json.parse`, `json.parse_with_depth`, `json.parse_file` |
-| `ProcessOutput` | `process.run` and process output/stream read results |
+| `SerializedData` | `json.parse`, `json.parse_with_depth`, `json.parse_file`, TOML parse/load, archive readers/listings, compression inflate/gzip decompress, SPIR-V/shader-file parsing |
+| `ProcessOutput` | `process.Command_run`, process output/stream read results and GPU shader compilation results |
 | `Unknown` | Unknown/unmodeled indirect or external influence, missing summaries or unanalyzable values |
 
-Contexts are also a bitmask. Each context has an independent sanitization
-requirement: `SqlSyntax`, `SqlIdentifier`, `SqlValue`, `HtmlText`,
-`HtmlAttribute`, `JavaScript`, `ShellArgument`, `ProcessProgram`,
-`FilesystemPath`, `NetworkDestination`, `NetworkQuery`,
+Contexts are also a bitmask (16 contexts). Each context has an independent
+sanitization requirement: `SqlSyntax`, `SqlIdentifier`, `SqlValue`,
+`HtmlText`, `HtmlAttribute`, `JavaScript`, `ShellArgument`, `ProcessProgram`,
+`FilesystemPath`, `NetworkDestination`, `NetworkQuery`, `NetworkPath`,
 `Deserialization`, `DynamicCode`, `AuthBoundary` and `MemoryIndex`.
-Safety is never shared between contexts: escaping for HTML text does not make
-a value safe for a filesystem path, shell argument, SQL syntax or memory index.
+`NetworkDestination` covers a complete URL, host, scheme or port;
+`NetworkPath` covers one path component; `NetworkQuery` covers one query
+name/value. Safety is never shared between contexts: escaping for HTML text
+does not make a value safe for a filesystem path, shell argument, SQL syntax,
+network path, network query or memory index.
 
 ### 11.2 Value semantics and joins
 
@@ -557,7 +562,7 @@ The abstract value is a `Provenance` record:
 
 ### 11.4 Sanitization and non-sanitizers
 
-Reviewed sanitizers are the six functions in `lib/std/sanitize.nrqba`, each
+Reviewed sanitizers are the eight functions in `lib/std/sanitize.nrqba`, each
 mapped to exactly one context:
 
 | Function | Context | Contract (summary) |
@@ -568,6 +573,8 @@ mapped to exactly one context:
 | `sanitize.sql_identifier` | `SqlIdentifier` | Double-quotes a complete SQL identifier token, doubles embedded quotes, drops NUL |
 | `sanitize.path_segment` | `FilesystemPath` | Percent-encodes every byte except `[A-Za-z0-9_-]`; single relative segment with no separator/traversal |
 | `sanitize.shell_argument` | `ShellArgument` | Single-quotes a POSIX shell word, replacing embedded `'` with `'\''`, dropping NUL |
+| `sanitize.url_query_value` | `NetworkQuery` | Percent-encodes every byte except ASCII alphanumerics and `- _ . ~`; one query name/value, encoding `& = ? # % +` and whitespace |
+| `sanitize.url_path_segment` | `NetworkPath` | Percent-encodes every byte except ASCII alphanumerics and `_ -`; one path segment, encoding separators, `%`, `.` and whitespace |
 
 Only these reviewed names convey sanitization guarantees. Validation,
 normalization, escaping for a different context, encoding, general string
@@ -615,15 +622,31 @@ SQL protection uses existing SQLite APIs only:
 - No new database driver or runtime engine is introduced; the protection is
   the existing API catalog plus static provenance checks.
 
-Other catalog sink families include: filesystem paths for `fs.*`,
-`sqlite.Database_open`, `process.Command_*` path arguments,
-`http.download_to_file`, `json.parse_file`; shell arguments for
-`process.Command_arg(s)`; process program for `process.Command_new`;
-network destinations for HTTP client/request and socket/resolve APIs; memory
-indices for string/array indexing; and SQL contexts above. HTML/JavaScript
-sinks, network-query sinks, deserialization sinks, dynamic-code sinks and
-authentication-boundary sinks are represented in the context model and
-sanitizer vocabulary but are not yet attached to standard-library APIs.
+Other catalog sink families include: filesystem paths for `fs.*` file
+operations, archive/compression/hash/GPU file APIs, `sqlite.Database_open`,
+`http.download_to_file`, `http.upload_file` and JSON/TOML file parsers;
+process program for `process.Command_new` only (argv arguments are ordinary
+data passed directly without a shell); network destinations (host and port)
+for HTTP `get`/`post_text`/`request_create`/`send`/`open`/`upload_file`,
+TLS `connect*`, TCP/UDP connect/bind/send-to and `net.resolve*`; network path
+and query components separately for `url.from_parts`; dynamic code for
+`gpu_shader.compile_glsl_file` and `compile_glsl_to_module`; memory indices for
+string/array indexing; and SQL contexts above. Pointer/borrow sink arguments
+join the pointee and target-storage provenance, so mutating `request.target`
+before `http.send(&request)` is rejected. `http.Request.add_query` is an
+explicit safe encoding boundary because it percent-encodes both name and
+value; `url.percent_encode*`, `url.parse*`/`format` and
+`text_codec.sanitize_utf8`/`valid_utf8` remain transforms, not sanitizers.
+
+JSON/TOML/archive/compression decoders are untrusted `SerializedData` sources:
+parsing succeeds but grants no trust. `Context::Deserialization` has no
+executable-object deserialization API in the library; object-to-code
+serialization is prevented by tracking the decoded data (and GPU compile
+input) through the relevant path/dynamic-code/process sinks. No HTML/JS
+rendering API and no authentication/credential/permission API exists in the
+standard library, so those contexts have no invented standard-library sinks;
+they remain available for FFI boundaries and future APIs. TLS custom-CA trust
+configuration is not modeled as an authentication boundary.
 
 ### 11.6 Diagnostics and summary reuse
 
