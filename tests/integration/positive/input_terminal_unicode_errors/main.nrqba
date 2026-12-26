@@ -1,0 +1,53 @@
+import input;
+
+// UTF-8 split across feeds, malformed recovery, control keys and idle flush.
+
+void function show(borrow ptr Source source) {
+    var Event event = source.next(0);
+    while (is_event(event)) {
+        print(event.sequence as int);
+        print(event_kind_name(event.kind));
+        print(event.key_code);
+        print(event.codepoint as int);
+        event = source.next(0);
+    }
+}
+
+int function main() {
+    var Source source = Source.open_terminal();
+
+    // Euro sign split across three feeds stays pending until complete.
+    print(source.feed("\xE2"));
+    print(source.feed("\x82"));
+    print(source.feed("\xAC"));
+    show(&source);
+    print(source.malformed_count() as int);
+
+    // Invalid continuation splits into U+FFFD, '(', U+FFFD.
+    print(source.feed("\xE2\x28\xA1"));
+    show(&source);
+    print(source.malformed_count() as int);
+
+    // Overlong, surrogate, out-of-range and stray continuation byte.
+    source.feed("\xE0\x80\x80\xED\xA0\x80\xF4\x90\x80\x80\x80");
+    show(&source);
+    print(source.malformed_count() as int);
+
+    // CR emits Enter key-down plus lossless text byte 13; DEL is Backspace only.
+    source.feed("\r\x7F");
+    show(&source);
+    print(source.malformed_count() as int);
+
+    // Dangling ESC becomes Escape on flush; a truncated 3-byte sequence turns
+    // into U+FFFD on flush and is counted as malformed.
+    source.feed("\e");
+    print(source.flush());
+    show(&source);
+    source.feed("\xE4\xB8");
+    print(source.flush());
+    show(&source);
+    print(source.malformed_count() as int);
+    print(source.overflow_count() as int);
+    source.destroy();
+    return 0;
+}
