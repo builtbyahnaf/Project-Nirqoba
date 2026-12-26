@@ -1,0 +1,26 @@
+import compression;
+import fs;
+import list;
+import string;
+
+int function main() {
+    let result.Result<list.List<uint8>, int> loaded = fs.read_bytes("fixtures/payload.gz");
+    switch (loaded) {
+        case Result.Ok(list.List<uint8> compressed_value): {
+            var list.List<uint8> compressed = compressed_value;
+            let result.Result<list.List<uint8>, int> unpacked =
+                compression.gzip_decompress(&compressed);
+            switch (unpacked) {
+                case Result.Ok(list.List<uint8> output_value): {
+                    var list.List<uint8> output = output_value;
+                    let uint8 first = list.list_get<uint8>(&output, 0);
+                    fs.remove_file(string.from_int(first as int));
+                    return 0;
+                }
+                case Result.Err(int code): { return 0; }
+            }
+        }
+        case Result.Err(int code): { return 0; }
+    }
+    return 0;
+}
