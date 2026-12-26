@@ -1,0 +1,5 @@
+int function main() {
+    int x = 5;
+    verify { forbid x == 5; }
+    return 0;
+}

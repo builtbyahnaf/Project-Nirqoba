@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2022",
+  "expect_stderr_contains": [
+    "'forbid' is not available in NVE 1.171-beta as a verify clause"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ2021]"
+  ]
+}
