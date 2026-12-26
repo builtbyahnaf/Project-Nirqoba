@@ -74,6 +74,11 @@ if(WIN32)
     src/cancel_signal.h
     src/cancel_signal_windows.cpp
     src/event_windows.cpp
+    src/input_internal.h
+    src/input_common.cpp
+    src/input_terminal.cpp
+    src/input_console_windows.cpp
+    src/input_window_windows.cpp
     src/timer.cpp
     src/socket_windows.cpp
     src/gc.cpp
@@ -140,6 +145,10 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/cancel_signal.h
     src/cancel_signal_linux.cpp
     src/event_linux.cpp
+    src/input_internal.h
+    src/input_common.cpp
+    src/input_terminal.cpp
+    src/input_linux.cpp
     src/timer.cpp
     src/alloc_hint.cpp
   )
@@ -175,9 +184,10 @@ function(nirqoba_add_runtime_target target)
   endif()
   nirqoba_set_target_warnings(${target})
   if(WIN32)
-    # Winsock for sockets/DNS, Crypt32 for certificate-chain verification, and
-    # Secur32 for Schannel TLS credentials/handshakes.
-    target_link_libraries(${target} PUBLIC dxgi ws2_32 crypt32 secur32)
+    # Winsock for sockets/DNS, Crypt32 for certificate-chain verification,
+    # Secur32 for Schannel TLS credentials/handshakes, and User32 for the
+    # ScreenToClient conversion used by the window mouse-wheel decoder.
+    target_link_libraries(${target} PUBLIC dxgi ws2_32 crypt32 secur32 user32)
   else()
     set_property(TARGET ${target} PROPERTY POSITION_INDEPENDENT_CODE ON)
     target_link_libraries(${target} PUBLIC
