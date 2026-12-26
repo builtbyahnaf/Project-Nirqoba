@@ -1,0 +1,10 @@
+import fs;
+import sanitize;
+import string;
+
+int function main() {
+    var string_owned seg = sanitize.path_segment(input());
+    var string_owned changed = string.replace(seg, "a", "../");
+    fs.remove_file(changed);
+    return 0;
+}
