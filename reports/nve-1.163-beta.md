@@ -269,3 +269,61 @@ ordinary program, up to ~6.7 MB for 630 obligations).
 | Windows x64 MSVC (`x86_64-pc-windows-msvc`), LLVM/MLIR 23.1.4 | Validated: build, unit tests, focused integration fixtures, benchmarks |
 | Linux x64 | Source-compatible C++ implementation exists (no Windows-specific verification code), but native build/test/benchmark validation was not performed and is deferred in `TODO_FOR_LINUX.md`; benchmark harness memory counters are Windows-specific |
 | macOS / other targets | Unsupported and out of scope for this milestone |
+
+## Remaining limitations and deliberate non-goals
+
+These are intentional scope boundaries for `1.163-beta`, not regressions:
+
+- **Later-phase NVE features are absent:** `verify runtime`, `verify hybrid`,
+  `assume`, `reject` and the Phase 5 rejection engine, runtime enforcement,
+  provenance/taint tracking, security policies/capabilities/effects, proof
+  certificates, verified lowering, advanced concurrency/termination/liveness
+  reasoning, SMT/theorem proving, and cross-module summary persistence.
+- **Conservative static precision:** unproven parameters/globals without a
+  proven guard or entry assumption, dynamic-bound loops and loop-derived
+  equalities beyond constant-bound loops, narrowing casts that may truncate,
+  `@Nullable` refinement after null checks, fixed-array `.length` (also type
+  error `NRQ3015`), `length(arr)`, variable string/owned-array `.length`,
+  dynamic indexing, pointer dereference/mutable-reference field access in
+  contracts, external/FFI/body-less calls, impure calls/summaries, builtins
+  outside the modeled domain, and division/overflow that may fail for some
+  input range.
+- **Call-site limits:** method/receiver and indirect calls do not discharge
+  preconditions; their callee clauses remain recorded as `Assumed`.
+  Preconditions over callee-local bindings are internal obligations.
+- **`old()` limits:** only trackable state paths at entry; shallow abstract
+  snapshot; nested `old()`, `result` inside `old()`, and arbitrary expression
+  copies are rejected.
+- **Summaries:** recursive calls are not summarised; summaries are per
+  compilation unit; unproven contracts make a summary unusable rather than
+  trusted.
+- **Unreachable paths** are vacuous (`Proven`, recorded as unreachable) by
+  design and are not treated as errors.
+- **Platform:** native Linux validation deferred; macOS and non-Windows-x64
+  targets unvalidated.
+- **Residual risk:** defects in the verifier's expression modeling, contract
+  scoping/caching, snapshot handling or pipeline integrity checks are
+  correctness bugs to be fixed with regression tests, not designed bypasses.
+
+## Impact on future work
+
+- Phase 5 can build on the existing `VerifyClause`/obligation/trust model and
+  `NVE-MANIFEST-V2` metadata; no Phase 5 parser, runtime rejection or
+  provenance/taint code was added here.
+- The per-compilation-unit summary cache and contract metadata model leave
+  cross-module summary persistence and method/indirect call discharge as the
+  main compositional gaps for later work.
+- `docs/TODO.md` records the conservative limits and deferred work;
+  `TODO_FOR_LINUX.md` records the deferred Linux validation; the roadmap marks
+  Phase 4 complete for the supported subset.
+
+## Commit history
+
+- Starting commit: `8833efb8 docs(nve): record NVE limitations in deferral TODO`.
+- Ending commit: the final commit of this milestone series on `main` (the last
+  commit touching the NVE implementation, tests, documentation, benchmarks and
+  report; this report is updated in the final documentation commit).
+- The milestone consists of 40+ atomic commits on `main` covering
+  implementation, regression tests/fixtures, benchmarks, release label,
+  documentation updates, report and deferrals. Nothing was pushed, published or
+  released.
