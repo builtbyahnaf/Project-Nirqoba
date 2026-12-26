@@ -1,0 +1,148 @@
+import input;
+import unicode;
+
+// Windows console source: opens the process console input, saves/restores raw
+// mode and decodes native ReadConsoleInputW records. This example allocates a
+// private console and injects records with WriteConsoleInputW so it runs
+// without an interactive terminal.
+
+@repr(C)
+struct ConsoleRecord {
+    uint16 event_type;
+    uint16 reserved_pad;
+    int32 payload_a;  // key_down / bSetFocus / packed size (X low word, Y high)
+    uint16 repeat_count;
+    uint16 virtual_key_code;
+    uint16 virtual_scan_code;
+    uint16 unicode_char;
+    uint32 control_key_state;
+}
+
+extern "C" __stdcall ptr void function GetStdHandle(int32 which);
+extern "C" __stdcall int32 function SetStdHandle(int32 which, ptr void handle);
+extern "C" __stdcall int32 function FreeConsole();
+extern "C" __stdcall int32 function AllocConsole();
+extern "C" __stdcall ptr void function CreateFileW(ptr uint16 path, uint32 access, uint32 share, ptr void security, uint32 disposition, uint32 flags, ptr void template_file);
+extern "C" __stdcall int32 function CloseHandle(ptr void handle);
+extern "C" __stdcall int32 function GetConsoleMode(ptr void handle, ptr uint32 mode);
+extern "C" __stdcall int32 function WriteConsoleInputW(ptr void input, ptr ConsoleRecord records, uint32 count, ptr uint32 written);
+
+ConsoleRecord function key_record(int32 down, uint16 repeat, uint16 vk, uint16 scan, uint16 ch, uint32 ctrl_state) {
+    return ConsoleRecord {
+        event_type: 1 as uint16,
+        reserved_pad: 0 as uint16,
+        payload_a: down,
+        repeat_count: repeat,
+        virtual_key_code: vk,
+        virtual_scan_code: scan,
+        unicode_char: ch,
+        control_key_state: ctrl_state
+    };
+}
+
+ConsoleRecord function focus_record(int32 gained) {
+    return ConsoleRecord {
+        event_type: 16 as uint16,
+        reserved_pad: 0 as uint16,
+        payload_a: gained,
+        repeat_count: 0 as uint16,
+        virtual_key_code: 0 as uint16,
+        virtual_scan_code: 0 as uint16,
+        unicode_char: 0 as uint16,
+        control_key_state: 0 as uint32
+    };
+}
+
+ConsoleRecord function size_record(int32 cols, int32 rows) {
+    return ConsoleRecord {
+        event_type: 4 as uint16,
+        reserved_pad: 0 as uint16,
+        payload_a: cols | (rows * (65536 as int32)),
+        repeat_count: 0 as uint16,
+        virtual_key_code: 0 as uint16,
+        virtual_scan_code: 0 as uint16,
+        unicode_char: 0 as uint16,
+        control_key_state: 0 as uint32
+    };
+}
+
+void function show(borrow ptr Source source) {
+    var Event event = source.next(0);
+    while (is_event(event)) {
+        print(event.sequence as int);
+        print(event_kind_name(event.kind));
+        print(event.key_code);
+        print(event.codepoint as int);
+        print(event.modifiers as int);
+        print(event.flags as int);
+        print(event.repeat_count);
+        print(event.width);
+        print(event.height);
+        event = source.next(0);
+    }
+}
+
+bool function line_input_enabled(ptr void handle) {
+    var uint32 mode = 0 as uint32;
+    let int32 ok = GetConsoleMode(handle, &mode);
+    return ok != (0 as int32) && (mode & (2 as uint32)) != (0 as uint32);
+}
+
+int function main() {
+    let ptr void saved_out = GetStdHandle((0 - 11) as int32);
+    let ptr void saved_err = GetStdHandle((0 - 12) as int32);
+    FreeConsole();
+    let int32 allocated = AllocConsole();
+    if (allocated == (0 as int32)) {
+        print("no_console");
+        return 1;
+    }
+    var uint16[16] device = [0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16, 0 as uint16];
+    utf8_to_utf16("CONIN$", &device[0], 16);
+    let ptr void conin = CreateFileW(&device[0], 3221225472 as uint32, 3 as uint32, nullptr, 3 as uint32, 0 as uint32, nullptr);
+    SetStdHandle((0 - 11) as int32, saved_out);
+    SetStdHandle((0 - 12) as int32, saved_err);
+    SetStdHandle((0 - 10) as int32, conin);
+    print(conin != nullptr);
+
+    var Source source = Source.open_console();
+    print(source.valid());
+    print(source.kind());
+    print(source.is_tty());
+
+    // Raw mode saves the original console mode once; restore returns to it.
+    print(line_input_enabled(conin));
+    print(source.enable_raw());
+    print(source.is_raw());
+    print(line_input_enabled(conin));
+    print(source.restore_raw());
+    print(source.is_raw());
+    print(line_input_enabled(conin));
+
+    // Inject: Shift+A down with repeat 2, a CJK character, A up, focus gain and
+    // an 80x24 buffer resize.
+    var ConsoleRecord[5] records = [
+        key_record(1 as int32, 2 as uint16, 65 as uint16, 30 as uint16, 65 as uint16, 16 as uint32),
+        key_record(1 as int32, 1 as uint16, 0 as uint16, 0 as uint16, 20013 as uint16, 0 as uint32),
+        key_record(0 as int32, 1 as uint16, 65 as uint16, 30 as uint16, 65 as uint16, 0 as uint32),
+        focus_record(1 as int32),
+        size_record(80 as int32, 24 as int32)
+    ];
+    var uint32 written = 0 as uint32;
+    let int32 wrote = WriteConsoleInputW(conin, &records[0], 5 as uint32, &written);
+    print(wrote);
+    print(written as int);
+    show(&source);
+
+    // Destroying a source that still has raw mode enabled restores the console.
+    print(source.enable_raw());
+    print(line_input_enabled(conin));
+    source.destroy();
+    print(line_input_enabled(conin));
+    print(source.valid());
+    print(live_count());
+
+    print(CloseHandle(conin));
+    FreeConsole();
+    return 0;
+}
