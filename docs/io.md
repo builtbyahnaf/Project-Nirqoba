@@ -625,3 +625,36 @@ helpers and added regression coverage:
   failure and embedded NUL behavior remain covered by `IoTest` (**7/7** unit
   tests passed on Windows x64 in this milestone) and the `std_io_*` fixtures.
   No complete ANSI/style serializer was added to `std/terminal`.
+
+## 7. Native input layer and standard streams (`1.167-beta`)
+
+Native keyboard, mouse, terminal and window input lives in `import input;`
+(`lib/std/input.nrqba`, runtime `runtime/include/nirqoba/runtime/input.h`); it
+is separate from `import io;` and does not change the output paths above.
+`docs/input.md` is the full guide.
+
+- `Source.open_console()` opens the process's **current standard input handle**
+  as a Win32 console source (`ReadConsoleInputW` records decoded to typed
+  events) and fails with `ERR_NOT_CONSOLE` when that handle is not a console.
+  Because the handle is read at source creation, applications that install a
+  private console handle with `SetStdHandle(STD_INPUT_HANDLE, ...)` before
+  creating the source, as `examples/input/03_console_raw` does, are honored.
+- `Source.open_terminal()` is a portable feed-driven byte-stream parser for
+  callers that read bytes themselves (redirected stdin, pipes, test harnesses or
+  a framework-owned read loop). Feed it with `feed`/`feed_bytes` and drain with
+  `next`/`read_into`; it never blocks and does not read the OS handle.
+- Console raw mode (`enable_raw()`/`restore_raw()`, automatic on `Drop`/destroy
+  and runtime shutdown) changes only **input** buffering. Output continues
+  through `print`, `io.write_stdout`/`write_stderr` or `WriteConsoleW` via FFI,
+  including while a console source is in raw mode.
+- `Source.is_tty()` reports whether an input source is attached to an
+  interactive terminal/console; it is independent of `Terminal.is_tty()`, which
+  checks the legacy terminal handles.
+- Process stdio pipes created through `import process;` are anonymous pipes, not
+  consoles: opening a `CONSOLE` source for a child requires inherited stdio or a
+  console allocation, and feeding captured child output is the job of
+  `TERMINAL` sources if a caller wants to parse escape sequences already
+  present in captured output.
+- `1.167-beta` was built and validated on Windows x64 only. The Linux input
+  backend is source-level with native validation deferred
+  (`TODO_FOR_LINUX.md`); macOS is unsupported.
