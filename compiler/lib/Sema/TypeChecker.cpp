@@ -1,5 +1,6 @@
 #include "nirqoba/Sema/TypeChecker.h"
 #include "nirqoba/NVE/StaticVerifier.h"
+#include "nirqoba/NVE/Provenance.h"
 
 #include <algorithm>
 #include <functional>
@@ -9,6 +10,8 @@
 #include <unordered_set>
 
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 
 #include "nirqoba/Driver/ModuleResolver.h"
 #include "nirqoba/Sema/GenericInstantiation.h"
@@ -4029,9 +4032,30 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
       by_symbol.emplace(symbol, function.get());
     }
   }
+  auto provenance_symbols = by_symbol;
+  auto provenance_declarations = by_declaration;
+  auto provenance_programs = programs;
   nve::StaticVerifier verifier(diagnostics_, std::move(by_symbol),
                                std::move(by_declaration));
   verifier.run(std::move(programs));
+  if (!diagnostics_.has_errors()) {
+    nve::ProvenanceEngine provenance(
+        diagnostics_, std::move(provenance_symbols),
+        std::move(provenance_declarations));
+    provenance.run(std::move(provenance_programs));
+    if (const char* stats = std::getenv("NIRQOBA_PROVENANCE_STATS");
+        stats != nullptr && stats[0] != '\0') {
+      std::fprintf(
+          stderr,
+          "NVE-PROVENANCE-STATS analyzed=%zu summaries=%zu cache_hits=%zu "
+          "violations=%zu diagnostics_checked=%zu memory_entries=%zu "
+          "elapsed_ms=%.3f\n",
+          provenance.functions_analyzed(), provenance.summaries_computed(),
+          provenance.summary_cache_hits(), provenance.violations_reported(),
+          provenance.diagnostics_checked(), provenance.memory_entries(),
+          provenance.elapsed_milliseconds());
+    }
+  }
 }
 
 void TypeChecker::check_function(FunctionDecl& function) {
