@@ -1201,3 +1201,21 @@ fixtures (the `nve_verify_runtime_*` and IR-metadata fixtures are
 platform-neutral), and record the host/toolchain details and results here.
 Until then, native Linux validation for `1.159-beta` remains deferred and
 macOS remains out of scope.
+
+## NVE `1.163-beta` native Linux validation (deferred)
+
+NVE Milestone `1.163-beta` (Phase 4: contracts, `old()`, scoped/loop/object
+invariants, call-site precondition discharge, compositional summaries and the
+extended `NVE-MANIFEST-V2` verification IR) was implemented and validated on
+Windows x64 only. The implementation is portable C++ with no Windows-specific
+verification code, but no native Linux build, unit run (`Nve` filter in
+`nirqoba_unit_tests`), integration run (`nve_` fixture filter) or benchmark was
+performed for this milestone. Before claiming Linux support, configure a fresh
+Linux build with the pinned LLVM/MLIR toolchain, run the unit `Nve` suite and
+all `tests/integration/{positive,negative}/nve_*` fixtures (including the
+`nve_contract_*` contract/invariant fixtures), check debug/release/`-O0`/`-O2`
+consistency and record the host/toolchain details and results here. The
+benchmark harness reads Windows process memory counters and must be ported to a
+Linux-compatible peak-RSS measurement before it can be reproduced there. Until
+then, native Linux validation for `1.163-beta` remains deferred and macOS
+remains out of scope.
