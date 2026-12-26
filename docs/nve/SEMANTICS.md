@@ -1,36 +1,44 @@
-# NVE Semantics (`1.163-beta`)
+# NVE Semantics (`1.171-beta`)
 
 This document defines the syntax, typing, proof states, trust classification,
 abstract evaluation rules and diagnostic contract of strict static verification
-with contracts and invariants in NVE `1.163-beta`.
+with contracts, invariants and static rejection policies in NVE `1.171-beta`.
 
-NVE remains a **strict static verification** system. Contracts and invariants
-are checked at compile time and are never emitted as runtime checks, runtime
-rejections or assumptions about unverified conditions.
+NVE remains a **strict static verification** system. Contracts, invariants and
+rejection policies are checked at compile time and are never emitted as runtime
+checks, runtime rejections or assumptions about unverified conditions.
 
 ## 1. Surface syntax and placement
 
-`verify` is a statement and a contextual keyword. The strict static block form
-is accepted with four clause kinds:
+`verify` and `reject` are statements and contextual keywords. The strict
+static forms accepted in `1.171-beta` are:
 
 ```
 verify-statement ::= "verify" "{" verify-clause+ "}"
-verify-clause    ::= ("require" | "assert" | "ensure" | "invariant")
+verify-clause    ::= ("require" | "assert" | "ensure" | "invariant" | "reject")
                      expression ";"
+reject-statement ::= "reject" "{" forbid-clause+ "}"
+forbid-clause    ::= "forbid" expression ";"
 ```
 
 Rules common to all clauses:
 
 - At least one clause is required; an empty block is `NRQ2021`.
-- Only `require`, `assert`, `ensure` and `invariant` are accepted.
+- Only `require`, `assert`, `ensure`, `invariant` and `reject` are accepted
+  inside `verify`; a standalone `reject` block accepts only `forbid` clauses.
 - Every clause condition must end with `;` (`NRQ2021`).
 - `verify runtime { ... }` and `verify hybrid { ... }` are explicitly rejected
   with `NRQ2022` (single diagnostic, no cascading parser errors).
-- `assume` and `reject`, and any other clause keyword, are rejected with
-  `NRQ2022`; they are not accepted merely to parse them.
-- `verify` may be used as an ordinary identifier elsewhere in a program.
-- A `verify` block is not permitted in an `async` function (top-level or
-  nested) or in a `comptime` function (`NRQ3049`).
+- `reject runtime`, `reject hybrid`, `forbid runtime/hybrid`, conditional
+  `reject P if C` / `forbid P when C`, operation-form `reject x += 1 ...`, and
+  `forbid` used as a verify clause are rejected with `NRQ2022`. Static
+  conditional rejection uses ordinary `if`/loop control flow around the clause.
+- `assume` and any other clause keyword are rejected with `NRQ2022`; they are not
+  accepted merely to parse them.
+- `verify` and `reject` remain contextual keywords usable as ordinary
+  identifiers elsewhere in a program.
+- A `verify` or standalone `reject` block is not permitted in an `async`
+  function (top-level or nested) or in a `comptime` function (`NRQ3049`).
 
 Placement depends on the clause kind and on the block role:
 
@@ -46,14 +54,18 @@ Placement depends on the clause kind and on the block role:
   - in a nested block: a **scoped invariant**.
   A function-body `invariant` in a function without `self` is rejected with
   `NRQ3049` (use a nested block for a scoped invariant).
-- `require`/`assert` in a loop body or nested block are checked in that local
-  scope; they are not function entry preconditions or exit postconditions.
+- `require`/`assert` and `reject` clauses in a loop body or nested block are
+  checked in that local scope; they are not function entry preconditions or
+  exit postconditions. Standalone `reject { forbid ...; }` follows the same
+  placement rules as local `require`/`assert`.
 
 `old(...)` and `result` are restricted to the clauses where their meaning is
 well defined:
 
 - `old(expression)` is only valid in an `ensure` postcondition or an
-  object-state `invariant`; elsewhere it reports `NRQ3049`.
+  object-state `invariant`; elsewhere, including `reject`/`forbid`, it reports
+  `NRQ3049`.
+- `result` is likewise invalid in `reject`/`forbid` (`NRQ3049`).
 - The operand of `old(...)` must be a trackable state path: a variable, a
   field access, or a fixed-array constant index rooted at a variable. Nested
   `old(old(...))` and `result` inside `old(...)` are rejected (`NRQ3049`).
@@ -108,9 +120,11 @@ records the assumption in its verification table and manifest.
 
 **Strictness law:** compilation succeeds only when every reachable obligation
 that is not an assumed function-entry precondition is `Proven`, and every call
-site discharges the callee's signalable preconditions. An `Unproven` or
-`Unsupported` obligation never degrades into `Proven`; an `Unsupported` value is
-never treated as satisfying a predicate, even under negation.
+site discharges the callee's signalable preconditions. A `Reject` obligation
+has no assumed-entry exemption: its forbidden predicate must be provably false.
+An `Unproven` or `Unsupported` obligation never degrades into `Proven`; an
+`Unsupported` value is never treated as satisfying a predicate, even under
+negation.
 
 Obligations on statically unreachable paths (for example after a proven false
 branch guard, or after a function summary establishes an unreachable call) are
@@ -245,6 +259,19 @@ unsupported, the obligation is `Unsupported` with the preserved category.
   void fall-through). `old(...)` inside it denotes the method's entry state;
   bare state accesses denote the return state. A failure reports the invariant
   as not proven at a return path.
+- **Rejection (`reject`/`forbid`):** `verify { reject P; }` and
+  `reject { forbid P; }` assert that predicate `P` is **provably false** at the
+  clause point. The proof state describes the rejection outcome, not truth of
+  `P`: predicate proven false -> `Proven` (compilation continues, state is
+  refined with `P=false`, zero runtime code); predicate proven true ->
+  `Contradicted` with failure category `forbidden_state` (`NRQ3051`,
+  compilation fails); unknown -> `Unproven` (`NRQ3050`); analyzer cannot model
+  `P` (external/impure call, unsupported expression) -> `Unsupported`
+  (`NRQ3052`) preserving the underlying category. Multi-clause reject blocks
+  check every clause in order. A reject clause on an unreachable path is
+  vacuously `Proven` with `reachable=false`. Accepted reject proofs that depend
+  on assumed preconditions inherit trust `Assumed`. A callee summary containing
+  reject clauses is usable only when every reject clause is `Proven`.
 - **Preconditions (`require`):** at function scope a requirement is checked at
   its declaration point. `Contradicted` fails with `NRQ3051`. If it is
   `Unproven` at entry it becomes an assumed entry precondition (trust
@@ -312,6 +339,7 @@ Stable failure categories used in obligations and diagnostics include:
 | Category | Meaning |
 |---|---|
 | `contradicted` | Valid analysis establishes the condition is false |
+| `forbidden_state` | A `reject`/`forbid` predicate is proven true at the clause point (rejection contradicted) |
 | `insufficient_information` | Available facts leave the condition unknown |
 | `overflow` | Arithmetic may wrap/overflow/underflow for some input |
 | `division_by_zero` | Divisor may be zero |
@@ -337,8 +365,10 @@ Every failed obligation produces a structured diagnostic with:
   (pipeline integrity failure).
 - **Source location:** the condition expression location when available
   (falling back to the clause keyword location `require`/`assert`/`ensure`/
-  `invariant`), or the call expression location for call-site obligations, plus
-  the original source expression text.
+  `invariant`/`reject`/`forbid`), or the call expression location for call-site
+  obligations, plus the original source expression text. Reject diagnostics
+  name the obligation as `reject obligation '...'` and guidance directs the
+  author to make the forbidden state impossible or adjust the policy.
 - **Proof status and failure category** in the headline.
 - **Help line:** proof status, failure category, rule, inferred values,
   explanation.
@@ -354,8 +384,9 @@ error exists.
 ## 9. Non-evaluation and durability semantics
 
 - TIR `VerifyObligation` is a bookkeeping operation only; it emits no runtime
-  instructions. Verification conditions, `old()` snapshots and contract checks
-  have no runtime evaluation semantics.
+  instructions. Verification conditions, `old()` snapshots, contract checks and
+  rejection policies have no runtime evaluation semantics. Accepted reject
+  clauses add no runtime code.
 - Each obligation records its `contract_id` (stable clause identity) and
   `contract_scope` (`function`, `scoped`, `loop`, `object`, `call-site`) and
   trust classification (`Verified`, `Assumed`, `External`) in the function's
@@ -364,9 +395,29 @@ error exists.
   metadata `nirqoba.nve`. Call-site obligations share the callee clause's
   `contract_id` so both sides of a contract remain traceable through every
   compiler stage.
-- The canonical manifest (`NVE-MANIFEST-V1`) is compared at six pipeline points;
+- The canonical manifest (`NVE-MANIFEST-V3`) is compared at six pipeline points;
   any mismatch is `NRQ3053`. Thus obligations, including contracts, invariants,
   entry assumptions and call-site discharges, cannot be silently dropped or
   weakened by TIR lowering, MLIR passes, LLVM optimization, LTO or build mode.
 - Programs without obligations carry the canonical empty manifest and compile
   normally; contract processing is skipped when a function has no clauses.
+
+## 10. Rejection engine boundary (`1.171-beta`)
+
+Phase 5 is a strict static rejection engine, not a runtime policy system:
+
+- Accepted forms are `verify { reject <bool-expr>; }` and standalone
+  `reject { forbid <bool-expr>; ... }`. Conditions must be `bool`.
+- Semantics are negative proofs: `P` must be provably false. A true forbidden
+  predicate is a compile-time contradiction (`NRQ3051`, category
+  `forbidden_state`); unknown or unsupported predicates fail closed with
+  `NRQ3050`/`NRQ3052`. There is no warning-only rejection.
+- Reject clauses participate in ordinary branch refinement, early returns,
+  loops, mutation tracking, aliasing invalidation, contracts, summaries and
+  trust propagation exactly like local obligations. They are never added to the
+  top-level assumed-precondition facts and cannot be assumed.
+- Runtime, hybrid, conditional (`if`/`when`) and operation-form rejection
+  policies are explicitly unsupported (`NRQ2022`); static conditionality is
+  expressed with ordinary control flow. `assume` remains absent.
+- Rejection records use obligation kind `reject` in `NVE-MANIFEST-V3` and
+  survive TIR/MLIR/LLVM integrity checks unchanged.

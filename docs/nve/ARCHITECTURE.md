@@ -1,16 +1,18 @@
-# NVE Architecture (`1.163-beta`)
+# NVE Architecture (`1.171-beta`)
 
 This document describes how Nirqoba Verified Execution (NVE) Milestone
-`1.163-beta` is integrated into the compiler. It covers the static engine,
-contracts and invariants, the verification IR, the lowering pipeline and the
-integrity checks that keep verification obligations visible from source to
-LLVM IR.
+`1.171-beta` is integrated into the compiler. It covers the static engine,
+contracts and invariants, the Phase 5 rejection engine, the verification IR,
+the lowering pipeline and the integrity checks that keep verification
+obligations visible from source to LLVM IR.
 
-NVE `1.163-beta` implements **strict static verification** including function
+NVE `1.171-beta` implements **strict static verification** including function
 contracts, `old()`, loop/scoped/object-state invariants, mutation-aware
-postconditions and compositional summaries. Verification conditions are checked
-at compile time and are never emitted as runtime code. There is no runtime
-checker, hybrid mode, assumption clause, rejection engine or provenance/taint
+postconditions, compositional summaries and the **Phase 5 rejection engine**
+(`verify { reject P; }` and standalone `reject { forbid P; }`). Verification
+conditions and rejection policies are checked at compile time and are never
+emitted as runtime code. There is no runtime checker, hybrid mode, assumption
+clause, provenance/taint system, runtime policy engine or proof-certificate
 system in this milestone.
 
 ## Pipeline position
@@ -19,6 +21,7 @@ system in this milestone.
 source (.nrqba)
   |
 Lexer / Parser  -> VerifyStmt, VerifyClause, OldExpr, ResultExpr
+  |               Reject clause / standalone reject { forbid ...; }
   |               NRQ2021 malformed block, NRQ2022 unsupported mode/clause
 Sema / TypeChecker -> check_verify
   |               NRQ3049 placement, condition type, old()/result restrictions
@@ -31,7 +34,7 @@ TIR Builder -> VerifyObligation bookkeeping + Function::verification()
   |             TIR Verifier cross-checks markers against the table (NRQ3053)
 TIR -> MLIR (TirToMlir)
   |             per-function `nirqoba.nve_obligations`
-  |             module `nirqoba.nve_manifest` (NVE-MANIFEST-V2)
+  |             module `nirqoba.nve_manifest` (NVE-MANIFEST-V3)
   |             VerifyObligation emits no runtime code
 MLIR passes -> manifest attribute checked after translation, optimization, lowering
 LLVM IR (LLVMEmitter)
@@ -47,28 +50,40 @@ object / executable -> contains no verification evaluation code
 `parse_verify` parses the strict contract form:
 
 - `verify { require <bool-expr>; assert <bool-expr>; ensure <bool-expr>;
-  invariant <bool-expr>; }`
+  invariant <bool-expr>; reject <bool-expr>; }`
+- `reject { forbid <bool-expr>; ... }` is a standalone static rejection block.
 - At least one clause is required (`NRQ2021`).
-- Every clause must be one of `require`, `assert`, `ensure` or `invariant`,
-  terminated by `;` (`NRQ2021`).
+- Every verify clause must be one of `require`, `assert`, `ensure`, `invariant`
+  or `reject`, terminated by `;` (`NRQ2021`); a standalone reject block accepts
+  only `forbid <bool-expr>;` clauses.
 - `verify runtime { ... }` and `verify hybrid { ... }` are recognised and
   rejected with a single `NRQ2022`; the balanced block is skipped so no
   cascading syntax errors follow.
-- `assume`, `reject` and other future-phase clause keywords are rejected with
+- `reject runtime`, `reject hybrid`, `forbid runtime/hybrid`, conditional
+  `reject/forbid ... if|when`, operation-form `reject <expr> ...` and
+  `forbid` inside `verify` are rejected explicitly with `NRQ2022`.
+  `assume` and other future-phase clause keywords remain rejected with
   `NRQ2022`; they are not accepted merely to parse.
-- `old(expression)` and `result` are parsed as dedicated AST expressions so
-  Sema can enforce where they are valid.
+- `old(expression)` and `result` are parsed as dedicated AST expressions,
+  including inside `reject` clauses, so Sema can enforce where they are valid
+  and report precise `NRQ3049` context errors.
 - `verify` is a contextual keyword: an identifier named `verify` remains valid
   (`nve_verify_identifier_keyword`).
 - Blocks written inside an `async` function are rejected before the coroutine
-  transform rewrites locals (`NRQ3049`), including nested blocks.
+  transform rewrites locals (`NRQ3049`), including nested blocks and standalone
+  reject blocks.
+- `reject` remains a contextual keyword; ordinary identifier uses such as
+  `reject = 1;` are not swallowed unless followed by `{`, a mode word or another
+  identifier forming an unsupported reject statement.
 
 ### Type checker (`compiler/lib/Sema/TypeChecker.cpp`)
 
 `check_verify` validates every clause condition and its placement:
 
-- Conditions must have type `bool` (`NRQ3049` otherwise).
-- `verify` is rejected in compile-time and async functions (`NRQ3049`).
+- Conditions must have type `bool` (`NRQ3049` otherwise), including `reject`
+  and `forbid` conditions.
+- `verify` and standalone `reject` blocks are rejected in compile-time and async
+  functions (`NRQ3049`).
 - `ensure` must be written directly in a function-body `verify` block; it is
   rejected in nested blocks and loop bodies (`NRQ3049`).
 - `invariant` gets its scope from the block role: function-body with a `self`
@@ -76,8 +91,13 @@ object / executable -> contains no verification evaluation code
   scoped. A function-body `invariant` without `self` is rejected.
 - `old(path)` is allowed only in `ensure` and object-state `invariant`, only
   around a trackable state path (variable, field access, fixed-array constant
-  index), and may not nest `old` or wrap `result`.
-- `result` is allowed only in `ensure` in a non-void function.
+  index), and may not nest `old` or wrap `result`. It is invalid in `reject` and
+  `forbid` clauses (`NRQ3049`).
+- `result` is allowed only in `ensure` in a non-void function; it is invalid in
+  `reject` and `forbid` clauses (`NRQ3049`).
+- At statement level, `reject`/`forbid` placement follows local
+  `require`/`assert` rules (`FunctionScope`, `Loop`, `ScopedBlock`). Reject is
+  never a special assumption-like entry fact.
 - The source text of each condition is retained for diagnostics and the
   durable obligation record.
 
@@ -121,7 +141,18 @@ reachability. Key properties:
 - Four proof states only: `Proven`, `Contradicted`, `Unproven`, `Unsupported`,
   plus separate `TrustClassification` (`Verified`, `Assumed`, `External`).
   An unsupported or unknown value never turns into proof, and an assumption is
-  never counted as a proof.
+  never counted as a proof. For rejection obligations the proof state describes
+  whether the **forbidden predicate is provably false**: predicate false ->
+  `Proven`; predicate true -> `Contradicted` (`forbidden_state`, `NRQ3051`);
+  unknown/unsupported -> `Unproven`/`Unsupported` (`NRQ3050`/`NRQ3052`).
+- Rejection integration: `reject_outcome_for` inverts the predicate outcome,
+  `obligation_kind_for` maps `Reject`, and `prove_clause_condition` evaluates
+  the clause predicate in the current abstract state. Accepted reject clauses
+  refine the state with `P=false` and contribute zero runtime code. A reject
+  proof that depends on an assumed precondition inherits trust `Assumed`; a
+  reject clause never receives the top-level `require` assumption exemption.
+  Unreachable reject clauses are recorded `Proven` with `reachable=false`;
+  summaries are usable only when reject clauses are `Proven`.
 - Unsupported results carry a category (`unverified_call`,
   `unsupported_expression`, `unsupported_statement`, `mutation_invalidated`)
   and reason through variable/path state, assignments and branch joins.
@@ -159,9 +190,10 @@ reachability. Key properties:
   pointer/mutable-reference field access in contract expressions is
   `unsupported`. External/impure calls in contract paths are rejected as
   `unsupported`.
-- Every obligation records id, kind, function symbol/name, condition location,
-  original source expression, `bool` type, control-flow context, dependencies,
-  state, failure category, rule, inferred values, explanation, guidance,
+- Every obligation records id, kind (including `Reject`), function symbol/name,
+  condition location, original source expression, `bool` type, control-flow
+  context, dependencies, state, failure category, rule, inferred values,
+  explanation, guidance,
   `contract_id`, `contract_scope` (`function`, `scoped`, `loop`, `object`,
   `call-site`) and trust. Obligations on statically unreachable paths are
   recorded with `reachable = false` and are vacuously proven.
@@ -173,9 +205,11 @@ reachability. Key properties:
 
 Stage-independent records and a canonical manifest:
 
-- Obligation kinds: `Require`, `Assert`, `Ensure`, `Invariant`. Trust:
-  `Verified`, `Assumed`, `External`.
-- Manifest header `NVE-MANIFEST-V2|<fnv1a64 digest>|<record count>`.
+- Obligation kinds: `Require`, `Assert`, `Ensure`, `Invariant`, `Reject`.
+  Trust: `Verified`, `Assumed`, `External`.
+- Manifest header `NVE-MANIFEST-V3|<fnv1a64 digest>|<record count>`. The bump
+  records the addition of the `reject` obligation kind; the 24-field record
+  layout is unchanged.
 - Records are sorted canonically by obligation `function_symbol` then `id`.
 - Each record has 24 `;`-separated fields (including location, proof state,
   dependencies, explanation/guidance, reachable flag, `contract_id`,
@@ -221,6 +255,8 @@ Stage-independent records and a canonical manifest:
   id, scope or trust tag) fails compilation with `NRQ3053` naming the stage and
   the manifest difference.
 - `--verbose` reports `nve: obligations=N proven=N contradicted=N unproven=N unsupported=N verified_functions=N`.
+- `Reject` marker comments render as `// nve #1 reject state=proven` and carry
+  the same kind/source/contract/trust metadata as other markers.
 
 ## Guarantees and design constraints
 
@@ -232,7 +268,10 @@ Stage-independent records and a canonical manifest:
   entry precondition fails compilation with a specific diagnostic code
   (`NRQ3050` unproven, `NRQ3051` contradicted, `NRQ3052` unsupported).
   Unsupported/unknown never becomes an assumption, and assumed preconditions
-  are tracked as trust `Assumed` and must be discharged at call sites.
+  are tracked as trust `Assumed` and must be discharged at call sites. Reject
+  obligations have no assumed-precondition exemption: an unproven or
+  unsupported forbidden predicate fails closed, and a true forbidden predicate
+  fails with category `forbidden_state`.
 - **Mandatory obligations cannot disappear.** Canonical manifest comparison at
   every stage and TIR table/marker pairing make dropping or changing an
   obligation an internal integrity error (`NRQ3053`); contract identity, scope
@@ -252,11 +291,11 @@ Stage-independent records and a canonical manifest:
   compiler/runtime architecture and the Windows x64 target are unchanged. No
   external-language workaround is used.
 
-## Not present in `1.163-beta`
+## Not present in `1.171-beta`
 
-`verify runtime`, `verify hybrid`, `assume`, `reject` and the Phase 5 rejection
-engine, runtime enforcement, provenance/taint tracking, security
-policies/capabilities/effects, machine-checkable proof certificates, verified
-lowering, advanced concurrency/termination/liveness reasoning, SMT/theorem
-proving and cross-module summary persistence beyond the compilation unit remain
-future NVE phases. They are not silently approximated.
+`verify runtime`, `verify hybrid`, `assume`, runtime/hybrid/conditional rejection
+policies, runtime enforcement, provenance/taint tracking (Phase 6),
+security policies/capabilities/effects, machine-checkable proof certificates,
+verified lowering, advanced concurrency/termination/liveness reasoning,
+SMT/theorem proving and cross-module summary persistence beyond the compilation
+unit remain future NVE phases. They are not silently approximated.
