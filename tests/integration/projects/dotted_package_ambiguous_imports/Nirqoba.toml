@@ -1,0 +1,11 @@
+# Ambiguous unqualified exports from dotted submodules report sorted modules.
+[package]
+name = "dotted_package_ambiguous_imports"
+version = "0.1.0"
+
+[bin]
+name = "dotted_package_ambiguous_imports"
+path = "src/main.nrqba"
+
+[dependencies]
+pkg = { path = "deps/pkg" }

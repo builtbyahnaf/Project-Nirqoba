@@ -1,0 +1,10 @@
+{
+  "mode": "project_build",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ3042",
+    "ambiguous function 'value'",
+    "('pkg.alpha', 'pkg.beta')",
+    "qualify it as 'pkg.alpha.value'"
+  ]
+}

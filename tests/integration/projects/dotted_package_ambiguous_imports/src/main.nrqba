@@ -1,0 +1,7 @@
+import pkg.alpha;
+import pkg.beta;
+
+int function main() {
+    print(value());
+    return 0;
+}
