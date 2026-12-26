@@ -1,9 +1,11 @@
-# NVE Implementation Status (`1.171-beta`)
+# NVE Implementation Status (`1.175-beta`)
 
-Milestone: **NVE Milestone 1.171-beta** (Phases 0-5; Phase 5 rejection engine).
+Milestone: **NVE Milestone 1.171-beta** (Phases 0-5; Phase 5 rejection engine),
+with compiler-correctness maintenance in **`1.175-beta`**.
 Branch: `main`. Target: Windows x64 (`x86_64-pc-windows-msvc`).
 Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 4)
--> `1.171-beta` (Phase 5).
+-> `1.171-beta` (Phase 5) -> `1.175-beta` (unreachable-clause marker
+preservation and non-root-module closure link-symbol fixes).
 
 ## Phase summary
 
@@ -11,10 +13,11 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
 |---|---|---|
 | 0 | Codebase recon and audit of existing integer/verification/compiler strata | Complete; findings recorded in `reports/nve-1.159-beta.md` and `docs/nve/ARCHITECTURE.md` |
 | 1 | Formal semantics, strict `verify { require ...; assert ...; }` syntax and sema | Complete for strict static subset; later-phase syntax rejected |
-| 2 | Verification IR preserved through AST -> TIR -> MLIR -> LLVM with integrity checks | Complete; manifest extended to `NVE-MANIFEST-V2` with contract metadata |
+| 2 | Verification IR preserved through AST -> TIR -> MLIR -> LLVM with integrity checks | Complete; manifest is `NVE-MANIFEST-V3` with contract metadata and the `reject` obligation kind |
 | 3 | Conservative static verification engine and structured diagnostics | Complete for supported subset; documented limitations remain |
 | 4 | Contracts, `old()`, scoped/loop/object-state invariants, mutation-aware postconditions, call-site precondition discharge, compositional summaries | Complete for the supported static subset; unsupported forms fail closed |
 | 5 | Rejection engine: `verify { reject P; }`, standalone `reject { forbid P; }`, fail-closed negative proofs, `forbidden_state` diagnostics, trust/summary/refinement integration | Complete for the strict static subset; runtime/hybrid/conditional/operation-form rejection rejected with `NRQ2022`; unsupported forms fail closed |
+| Maintenance | `1.175-beta` compiler-correctness fixes: keep `VerifyObligation` markers for verify clauses after terminators; preserve generated link symbols for closures in non-root modules | Complete; TIR no longer drops vacuous obligations or double-qualifies closure symbols, covered by `nve_verify_unreachable_clauses`/`_o2` and closure fixtures |
 | Later | Runtime verification, hybrid mode, `assume`, provenance/taint (Phase 6), policies/effects, proof certificates | Not implemented; deliberately absent |
 
 ## What is implemented
@@ -53,7 +56,10 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
 - TIR: `OpKind::VerifyObligation`, function verification table,
   `tir::Builder` emission with contract metadata, `tir::Printing` inspection
   comments, `tir::Verifier` table/marker/source/contract consistency checks
-  (`NRQ3053`).
+  (`NRQ3053`), including metadata-only markers for verification statements
+  skipped after terminators in `1.175-beta`. Non-root-module closure/thunk
+  declarations keep their generated module-prefixed link symbol so lowering
+  does not qualify them twice and break obligation pairing.
 - `TirToMlir`: per-function `nirqoba.nve_obligations`, always-present module
   `nirqoba.nve_manifest`, no runtime code for obligations.
 - `LLVMEmitter`: LLVM named metadata `nirqoba.nve`.
@@ -147,15 +153,18 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
   inversion, branch refinement, standalone forbid blocks, mutation/aliasing,
   loops, contracts/trust, summaries, unsupported/conditional forms and
   async/comptime/type/context validation.
-- Integration fixtures: 47 positive and 92 negative `nve_*` fixtures under
-  `tests/integration/{positive,negative}` (including 8 positive and 21 negative
-  `nve_reject_*` fixtures) covering rejection proven/unproven/contradicted/
-  unsupported outcomes, standalone reject blocks, control flow/early returns/
-  unreachable paths, loops, mutation/aliasing invalidation, contracts/trust,
-  summaries, unsupported/conditional modes, malformed syntax, type/context/
-  `old()`/`result`, async/comptime, TIR markers and `NVE-MANIFEST-V3`
-  consistency at debug/release/`-O0`/`-O2`, plus all earlier `nve_verify_*`
-  and `nve_contract_*` coverage.
+- Integration fixtures: 51 positive and 92 negative `nve_*` fixtures (143
+  total) under `tests/integration/{positive,negative}` (including 8 positive and
+  21 negative `nve_reject_*` fixtures and the two `1.175-beta`
+  `nve_verify_unreachable_clauses`/`_o2` fixtures) covering rejection
+  proven/unproven/contradicted/unsupported outcomes, standalone reject blocks,
+  control flow/early returns/unreachable paths, loops, mutation/aliasing
+  invalidation, contracts/trust, summaries, unsupported/conditional modes,
+  malformed syntax, type/context/`old()`/`result`, async/comptime, TIR
+  markers and `NVE-MANIFEST-V3` consistency at debug/release/`-O0`/`-O2`,
+  plus all earlier `nve_verify_*` and `nve_contract_*` coverage. The
+  `1.175-beta` qualification run passes 91/91 `Nve` unit tests and 143/143
+  `nve_*` integration fixtures on Windows x64.
 
 ### Benchmarks and documentation
 
@@ -168,9 +177,13 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
 - Required documentation: `docs/nve/ARCHITECTURE.md`, `THREAT_MODEL.md`,
   `SEMANTICS.md`, `IMPLEMENTATION_STATUS.md`, `VERIFICATION_MATRIX.md`;
   roadmap implementation status; `docs/TODO.md`, `TODO_FOR_LINUX.md`,
-  `docs/VERSION_LOG_v2.md`; phase report `reports/nve-1.171-beta.md`.
+  `docs/VERSION_LOG_v2.md`; phase report `reports/nve-1.171-beta.md` and
+  the `1.175-beta` dependency-closure report
+  `reports/dependency-closure-1.175-beta.md`. No new NVE benchmark numbers
+  were produced for `1.175-beta`; the recorded `1.171-beta` measurements
+  remain historical.
 
-## Known limitations (not defects against `1.171-beta` scope)
+## Known limitations (not defects against `1.175-beta` scope)
 
 The verifier is deliberately conservative. The following are **not** proven in
 this milestone and fail compilation with `NRQ3050`/`NRQ3052`, or are documented
@@ -197,7 +210,10 @@ trust assumptions:
   `result` inside `old()`, and arbitrary expression copies are rejected.
 - Recursive calls are not summarised; summaries are per compilation unit.
 - Unreachable paths — including unreachable reject clauses — are vacuous
-  (recorded, not an error) by design.
+  (recorded, not an error) by design. Since `1.175-beta`, their metadata-only
+  markers are emitted before block terminators after `return`/`break`/
+  `continue`, so this remains an internal integrity obligation rather than an
+  `NRQ3053` failure.
 - Rejection is strictly static and supports only `verify { reject P; }` and
   standalone `reject { forbid P; }`. Runtime/hybrid/conditional/operation-form
   rejection is rejected (`NRQ2022`), not modeled; there is no runtime policy
@@ -210,4 +226,6 @@ rejection policies, runtime enforcement, provenance and taint tracking
 (Phase 6), security policies/capabilities/effects, machine-checkable proof
 certificates, verified lowering, advanced concurrency/termination/liveness
 reasoning, SMT/theorem proving, cross-module summary persistence beyond
-link-symbol declaration maps, and native Linux validation.
+link-symbol declaration maps, and native Linux validation. Native Linux
+validation for `1.175-beta` is deferred in `TODO_FOR_LINUX.md`; macOS remains
+out of scope, and Windows x64 is the only validated target.
