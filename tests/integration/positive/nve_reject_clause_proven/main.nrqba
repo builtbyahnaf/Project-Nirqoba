@@ -1,0 +1,7 @@
+int function main() {
+    int x = 5;
+    verify { reject x == 6; }
+    reject { forbid x > 10; forbid x < 0; }
+    print("rejection-ok");
+    return 0;
+}

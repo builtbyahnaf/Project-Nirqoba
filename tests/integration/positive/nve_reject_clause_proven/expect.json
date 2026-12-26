@@ -1,0 +1,17 @@
+{
+  "mode": "build_and_run",
+  "expect_stdout": "rejection-ok\n",
+  "expect_ir_contains": [
+    "!nirqoba.nve",
+    "NVE-MANIFEST-V3|",
+    "|main|main|1|reject|proven|",
+    "|main|main|2|reject|proven|",
+    "|main|main|3|reject|proven|"
+  ],
+  "expect_ir_counts": {
+    "NVE-MANIFEST-V3": 1,
+    "|main|main|1|reject|proven|": 1,
+    "|main|main|2|reject|proven|": 1,
+    "|main|main|3|reject|proven|": 1
+  }
+}
