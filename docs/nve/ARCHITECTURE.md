@@ -1,12 +1,13 @@
-# NVE Architecture (`1.171-beta`)
+# NVE Architecture (`1.175-beta`)
 
-This document describes how Nirqoba Verified Execution (NVE) Milestone
-`1.171-beta` is integrated into the compiler. It covers the static engine,
-contracts and invariants, the Phase 5 rejection engine, the verification IR,
+This document describes how Nirqoba Verified Execution (NVE) is integrated
+into the compiler. It covers the NVE Phase 5 milestone (`1.171-beta`) and the
+`1.175-beta` compiler-correctness maintenance update, including the static
+engine, contracts and invariants, the rejection engine, the verification IR,
 the lowering pipeline and the integrity checks that keep verification
 obligations visible from source to LLVM IR.
 
-NVE `1.171-beta` implements **strict static verification** including function
+NVE Phase 5 (introduced in `1.171-beta` and maintained in `1.175-beta`) implements **strict static verification** including function
 contracts, `old()`, loop/scoped/object-state invariants, mutation-aware
 postconditions, compositional summaries and the **Phase 5 rejection engine**
 (`verify { reject P; }` and standalone `reject { forbid P; }`). Verification
@@ -233,6 +234,22 @@ Stage-independent records and a canonical manifest:
   exactly one marker, ids are unique, markers carry the same kind/state/source/
   contract metadata as their table record, and no marker exists without a table
   entry (`NRQ3053` on tampering).
+- **Unreachable clauses after terminators (`1.175-beta`):** the static engine
+  records vacuous `Proven` obligations for verify clauses in unreachable code,
+  including statements after `return`, `break` or `continue`. Lowering
+  previously skipped those statements entirely and emitted no
+  `VerifyObligation` marker, so the TIR verifier reported `NRQ3053` even though
+  no obligation was weakened. Lowering now emits the metadata-only marker for
+  every skipped verification statement and places those markers before the
+  block terminator, preserving the terminator requirement (`NRQ4003`) with no
+  runtime instructions. Covered by
+  `positive/nve_verify_unreachable_clauses` and
+  `positive/nve_verify_unreachable_clauses_o2`.
+- **Non-root-module closures (`1.175-beta`):** closure and function-reference
+  thunk declarations generated inside a non-root module already carry the
+  module prefix in their generated symbol name. Sema records that generated
+  name as the declaration's link symbol on every closure path so lowering does
+  not qualify it a second time and break TIR obligation pairing (`NRQ3053`).
 
 ### MLIR and LLVM integration
 
@@ -291,11 +308,13 @@ Stage-independent records and a canonical manifest:
   compiler/runtime architecture and the Windows x64 target are unchanged. No
   external-language workaround is used.
 
-## Not present in `1.171-beta`
+## Not present in `1.175-beta`
 
 `verify runtime`, `verify hybrid`, `assume`, runtime/hybrid/conditional rejection
 policies, runtime enforcement, provenance/taint tracking (Phase 6),
 security policies/capabilities/effects, machine-checkable proof certificates,
 verified lowering, advanced concurrency/termination/liveness reasoning,
 SMT/theorem proving and cross-module summary persistence beyond the compilation
-unit remain future NVE phases. They are not silently approximated.
+unit remain future NVE phases. They are not silently approximated. Native Linux
+validation for `1.175-beta` is deferred in `TODO_FOR_LINUX.md`; macOS remains
+out of scope, and Windows x64 is the only validated target.
