@@ -948,12 +948,151 @@ std::unordered_map<std::string, Contract> build_contracts() {
            "json.JsonDocument_at", "json.JsonDocument_key_at",
            "json.JsonDocument_value_at", "json.JsonDocument_stringify",
            "json.JsonDocument_stringify_node", "json.JsonDocument_stringify_pretty",
-           "json.JsonDocument_try_stringify", "json.stringify",
-           "json.stringify_pretty", "json.stringify_node", "json.try_stringify"}) {
+           "json.JsonDocument_try_stringify"}) {
     add(name, pass_arg_contract(-1));
+  }
+  // Free serializer helpers take the document as argument 0; returning that
+  // provenance keeps parsed or untrusted document data tainted.
+  for (const char* name : {"json.stringify", "json.stringify_pretty",
+                           "json.stringify_node", "json.try_stringify"}) {
+    add(name, pass_pointee_contract(0));
   }
   add_constant("json.JsonDocument_set_root");
   add_constant("json.JsonDocument_object_remove");
+
+  // TOML deserialization, accessors and serialization. Parsing never grants
+  // trust: every result carries the untrusted SerializedData origin.
+  add("tomlsupport.parse", source_contract(Origin::SerializedData));
+  add("tomlsupport.parse_with_depth", source_contract(Origin::SerializedData));
+  for (const char* name : {"tomlsupport.parse_file", "tomlsupport.load_file",
+                           "tomlsupport.load_file_with_depth"}) {
+    Contract c = source_contract(Origin::SerializedData);
+    sink(c, 0, Context::FilesystemPath);
+    add(name, c);
+  }
+  for (const char* name : {
+           "tomlsupport.TomlDocument_root", "tomlsupport.TomlDocument_node_count",
+           "tomlsupport.TomlDocument_kind",
+           "tomlsupport.TomlDocument_is_string",
+           "tomlsupport.TomlDocument_is_integer",
+           "tomlsupport.TomlDocument_is_float",
+           "tomlsupport.TomlDocument_is_bool",
+           "tomlsupport.TomlDocument_is_datetime",
+           "tomlsupport.TomlDocument_is_array",
+           "tomlsupport.TomlDocument_is_table",
+           "tomlsupport.TomlDocument_as_string",
+           "tomlsupport.TomlDocument_text_of",
+           "tomlsupport.TomlDocument_as_integer",
+           "tomlsupport.TomlDocument_as_float",
+           "tomlsupport.TomlDocument_as_bool",
+           "tomlsupport.TomlDocument_as_datetime",
+           "tomlsupport.TomlDocument_len",
+           "tomlsupport.TomlDocument_first_child_of",
+           "tomlsupport.TomlDocument_last_child_of",
+           "tomlsupport.TomlDocument_next_sibling_of",
+           "tomlsupport.TomlDocument_entry_key",
+           "tomlsupport.TomlDocument_get",
+           "tomlsupport.TomlDocument_has_key",
+           "tomlsupport.TomlDocument_at",
+           "tomlsupport.TomlDocument_key_at",
+           "tomlsupport.TomlDocument_line_of",
+           "tomlsupport.TomlDocument_column_of",
+           "tomlsupport.TomlDocument_stringify",
+           "tomlsupport.TomlDocument_try_stringify"}) {
+    add(name, pass_arg_contract(-1));
+  }
+  for (const char* name : {
+           "tomlsupport.stringify", "tomlsupport.try_stringify",
+           "tomlsupport.root_section",
+           "tomlsupport.optional_string", "tomlsupport.optional_integer",
+           "tomlsupport.optional_float", "tomlsupport.optional_bool",
+           "tomlsupport.optional_datetime", "tomlsupport.optional_array",
+           "tomlsupport.optional_array_of_tables", "tomlsupport.optional_table",
+           "tomlsupport.require_string", "tomlsupport.require_integer",
+           "tomlsupport.require_float", "tomlsupport.require_bool",
+           "tomlsupport.require_datetime", "tomlsupport.require_array",
+           "tomlsupport.require_array_of_tables", "tomlsupport.require_table",
+           "tomlsupport.element_section", "tomlsupport.element_table",
+           "tomlsupport.value_string", "tomlsupport.value_integer",
+           "tomlsupport.value_float", "tomlsupport.value_bool",
+           "tomlsupport.value_datetime",
+           "tomlsupport.validate_allowed_keys"}) {
+    add(name, pass_pointee_contract(0));
+  }
+  add("tomlsupport.section", pass_arg_contract(0));
+
+  // Archive readers are deserialization sources. Parsing or listing an
+  // archive does not make entry names, metadata or contents trusted.
+  for (const char* name : {"archive.open_archive", "archive.list_archive_file",
+                           "archive.ArchiveReader_open"}) {
+    Contract c = source_contract(Origin::SerializedData);
+    sink(c, 0, Context::FilesystemPath);
+    add(name, c);
+  }
+  for (const char* name : {"archive.open_archive_bytes",
+                           "archive.list_archive_bytes",
+                           "archive.ArchiveReader_from_bytes",
+                           "archive.ArchiveReader_create"}) {
+    add(name, source_contract(Origin::SerializedData));
+  }
+  for (const char* name : {
+           "archive.ArchiveReader_format",
+           "archive.ArchiveReader_entry_count",
+           "archive.ArchiveReader_entry_at",
+           "archive.ArchiveReader_names",
+           "archive.ArchiveReader_contains",
+           "archive.ArchiveReader_info",
+           "archive.ArchiveReader_read_entry"}) {
+    add(name, pass_arg_contract(-1));
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    add("archive.ArchiveReader_extract_to", c);
+    add("archive.recover_extraction", c);
+    add("archive.ArchiveWriter_write_to_file", c);
+    add("archive.ArchiveWriter_write_new_file", c);
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 1, Context::FilesystemPath);
+    add("archive.ArchiveWriter_add_file_from_path", c);
+    add("archive.ArchiveWriter_add_fs_file", c);
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 1, Context::FilesystemPath);
+    add("archive.extract_archive_bytes", c);
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    sink(c, 1, Context::FilesystemPath);
+    add("archive.extract_archive_file", c);
+  }
+
+  // Compression decoders produce untrusted SerializedData; compression is a
+  // transform and never a sanitizer.
+  for (const char* name : {"compression.inflate",
+                           "compression.inflate_with_limit",
+                           "compression.gzip_decompress",
+                           "compression.gzip_decompress_with_limit"}) {
+    add(name, source_contract(Origin::SerializedData));
+  }
+  for (const char* name : {"compression.gzip_decompress_file",
+                           "compression.gzip_decompress_file_with_limit"}) {
+    Contract c = source_contract(Origin::SerializedData);
+    sink(c, 0, Context::FilesystemPath);
+    sink(c, 1, Context::FilesystemPath);
+    add(name, c);
+  }
+  for (const char* name : {"compression.gzip_compress_file",
+                           "compression.gzip_compress_file_with_buffer"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::FilesystemPath);
+    sink(c, 1, Context::FilesystemPath);
+    add(name, c);
+  }
 
   // Containers and builders.
   add_constant("list.list_new");
