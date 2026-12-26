@@ -1,0 +1,9 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/input/03_console_raw/main.nrqba",
+  "platforms": [
+    "win32"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "true\ntrue\n2\ntrue\ntrue\n0\ntrue\nfalse\n0\nfalse\ntrue\n1\n5\n1\nkey_down\n65\n0\n1\n1\n2\n0\n0\n2\ntext\n0\n65\n1\n1\n2\n0\n0\n3\nkey_down\n0\n0\n0\n0\n1\n0\n0\n4\ntext\n0\n20013\n0\n0\n1\n0\n0\n5\nkey_up\n65\n0\n0\n0\n1\n0\n0\n6\nfocus_gained\n0\n0\n0\n0\n1\n0\n0\n7\nresize\n0\n0\n0\n0\n1\n80\n24\n0\nfalse\ntrue\nfalse\n0\n1\n"
+}
