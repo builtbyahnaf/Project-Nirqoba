@@ -1,0 +1,9 @@
+import sanitize;
+import url;
+
+int function main() {
+    let result.Result<url.Url, url.UrlError> made =
+        url.from_parts("https", "example.com", 443,
+            "/files/" + sanitize.url_query_value(input()), "");
+    return 0;
+}
