@@ -1,0 +1,10 @@
+import pkg;
+import pkg.alpha;
+
+int function main() {
+    print(value());
+    print(alpha.value());
+    print(pkg.alpha.value());
+    print(root_value());
+    return 0;
+}

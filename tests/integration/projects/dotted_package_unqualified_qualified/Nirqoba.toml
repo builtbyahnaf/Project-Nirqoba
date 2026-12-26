@@ -1,0 +1,11 @@
+# Dotted imports support unqualified, final-segment and full dotted qualification.
+[package]
+name = "dotted_package_unqualified_qualified"
+version = "0.1.0"
+
+[bin]
+name = "dotted_package_unqualified_qualified"
+path = "src/main.nrqba"
+
+[dependencies]
+pkg = { path = "deps/pkg" }
