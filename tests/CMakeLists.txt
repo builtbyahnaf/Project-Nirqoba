@@ -103,6 +103,7 @@ add_executable(nirqoba_unit_tests
   unit/input_lifecycle_test.cpp
   unit/input_terminal_test.cpp
   unit/input_window_test.cpp
+  unit/input_edge_test.cpp
 )
 
 if(WIN32)
