@@ -216,7 +216,9 @@ restores the saved mode; calling it without a previous enable is a no-op.
 - Destroying a source while raw mode is enabled restores the saved mode
   automatically, as does runtime shutdown. The integration fixture
   `input_console_raw` and the `03_console_raw` example verify line input is
-  enabled again after destroying a raw source.
+  enabled again after destroying a raw source. The fixture requires a private
+  Win32 console and is skipped (not passed) by the test runner on hosts that
+  cannot allocate one, such as headless CI runners with no window station.
 - Raw mode only changes input buffering: line input, echo input, processed
   input, insert mode, quick-edit mode and virtual-terminal input are disabled,
   and extended flags, mouse input and window input are enabled. It does not

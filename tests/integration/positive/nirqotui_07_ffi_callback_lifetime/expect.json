@@ -3,5 +3,6 @@
   "source_file": "examples/nirqotui/07_ffi_callback_lifetime/main.nrqba",
   "expect_exit": 0,
   "expect_stdout": "1\n1\n1\nalive\n1\n",
-  "platforms": ["win32"]
+  "platforms": ["win32"],
+  "requires_console": true
 }

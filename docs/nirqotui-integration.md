@@ -78,7 +78,11 @@ python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe \
 Console probes 05/06/07 detach from the parent console and allocate a private
 console, restoring captured stdout/stderr handles around `AllocConsole`. This
 keeps control-event generation isolated to the probe process. They are
-Windows-only fixtures (`platforms: ["win32"]`).
+Windows-only fixtures (`platforms: ["win32"]`) and declare
+`requires_console`. The runner probes `AllocConsole` + `CONIN$` in a throwaway
+child and skips these fixtures on hosts that cannot allocate a private console,
+such as headless GitHub-hosted Windows runners with no window station. A skip
+is reported as skipped, never as a pass.
 
 ## 3. Recommended integration patterns
 

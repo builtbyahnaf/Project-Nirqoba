@@ -36,7 +36,7 @@ ALLOWED_EXPECT_KEYS = {
     "expect_optimized_ir_not_contains_by_platform", "expect_asm_contains_by_platform",
     "expect_asm_not_contains_by_platform", "build_args", "run_args", "command",
     "module_paths", "profile_file", "check_coff_header", "requires_vulkan",
-    "pre_run", "source_file", "project",
+    "requires_console", "pre_run", "source_file", "project",
 }
 
 
@@ -273,6 +273,56 @@ def vulkan_driver_available():
         return count.value > 0
     finally:
         destroy_instance(instance, None)
+
+
+_CONSOLE_PROBE_RESULT = None
+
+
+def win32_console_available():
+    """True when a child process can allocate a private Win32 console.
+
+    Fixtures that exercise real Win32 console APIs detach from the inherited
+    console and call `AllocConsole` before opening `CONIN$`/`CONOUT$`.
+    GitHub-hosted Windows runners are headless and have no window station, so
+    `AllocConsole` fails there even though the API is available. Probe in a
+    throwaway child process so the runner's own stdio and console are never
+    disturbed; the result is cached for the run.
+    """
+    global _CONSOLE_PROBE_RESULT
+    if _CONSOLE_PROBE_RESULT is not None:
+        return _CONSOLE_PROBE_RESULT
+    if sys.platform != "win32":
+        _CONSOLE_PROBE_RESULT = False
+        return False
+    probe = (
+        "import ctypes\n"
+        "k = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+        "k.FreeConsole()\n"
+        "if not k.AllocConsole():\n"
+        "    raise SystemExit(1)\n"
+        "k.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32,"
+        " ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,"
+        " ctypes.c_void_p]\n"
+        "k.CreateFileW.restype = ctypes.c_void_p\n"
+        "h = k.CreateFileW('CONIN$', 0xC0000000, 3, None, 3, 0, None)\n"
+        "ok = h not in (None, ctypes.c_void_p(-1).value)\n"
+        "if ok:\n"
+        "    k.CloseHandle.argtypes = [ctypes.c_void_p]\n"
+        "    k.CloseHandle(h)\n"
+        "k.FreeConsole()\n"
+        "raise SystemExit(0 if ok else 1)\n"
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=20,
+        )
+        _CONSOLE_PROBE_RESULT = result.returncode == 0
+    except Exception:
+        _CONSOLE_PROBE_RESULT = False
+    return _CONSOLE_PROBE_RESULT
 
 
 def platform_exe_suffix():
@@ -838,6 +888,11 @@ def run_case_with_spec(case_dir, compiler_exe, temp_dir, spec):
         return None, (
             "skipped: no Vulkan ICD is installed on this machine, so the "
             "fixture cannot create an instance or a device")
+
+    if spec.get("requires_console") and not win32_console_available():
+        return None, (
+            "skipped: this host cannot allocate a private Win32 console "
+            "(no window station), so the real-console fixture cannot run")
 
     for pre_cmd in spec.get("pre_run", []):
         resolved_cmd = [sys.executable if tok == "{python}" else tok for tok in pre_cmd]
