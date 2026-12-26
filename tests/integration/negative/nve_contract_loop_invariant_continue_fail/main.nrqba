@@ -1,0 +1,11 @@
+int function f() {
+    var int i = 0;
+    while (i < 3) {
+        verify { invariant i == 0; }
+        i = i + 1;
+        continue;
+    }
+    return i;
+}
+
+int function main() { return f(); }
