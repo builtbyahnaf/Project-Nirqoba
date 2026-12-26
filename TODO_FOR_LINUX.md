@@ -1219,3 +1219,79 @@ benchmark harness reads Windows process memory counters and must be ported to a
 Linux-compatible peak-RSS measurement before it can be reproduced there. Until
 then, native Linux validation for `1.163-beta` remains deferred and macOS
 remains out of scope.
+
+## Native input `1.167-beta` native Linux validation (deferred)
+
+`1.167-beta` adds native input and I/O foundations: the input ABI in
+`runtime/include/nirqoba/runtime/input.h`, shared runtime code in
+`runtime/src/input_common.cpp` and `input_terminal.cpp`, Win32 backends in
+`input_console_windows.cpp` and `input_window_windows.cpp`, the POSIX backend
+in `runtime/src/input_linux.cpp`, the public `lib/std/input.nrqba` module, the
+`examples/input/` examples, the `input_*` integration fixtures and the
+`benchmarks/input/` benchmark. Windows x64 was built and validated. The Linux
+backend is **source-level only**: it was written to compile on Linux targets
+(`input_linux.cpp` uses `termios`, `poll`, `read`, `isatty`; `input_console_windows.cpp`
+and `input_window_windows.cpp` are not compiled there and `user32` is a
+Windows-only link dependency), but no native Linux configure, build, unit,
+fixture or benchmark run was performed for this milestone.
+
+Intended Linux contract to verify natively: `TERMINAL` uses the portable parser
+and never blocks; `CONSOLE` requires `isatty(STDIN_FILENO)` (otherwise
+`ERR_NOT_CONSOLE`), raw mode saves/restores `termios` idempotently and is
+restored on destroy/shutdown, and bytes read from stdin are parsed by the
+portable VT parser; `WINDOW` reports `ERR_UNSUPPORTED` rather than emulating
+Win32.
+
+### Required native Linux checks for `1.167-beta`
+
+- Configure and build the runtime and tests natively (for example
+  `build/linux-1167`). Confirm `input_linux.cpp` compiles cleanly with the
+  project flags, that `input_common.cpp`/`input_terminal.cpp`/`input_linux.cpp`
+  are the only input sources linked on Linux, and that no Win32 include or
+  `user32` reference leaks into the Linux runtime.
+- Run the input unit suites:
+
+```sh
+./build/linux-1167/tests/nirqoba_unit_tests Input
+```
+
+  `InputWindowTest` is compiled out by `_WIN32`; verify `InputTest`,
+  `InputTerminalTest` and `InputEdgeTest` pass natively (31 Windows tests
+  include 7 Windows-only window tests).
+
+- Run the input integration fixtures:
+
+```sh
+python3 tests/run_tests.py --compiler build/linux-1167/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 --filter 'input_'
+```
+
+  The five platform-neutral fixtures (`input_terminal_keyboard`,
+  `input_terminal_mouse_focus_resize`, `input_framework_event_loop`,
+  `input_terminal_unicode_errors`, `input_errors_and_cleanup`) must pass; the
+  two `platforms: ["win32"]` fixtures (`input_console_raw`,
+  `input_window_messages`) must be reported as explicit skips, not passes.
+
+- Exercise `CONSOLE` natively against a pseudo-terminal: `isatty` gate and
+  `ERR_NOT_CONSOLE` when stdin is redirected; `enable_raw`/`restore_raw`
+  idempotency and `Drop`/shutdown restore checked with `tcgetattr`; blocking
+  `wait`/`read_into` with a timeout; and pty bytes (UTF-8 text, arrows, SGR
+  mouse, focus and resize reports) decoded through the portable parser.
+  Confirm `Source.open_window()` fails with `ERR_UNSUPPORTED` and
+  `last_error()` reports it.
+- Run the benchmark natively and store the result separately from the Windows
+  baseline:
+
+```sh
+python3 benchmarks/input/run_benchmark.py --compiler build/linux-1167/bin/nirqoba \
+  --out build/linux-1167/input-results.json
+```
+
+  On Linux the runner expects `window_available == 0` and zero window events;
+  do not copy the Windows `benchmarks/input/results.json` numbers as Linux
+  validation.
+
+Record the distribution/kernel, CPU, compiler, CMake/Ninja/Python/LLVM
+versions and exact commit hash; do not reuse Windows runs or historical Linux
+results as `1.167-beta` validation. Until these checks pass, native Linux
+validation for `1.167-beta` remains deferred and macOS remains out of scope.
