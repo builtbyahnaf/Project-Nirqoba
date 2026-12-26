@@ -1,0 +1,9 @@
+int function foo(int x) {
+    int k = 5;
+    verify { require k == 5; }
+    return x;
+}
+
+int function main() {
+    return foo(1);
+}

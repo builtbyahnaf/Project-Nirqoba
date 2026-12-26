@@ -1699,6 +1699,28 @@ TEST(NveContractVerification, CallSitePreconditionUnprovenInCaller) {
   ASSERT_TRUE(result.program->verification_for("main") == nullptr);
 }
 
+TEST(NveContractVerification, CallSiteSkipsCalleeLocalPrecondition) {
+  VerifiedProgram result;
+  check_program(result,
+                "int function foo(int x) {\n"
+                "  int k = 5;\n"
+                "  verify { require k == 5; }\n"
+                "  return x;\n"
+                "}\n"
+                "int function main() {\n"
+                "  return foo(1);\n"
+                "}\n");
+  ASSERT_FALSE(result.diag.has_errors());
+  const FunctionVerification* callee = result.program->verification_for("foo");
+  ASSERT_TRUE(callee != nullptr);
+  // The local precondition is discharged inside foo and is not a contract over
+  // foo's parameters, so the caller records no call-site obligation for it.
+  ASSERT_EQ(callee->obligations.size(), 1u);
+  ASSERT_TRUE(callee->obligations.front().state == ProofState::Proven);
+  ASSERT_EQ(callee->obligations.front().contract_scope, "function");
+  ASSERT_TRUE(result.program->verification_for("main") == nullptr);
+}
+
 TEST(NveContractVerification, CallSitePreconditionFromCallerAssumptionIsAssumed) {
   VerifiedProgram result;
   check_program(result,
