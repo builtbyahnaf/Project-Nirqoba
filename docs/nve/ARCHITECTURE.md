@@ -1,64 +1,63 @@
-# NVE Architecture (`1.159-beta`)
+# NVE Architecture (`1.163-beta`)
 
 This document describes how Nirqoba Verified Execution (NVE) Milestone
-`1.159-beta` is integrated into the compiler. It covers the static engine, the
-verification IR, the lowering pipeline and the integrity checks that keep
-verification obligations visible from source to LLVM IR.
+`1.163-beta` is integrated into the compiler. It covers the static engine,
+contracts and invariants, the verification IR, the lowering pipeline and the
+integrity checks that keep verification obligations visible from source to
+LLVM IR.
 
-NVE `1.159-beta` implements **strict static verification only**. Verification
-conditions are checked at compile time and are never emitted as runtime code.
-There is no runtime checker, hybrid mode, contract system, assumption clause or
-runtime rejection path in this milestone.
+NVE `1.163-beta` implements **strict static verification** including function
+contracts, `old()`, loop/scoped/object-state invariants, mutation-aware
+postconditions and compositional summaries. Verification conditions are checked
+at compile time and are never emitted as runtime code. There is no runtime
+checker, hybrid mode, assumption clause, rejection engine or provenance/taint
+system in this milestone.
 
 ## Pipeline position
 
 ```
 source (.nrqba)
-  │
-  ▼
-Lexer / Parser ── VerifyStmt, VerifyClause (§ strict syntax)
-  │               NRQ2021 malformed block, NRQ2022 unsupported mode/clause
-  ▼
-Sema / TypeChecker ── check_verify
-  │               NRQ3049 context and condition type errors
-  │               run_static_verification -> nve::StaticVerifier
-  ▼
-Program::verifications() ── durable nve::FunctionVerification / Obligation
-  │                          NRQ3050 / NRQ3051 / NRQ3052 diagnostics
-  │                          compilation stops unless every obligation is Proven
-  ▼
-TIR Builder ── VerifyObligation bookkeeping op + Function::verification()
-  │              TIR Verifier cross-checks markers against the table (NRQ3053)
-  ▼
-TIR → MLIR (TirToMlir)
-  │              per-function `nirqoba.nve_obligations`
-  │              module `nirqoba.nve_manifest`
-  │              VerifyObligation emits no runtime code
-  ▼
-MLIR passes ── manifest attribute is checked after translation and after the
-  │              optimization and lowering pipelines (NRQ3053)
-  ▼
+  |
+Lexer / Parser  -> VerifyStmt, VerifyClause, OldExpr, ResultExpr
+  |               NRQ2021 malformed block, NRQ2022 unsupported mode/clause
+Sema / TypeChecker -> check_verify
+  |               NRQ3049 placement, condition type, old()/result restrictions
+  |               run_static_verification -> nve::StaticVerifier
+Program::verifications() -> durable nve::FunctionVerification / Obligation
+  |                          contract_id, contract_scope, trust classification
+  |                          NRQ3050 / NRQ3051 / NRQ3052 diagnostics
+  |                          compilation stops unless obligations are discharged
+TIR Builder -> VerifyObligation bookkeeping + Function::verification()
+  |             TIR Verifier cross-checks markers against the table (NRQ3053)
+TIR -> MLIR (TirToMlir)
+  |             per-function `nirqoba.nve_obligations`
+  |             module `nirqoba.nve_manifest` (NVE-MANIFEST-V2)
+  |             VerifyObligation emits no runtime code
+MLIR passes -> manifest attribute checked after translation, optimization, lowering
 LLVM IR (LLVMEmitter)
-  │              module named metadata `nirqoba.nve` carrying the manifest string
-  │              checked after translation and after LLVM optimization/LTO
-  ▼
-object / executable ── contains no verification evaluation code
+  |             module named metadata `nirqoba.nve` carrying the manifest string
+  |             checked after translation and after LLVM optimization/LTO
+object / executable -> contains no verification evaluation code
 ```
 
 ## Components
 
 ### Parser (`compiler/lib/Frontend/Parser.cpp`, `Ast.h`)
 
-`parse_verify` parses the strict form:
+`parse_verify` parses the strict contract form:
 
-- `verify { require <bool-expr>; assert <bool-expr>; }`
+- `verify { require <bool-expr>; assert <bool-expr>; ensure <bool-expr>;
+  invariant <bool-expr>; }`
 - At least one clause is required (`NRQ2021`).
-- Every clause must be `require` or `assert`, terminated by `;` (`NRQ2021`).
+- Every clause must be one of `require`, `assert`, `ensure` or `invariant`,
+  terminated by `;` (`NRQ2021`).
 - `verify runtime { ... }` and `verify hybrid { ... }` are recognised and
   rejected with a single `NRQ2022`; the balanced block is skipped so no
   cascading syntax errors follow.
-- Unknown clauses (`ensure`, `invariant`, `assume`, `reject`, ...) are rejected
-  with `NRQ2022`.
+- `assume`, `reject` and other future-phase clause keywords are rejected with
+  `NRQ2022`; they are not accepted merely to parse.
+- `old(expression)` and `result` are parsed as dedicated AST expressions so
+  Sema can enforce where they are valid.
 - `verify` is a contextual keyword: an identifier named `verify` remains valid
   (`nve_verify_identifier_keyword`).
 - Blocks written inside an `async` function are rejected before the coroutine
@@ -66,11 +65,19 @@ object / executable ── contains no verification evaluation code
 
 ### Type checker (`compiler/lib/Sema/TypeChecker.cpp`)
 
-`check_verify` validates every clause condition:
+`check_verify` validates every clause condition and its placement:
 
 - Conditions must have type `bool` (`NRQ3049` otherwise).
-- `verify` is rejected in compile-time functions (`NRQ3049`).
-- `verify` is rejected in async functions (`NRQ3049`).
+- `verify` is rejected in compile-time and async functions (`NRQ3049`).
+- `ensure` must be written directly in a function-body `verify` block; it is
+  rejected in nested blocks and loop bodies (`NRQ3049`).
+- `invariant` gets its scope from the block role: function-body with a `self`
+  receiver -> object-state; directly in a loop body -> loop; nested block ->
+  scoped. A function-body `invariant` without `self` is rejected.
+- `old(path)` is allowed only in `ensure` and object-state `invariant`, only
+  around a trackable state path (variable, field access, fixed-array constant
+  index), and may not nest `old` or wrap `result`.
+- `result` is allowed only in `ensure` in a non-void function.
 - The source text of each condition is retained for diagnostics and the
   durable obligation record.
 
@@ -78,8 +85,8 @@ After semantic analysis of a compilation unit, `run_static_verification`
 constructs `nve::StaticVerifier` with link-symbol-to-declaration maps covering
 all modules and runs it over every program that contains a `verify` clause.
 The verifier stores `nve::FunctionVerification` records on `Program`; for each
-obligation that is not `Proven` it emits a structured diagnostic and compilation
-fails.
+obligation that cannot be discharged it emits a structured diagnostic and
+compilation fails.
 
 ### Integer domain (`compiler/include/nirqoba/NVE/IntegerDomain.h`, `lib/NVE/IntegerDomain.cpp`)
 
