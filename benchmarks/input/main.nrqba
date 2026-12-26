@@ -1,0 +1,200 @@
+import input;
+import time;
+
+// Native input benchmark. Emits alternating name/value lines for
+// run_benchmark.py. Throughput phases feed/read into caller-owned fixed
+// buffers; the queue is fixed per source, so steady-state event flow performs
+// no per-event heap allocation.
+
+void function emit(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+int function drain_all(borrow mut ptr Source source, borrow mut ptr Event buffer, int capacity) {
+    var int total = 0;
+    for (;;) {
+        let int count = source.read_into(buffer, capacity, 0);
+        if (count <= 0) {
+            return total;
+        }
+        total = total + count;
+    }
+    return total;
+}
+
+int function main() {
+    let int64 baseline_sources = live_count();
+    let int event_bytes = sizeof(Event);
+    emit("event_bytes", event_bytes as int64);
+    emit("queue_capacity", QUEUE_CAPACITY as int64);
+    emit("queue_bytes_per_source", (event_bytes as int64) * (QUEUE_CAPACITY as int64));
+
+    var Event[64] batch = [zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event(), zero_event()];
+
+    // --- terminal parser throughput: mixed cursor sequences ----------------
+    var seq_builder = string_builder.new();
+    var int build_index = 0;
+    while (build_index < 64) {
+        string_builder.append(seq_builder, "\e[A");
+        build_index = build_index + 1;
+    }
+    let string_owned escape_chunk = string_builder.build(seq_builder);
+    var Source source = Source.open_terminal();
+    // Warm-up.
+    var int warm_round = 0;
+    while (warm_round < 8) {
+        source.feed(escape_chunk);
+        drain_all(&source, &batch[0], 64);
+        warm_round = warm_round + 1;
+    }
+    let int feed_rounds = 400;
+    let int64 feed_start = monotonic_ns();
+    var int feed_bytes = 0;
+    var int feed_events = 0;
+    var int feed_round = 0;
+    while (feed_round < feed_rounds) {
+        feed_bytes = feed_bytes + escape_chunk.length + source.feed(escape_chunk);
+        feed_events = feed_events + drain_all(&source, &batch[0], 64);
+        feed_round = feed_round + 1;
+    }
+    let int64 feed_ns = monotonic_ns() - feed_start;
+    emit("terminal_feed_bytes", feed_bytes as int64);
+    emit("terminal_feed_events", feed_events as int64);
+    emit("terminal_feed_drain_ns", feed_ns);
+    emit("terminal_feed_overflow", source.overflow_count());
+
+    // --- batched read throughput: pre-filled 1024-event queue --------------
+    var text_builder = string_builder.new();
+    var int text_index = 0;
+    while (text_index < 1024) {
+        string_builder.append(text_builder, "x");
+        text_index = text_index + 1;
+    }
+    let string_owned text_chunk = string_builder.build(text_builder);
+    var int read_round = 0;
+    while (read_round < 8) {
+        source.feed(text_chunk);
+        drain_all(&source, &batch[0], 64);
+        read_round = read_round + 1;
+    }
+    let int read_rounds = 100;
+    let int64 read_start = monotonic_ns();
+    var int read_events = 0;
+    var int read_batch_round = 0;
+    while (read_batch_round < read_rounds) {
+        source.feed(text_chunk);
+        read_events = read_events + drain_all(&source, &batch[0], 64);
+        read_batch_round = read_batch_round + 1;
+    }
+    let int64 read_ns = monotonic_ns() - read_start;
+    emit("terminal_read_events", read_events as int64);
+    emit("terminal_read_feed_and_drain_ns", read_ns);
+    emit("terminal_read_overflow", source.overflow_count());
+    source.destroy();
+
+    // --- single-event round trip latency ----------------------------------
+    var Source latency = Source.open_terminal();
+    var Event[1] single = [zero_event()];
+    var int64 latency_start = monotonic_ns();
+    var int latency_count = 10000;
+    var int roundtrip_ok = 1;
+    var int latency_index = 0;
+    while (latency_index < latency_count) {
+        latency.feed("\e[A");
+        let int got = latency.read_into(&single[0], 1, 0);
+        if (got != 1 || single[0].key_code != KEY_UP) {
+            roundtrip_ok = 0;
+        }
+        latency_index = latency_index + 1;
+    }
+    let int64 latency_ns = monotonic_ns() - latency_start;
+    emit("roundtrip_iterations", latency_count as int64);
+    emit("roundtrip_ok", roundtrip_ok as int64);
+    emit("roundtrip_ns", latency_ns);
+    latency.destroy();
+
+    // --- overflow (drop) cost on a full queue ------------------------------
+    var Source overflow_source = Source.open_terminal();
+    var int fill_index = 0;
+    while (fill_index < 1024) {
+        overflow_source.feed("x");
+        fill_index = fill_index + 1;
+    }
+    var overflow_builder = string_builder.new();
+    var int overflow_index = 0;
+    while (overflow_index < 4096) {
+        string_builder.append(overflow_builder, "y");
+        overflow_index = overflow_index + 1;
+    }
+    let string_owned overflow_text = string_builder.build(overflow_builder);
+    let int64 overflow_start = monotonic_ns();
+    let int overflow_generated = overflow_source.feed(overflow_text);
+    let int64 overflow_ns = monotonic_ns() - overflow_start;
+    emit("overflow_dropped", overflow_source.overflow_count());
+    emit("overflow_generated", overflow_generated as int64);
+    emit("overflow_last_sequence", overflow_source.last_sequence() as int64);
+    emit("overflow_feed_ns", overflow_ns);
+    overflow_source.destroy();
+
+    // --- source create/destroy lifecycle -----------------------------------
+    let int lifecycle_iterations = 2000;
+    let int64 lifecycle_start = monotonic_ns();
+    var int lifecycle_ok = 1;
+    var int lifecycle_index = 0;
+    while (lifecycle_index < lifecycle_iterations) {
+        var Source temporary = Source.open_terminal();
+        if (!temporary.valid()) {
+            lifecycle_ok = 0;
+        }
+        temporary.destroy();
+        lifecycle_index = lifecycle_index + 1;
+    }
+    let int64 lifecycle_ns = monotonic_ns() - lifecycle_start;
+    emit("lifecycle_iterations", lifecycle_iterations as int64);
+    emit("lifecycle_ok", lifecycle_ok as int64);
+    emit("lifecycle_ns", lifecycle_ns);
+
+    // --- window message decoding (Windows only; zero when unavailable) -----
+    var Source window = Source.open_window();
+    if (window.valid()) {
+        emit("window_available", 1 as int64);
+        let int64 move_lparam = (100 as int64) | ((50 as int64) * (65536 as int64));
+        var int window_warm = 0;
+        while (window_warm < 4) {
+            var int wm = 0;
+            while (wm < 1024) {
+                window.window_feed(nullptr, 0x0200 as uint32, 0 as uint64, move_lparam);
+                wm = wm + 1;
+            }
+            drain_all(&window, &batch[0], 64);
+            window_warm = window_warm + 1;
+        }
+        let int window_rounds = 200;
+        let int64 window_start = monotonic_ns();
+        var int window_round = 0;
+        while (window_round < window_rounds) {
+            var int wm = 0;
+            while (wm < 1024) {
+                window.window_feed(nullptr, 0x0200 as uint32, 0 as uint64, move_lparam);
+                wm = wm + 1;
+            }
+            drain_all(&window, &batch[0], 64);
+            window_round = window_round + 1;
+        }
+        let int64 window_ns = monotonic_ns() - window_start;
+        emit("window_events", (window_rounds * 1024) as int64);
+        emit("window_decode_drain_ns", window_ns);
+        emit("window_overflow", window.overflow_count());
+        window.destroy();
+    } else {
+        emit("window_available", 0 as int64);
+        emit("window_events", 0 as int64);
+        emit("window_decode_drain_ns", 0 as int64);
+        emit("window_overflow", 0 as int64);
+    }
+
+    emit("cleanup_live_after", live_count() - baseline_sources);
+    print("benchmark_done");
+    return 0;
+}
