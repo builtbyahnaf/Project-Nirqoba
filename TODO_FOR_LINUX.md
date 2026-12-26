@@ -1295,3 +1295,43 @@ Record the distribution/kernel, CPU, compiler, CMake/Ninja/Python/LLVM
 versions and exact commit hash; do not reuse Windows runs or historical Linux
 results as `1.167-beta` validation. Until these checks pass, native Linux
 validation for `1.167-beta` remains deferred and macOS remains out of scope.
+
+## NVE Phase 5 rejection engine (`1.171-beta`) validation - deferred
+
+Native Linux validation for `1.171-beta` was not performed; Windows x64 is the
+only validated target. The Phase 5 changes are compiler-side C++ (parser, Sema,
+verifier, verification IR, TIR builder, tests) with no new platform-specific
+runtime code. Until validated natively on Linux, treat the following as
+deferred work, not as passing evidence:
+
+- Build `nirqoba` and `nirqoba_unit_tests` with the Linux preset and run:
+
+```sh
+./build/linux-1171/tests/nirqoba_unit_tests Nve
+```
+
+  All 91 `Nve` tests (including `NveRejection.*`) must pass; record the exact
+  commit, distribution/kernel, CPU and CMake/Ninja/Python/LLVM versions.
+
+- Run the NVE integration fixtures:
+
+```sh
+python3 tests/run_tests.py --compiler build/linux-1171/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 --filter 'nve_'
+```
+
+  All 139 `nve_*` fixtures (47 positive, 92 negative, including the 8 positive
+  and 21 negative `nve_reject_*` fixtures) must pass with the same diagnostics
+  and manifest V3 behaviour as Windows.
+
+- Run the NVE benchmark natively and store results separately:
+
+```sh
+python3 benchmarks/nve/run_benchmark.py \
+  --baseline <1.155-beta-linux-binary> \
+  --candidate build/linux-1171/bin/nirqoba \
+  --out build/linux-1171/nve-results-1.171-beta.json
+```
+
+Do not reuse the Windows `benchmarks/nve/results-1.171-beta.json` numbers or
+historical `1.163-beta` results as Linux validation. macOS remains out of scope.

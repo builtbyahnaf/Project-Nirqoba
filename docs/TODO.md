@@ -754,8 +754,8 @@ are implemented and validated on Windows x64 for `build`, `run`, `check` and
   `--warning-confirm=auto` prompts only when stdin is an interactive terminal;
   unattended pipelines should pass `--warning-confirm=never`. There is no
   per-warning acknowledgment cache.
-- **Code-range overlap:** warning codes `NRQ4001`–`NRQ4003` share the `NRQ4xxx`
-  range with the TIR/MLIR internal error codes (`NRQ4001`–`NRQ4008`). They are
+- **Code-range overlap:** warning codes `NRQ4001`â€“`NRQ4003` share the `NRQ4xxx`
+  range with the TIR/MLIR internal error codes (`NRQ4001`â€“`NRQ4008`). They are
   distinguished by severity (`warning[...]` vs `error[...]`) and by the warning
   catalog; internal errors are not filterable.
 - **Migration scope:** the 619 redundant qualifications removed from
@@ -1301,7 +1301,7 @@ specialization overrides and `ComputePipelineCache`, async/indirect compute
 dispatch with device-limit validation, instanced and indirect draws, 4-target
 MRT offscreen passes, D24S8 depth/stencil attachments and clears, per-target
 blend and stencil pipeline state, primitive restart, subresource/cubemap/array
-views, blit-based mipmap generation, `readback_image_mip`, 4× MSAA color+depth
+views, blit-based mipmap generation, `readback_image_mip`, 4Ã— MSAA color+depth
 with single-target resolve, extended transfer ops (fill/clear/copy/blit),
 per-frame-slot timestamp pairs and `read_timestamps`, optional debug labels
 (`VK_EXT_debug_utils`) and device memory statistics/budget
@@ -1344,7 +1344,7 @@ Remaining limitations and deferred work (not delivered, or not validated):
   beyond these remain unimplemented.
 - **Graphics pipeline validation depth:** `create_graphics_pipeline` still does
   not compare shader reflection metadata (bindings, push-constant size) against
-  the layout; `validate_shader_interface` is a CPU-side vertex→fragment
+  the layout; `validate_shader_interface` is a CPU-side vertexâ†’fragment
   interface check only. Compute pipeline creation does check reflected
   bindings against the descriptor layout.
 - **Compute scope:** `validate_compute_pipeline_shader` evaluates `LocalSize`
@@ -1564,7 +1564,7 @@ Missing capabilities and limitations:
 - **Overlay selector limits:** directory selectors match OS, architecture,
   ABI and environment components only; vendor and pointer width require
   in-source `@cfg`. Selector matching folds property casing but overlay
-  lookup is not a cross-module interface signature check — a winning overlay
+  lookup is not a cross-module interface signature check â€” a winning overlay
   is type-checked normally through its import, so contract mismatches surface
   as ordinary type/member errors in consumers rather than an overlay-specific
   diagnostic.
@@ -1624,7 +1624,7 @@ capability remains unavailable by default.
 
 - **Unicode 15.1.0:** `lib/std/unicode.nrqba`, `runtime/src/unicode.cpp`,
   generated `runtime/src/unicode_tables.inc`; strict UTF-8/UTF-16,
-  surrogate pairs, UAX #29 extended grapheme clusters (GB3–GB13 incl. GB9c),
+  surrogate pairs, UAX #29 extended grapheme clusters (GB3â€“GB13 incl. GB9c),
   display width, safe slicing. Official `GraphemeBreakTest-15.1.0.txt` (1187
   test lines) passes in `UnicodeTest`.
 - **Windows FFI/ABI:** validated real calls to `ReadConsoleInputW`,
@@ -1651,27 +1651,27 @@ capability remains unavailable by default.
 
 ### Missing Nirqoba capabilities identified and recorded
 
-1. **C `union` type declarations** — required to model Win32 structures such
+1. **C `union` type declarations** â€” required to model Win32 structures such
    as `INPUT_RECORD` (all arms: key/window/mouse/focus/menu) and other C
    headers without manual offset mirroring. Current workaround: `@repr(C)`
    layout-compatible struct for the KEY_EVENT arm only; documented in
    `docs/ffi-abi.md`. A real language union is future work.
-2. **C bitfields** — no bitfield declaration syntax; FFI code uses explicit
+2. **C bitfields** â€” no bitfield declaration syntax; FFI code uses explicit
    integer fields and masks.
-3. **Pointer-to-integer / integer-to-pointer casts** — handles remain opaque
+3. **Pointer-to-integer / integer-to-pointer casts** â€” handles remain opaque
    `ptr void`/`ptr byte` handles and the timing wait API accepts `ptr void`.
    APIs that require integer handle values would need an explicit native
    helper or future cast support.
-4. **Mutable module-level state / callback context** — C callbacks are
+4. **Mutable module-level state / callback context** â€” C callbacks are
    capture-free function pointers; there is no mutable module-level global
    for callback state. The stateless `SetConsoleCtrlHandler` callback works;
    stateful session handlers must use OS-provided context slots or future
    language/runtime support. Recorded in `docs/ffi-abi.md` and
    `docs/cleanup.md`.
-5. **POSIX terminal backend and POSIX handle waiting** — intentionally
+5. **POSIX terminal backend and POSIX handle waiting** â€” intentionally
    deferred to `TODO_FOR_LINUX.md`; Linux terminal capability stays off by
    default and handle-wait Linux stubs return failure.
-6. **Unicode scope limits** — no normalization, case folding, bidi, line/word
+6. **Unicode scope limits** â€” no normalization, case folding, bidi, line/word
    segmentation, locale tailoring, or per-terminal ambiguous-width/font
    configuration; Unicode tables are fixed at 15.1.0 and require regeneration
    for newer releases.
@@ -1841,7 +1841,7 @@ as historical records and are not deleted.
 | JSON mutation regression (`json_mutation_us`) | **Unresolved (observed tradeoff, follow-up)** | Paired median worsened `5.8%` with `1/6` wins. The 512-entry benchmark object stays at the 1024-slot floor (no shrink/regrow); added hint updates and the shrink check are not free. Revisit together with module-size/inlining tuning rather than adding per-element runtime guards. |
 | SHA partial-block and per-byte incremental copies | **Accepted** | No SHA implementation change in this milestone. Paired SHA-256/SHA-512 block and incremental timings were mixed/flat; no incremental or one-shot speedup is claimed. |
 | SHA-NI/hardware-accelerated hashing | **Deferred** | Existing runtime exposes no SHA-NI detection or crypto dispatch dependency; no hardware path was implemented or verified, so none is claimed. |
-| TIR cleanup limits (generic owning-element `owned_array` teardown; foreign-returned nested aggregates; borrowed/deferred temporary pointee lifetime) | **Accepted** | Re-audited in `docs/cleanup.md` §5a; no TIR cleanup change was made. Compiler-proven cleanup remains the rule; no expensive per-element runtime guard was added. Existing early-return, propagated-error, partial-init, reassignment, aliasing, ADT/attempt and owned-array overwrite fixtures are rerun as regression evidence. |
+| TIR cleanup limits (generic owning-element `owned_array` teardown; foreign-returned nested aggregates; borrowed/deferred temporary pointee lifetime) | **Accepted** | Re-audited in `docs/cleanup.md` Â§5a; no TIR cleanup change was made. Compiler-proven cleanup remains the rule; no expensive per-element runtime guard was added. Existing early-return, propagated-error, partial-init, reassignment, aliasing, ADT/attempt and owned-array overwrite fixtures are rerun as regression evidence. |
 | QA2-03 dynamic-index fixed-array element moves | **Unresolved** | Remains rejected rather than tracked; no compiler change or new closure is claimed. |
 | QA2-03 dynamic/owned array element teardown loops and ADT nested-drop guards | **Accepted** | Automatic teardown stays with container `Drop`/`OwnedSlab<T>` and proven ownership; no per-element runtime guard was added. |
 | QA2-03 `owned_array` element overwrite auto-destruction | **Accepted** | Existing explicit/`Drop` behavior retained; overwrite auto-destroy is not newly implemented or claimed closed. |
@@ -2158,3 +2158,33 @@ the validated target; the remaining limits are intentional or deferred:
   No NirqoTUI architecture (input queues, routing, widgets, focus management,
   layout, rendering, frame processing) is implemented in core, and NVE Phase 5
   is not started.
+
+## NVE Phase 5 rejection engine (`1.171-beta`) status and limitations
+
+`1.171-beta` completes NVE Phase 5 with a deterministic, explainable, fail-closed static rejection engine (`docs/nve/ARCHITECTURE.md`, `SEMANTICS.md`, `THREAT_MODEL.md`, `reports/nve-1.171-beta.md`). Windows x64 is the validated target; remaining limits are intentional or deferred:
+
+- **Supported surface:** `verify { reject <bool-expr>; }` and standalone
+  `reject { forbid <bool-expr>; ... }` only. Conditions must be `bool`;
+  placement follows local `require`/`assert` (`FunctionScope`, `Loop`,
+  `ScopedBlock`). `old()` and `result` are invalid in reject clauses
+  (`NRQ3049`).
+- **Negative-proof semantics:** a rejection predicate must be provably false.
+  False -> `Proven`, state refined with `P=false`, zero runtime code. True ->
+  `Contradicted`, category `forbidden_state`, `NRQ3051`. Unknown -> `NRQ3050`;
+  unmodelable/impure/external -> `NRQ3052`. Reject clauses are never added to
+  assumed-precondition facts; accepted proofs depending on assumed
+  preconditions inherit trust `Assumed`; summaries are usable only when reject
+  clauses are `Proven`; unreachable reject clauses are vacuous `Proven`
+  (`reachable=false`).
+- **Unsupported forms are explicit `NRQ2022`:** `verify runtime/hybrid`,
+  `reject runtime/hybrid`, `forbid runtime/hybrid`, conditional
+  `reject/forbid ... if|when`, operation-form `reject <expr> ...`, `forbid`
+  inside `verify`, and `assume`. Static conditionality uses ordinary `if`/loop
+  control flow. There is no runtime policy engine, hybrid mode, counterexample
+  witness, proof certificate or Phase 6 provenance/taint.
+- **Manifest version:** obligation records now include kind `reject`, so the
+  canonical manifest is `NVE-MANIFEST-V3` (24-field layout unchanged) and is
+  checked across TIR/MLIR/LLVM with the existing `NRQ3053` integrity checks.
+- **Scope boundary:** Phase 6 provenance/taint is not started. Native Linux
+  validation for `1.171-beta` is deferred in `TODO_FOR_LINUX.md`; macOS remains
+  out of scope; Windows x64 is the only validated target.
