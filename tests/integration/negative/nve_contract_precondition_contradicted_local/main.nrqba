@@ -1,0 +1,7 @@
+int function f() {
+    int x = 0;
+    verify { require x == 1; }
+    return x;
+}
+
+int function main() { return f(); }
