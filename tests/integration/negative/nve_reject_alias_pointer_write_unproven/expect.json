@@ -1,0 +1,14 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3050",
+  "expect_stderr_contains": [
+    "reject obligation 'x == 1' is unproven",
+    "mutation_invalidated",
+    "failure category: insufficient_information",
+    "error[NRQ3050]"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ3051]"
+  ]
+}

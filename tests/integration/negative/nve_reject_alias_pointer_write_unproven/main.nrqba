@@ -1,0 +1,9 @@
+int function f() {
+    var int x = 1;
+    var ptr int p = &x;
+    p[0] = 9;
+    verify { reject x == 1; }
+    return x;
+}
+
+int function main() { return f(); }
