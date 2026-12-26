@@ -1,0 +1,65 @@
+import fs;
+import sanitize;
+import list;
+
+void function branch_ok(int c) {
+    var string_owned p = sanitize.path_segment(input());
+    if (c > 0) {
+        p = sanitize.path_segment(input());
+    }
+    fs.remove_file(p);
+}
+
+void function loop_ok() {
+    var string_owned p = "safe" + ".txt";
+    var int i = 0;
+    while (i < 2) {
+        p = "dir/" + sanitize.path_segment(input());
+        i += 1;
+    }
+    fs.remove_file(p);
+}
+
+void function alias_ok() {
+    var string_owned x = "safe" + ".txt";
+    var ptr string_owned p = &x;
+    *p = sanitize.path_segment(input());
+    fs.remove_file(x);
+}
+
+void function container_ok() {
+    var list.List<string_owned> words = list.list_new<string_owned>(1);
+    list.list_push<string_owned>(&words, sanitize.path_segment(input()));
+    let string v = string.at(&words, 0);
+    fs.remove_file(v);
+}
+
+void function closure_ok() {
+    var string_owned s = sanitize.path_segment(input());
+    let f = fn () -> void {
+        fs.remove_file(s);
+    };
+    f();
+}
+
+fn() -> void function make_safe() {
+    var string_owned s = sanitize.path_segment(input());
+    return fn () -> void {
+        fs.remove_file(s);
+    };
+}
+
+void function closure_escape_ok() {
+    let g = make_safe();
+    g();
+}
+
+int function main() {
+    branch_ok(1);
+    loop_ok();
+    alias_ok();
+    container_ok();
+    closure_ok();
+    closure_escape_ok();
+    return 0;
+}
