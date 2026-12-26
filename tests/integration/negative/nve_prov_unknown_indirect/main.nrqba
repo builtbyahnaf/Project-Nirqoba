@@ -1,0 +1,9 @@
+import fs;
+
+void function indirect_unknown(fn() -> string_owned produce) {
+    fs.remove_file(produce());
+}
+
+int function main() {
+    return 0;
+}

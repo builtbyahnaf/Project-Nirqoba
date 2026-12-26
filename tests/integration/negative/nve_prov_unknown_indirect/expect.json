@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3060",
+  "expect_stderr_contains": [
+    "provenance violation",
+    "unknown source",
+    "indirect call",
+    "fs.remove_file"
+  ]
+}
