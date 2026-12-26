@@ -118,12 +118,12 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
   `NveTirIntegrity` suites, wired into `tests/CMakeLists.txt`, including
   contract identities, trust, `old()`/`result`, invariants, call-site
   discharge, summary cache reuse/invalidation and dependency cascade.
-- Integration fixtures: 39 positive and 70 negative `nve_*` fixtures under
-  `tests/integration/{positive,negative}` (including 19 positive and 31
+- Integration fixtures: 39 positive and 71 negative `nve_*` fixtures under
+  `tests/integration/{positive,negative}` (including 19 positive and 32
   negative `nve_contract_*` fixtures) covering preconditions (valid,
   contradicted, assumed, deduplicated), postconditions (valid, contradicted,
   multiple/early returns, branch merge, mutation, `old()` scalar/aggregate),
-  scoped/loop/object-state invariants (positive and base/preservation/break/exit
+  scoped/loop/object-state invariants (positive and base/preservation/continue/break/exit
   failures), aliasing/mutable refs, external/impure calls, overflow,
   placement/malformed/`old()` validation, call-site propagation, summary
   unusable cases, release/debug/`-O0`/`-O2` consistency, plus all earlier

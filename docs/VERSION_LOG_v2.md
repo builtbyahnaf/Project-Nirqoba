@@ -86,8 +86,8 @@ release label changed.
     frames, deferred contract state and entry snapshots; precondition cache and
     summary reuse.
 - **Tests (`tests/unit/nve_test.cpp`, `tests/integration/positive/nve_*`,
-  `tests/integration/negative/nve_*`):** 75 Nve unit tests; 39 positive and 70
-  negative `nve_*` integration fixtures, including 19 positive and 31 negative
+  `tests/integration/negative/nve_*`):** 75 Nve unit tests; 39 positive and 71
+  negative `nve_*` integration fixtures, including 19 positive and 32 negative
   `nve_contract_*` fixtures for preconditions, postconditions, `old()`/`result`,
   invariants, mutation/aliasing, external/impure calls, overflow, call-site
   propagation, summaries and build-mode consistency.
@@ -115,6 +115,9 @@ release label changed.
   (all 109 `nve_*` fixtures; the substring filter also matches unrelated
   `*conversion*` fixtures); release/`--debug`/`-O0`/`-O2` consistency fixtures
   included.
+- After adding the loop-invariant `continue` regression fixture
+  (`nve_contract_loop_invariant_continue_fail`), the five loop-invariant
+  fixtures ran 5/5 passed.
 - `nirqoba --version` reports `Nirqoba version 1.163-beta`.
 - Benchmarks recorded in `benchmarks/nve/results.json`.
 - Native Linux validation deferred in `TODO_FOR_LINUX.md`; macOS out of scope.

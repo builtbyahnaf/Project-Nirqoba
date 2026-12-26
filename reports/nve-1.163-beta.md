@@ -201,21 +201,23 @@ passed**.
 
 Under `tests/integration/{positive,negative}/`:
 
-- 39 positive and 70 negative `nve_*` fixtures in total;
-- 19 positive and 31 negative `nve_contract_*` fixtures covering preconditions
+- 39 positive and 71 negative `nve_*` fixtures in total;
+- 19 positive and 32 negative `nve_contract_*` fixtures covering preconditions
   (assumed, contradicted local, call site proven/guarded/aggregate/dedup/local
   precondition/contradicted/unproven), postconditions (`old()`/`result`,
   multiple returns, branch merge, mutation, contradicted return, unsupported
-  flow, loop/nested `ensure`), invariants (loop base/preservation/break, scoped
+  flow, loop/nested `ensure`), invariants (loop base/preservation/continue/break, scoped
   exit/break, object-state return), aliasing/pointer writes, mutable references,
   external/impure calls, overflow, `old()` validity, summary unusable cases,
   placement/malformed clauses, and release/debug/`-O0`/`-O2` consistency.
 
 Command run: `python tests/run_tests.py --compiler
 build/msvc-dev/bin/nirqoba.exe --skip-memory-model --filter nve` -> **115/115
-passed** (all 109 `nve_*` fixtures, including all 50 `nve_contract_*` fixtures,
-plus unrelated fixtures matched because their names contain the substring
-`nve`, e.g. `*conversion*`). The full unrelated suite was not re-run for this
+passed** before the added loop-invariant `continue` fixture (all then-existing
+109 `nve_*` fixtures including all 50 `nve_contract_*` fixtures, plus unrelated
+fixtures matched because their names contain the substring `nve`, e.g.
+`*conversion*`). The added `nve_contract_loop_invariant_continue_fail` fixture
+was then run with the other loop-invariant fixtures: 5/5 passed. The full unrelated suite was not re-run for this
 report.
 
 ### Version and tooling checks
