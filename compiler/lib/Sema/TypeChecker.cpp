@@ -7666,14 +7666,20 @@ void TypeChecker::apply_null_facts(const NullFacts& facts) {
 }
 
 void TypeChecker::check_verify(VerifyStmt& statement) {
+  const char* verify_construct =
+      statement.is_standalone_reject() ? "'reject'" : "'verify'";
   if (checking_comptime_function_) {
-    diagnostics_.error(diag::kInvalidVerifyContext, statement.location(),
-                       "'verify' is not supported in a compile-time function; "
-                       "NVE obligations are checked on runtime function bodies");
+    diagnostics_.error(
+        diag::kInvalidVerifyContext, statement.location(),
+        std::string(verify_construct) +
+            " is not supported in a compile-time function; NVE obligations "
+            "are checked on runtime function bodies");
   } else if (checking_async_function_) {
-    diagnostics_.error(diag::kInvalidVerifyContext, statement.location(),
-                       "'verify' is not supported in an async function; "
-                       "the coroutine transform would rewrite the verified locals");
+    diagnostics_.error(
+        diag::kInvalidVerifyContext, statement.location(),
+        std::string(verify_construct) +
+            " is not supported in an async function; the coroutine transform "
+            "would rewrite the verified locals");
   }
   const VerifyBlockRole role = verify_block_roles_.empty()
                                    ? VerifyBlockRole::Ordinary
@@ -7696,7 +7702,8 @@ void TypeChecker::check_verify(VerifyStmt& statement) {
   for (VerifyClause& clause : statement.clauses()) {
     bool placement_ok = true;
     if (clause.kind == VerifyClauseKind::Require ||
-        clause.kind == VerifyClauseKind::Assert) {
+        clause.kind == VerifyClauseKind::Assert ||
+        clause.kind == VerifyClauseKind::Reject) {
       clause.scope = role == VerifyBlockRole::FunctionBody
                          ? VerifyClauseScope::FunctionScope
                          : role == VerifyBlockRole::LoopBody
@@ -7882,8 +7889,11 @@ void TypeChecker::check_verify(VerifyStmt& statement) {
               ? "'require'"
               : clause.kind == VerifyClauseKind::Assert
                     ? "'assert'"
-                    : clause.kind == VerifyClauseKind::Ensure ? "'ensure'"
-                                                              : "'invariant'";
+                    : clause.kind == VerifyClauseKind::Ensure
+                          ? "'ensure'"
+                          : clause.kind == VerifyClauseKind::Reject
+                                ? "'reject'"
+                                : "'invariant'";
       diagnostics_.error(diag::kInvalidVerifyContext, clause.condition_location,
                          std::string(keyword) +
                              " condition must be 'bool', not '" +

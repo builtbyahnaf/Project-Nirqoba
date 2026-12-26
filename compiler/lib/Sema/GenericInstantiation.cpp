@@ -736,13 +736,16 @@ StmtPtr clone_statement(const Stmt& source, const Substitution& substitution) {
       for (const VerifyClause& clause : verify.clauses()) {
         VerifyClause copy;
         copy.kind = clause.kind;
+        copy.scope = clause.scope;
         copy.location = clause.location;
         copy.condition_location = clause.condition_location;
         copy.source_text = clause.source_text;
         copy.condition = clone_expression(*clause.condition, substitution);
         clauses.push_back(std::move(copy));
       }
-      return std::make_unique<VerifyStmt>(location, std::move(clauses));
+      auto cloned = std::make_unique<VerifyStmt>(location, std::move(clauses));
+      cloned->set_standalone_reject(verify.is_standalone_reject());
+      return cloned;
     }
     case Stmt::Kind::Expression:
       return std::make_unique<ExprStmt>(

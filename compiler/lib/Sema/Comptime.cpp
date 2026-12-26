@@ -1942,8 +1942,14 @@ class TypeChecker::ComptimeEvaluator {
         *target.constant = result.constant;
         return true;
       }
-      case Stmt::Kind::Verify:
-        return fail("'verify' blocks are not supported in compile-time functions");
+      case Stmt::Kind::Verify: {
+        const auto& verify = static_cast<const VerifyStmt&>(statement);
+        if (verify.is_standalone_reject())
+          return fail(
+              "'reject' blocks are not supported in compile-time functions");
+        return fail(
+            "'verify' blocks are not supported in compile-time functions");
+      }
       case Stmt::Kind::Expression: {
         const auto& expr = static_cast<const ExprStmt&>(statement);
         Value ignored;
