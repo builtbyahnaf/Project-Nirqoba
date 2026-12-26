@@ -59,7 +59,7 @@ checked by the benchmark and unit tests):
 | `repeat_count` | `int32` | Native repeat count for console key/text events (>= 1); 1 elsewhere |
 | `button` | `int32` | `BUTTON_*` for mouse button/wheel/drag events |
 | `codepoint` | `uint32` | Unicode scalar for `EVENT_TEXT` |
-| `x`, `y` | `int32` | Client coordinates (`WINDOW`), console cell coordinates (`CONSOLE`), or terminal cell coordinates |
+| `x`, `y` | `int32` | Client coordinates (`WINDOW`), console cell coordinates (`CONSOLE`), or 0-based terminal cell coordinates |
 | `wheel_x`, `wheel_y` | `int32` | Signed wheel detents (one notch = 1) |
 | `width`, `height` | `int32` | New size for `EVENT_RESIZE` |
 | `reserved` | `int32` | Always 0 |
@@ -275,8 +275,10 @@ recovers deterministically:
   (`CSI M Cb Cx Cy`): button bits map to Left/Middle/Right and X1/X2 (bit
   128); bit 32 is motion (`EVENT_MOUSE_MOVE` with the button, including drags);
   bit 64 is wheel (low 0/1 → `wheel_y` +1/-1, low 2/3 → `wheel_x` -1/+1);
-  bits 4/8/16 are Shift/Alt/Ctrl. `x`/`y` are the coordinates carried in the
-  report (1-based terminal cells as sent; the parser does not subtract 1).
+  bits 4/8/16 are Shift/Alt/Ctrl. `x`/`y` are reported as 0-based terminal
+  cells: SGR coordinate parameters are 1-based and the parser subtracts 1
+  (non-positive SGR values clamp to 0); legacy X10 coordinate bytes are
+  offset by 32 and then 1.
   Legacy X10 has no release button, so its release reports
   `EVENT_MOUSE_UP` with `BUTTON_NONE`.
 - OSC and DCS strings are consumed and ignored until their terminator.
@@ -408,8 +410,10 @@ window decoding, with results in `benchmarks/input/results.json`.
   xterm modifier parameters, SGR-Pixels, or terminal-specific proprietary
   reports). Unknown well-formed sequences are ignored; private CSI sequences
   are ignored by design.
-- The terminal parser's mouse coordinates are reported as carried by the
-  sequence; a framework that wants 0-based logical cells normalizes them.
+- The terminal parser reports terminal mouse coordinates as 0-based cells
+  (SGR parameters minus 1; legacy X10 coordinate bytes minus 33 after the
+  32 offset); a framework maps those cells to its own widget/logical
+  coordinates.
 - The window decoder exposes Win32 messages only; there is no native X11,
   Wayland or macOS event source. Mouse capture, cursor shape, enter/leave and
   raw input devices remain the application's or a future milestone's job.

@@ -155,7 +155,8 @@ Phase 5 was not started**. The numeric project version remains `0.431.0`; only
 - `TERMINAL`/`WINDOW` sources are feed-driven and never block; callers own the
   OS read loop. `EVENT_PASTE` is reserved and bracketed paste is not parsed.
   Only the documented terminal sequence families are interpreted. Terminal
-  mouse coordinates are reported as carried by the sequence. The window
+  mouse coordinates are normalized to 0-based cells (SGR parameters minus 1;
+  legacy X10 bytes offset by 32 then minus 1). The window
   decoder is Win32-only and core neither creates windows nor captures the
   mouse. Console raw mode changes input buffering only; output code page,
   cursor, alternate screen, title and ANSI enabling remain a framework session

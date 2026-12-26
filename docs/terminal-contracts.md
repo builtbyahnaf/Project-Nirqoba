@@ -123,9 +123,9 @@ stays with NirqoTUI.
   and filtering of the event stream, widget interaction and focus state, text
   editing, layout and rendering, frame pacing, style/SGR serialization, the
   cursor/alternate-screen/code-page session guard, bracketed-paste
-  interpretation (`EVENT_PASTE` is reserved and not yet emitted), mouse
-  coordinate normalization and any polling loop that reads bytes or messages
-  from the OS and feeds them in.
+  interpretation (`EVENT_PASTE` is reserved and not yet emitted), mapping
+  core mouse cell coordinates to its own logical coordinates and any polling
+  loop that reads bytes or messages from the OS and feeds them in.
 - **Platform status:** Windows x64 validated; the Linux terminal/console backend
   is source-level only with native validation deferred (`TODO_FOR_LINUX.md`);
   `WINDOW` is Win32-only and reports `ERR_UNSUPPORTED` elsewhere; macOS is not

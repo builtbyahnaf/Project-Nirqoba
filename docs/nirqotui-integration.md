@@ -33,8 +33,9 @@ NirqoTUI owns:
 - Terminal backend(s), including the future POSIX `termios`/`ioctl` backend.
 - Its own input queues, routing and policy on top of core events: widget/focus
   state, filtering/expansion decisions, bracketed-paste interpretation,
-  enabling terminal reporting modes through output sequences, mouse coordinate
-  normalization and any OS read loop that feeds bytes or messages into core.
+  enabling terminal reporting modes through output sequences, mapping core
+  terminal/window/console coordinates to its own logical cells and any OS read
+  loop that feeds bytes or messages into core.
 - Cell buffers, layout, style model/SGR serializer, color-depth fallback,
   alternate screen, cursor visibility/title, synchronized output and
   single-frame batching.
@@ -129,10 +130,10 @@ Windows-only fixtures (`platforms: ["win32"]`).
   `window_feed` and keep the message pump, mouse capture and window creation in
   the application/framework. The decoder clears tracked modifiers on focus loss
   and converts wheel coordinates with `ScreenToClient` when an `HWND` is given.
-- Terminal mouse coordinates are reported as carried by the sequence (1-based
-  cells for SGR); window mouse coordinates are client-relative and console
-  coordinates are buffer cells. Normalize to your own logical coordinates in
-  the framework.
+- Terminal mouse coordinates are already 0-based cells (SGR parameters minus
+  1; legacy X10 bytes offset by 32 then minus 1); window mouse coordinates are
+  client-relative and console coordinates are buffer cells. Map them to your
+  own logical coordinates in the framework.
 - `EVENT_PASTE` is reserved for a future bracketed-paste implementation; the
   current parser ignores the paste markers, so pasted text arrives as ordinary
   events.
