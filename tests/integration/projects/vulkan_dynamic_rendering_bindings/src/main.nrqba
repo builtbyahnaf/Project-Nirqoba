@@ -1,0 +1,181 @@
+module main;
+
+import vulkan_types;
+import vulkan;
+
+// Compile-time and runtime x64 ABI checks for the shared Vulkan 1.3 /
+// VK_KHR_dynamic_rendering declarations. These validate declarations only;
+// device support is queried at runtime through VulkanDevice.has_dynamic_rendering().
+
+static_assert(sizeof(vulkan_types.VkRenderingAttachmentInfo) == 72,
+              "VkRenderingAttachmentInfo x64 size");
+static_assert(alignof(vulkan_types.VkRenderingAttachmentInfo) == 8,
+              "VkRenderingAttachmentInfo x64 alignment");
+static_assert(sizeof(vulkan_types.VkRenderingInfo) == 72,
+              "VkRenderingInfo x64 size");
+static_assert(alignof(vulkan_types.VkRenderingInfo) == 8,
+              "VkRenderingInfo x64 alignment");
+static_assert(sizeof(vulkan_types.VkPipelineRenderingCreateInfo) == 40,
+              "VkPipelineRenderingCreateInfo x64 size");
+static_assert(sizeof(vulkan_types.VkPhysicalDeviceDynamicRenderingFeatures) == 24,
+              "VkPhysicalDeviceDynamicRenderingFeatures x64 size");
+static_assert(sizeof(vulkan_types.VkCommandBufferInheritanceRenderingInfo) == 56,
+              "VkCommandBufferInheritanceRenderingInfo x64 size");
+static_assert(sizeof(vulkan_types.VkClearValue) == 16,
+              "VkClearValue x64 size");
+
+static_assert(vulkan_types.VK_STRUCTURE_TYPE_RENDERING_INFO == 1000044000,
+              "sType rendering info");
+static_assert(vulkan_types.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO == 1000044001,
+              "sType rendering attachment info");
+static_assert(vulkan_types.VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO == 1000044002,
+              "sType pipeline rendering create info");
+static_assert(vulkan_types.VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES == 1000044003,
+              "sType physical device dynamic rendering features");
+static_assert(vulkan_types.VK_STRUCTURE_TYPE_COMMAND_BUFFER_INHERITANCE_RENDERING_INFO == 1000044004,
+              "sType command buffer inheritance rendering info");
+static_assert(vulkan_types.VK_STRUCTURE_TYPE_RENDERING_INFO_KHR == 1000044000,
+              "KHR sType alias");
+static_assert(vulkan_types.VK_ATTACHMENT_STORE_OP_NONE == 1000301000,
+              "store op none");
+static_assert(vulkan_types.VK_ATTACHMENT_STORE_OP_NONE != vulkan_types.VK_ATTACHMENT_STORE_OP_DONT_CARE,
+              "store op none is a distinct enum value");
+static_assert(vulkan_types.VK_RESOLVE_MODE_NONE == 0, "resolve none");
+static_assert(vulkan_types.VK_RESOLVE_MODE_AVERAGE_BIT == 2, "resolve average");
+static_assert(vulkan_types.VK_RENDERING_SUSPENDING_BIT == 2, "rendering suspending bit");
+static_assert(vulkan_types.VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL == 1000314001,
+              "attachment optimal layout");
+static_assert(vulkan_types.VK_API_VERSION_1_3 == 4206592, "Vulkan 1.3 version");
+static_assert(vulkan_types.VK_KHR_DYNAMIC_RENDERING_SPEC_VERSION == 1,
+              "dynamic rendering spec version");
+static_assert(vulkan_types.VK_FORMAT_UNDEFINED == 0, "undefined format");
+
+int function main() {
+    var vulkan_types.VkRenderingAttachmentInfo att = vulkan_types.VkRenderingAttachmentInfo {
+        sType: 1000044001 as int32,
+        pNext: nullptr,
+        imageView: nullptr,
+        imageLayout: 0x11111111 as int32,
+        resolveMode: 0x22222222 as int32,
+        resolveImageView: nullptr,
+        resolveImageLayout: 0x33333333 as int32,
+        loadOp: 0x44444444 as int32,
+        storeOp: 0x55555555 as int32,
+        clearValue: vulkan_types.VkClearValue {
+            r: 1.0 as float,
+            g: 2.0 as float,
+            b: 0.5 as float,
+            a: 3.0 as float
+        }
+    };
+    let ptr byte att_raw = (&att) as ptr byte;
+    // sType at 0, imageLayout 24, resolveMode 28, resolveImageLayout 40,
+    // loadOp 44, storeOp 48, clearValue 52 (1.0f = 0x3F800000, 2.0f = 0x40000000).
+    if (att_raw[0] != 0xE1 as uint8 || att_raw[3] != 0x3B as uint8) { return 1; }
+    if (att_raw[24] != 0x11 as uint8 || att_raw[28] != 0x22 as uint8 ||
+        att_raw[40] != 0x33 as uint8 || att_raw[44] != 0x44 as uint8 ||
+        att_raw[48] != 0x55 as uint8) { return 2; }
+    if (att_raw[54] != 0x80 as uint8 || att_raw[55] != 0x3F as uint8 ||
+        att_raw[59] != 0x40 as uint8 || att_raw[63] != 0x3F as uint8 ||
+        att_raw[67] != 0x40 as uint8) { return 3; }
+
+    var vulkan_types.VkRenderingAttachmentInfo att_depth = att;
+    var vulkan_types.VkRenderingAttachmentInfo att_stencil = att;
+    var vulkan_types.VkRenderingInfo info = vulkan_types.VkRenderingInfo {
+        sType: 1000044000 as int32,
+        pNext: nullptr,
+        flags: 0x66666666 as uint32,
+        renderArea: vulkan_types.VkRect2D {
+            offset: vulkan_types.VkOffset2D {
+                x: 0x77777777 as int32, y: 0x77777777 as int32
+            },
+            extent: vulkan_types.VkExtent2D {
+                width: 0x88888888 as uint32, height: 0x88888888 as uint32
+            }
+        },
+        layerCount: 0x99999999 as uint32,
+        viewMask: 0xAAAAAAAA as uint32,
+        colorAttachmentCount: 0xBBBBBBBB as uint32,
+        pColorAttachments: &att,
+        pDepthAttachment: &att_depth,
+        pStencilAttachment: &att_stencil
+    };
+    let ptr byte info_raw = (&info) as ptr byte;
+    // flags 16, renderArea 20, layerCount 36, viewMask 40,
+    // colorAttachmentCount 44, attachment pointers 48/56/64.
+    if (info_raw[0] != 0xE0 as uint8 || info_raw[3] != 0x3B as uint8) { return 10; }
+    if (info_raw[16] != 0x66 as uint8 || info_raw[20] != 0x77 as uint8 ||
+        info_raw[28] != 0x88 as uint8 || info_raw[36] != 0x99 as uint8 ||
+        info_raw[40] != 0xAA as uint8 || info_raw[44] != 0xBB as uint8) { return 11; }
+    let ptr ptr vulkan_types.VkRenderingAttachmentInfo pp_color48 =
+        (&info_raw[48]) as ptr ptr vulkan_types.VkRenderingAttachmentInfo;
+    let ptr ptr vulkan_types.VkRenderingAttachmentInfo pp_depth56 =
+        (&info_raw[56]) as ptr ptr vulkan_types.VkRenderingAttachmentInfo;
+    let ptr ptr vulkan_types.VkRenderingAttachmentInfo pp_stencil64 =
+        (&info_raw[64]) as ptr ptr vulkan_types.VkRenderingAttachmentInfo;
+    let ptr vulkan_types.VkRenderingAttachmentInfo p_color48 = *pp_color48;
+    let ptr vulkan_types.VkRenderingAttachmentInfo p_depth56 = *pp_depth56;
+    let ptr vulkan_types.VkRenderingAttachmentInfo p_stencil64 = *pp_stencil64;
+    if ((*p_color48).sType != 1000044001 as int32 ||
+        (*p_depth56).sType != 1000044001 as int32 ||
+        (*p_stencil64).sType != 1000044001 as int32) { return 12; }
+
+    var vulkan_types.VkFormat format = 0x13579BDF as int32;
+    var vulkan_types.VkPipelineRenderingCreateInfo pipeline_info =
+        vulkan_types.VkPipelineRenderingCreateInfo {
+            sType: 1000044002 as int32,
+            pNext: nullptr,
+            viewMask: 0x11111111 as uint32,
+            colorAttachmentCount: 0x22222222 as uint32,
+            pColorAttachmentFormats: &format,
+            depthAttachmentFormat: 0x33333333 as int32,
+            stencilAttachmentFormat: 0x44444444 as int32
+        };
+    let ptr byte pipeline_raw = (&pipeline_info) as ptr byte;
+    if (pipeline_raw[0] != 0xE2 as uint8 || pipeline_raw[3] != 0x3B as uint8) { return 20; }
+    if (pipeline_raw[16] != 0x11 as uint8 || pipeline_raw[20] != 0x22 as uint8 ||
+        pipeline_raw[32] != 0x33 as uint8 || pipeline_raw[36] != 0x44 as uint8) { return 21; }
+    let ptr ptr vulkan_types.VkFormat pp_formats24 =
+        (&pipeline_raw[24]) as ptr ptr vulkan_types.VkFormat;
+    let ptr vulkan_types.VkFormat p_formats24 = *pp_formats24;
+    if ((*p_formats24) != 0x13579BDF as int32) { return 22; }
+
+    var vulkan_types.VkCommandBufferInheritanceRenderingInfo inheritance =
+        vulkan_types.VkCommandBufferInheritanceRenderingInfo {
+            sType: 1000044004 as int32,
+            pNext: nullptr,
+            flags: 0x55555555 as uint32,
+            viewMask: 0x66666666 as uint32,
+            colorAttachmentCount: 0x77777777 as uint32,
+            pColorAttachmentFormats: &format,
+            depthAttachmentFormat: 0x88888888 as int32,
+            stencilAttachmentFormat: 0x99999999 as int32,
+            rasterizationSamples: 0xAAAAAAAA as uint32
+        };
+    let ptr byte inheritance_raw = (&inheritance) as ptr byte;
+    if (inheritance_raw[0] != 0xE4 as uint8 || inheritance_raw[3] != 0x3B as uint8) { return 30; }
+    if (inheritance_raw[16] != 0x55 as uint8 || inheritance_raw[20] != 0x66 as uint8 ||
+        inheritance_raw[24] != 0x77 as uint8 || inheritance_raw[40] != 0x88 as uint8 ||
+        inheritance_raw[44] != 0x99 as uint8 || inheritance_raw[48] != 0xAA as uint8) { return 31; }
+    let ptr ptr vulkan_types.VkFormat pp_inheritance_formats32 =
+        (&inheritance_raw[32]) as ptr ptr vulkan_types.VkFormat;
+    let ptr vulkan_types.VkFormat inheritance_formats32 = *pp_inheritance_formats32;
+    if ((*inheritance_formats32) != 0x13579BDF as int32) { return 32; }
+
+    var vulkan_types.VkPhysicalDeviceDynamicRenderingFeatures features =
+        vulkan_types.VkPhysicalDeviceDynamicRenderingFeatures {
+            sType: 1000044003 as int32,
+            pNext: (&att) as ptr void,
+            dynamicRendering: 0x12345678 as uint32
+        };
+    let ptr byte features_raw = (&features) as ptr byte;
+    if (features_raw[0] != 0xE3 as uint8 || features_raw[3] != 0x3B as uint8) { return 40; }
+    if (features_raw[16] != 0x78 as uint8) { return 41; }
+    let ptr ptr vulkan_types.VkRenderingAttachmentInfo pp_next8 =
+        (&features_raw[8]) as ptr ptr vulkan_types.VkRenderingAttachmentInfo;
+    let ptr vulkan_types.VkRenderingAttachmentInfo p_next8 = *pp_next8;
+    if ((*p_next8).sType != 1000044001 as int32) { return 42; }
+
+    print("abi_ok");
+    return 0;
+}
