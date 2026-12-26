@@ -1,0 +1,11 @@
+# The file mapped by a dotted name must declare the mapping's final segment.
+[package]
+name = "dotted_package_leaf_mismatch"
+version = "0.1.0"
+
+[bin]
+name = "dotted_package_leaf_mismatch"
+path = "src/main.nrqba"
+
+[dependencies]
+pkg = { path = "deps/pkg" }

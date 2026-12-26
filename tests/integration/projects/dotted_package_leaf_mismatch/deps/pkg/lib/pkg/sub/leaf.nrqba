@@ -1,0 +1,5 @@
+module wrongleaf;
+
+public int function leaf_value() {
+    return 13;
+}

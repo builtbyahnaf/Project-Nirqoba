@@ -1,0 +1,10 @@
+{
+  "mode": "project_build",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ3032",
+    "submodule mapping 'pkg.sub.leaf' names",
+    "declares module 'wrongleaf'",
+    "final segment of a submodule name must match the module declaration"
+  ]
+}

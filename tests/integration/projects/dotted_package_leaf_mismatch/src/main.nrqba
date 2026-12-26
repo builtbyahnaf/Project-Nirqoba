@@ -1,0 +1,6 @@
+import pkg.sub.leaf as l;
+
+int function main() {
+    print(l.leaf_value());
+    return 0;
+}
