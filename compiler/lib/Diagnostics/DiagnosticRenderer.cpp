@@ -102,7 +102,7 @@ string format_release(const Diagnostic& diag, const SourceFile* source) {
       diag.code == "NRQ2021" || diag.code == "NRQ2022" ||
       diag.code == "NRQ3049" || diag.code == "NRQ3050" ||
       diag.code == "NRQ3051" || diag.code == "NRQ3052" ||
-      diag.code == "NRQ3053";
+      diag.code == "NRQ3053" || diag.code == "NRQ3060";
 
   string header;
   if (diag.location.is_valid()) {
