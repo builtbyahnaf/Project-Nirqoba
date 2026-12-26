@@ -1,28 +1,37 @@
-# NVE Threat Model (`1.159-beta`)
+# NVE Threat Model (`1.163-beta`)
 
-This document states what NVE `1.159-beta` protects, what it explicitly does
-not protect, and the assumptions behind the static verification pipeline.
+This document states what NVE `1.163-beta` protects, what it explicitly does
+not protect, and the assumptions behind the static verification and contract
+pipeline.
 
 ## Scope
 
-NVE `1.159-beta` is a **strict static verification** milestone. It proves
-`require` and `assert` conditions written in `verify { ... }` blocks at compile
-time over a conservative integer/boolean/nullability/length domain, and rejects
-compilation whenever a clause is not proven. It has no runtime enforcement,
-rejection, provenance or taint components.
+NVE `1.163-beta` is a **strict static verification** milestone with function
+contracts. It proves `require`, `assert`, `ensure` and `invariant` conditions
+written in `verify { ... }` blocks at compile time over a conservative
+integer/boolean/nullability/length and tracked-state-path domain, checks
+postconditions on every applicable successful return, and rejects compilation
+whenever a reachable obligation is not discharged. Function-entry `require`
+obligations that cannot be established from the body are recorded as trust
+`Assumed` and must be discharged by direct callers; they are never counted as
+proofs. There is no runtime enforcement, rejection engine, provenance or taint
+component.
 
 ## Assets
 
 1. **Soundness of acceptance.** A program that compiles must have every
-   `verify` obligation statically proven. No obligation may be dropped,
-   weakened, duplicated or rewritten between source analysis and machine code.
+   non-assumed `verify` obligation statically proven, every call-site
+   precondition discharged, and no contract/invariant silently weakened. An
+   assumption must remain visibly distinct from a proof.
 2. **Diagnostic integrity.** Failures must report the stable code, original
    location/expression, proof status, failure category, inferred values,
    explanation and actionable guidance without collapsing distinct failure kinds.
-3. **Source/runtime equivalence of verification metadata.** The obligation set
-   recorded from Sema must be preserved through TIR, MLIR and LLVM IR.
-4. **No unintended runtime behaviour.** Verification conditions must never be
-   evaluated at runtime or evaluated twice.
+3. **Source/runtime equivalence of verification metadata.** The obligation set,
+   including `contract_id`, `contract_scope` and trust classification, recorded
+   from analysis must be preserved through TIR, MLIR and LLVM IR.
+4. **No unintended runtime behaviour.** Verification conditions, `old()`
+   snapshots and call-site checks must never be evaluated at runtime or
+   evaluated twice; `old()` must not copy runtime objects.
 5. **Existing language guarantees.** HMMM + CDMM memory management,
    deterministic ownership, and existing compile/runtime diagnostics remain in
    force.
@@ -31,9 +40,10 @@ rejection, provenance or taint components.
 
 | Boundary | Untrusted input | Adversary capability |
 |---|---|---|
-| Source frontend | `.nrqba` text, including malformed `verify` blocks, huge nesting, weird identifiers, unsupported clauses/modes | Can write arbitrary source, try to smuggle later-phase syntax (`runtime`, `hybrid`, `assume`, `ensure`, `reject`), use `verify` as an identifier, place `verify` in async/comptime functions, or exploit parser recovery |
-| Verification engine | Typed AST with expressions the engine does not model (pointers, arrays, aggregates, memory, FFI, impure calls, loops without exact bounds) | Can attempt to obtain a proof from an unsupported expression, a side-effecting call, an unverified function summary, a stale summary, or a branch/loop without sufficient facts |
-| Middle-end / backend | TIR, MLIR and LLVM IR produced by the compiler | A compiler defect or pass that drops, reorders or mutates verification table entries/markers/metadata must not silently remove obligations |
+| Source frontend | `.nrqba` text, including malformed `verify` blocks, huge nesting, weird identifiers, misplaced `ensure`/`invariant`, nested `old()`, `result` misuse, unsupported clauses/modes | Can write arbitrary source, try to smuggle later-phase syntax (`runtime`, `hybrid`, `assume`, `reject`), use `verify` as an identifier, place `verify` in async/comptime functions, or exploit parser recovery |
+| Verification engine | Typed AST with expressions the engine does not model (pointers, mutable-reference field access, dynamic indices, external/impure calls, aliasing, unsupported control flow, overflow) | Can attempt to obtain a proof from an unsupported expression, a side-effecting call, an unverified summary, a stale or contract-incomplete summary, a mismatched `old()` path, or a branch/loop without sufficient facts |
+| Contract boundary | Callee preconditions, postconditions, invariants and caller arguments | A caller may omit or weaken a precondition; a callee may assume its precondition inside its body or hide an unproven postcondition on one return path; method/indirect calls may bypass call-site discharge |
+| Middle-end / backend | TIR, MLIR and LLVM IR produced by the compiler | A compiler defect or pass that drops, reorders or mutates verification table entries/markers/metadata, including contract metadata, must not silently remove or weaken obligations |
 | Platform/build | Windows x64 host toolchain, optimization levels (`-O0`, `-O2`), debug/release modes | Configuration-dependent behaviour must not change verification results |
 
 Out of scope as adversaries: a malicious compiler binary, tampered toolchain,
@@ -45,13 +55,13 @@ control of the compiler executable.
 
 | # | Threat | Mitigation | Evidence |
 |---|---|---|---|
-| T1 | Unknown or unsupported condition is treated as true | Four proof states only (`Proven`, `Contradicted`, `Unproven`, `Unsupported`); any non-`Proven` obligation produces an error and fails compilation; unsupported never becomes an assumption | `NveStaticVerifier.*`, `negative/nve_verify_unproven_*`, `negative/nve_verify_unsupported_*` |
-| T2 | Later-phase syntax silently accepted or approximated | Parser/sema reject `verify runtime`, `verify hybrid`, `ensure`, `reject`, `assume`, `invariant` with `NRQ2022`; block-balance skipping prevents cascading errors | `negative/nve_verify_mode_*`, `negative/nve_verify_clause_*` |
-| T3 | Non-boolean, comptime or async contexts bypass verification | `check_verify` rejects non-`bool` conditions and both contexts with `NRQ3049`; async rejection runs on the pre-coroutine AST (including nested blocks) so locals cannot be rewritten before verification | `negative/nve_verify_non_bool_condition`, `nve_verify_async_*`, `nve_verify_comptime_function` |
-| T4 | Side effects duplicated or verification conditions executed | The verifier is a pure static analysis over the AST and never calls user functions at runtime or proof time; TIR emits no runtime code for `VerifyObligation`; emitted programs print only their own output | `NveStaticVerifier.ImpureFunctionIsNotSummarized`, `positive/nve_verify_runtime_nonevaluation`, runtime fixtures at `-O0`/`-O2`/debug |
-| T5 | Unsupported/unknown value silently widens into a proof through mutation, merges or branches | `VarState` carries unsupported category/reason through assignments, eval and branch joins; conflicting categories erase to generic unsupported; unknown arithmetic yields `Top` with overflow/divzero reasons | `nve_verify_adversarial_assert_after_unsupported`, `nve_verify_unsupported_merge_propagation`, unproven overflow/divzero fixtures |
-| T6 | Arithmetic overflow/underflow/division-by-zero hidden by algebra or wrapping | Interval arithmetic checks every representable input; any possible wrap or zero divisor makes the relation unproven with category `overflow` or `division_by_zero`; narrow casts that may truncate are unproven | `NveIntegerDomain.*`, `nve_verify_adversarial_overflow_rewrite`, `nve_verify_unproven_overflow_*`, `nve_verify_unproven_negation_min`, `nve_verify_unproven_narrow_cast` |
-| T7 | Function summary lies or is stale after a definition change | Summaries cover only pure scalar user functions with bodies, reject externs/comptime/pointers/aggregates/impure operations, and are validated by definition/dependency fingerprints with dependent invalidation | `nve_verify_unsupported_impure_summary`, `nve_verify_unsupported_extern_call`, `nve_verify_unsupported_summary_*`, unit summary tests |
+| T1 | Unknown or unsupported condition is treated as true | Four proof states only (`Proven`, `Contradicted`, `Unproven`, `Unsupported`) plus separate trust (`Verified`, `Assumed`, `External`); any non-`Proven` obligation other than a recorded entry assumption produces an error and fails compilation; unsupported never becomes an assumption | `NveStaticVerifier.*`, `negative/nve_verify_unproven_*`, `negative/nve_verify_unsupported_*`, `negative/nve_contract_*` |
+| T2 | Later-phase syntax silently accepted or approximated | Parser/sema reject `verify runtime`, `verify hybrid`, `assume`, `reject` with `NRQ2022`; `ensure`/`invariant` are accepted only in their valid placements, otherwise `NRQ3049`; `old()`/`result` restrictions are enforced in Sema | `negative/nve_verify_mode_*`, `negative/nve_verify_clause_*`, `negative/nve_contract_ensure_*`, `nve_contract_malformed_ensure`, `nve_contract_old_*_invalid` |
+| T3 | Non-boolean, comptime, async or mis-scoped contract bypasses verification | `check_verify` rejects non-`bool` conditions and comptime/async contexts with `NRQ3049`; placement rules classify `ensure`/`invariant` scopes; async rejection runs on the pre-coroutine AST (including nested blocks) | `negative/nve_verify_non_bool_condition`, `nve_verify_async_*`, `nve_verify_comptime_function`, `nve_contract_object_invariant` / placement fixtures |
+| T4 | Side effects duplicated or verification conditions executed; `old()` copies large objects | The verifier is a pure static analysis over the AST and never calls user functions at runtime; `old()` reads a shallow abstract `State` snapshot; TIR emits no runtime code for `VerifyObligation`; emitted programs print only their own output | `NveStaticVerifier.*`, `positive/nve_verify_runtime_nonevaluation`, runtime fixtures at `-O0`/`-O2`/debug |
+| T5 | Unsupported/unknown value silently widens into a proof through mutation, merges, aliasing or contract refinement | `VarState` carries unsupported category/reason through assignments, path writes, eval and branch joins; pointer writes invalidate address-taken facts (`mutation_invalidated`); pointer/mutable-ref contract access is unsupported; unknown arithmetic yields `Top` with overflow/divzero reasons | `nve_verify_adversarial_assert_after_unsupported`, `nve_verify_unsupported_merge_propagation`, `nve_contract_alias_pointer_write`, `nve_contract_mutable_ref_unsupported`, unproven overflow/divzero fixtures |
+| T6 | Arithmetic overflow/underflow/division-by-zero hidden by algebra or wrapping in a contract | Interval arithmetic checks every representable input; any possible wrap or zero divisor makes the relation unproven with category `overflow` or `division_by_zero`; narrow casts that may truncate are unproven | `NveIntegerDomain.*`, `nve_verify_adversarial_overflow_rewrite`, `nve_verify_unproven_overflow_*`, `nve_contract_overflow_postcondition` |
+| T7 | Function summary lies, is stale after a definition/contract change, or hides an unproven obligation | Summaries cover only pure scalar user functions with bodies, reject externs/comptime/pointers/aggregates/impure operations, are validated by definition/dependency fingerprints with dependent invalidation, and become unusable when a contract/invariant is not proven on every return; unusable summaries cannot discharge call-site preconditions | `nve_verify_unsupported_impure_summary`, `nve_contract_call_site_summary_unusable_pre/post`, `SummaryCacheReusedAndInvalidated`, `SummaryCacheInvalidationCascadesToDependents`, `SummaryUnusableWhenContractNotProvenForArguments` |
 | T8 | Obligations removed, reordered or altered in TIR/MLIR/LLVM | TIR verifier checks table/marker pairing (`NRQ3053`); canonical manifest with FNV-1a digest and percent-encoded fields is re-derived and compared at TIR, MLIR translation, MLIR optimization, MLIR lowering, LLVM translation and LLVM optimization/LTO | `NveTirIntegrity.*`, `NveVerificationIR.*` |
 | T9 | Build mode or optimization level changes acceptance | Verification completes before lowering; the same static result is used for `check`, `build`, `run`, debug/release and `-O0`/`-O2`; manifest persists in optimized IR | `positive/nve_verify_runtime_*`, `positive/nve_verify_optimized_ir_o2`, `positive/nve_verify_debug_ir`, `negative/nve_verify_optimization_*`, `negative/nve_verify_debug_build_contradicted` |
 | T10 | Diagnostics hide why a proof failed or mislead a fix | Each failure carries a stable code (`NRQ3050`/`NRQ3051`/`NRQ3052`), location, original expression, proof status, failure category, rule, inferred values, explanation and suggestion; contradicted vs unproven vs unsupported use distinct codes | `NveStaticVerifier.*`, diagnostic assertions throughout negative fixtures |
