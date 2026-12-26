@@ -1,0 +1,19 @@
+import fs;
+import sanitize;
+import tomlsupport;
+
+int function main() {
+    let result.Result<tomlsupport.TomlDocument, tomlsupport.TomlError> parsed =
+        tomlsupport.parse(input());
+    switch (parsed) {
+        case Result.Ok(tomlsupport.TomlDocument document): {
+            var tomlsupport.TomlDocument doc = document;
+            let string_owned rendered = tomlsupport.stringify(&doc);
+            let string_owned safe_name = sanitize.path_segment(rendered);
+            fs.remove_file(safe_name);
+            return 0;
+        }
+        case Result.Err(tomlsupport.TomlError error): { return 0; }
+    }
+    return 0;
+}
