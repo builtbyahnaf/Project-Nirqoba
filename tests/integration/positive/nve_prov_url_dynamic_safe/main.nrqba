@@ -1,0 +1,33 @@
+import http;
+import sanitize;
+import url;
+
+int function main() {
+    let result.Result<url.Url, url.UrlError> made =
+        url.from_parts(
+            "https", "example.com", 443,
+            "/files/" + sanitize.url_path_segment(input()),
+            "q=" + sanitize.url_query_value(input())
+        );
+    switch (made) {
+        case Result.Ok(url.Url built): {
+            var url.Url value = built;
+            let string_owned target = url.format(&value);
+            let result.Result<http.Request, http.HttpError> request_made =
+                http.request_create("GET", target);
+            switch (request_made) {
+                case Result.Ok(http.Request request_value): {
+                    var http.Request request = request_value;
+                    let result.Result<bool, http.HttpError> added =
+                        request.add_query("page", input());
+                    let result.Result<http.Response, http.HttpError> sent =
+                        http.send(&request);
+                    return 0;
+                }
+                case Result.Err(http.HttpError error): { return 0; }
+            }
+        }
+        case Result.Err(url.UrlError error): { return 0; }
+    }
+    return 0;
+}
