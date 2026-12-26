@@ -1,0 +1,11 @@
+import fs;
+
+extern int32 function consume(ptr byte path, ptr int64 out_value);
+
+int function main() {
+    let string_owned path = "safe" + ".txt";
+    var int64 result = 0 as int64;
+    let int32 status = consume(path, &result);
+    fs.remove_file(path);
+    return 0;
+}
