@@ -1,0 +1,11 @@
+import fs;
+
+void function remove_path(string_owned p) {
+    fs.remove_file(p);
+}
+
+int function main() {
+    var string_owned p = input();
+    remove_path(p);
+    return 0;
+}
