@@ -1,8 +1,11 @@
-# NVE Semantics (`1.171-beta`)
+# NVE Semantics (`1.175-beta`)
 
 This document defines the syntax, typing, proof states, trust classification,
 abstract evaluation rules and diagnostic contract of strict static verification
-with contracts, invariants and static rejection policies in NVE `1.171-beta`.
+with contracts, invariants and static rejection policies in NVE. The supported
+language semantics are those of the NVE Phase 5 milestone (`1.171-beta`);
+`1.175-beta` is a compiler-correctness maintenance release that preserves
+existing semantics while fixing marker emission for unreachable clauses.
 
 NVE remains a **strict static verification** system. Contracts, invariants and
 rejection policies are checked at compile time and are never emitted as runtime
@@ -11,7 +14,7 @@ checks, runtime rejections or assumptions about unverified conditions.
 ## 1. Surface syntax and placement
 
 `verify` and `reject` are statements and contextual keywords. The strict
-static forms accepted in `1.171-beta` are:
+static forms accepted in `1.175-beta` (unchanged from `1.171-beta`) are:
 
 ```
 verify-statement ::= "verify" "{" verify-clause+ "}"
@@ -399,10 +402,18 @@ error exists.
   any mismatch is `NRQ3053`. Thus obligations, including contracts, invariants,
   entry assumptions and call-site discharges, cannot be silently dropped or
   weakened by TIR lowering, MLIR passes, LLVM optimization, LTO or build mode.
+- Unreachable verify clauses are still recorded as vacuous `Proven`
+  obligations (`reachable=false`). Lowering emits their metadata-only
+  `VerifyObligation` markers before the block terminator even when the source
+  statements follow `return`, `break` or `continue`; no runtime instructions
+  are emitted and the obligation remains visible to the TIR table/marker check
+  (`1.175-beta`, covered by `nve_verify_unreachable_clauses` at default and
+  `-O2`). A marker disappearing in this situation is an internal `NRQ3053`
+  integrity error, never a semantic "unproven" result.
 - Programs without obligations carry the canonical empty manifest and compile
   normally; contract processing is skipped when a function has no clauses.
 
-## 10. Rejection engine boundary (`1.171-beta`)
+## 10. Rejection engine boundary (`1.171-beta`, maintained in `1.175-beta`)
 
 Phase 5 is a strict static rejection engine, not a runtime policy system:
 
