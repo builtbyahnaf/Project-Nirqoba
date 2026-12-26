@@ -68,11 +68,23 @@ fails closed.
 | Runtime non-evaluation | `nve_verify_runtime_nonevaluation`, runtime fixtures with exact stdout | — | Program output contains only its own prints |
 | Empty program (no verify) | `nve_verify_no_obligations` | — | Empty manifest emitted and verified |
 
+| Contracts: preconditions | `nve_contract_precondition_assumed`, `nve_contract_call_site_proven`, `nve_contract_call_site_guarded_assumed`, `nve_contract_call_site_aggregate`, `nve_contract_call_site_dedup_loop`, `nve_contract_call_site_local_precondition` | `nve_contract_precondition_contradicted_local`, `nve_contract_call_site_contradicted`, `nve_contract_call_site_unproven`, `nve_contract_call_site_aggregate_contradicted`, `nve_contract_call_site_local_precondition_fail` | Entry `require` may be trust `Assumed`; call sites must discharge signalable preconditions; callee-local preconditions are internal |
+| Contracts: postconditions | `nve_contract_postcondition_old_result`, `nve_contract_postcondition_multiple_returns`, `nve_contract_postcondition_branch_merge`, `nve_contract_postcondition_mutation` | `nve_contract_postcondition_contradicted_return`, `nve_contract_postcondition_mutation_fail`, `nve_contract_postcondition_unsupported_flow`, `nve_contract_ensure_in_loop`, `nve_contract_ensure_nested_scope` | Checked on every applicable successful return; unsupported control flow fails closed |
+| `old()` and `result` | `nve_contract_postcondition_old_result`, `nve_contract_postcondition_mutation` (entry snapshot includes assumed precondition) | `nve_contract_old_unknown_local`, `nve_contract_old_result_invalid`, `nve_contract_old_nested_invalid` | Trackable state paths only; no nested `old`, no `result` inside `old`; snapshot is abstract and shallow |
+| Mutation, aliasing, mutable references | `nve_contract_postcondition_mutation`, `nve_contract_mutable_ref_untouched` | `nve_contract_postcondition_mutation_fail`, `nve_contract_alias_pointer_write`, `nve_contract_mutable_ref_unsupported` | Pointer writes invalidate address-taken facts; pointer/mutable-ref field access in contracts unsupported |
+| Loop invariants | `nve_contract_loop_invariant` | `nve_contract_loop_invariant_base_fail`, `nve_contract_loop_invariant_preservation_fail`, `nve_contract_loop_invariant_break_fail` | Base, preservation, continue, break and exit checked |
+| Scoped invariants | `nve_contract_scoped_invariant` | `nve_contract_scoped_invariant_exit_fail`, `nve_contract_scoped_invariant_break_fail` | Checked at declaration, normal exit and abrupt exits |
+| Object-state invariants | `nve_contract_object_invariant` | `nve_contract_object_invariant_return_fail` | Method with `self`; assumed at entry, proven at every successful return |
+| External/impure calls | ? | `nve_contract_external_call_unsupported`, `nve_contract_impure_call_unsupported` | Contract paths reject external/impure calls (`NRQ3052`) |
+| Contract overflow | ? | `nve_contract_overflow_postcondition` | Overflow in a contract expression fails `NRQ3050` category `overflow` |
+| Compositional summaries | `nve_contract_call_site_proven`, `nve_contract_call_site_aggregate`, `nve_contract_call_site_dedup_loop`, `nve_contract_call_site_dead_branch` | `nve_contract_call_site_summary_unusable_pre`, `nve_contract_call_site_summary_unusable_post` | Fingerprint-validated cache, dependent invalidation, unusable summaries rejected as proof sources |
+| Contract build-mode consistency | `nve_contract_consistency_release`, `nve_contract_consistency_debug`, `nve_contract_consistency_o0`, `nve_contract_consistency_o2` | `nve_contract_consistency_release_contradicted`, `nve_contract_consistency_debug_contradicted`, `nve_contract_consistency_o0_contradicted`, `nve_contract_consistency_o2_contradicted` | Same result before lowering; contract metadata preserved in optimized IR |
+
 ## Platform and build validation
 
 | Platform/config | Status |
 |---|---|
-| Windows x64 MSVC RelWithDebInfo (`check`, `build`, `run`, `-O0`, `-O2`, `--debug`) | Validated (see report) |
+| Windows x64 MSVC RelWithDebInfo (`check`, `build`, `run`, release/`--debug`, `-O0`, `-O2`) | Validated (see report) |
 | Linux x86_64 | Not validated in this milestone; deferred in `TODO_FOR_LINUX.md` |
 | macOS | Out of scope / not validated |
 | Other architectures | Not validated |
@@ -86,3 +98,4 @@ fails closed.
 | Condition unknown | `Unproven` | Fails `NRQ3050` |
 | Unsupported expression/call/value | `Unsupported` | Fails `NRQ3052` |
 | Unreachable path | `Proven` (vacuous, `reachable=false`) | Continues, record retained |
+| Unproven function-entry `require` | `Unproven`, trust `Assumed`, category `assumed_precondition` | Continues as entry assumption; every call site must discharge it; never counted as a proof |
