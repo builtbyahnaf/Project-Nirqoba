@@ -1,0 +1,12 @@
+import fs;
+import sanitize;
+
+int function main() {
+    var string_owned p = sanitize.path_segment("safe.txt");
+    var int c = 1;
+    if (c > 0) {
+        p = input();
+    }
+    fs.remove_file(p);
+    return 0;
+}
