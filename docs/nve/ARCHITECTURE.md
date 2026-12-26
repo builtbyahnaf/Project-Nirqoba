@@ -1,12 +1,13 @@
-# NVE Architecture (`1.178-beta`)
+# NVE Architecture (`1.181-beta`)
 
 This document describes how Nirqoba Verified Execution (NVE) is integrated
 into the compiler. It covers NVE Phase 5 (`1.171-beta`), the `1.175-beta`
-compiler-correctness maintenance update and the **Phase 6 provenance and taint
-engine** (`1.178-beta`), including the static engine, contracts and
-invariants, the rejection engine, the verification IR, the lowering pipeline,
-the provenance analysis layer and the integrity checks that keep verification
-obligations visible from source to LLVM IR.
+compiler-correctness maintenance update, the **Phase 6 provenance and taint
+engine** (`1.178-beta`) and **Phase 6.1 standard-library sink coverage closure**
+(`1.181-beta`), including the static engine, contracts and invariants, the
+rejection engine, the verification IR, the lowering pipeline, the provenance
+analysis layer and the integrity checks that keep verification obligations
+visible from source to LLVM IR.
 
 NVE Phase 5 (introduced in `1.171-beta` and maintained in `1.175-beta` and
 `1.178-beta`) implements **strict static verification** including function
@@ -23,9 +24,14 @@ context-specific reviewed sanitizer contracts, and reports confirmed
 source-to-sensitive-sink flows with `NRQ3060`. It runs after static
 verification, attaches no runtime metadata to values, adds no TIR obligations
 or verification-table entries, and therefore leaves `NVE-MANIFEST-V3`
-integrity and existing NVE proofs/rejections untouched. There is no runtime
-taint tracking, runtime checker, hybrid mode, assumption clause, runtime
-policy engine or proof-certificate system in this milestone.
+integrity and existing NVE proofs/rejections untouched. Phase 6.1
+(`1.181-beta`) closes the deferred standard-library source, sink and sanitizer
+integrations: URL destination/path/query components, HTTP/TLS/socket
+destinations, JSON/TOML/archive/compression deserialization sources, process
+argv versus executable program, filesystem stream reads, GPU shader dynamic
+code and reviewed URL sanitizers. There is no runtime taint tracking, runtime
+checker, hybrid mode, assumption clause, runtime policy engine or
+proof-certificate system in this milestone.
 
 ## Pipeline position
 
@@ -235,10 +241,10 @@ The public model exposes:
   `FilesystemInput`, `DatabaseResult`, `Environment`, `ExternalLibrary`,
   `Ffi`, `Secret`, `SerializedData`, `ProcessOutput`, `Unknown` and
   `All`.
-- **Sink/render contexts** (`ContextMask`): `SqlSyntax`, `SqlIdentifier`,
+- **Sink/render contexts** (`ContextMask`, 16): `SqlSyntax`, `SqlIdentifier`,
   `SqlValue`, `HtmlText`, `HtmlAttribute`, `JavaScript`,
   `ShellArgument`, `ProcessProgram`, `FilesystemPath`,
-  `NetworkDestination`, `NetworkQuery`, `Deserialization`,
+  `NetworkDestination`, `NetworkQuery`, `NetworkPath`, `Deserialization`,
   `DynamicCode`, `AuthBoundary` and `MemoryIndex`.
 - **Symbolic trust/requirements**: `TrustFormula` (`Always`,
   `Impossible`, `Params`), and a per-context `Requirement`
@@ -266,15 +272,18 @@ The engine is organized as:
    unsatisfiable requirement) and source/sanitizer/transform/concatenation
    constructors.
 2. **Reviewed catalog** — explicit contracts for SQLite database/statement
-   APIs, process command creation/arguments/output, filesystem read/write
-   and path operations, environment access, HTTP/network client and socket
-   operations, JSON parse/stringify and document mutation, list and string
-   builder mutation, text/path/URL helpers and the reviewed `sanitize.*`
-   functions. Catalog entries apply only to library declarations; a user
-   declaration with the same name shadows the catalog entry and is analyzed
-   from its body. Unmodeled library calls fall back to a conservative
-   transform; unmodeled indirect/external calls produce `Unknown` and FFI
-   origins on returns and out-parameters/pointers.
+   APIs, process command creation/argv/output, filesystem read/write, file
+   stream chunks and path operations, environment access, HTTP/TLS/network
+   client, socket and destination operations, URL construction with separate
+   destination/path/query contexts, JSON/TOML parsing and serialization,
+   archive and compression decoding, SPIR-V/shader loading, GPU shader
+   compilation, list and string builder mutation, text/path/URL helpers and
+   the reviewed `sanitize.*` functions. Catalog entries apply only to library
+   declarations (any `/lib/` source path segment); a user declaration with the
+   same name shadows the catalog entry and is analyzed from its body.
+   Unmodeled library calls fall back to a conservative transform; unmodeled
+   indirect/external calls produce `Unknown` and FFI origins on returns and
+   out-parameters/pointers.
 3. **Analyzer state** — deterministic per-declaration variable slots,
    separate pointee slots for pointer targets, lexically scoped bindings and
    deferred cleanups, reachability and goto-conservative handling, loop
@@ -291,18 +300,22 @@ The engine is organized as:
    observed are refreshed; indirect closure calls pass capture values
    defensively so taint is not erased.
 5. **Sink checking and diagnostics** — a sink context mask may list
-   alternatives; any unconditional alternative makes the value safe. An
-   unsatisfiable alternative is reported immediately at the sink location;
-   satisfiable formal alternatives are stored in the summary and propagated
-   to call sites. Root functions with no callers report unresolved parameter
-   obligations as `"untrusted input"`. Diagnostics are deduplicated by
-   location, sink and context and name the source, transformation trace, sink
-   and missing sanitizer guarantee (`NRQ3060`).
+   alternatives; any unconditional alternative makes the value safe. A sink
+   argument that is a pointer/borrow (for example `http.send(&request)` or a
+   mutated document) is checked with the joined provenance of its pointee
+   fields and target-storage slots, so mutating a request target or document
+   field taints the call. An unsatisfiable alternative is reported immediately
+   at the sink location; satisfiable formal alternatives are stored in the
+   summary and propagated to call sites. Root functions with no callers report
+   unresolved parameter obligations as `"untrusted input"`. Diagnostics are
+   deduplicated by location, sink and context and name the source,
+   transformation trace, sink and missing sanitizer guarantee (`NRQ3060`).
 6. **Reviewed sanitizer library** — `lib/std/sanitize.nrqba` implements
    `html_text`, `html_attribute`, `js_string`, `sql_identifier`,
-   `path_segment` and `shell_argument` with real escaping behavior, each
-   registered for exactly one context. The catalog never treats arbitrary
-   user functions, validation, normalization or general string transforms as
+   `path_segment`, `shell_argument`, `url_query_value` and `url_path_segment`
+   with real escaping/encoding behavior, each registered for exactly one
+   context. The catalog never treats arbitrary user functions, validation,
+   normalization, UTF-8 validation or general string/URL transforms as
    sanitizers; transforms invalidate target-context guarantees.
 
 Compile-time measurement is available without affecting emitted code:
@@ -424,7 +437,7 @@ Stage-independent records and a canonical manifest:
   compiler/runtime architecture and the Windows x64 target are unchanged. No
   external-language workaround is used.
 
-## Not present in `1.178-beta`
+## Not present in `1.181-beta`
 
 `verify runtime`, `verify hybrid`, `assume`, runtime/hybrid/conditional
 rejection policies, runtime enforcement, runtime provenance checks/tracking
@@ -432,10 +445,17 @@ rejection policies, runtime enforcement, runtime provenance checks/tracking
 certificates, verified lowering, advanced concurrency/termination/liveness
 reasoning, SMT/theorem proving, general SMT-based taint solving and
 cross-module summary persistence beyond the compilation unit remain future NVE
-phases. They are not silently approximated. Phase 6 coverage is limited to the
-reviewed catalog and contexts listed above; HTML/JavaScript sinks,
-network-query sinks, deserialization sinks, dynamic-code sinks and
-authentication-boundary sinks are not wired to standard-library APIs in this
-milestone even though the context/sanitizer vocabulary exists. Native Linux
-validation for `1.178-beta` is deferred in `TODO_FOR_LINUX.md`; macOS
-remains out of scope, and Windows x64 is the only validated target.
+phases. They are not silently approximated.
+
+Phase 6.1 coverage is limited to the reviewed APIs and contexts listed above.
+The standard library has no HTML/template/script-rendering API, no eval or
+object-deserialization-to-execution API, and no authentication, credential or
+permission API; no fake sinks were added for those contexts. `HtmlText`,
+`HtmlAttribute`, `JavaScript`, `Deserialization` and `AuthBoundary` remain
+vocabulary contexts for FFI/external boundaries and future APIs, while
+serialized inputs are modeled as untrusted `SerializedData` origins from real
+JSON/TOML/archive/compression/SPIR-V decoders and dynamic code is checked at
+real GPU shader compilation. TLS custom-CA configuration is not modeled as an
+authentication decision. Native Linux validation for `1.181-beta` is deferred
+in `TODO_FOR_LINUX.md`; macOS remains out of scope, and Windows x64 is the only
+validated target.
