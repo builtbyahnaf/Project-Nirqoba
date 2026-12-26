@@ -1,0 +1,6 @@
+int function main() {
+    var int x = 0;
+    x = 5;
+    verify { reject x == 5; }
+    return 0;
+}
