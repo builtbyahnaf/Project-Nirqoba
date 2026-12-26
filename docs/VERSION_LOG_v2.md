@@ -112,8 +112,9 @@ release label changed.
 - Windows x64 MSVC (`x86_64-pc-windows-msvc`), LLVM/MLIR 23.1.4.
 - `nirqoba_unit_tests.exe Nve`: 75/75 passed.
 - `tests/run_tests.py --skip-memory-model --filter nve`: 115/115 passed
-  (109 `nve_*` fixtures plus two filter matches); release/`--debug`/`-O0`/`-O2`
-  consistency fixtures included.
+  (all 109 `nve_*` fixtures; the substring filter also matches unrelated
+  `*conversion*` fixtures); release/`--debug`/`-O0`/`-O2` consistency fixtures
+  included.
 - `nirqoba --version` reports `Nirqoba version 1.163-beta`.
 - Benchmarks recorded in `benchmarks/nve/results.json`.
 - Native Linux validation deferred in `TODO_FOR_LINUX.md`; macOS out of scope.

@@ -230,7 +230,7 @@ unsupported, the obligation is `Unsupported` with the preserved category.
   the body (`while (i < n)` gives `i < n` in the body) and `break` refines facts
   after the loop where the domain supports it.
 - **Loop invariants:** an `invariant` directly in a loop body is assumed on
-  entry to the body and must be proven at the declaration point**, at the end of
+  entry to the body and must be proven at the declaration point, at the end of
   every body iteration (including `continue`), on every `break` path, and at
   loop exit. Failing base, preservation or break obligations report the
   invariant as not proven. An unproven loop invariant also makes the function's
@@ -335,9 +335,10 @@ Every failed obligation produces a structured diagnostic with:
   syntax), `NRQ2022` (unsupported mode/clause), `NRQ3049` (invalid context,
   placement, `old()`/`result` use, or non-bool condition) and `NRQ3053`
   (pipeline integrity failure).
-- **Source location:** the clause keyword (`require`/`assert`/`ensure`/
-  `invariant`) or call expression location, and the original source expression
-  text.
+- **Source location:** the condition expression location when available
+  (falling back to the clause keyword location `require`/`assert`/`ensure`/
+  `invariant`), or the call expression location for call-site obligations, plus
+  the original source expression text.
 - **Proof status and failure category** in the headline.
 - **Help line:** proof status, failure category, rule, inferred values,
   explanation.
