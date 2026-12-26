@@ -2102,3 +2102,59 @@ approximated):
 - **Platform validation:** native Linux validation for `1.163-beta` is deferred
   in `TODO_FOR_LINUX.md`; macOS and non-Windows-x64 targets remain unvalidated.
   Windows x64 is the validated target.
+
+## Native input and I/O foundations (`1.167-beta`) status and limitations
+
+`1.167-beta` adds `lib/std/input.nrqba` and the runtime input ABI in
+`runtime/include/nirqoba/runtime/input.h` (see `docs/input.md`). Windows x64 is
+the validated target; the remaining limits are intentional or deferred:
+
+- **Platform validation:** native Linux build, unit, integration and benchmark
+  validation for `1.167-beta` is deferred in `TODO_FOR_LINUX.md`; the POSIX
+  backend (`runtime/src/input_linux.cpp`) is source-level only and was not
+  built in this milestone. macOS has no backend and is out of scope. Windows
+  x64 is the only validated target.
+- **Feed-driven sources:** `TERMINAL` and `WINDOW` sources never read the OS
+  themselves and never block; `wait`/`read_into` with any timeout return
+  immediately when no events are queued. A caller must run its own byte or
+  message read loop and feed input (`feed`/`feed_bytes`, `window_feed`). Only
+  `CONSOLE` sources block, bounded by `timeout_ms`, on Windows.
+- **Bracketed paste:** `EVENT_PASTE` (12) is reserved in the ABI and stdlib but
+  no backend emits it. Bracketed-paste markers (`CSI 200~`/`CSI 201~`) are
+  ignored as unknown CSI sequences and pasted text arrives as ordinary events.
+- **Terminal parser coverage:** documented sequence families only (UTF-8 text
+  with U+FFFD recovery, arrows/editing keys, F1-F20, xterm modifiers, SS3
+  F1-F4, Kitty CSI-u press/repeat/release, focus reports,
+  `CSI 8;rows;cols t` resize, SGR and legacy X10 mouse). Unknown well-formed
+  and private-prefix CSI sequences and OSC/DCS strings are ignored. Plain
+  terminal text emits `EVENT_TEXT` without key events, and key-up requires a
+  protocol that reports releases (Kitty CSI-u, console records or window
+  messages). Mouse coordinates are reported as carried by the sequence, not
+  normalized to 0-based cells; mouse/focus reporting modes must be enabled by
+  the framework through output sequences. No alternate-screen,
+  synchronized-output, color or terminal-mode negotiation parsing is provided.
+- **Window decoder scope:** Win32 messages only, forwarded by the
+  application's own `WndProc` and message pump. Core does not create windows,
+  capture the mouse, synthesize enter/leave or render. No X11, Wayland or
+  macOS event source exists; `WINDOW` returns `ERR_UNSUPPORTED` on Linux.
+- **Console raw mode:** changes input buffering only; output code page, cursor,
+  alternate screen, title and ANSI enabling remain the framework session
+  guard's responsibility. Raw mode is available on `CONSOLE` sources only and
+  returns `ERR_INVALID` on other kinds. Destroying a source while another
+  thread is blocked in a read on that same source is unsupported.
+- **Queue and error limits:** each source has a fixed 1024-event queue that
+  drops the newest event when full and counts drops (`overflow_count`) while
+  `sequence` still advances; the oldest queued events are never overwritten.
+  `last_error()` is one thread-local value shared by all input calls on a
+  thread, and `overflow_count()`/`malformed_count()` return -1 for invalid
+  sources. Calls on one source are serialized by an internal mutex.
+- **Language surface:** status constants (`OK`, `TIMEOUT`, `ERR_*`) and
+  status-returning members use `int`; `kind()` returns `int32` matching
+  `SOURCE_*`, and `Source.create` takes `int32`, so integer-literal arguments
+  need an explicit cast.
+- **Not changed:** legacy `std/terminal` (`poll_key` remains
+  `ReadConsoleInputA` and lossy for non-ASCII) and the rest of the compiler and
+  runtime outside the added input module/ABI, shutdown hook and `user32` link.
+  No NirqoTUI architecture (input queues, routing, widgets, focus management,
+  layout, rendering, frame processing) is implemented in core, and NVE Phase 5
+  is not started.
