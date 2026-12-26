@@ -2461,7 +2461,15 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
   (void)arg_lvalue;
 
   for (const SinkSpec& sink : contract.sinks) {
-    check_sink(arg_prov(sink.arg), sink.ctx, display, call.location());
+    Provenance checked = arg_prov(sink.arg);
+    auto pointee = find_field(checked, "pointee");
+    if (pointee) checked = join_provenance(checked, *pointee);
+    if (!checked.targets.empty()) {
+      for (int id : checked.targets) {
+        checked = join_provenance(checked, storage_value(s, id));
+      }
+    }
+    check_sink(checked, sink.ctx, display, call.location());
   }
 
   Provenance result = Provenance::constant("call '" + display + "'");
