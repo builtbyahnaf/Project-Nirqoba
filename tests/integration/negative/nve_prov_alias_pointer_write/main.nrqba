@@ -1,0 +1,9 @@
+import fs;
+
+int function main() {
+    var string_owned x = "safe" + ".txt";
+    var ptr string_owned p = &x;
+    *p = input();
+    fs.remove_file(x);
+    return 0;
+}
