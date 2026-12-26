@@ -1,0 +1,11 @@
+module provsafe;
+
+import sanitize;
+
+public string_owned function passthrough(string_owned value) {
+    return value;
+}
+
+public string_owned function clean(string_owned value) {
+    return sanitize.path_segment(value);
+}

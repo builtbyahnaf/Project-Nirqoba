@@ -1,0 +1,9 @@
+import fs;
+import sanitize;
+import provsafe;
+
+int function main() {
+    fs.remove_file(provsafe.clean(input()));
+    fs.remove_file(sanitize.path_segment(provsafe.passthrough(input())));
+    return 0;
+}
