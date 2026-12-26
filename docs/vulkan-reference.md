@@ -1,4 +1,4 @@
-# Vulkan 1.x 3D API Reference for Nirqoba (`0.996-prerelease`)
+# Vulkan 1.x 3D API Reference for Nirqoba (`1.175-beta`)
 
 This reference documents Nirqoba's hardware-accelerated Vulkan 1.x 3D foundation across [lib/vulkan/](../lib/vulkan/), [lib/win32/vulkan.nrqba](../lib/win32/vulkan.nrqba), and [lib/std/math3d.nrqba](../lib/std/math3d.nrqba). All `@repr(C)` structures, calling conventions, dynamic loaders, and camera math target Windows x64 (`x86_64-pc-windows-msvc`).
 
@@ -58,7 +58,7 @@ Compiler search paths automatically include `lib/std/`, `lib/std/collections/`, 
 
 | Import Statement | Resolved File | Role |
 |---|---|---|
-| `import vulkan_types;` | [lib/vulkan/types.nrqba](../lib/vulkan/types.nrqba) | Vulkan 1.x handles, constants, 46 `@repr(C)` structs |
+| `import vulkan_types;` | [lib/vulkan/types.nrqba](../lib/vulkan/types.nrqba) | Vulkan 1.x handles, constants, 51 documented `@repr(C)` structs (the module declares additional structs not repeated in this guide) |
 | `import vulkan;` | [lib/vulkan/loader.nrqba](../lib/vulkan/loader.nrqba) | `PFN_*` typedefs, `VulkanGlobal`, `VulkanInstance`, `VulkanDevice` |
 | `import win32_vulkan;` | [lib/win32/vulkan.nrqba](../lib/win32/vulkan.nrqba) | `VK_KHR_win32_surface` struct, loader, `create_win32_surface` |
 | `import swapchain;` | [lib/vulkan/swapchain.nrqba](../lib/vulkan/swapchain.nrqba) | Surface format negotiation, `Swapchain`, image views |
@@ -93,7 +93,7 @@ You may also bind local project modules with `import "path/to/mod" as alias;` to
 
 ### 3.1 Core Aliases, Version Macro & Status Constants
 
-- **Scalar & string aliases:** `VkResult` (`int32`), `VkBool32` (`uint32`), `VkFlags` (`uint32`), `VkDeviceSize` (`uint64`), `VkStructureType` (`int32`), `CStr` (`ptr byte`).
+- **Scalar & string aliases:** `VkResult` (`int32`), `VkBool32` (`uint32`), `VkFlags` (`uint32`), `VkDeviceSize` (`uint64`), `VkStructureType` (`int32`), `CStr` (`ptr byte`).\n- **Dynamic-rendering / format aliases:** `VkFormat`, `VkImageLayout`, `VkAttachmentLoadOp`, `VkAttachmentStoreOp`, `VkResolveModeFlagBits` (`int32`), `VkRenderingFlags` (`VkFlags`), `VkSampleCountFlagBits` (`VkFlags`).
 - **Opaque handles (all `ptr void`, 8 bytes):** `VkInstance`, `VkPhysicalDevice`, `VkDevice`, `VkQueue`, `VkCommandBuffer`, `VkSurfaceKHR`, `VkSwapchainKHR`, `VkImage`, `VkImageView`, `VkShaderModule`, `VkPipelineLayout`, `VkRenderPass`, `VkPipeline`, `VkPipelineCache`, `VkFramebuffer`, `VkCommandPool`, `VkSemaphore`, `VkFence`, `VkBuffer`, `VkDeviceMemory`.
 - **Result & sentinel constants:**
   - `VK_SUCCESS = 0`, `VK_NOT_READY = 1`, `VK_TIMEOUT = 2`, `VK_SUBOPTIMAL_KHR = 1000001003`, `VK_ERROR_OUT_OF_DATE_KHR = -1000001004` (`int32`)
@@ -112,10 +112,15 @@ You may also bind local project modules with `import "path/to/mod" as alias;` to
   - `VK_PIPELINE_BIND_POINT_GRAPHICS = 0`, `VK_SUBPASS_EXTERNAL = 0xFFFFFFFF`, `VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT = 0x00000400`, `VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT = 0x00000100`.
   - `VK_SHADER_STAGE_VERTEX_BIT = 0x01`, `VK_SHADER_STAGE_FRAGMENT_BIT = 0x10`, `VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST = 3`, `VK_POLYGON_MODE_FILL = 0`, `VK_CULL_MODE_NONE = 0`, `VK_CULL_MODE_BACK_BIT = 2`, `VK_FRONT_FACE_COUNTER_CLOCKWISE = 0`, `VK_FRONT_FACE_CLOCKWISE = 1`, `VK_LOGIC_OP_COPY = 3`, `VK_BLEND_FACTOR_ZERO = 0`, `VK_BLEND_FACTOR_ONE = 1`, `VK_BLEND_OP_ADD = 0`, `VK_COLOR_COMPONENT_ALL = 0x0F`, `VK_DYNAMIC_STATE_VIEWPORT = 0`, `VK_DYNAMIC_STATE_SCISSOR = 1`.
   - `VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT = 0x02`, `VK_COMMAND_BUFFER_LEVEL_PRIMARY = 0`, `VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT = 0x01`, `VK_SUBPASS_CONTENTS_INLINE = 0`, `VK_FENCE_CREATE_SIGNALED_BIT = 0x01`.
+  - **Dynamic rendering (`VK_KHR_dynamic_rendering` / Vulkan 1.3):** `VK_API_VERSION_1_3 = 4206592`, `VK_KHR_DYNAMIC_RENDERING_SPEC_VERSION = 1`, `VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME = "VK_KHR_dynamic_rendering"`.
+  - **Dynamic rendering sTypes (`int32`):** `VK_STRUCTURE_TYPE_RENDERING_INFO` (`1000044000`), `RENDERING_ATTACHMENT_INFO` (`1000044001`), `PIPELINE_RENDERING_CREATE_INFO` (`1000044002`), `PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES` (`1000044003`), `COMMAND_BUFFER_INHERITANCE_RENDERING_INFO` (`1000044004`), each with an identical `_KHR` alias.
+  - **Dynamic rendering flags (`uint32`):** `VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT = 0x01`, `VK_RENDERING_SUSPENDING_BIT = 0x02`, `VK_RENDERING_RESUMING_BIT = 0x04`, with `_KHR` aliases.
+  - **Resolve modes (`int32`):** `VK_RESOLVE_MODE_NONE = 0`, `SAMPLE_ZERO_BIT = 0x01`, `AVERAGE_BIT = 0x02`, `MIN_BIT = 0x04`, `MAX_BIT = 0x08`, with `_KHR` aliases.
+  - **Dynamic rendering layouts/constants:** `VK_ATTACHMENT_STORE_OP_NONE = 1000301000` (distinct from `DONT_CARE`, with `_KHR`/`_QCOM`/`_EXT` aliases), `VK_FORMAT_UNDEFINED = 0`, `VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL = 4`, depth/stencil layouts `1000117000`, `1000117001`, `1000241000`, `1000241001`, `1000241002`, `1000241003`, and `VK_IMAGE_LAYOUT_READ_ONLY_OPTIMAL = 1000314000`, `VK_IMAGE_LAYOUT_ATTACHMENT_OPTIMAL = 1000314001` (with `_KHR` aliases).
 
-### 3.3 Exact x64 `@repr(C)` Struct Layouts (All 46 Structs)
+### 3.3 Exact x64 `@repr(C)` Struct Layouts (51 Documented Structs)
 
-All structs preserve declaration order and exact x64 C ABI alignment padding (`sizeof(T)` matches C `sizeof(T)` on Windows x64). Note: In `VkPipelineShaderStageCreateInfo`, the shader module field is named `shader_module` because `module` is a reserved keyword in Nirqoba.
+The 51 structs listed here preserve declaration order and exact x64 C ABI alignment padding (`sizeof(T)` matches C `sizeof(T)` on Windows x64). `lib/vulkan/types.nrqba` contains additional public `@repr(C)` declarations beyond this list. Note: In `VkPipelineShaderStageCreateInfo`, the shader module field is named `shader_module` because `module` is a reserved keyword in Nirqoba.
 
 | Struct | Size (B) | Key Fields |
 |---|---|---|
@@ -165,6 +170,38 @@ All structs preserve declaration order and exact x64 C ABI alignment padding (`s
 | `VkPresentInfoKHR` | 64 | `sType`, `pNext`, `waitSemaphoreCount`, `pWaitSemaphores`, `swapchainCount`, `pSwapchains`, `pImageIndices`, `pResults` |
 | `VkSemaphoreCreateInfo` | 24 | `sType`, `pNext`, `flags` |
 | `VkFenceCreateInfo` | 24 | `sType`, `pNext`, `flags` |
+| `VkRenderingAttachmentInfo` | 72 | `sType`, `pNext`, `imageView`, `imageLayout`, `resolveMode`, `resolveImageView`, `resolveImageLayout`, `loadOp`, `storeOp`, `clearValue` |
+| `VkRenderingInfo` | 72 | `sType`, `pNext`, `flags`, `renderArea`, `layerCount`, `viewMask`, `colorAttachmentCount`, `pColorAttachments`, `pDepthAttachment`, `pStencilAttachment` |
+| `VkPipelineRenderingCreateInfo` | 40 | `sType`, `pNext`, `viewMask`, `colorAttachmentCount`, `pColorAttachmentFormats`, `depthAttachmentFormat`, `stencilAttachmentFormat` |
+| `VkPhysicalDeviceDynamicRenderingFeatures` | 24 | `sType`, `pNext`, `dynamicRendering` |
+| `VkCommandBufferInheritanceRenderingInfo` | 56 | `sType`, `pNext`, `flags`, `viewMask`, `colorAttachmentCount`, `pColorAttachmentFormats`, `depthAttachmentFormat`, `stencilAttachmentFormat`, `rasterizationSamples` |
+
+---
+
+## 3.4 Dynamic Rendering Declaration vs Runtime Validation
+
+- **Declarations (compile-time):** the five structures, aliases, constants,
+  flags, resolve modes and layouts above are exact x64 C ABI declarations
+  copied from Khronos `vulkan_core.h`. The
+  `vulkan_dynamic_rendering_bindings` integration fixture asserts sizes,
+  alignments, field offsets and constant values with `static_assert` and
+  runtime byte-layout probes. It validates declarations only and always runs.
+- **Runtime validation (separate):** the
+  `vulkan_dynamic_rendering_runtime` project fixture creates a headless
+  device against an installed ICD and probes the core and `KHR` entry points;
+  it is marked `requires_vulkan` and is skipped when no ICD is present. It
+  validates loader/dispatch wiring, not a rendered frame. No Vulkan SDK,
+  headers or validation layers are required to compile and link, and the
+  validated machine had no validation layers installed; validation-layer-clean
+  execution is not claimed.
+- **Device support is not assumed:** `VulkanDevice.has_dynamic_rendering()`
+  reports only whether both entry points were resolved. Enabling
+  `VkPhysicalDeviceDynamicRenderingFeatures` / `VK_KHR_dynamic_rendering` and
+  querying physical-device feature or API-version support remain caller
+  responsibilities; no dedicated feature/core-version query helper is provided.
+- **Out of scope here:** the `swapchain` and render-pass convenience APIs are
+  unchanged. Dynamic rendering migrates consumers to the raw command/struct
+  bindings without changing the existing `VkRenderPass`/`VkFramebuffer` path.
 
 ---
 
