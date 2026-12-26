@@ -1,0 +1,7 @@
+module provquery_safe;
+
+import sanitize;
+
+public string_owned function query_fragment(string_owned value) {
+    return "q=" + sanitize.url_query_value(value);
+}

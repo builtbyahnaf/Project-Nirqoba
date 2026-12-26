@@ -1,0 +1,9 @@
+import provquery_safe;
+import url;
+
+int function main() {
+    let string_owned query = provquery_safe.query_fragment(input());
+    let result.Result<url.Url, url.UrlError> made =
+        url.from_parts("https", "example.com", 443, "/search", query);
+    return 0;
+}
