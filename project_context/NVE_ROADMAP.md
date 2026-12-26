@@ -2240,34 +2240,52 @@ Build NVE to make that principle practical for real production software.
 
 ---
 
-# Implementation status (`1.159-beta`)
+# Implementation status (`1.163-beta`)
 
 - **Phase 0 (recon/audit):** complete. Audit findings and the integration map
-  are recorded in [ARCHITECTURE.md](../docs/nve/ARCHITECTURE.md) and
-  [reports/nve-1.159-beta.md](../reports/nve-1.159-beta.md).
+  are recorded in [ARCHITECTURE.md](../docs/nve/ARCHITECTURE.md),
+  [reports/nve-1.159-beta.md](../reports/nve-1.159-beta.md) and
+  [reports/nve-1.163-beta.md](../reports/nve-1.163-beta.md).
 - **Phase 1 (formal semantics and strict syntax):** complete for the strict
-  static subset. `verify { require ...; assert ...; }` is parsed and checked;
-  malformed blocks are `NRQ2021`, unsupported modes/clauses are `NRQ2022`, and
-  invalid contexts/condition types are `NRQ3049`. Semantics are specified in
-  [SEMANTICS.md](../docs/nve/SEMANTICS.md).
+  static subset. `verify { require ...; assert ...; ensure ...; invariant ...; }`
+  is parsed and checked; malformed blocks are `NRQ2021`, `verify runtime`,
+  `verify hybrid`, `assume` and `reject` are `NRQ2022`, and invalid
+  contexts/condition types/contract placement are `NRQ3049`. Semantics are
+  specified in [SEMANTICS.md](../docs/nve/SEMANTICS.md).
 - **Phase 2 (verification IR):** complete. Obligations are recorded from Sema,
   preserved through TIR tables/markers, MLIR function/module attributes and LLVM
   named metadata `nirqoba.nve`, and verified with a canonical
-  `NVE-MANIFEST-V1` manifest at every stage (`NRQ3053` on mismatch).
+  `NVE-MANIFEST-V2` manifest (including `contract_id`, `contract_scope` and
+  trust) at every stage (`NRQ3053` on mismatch).
 - **Phase 3 (static verifier):** complete for the conservative supported subset
   with four proof states (`Proven`, `Contradicted`, `Unproven`, `Unsupported`)
-  and strict compile-time failure for anything not proven. Details, coverage
+  and strict compile-time failure for anything not discharged. Details, coverage
   and limitations are in [IMPLEMENTATION_STATUS.md](../docs/nve/IMPLEMENTATION_STATUS.md),
   [VERIFICATION_MATRIX.md](../docs/nve/VERIFICATION_MATRIX.md) and
   [THREAT_MODEL.md](../docs/nve/THREAT_MODEL.md).
-- **Deliberately not implemented:** `verify runtime`, `verify hybrid`,
-  contracts, `assume`, `ensure`, `invariant`, `reject`, runtime rejection,
-  provenance/taint tracking, security policies and proof certificates. These
-  remain later NVE phases and are rejected rather than approximated.
+- **Phase 4 (contracts, invariants, state verification):** complete for the
+  supported static subset. Implemented: function preconditions (`require`) with
+  recorded `Assumed` entry assumptions and call-site discharge, postconditions
+  (`ensure`) and return guarantees checked on every applicable successful return
+  path, loop/scoped/object-state invariants, mutation-aware contracts,
+  `old()` over a shallow abstract entry snapshot (no object copies), mutable
+  reference/aliasing/external-call failure handling, compositional fingerprinted
+  summaries with dependency invalidation, and contract metadata through
+  TIR/MLIR/LLVM. Unsupported forms fail closed. Overhead for ordinary code is
+  controlled by skipping contract state for functions without clauses, caching
+  preconditions, and reusing summaries; benchmarked in `benchmarks/nve/`.
+- **Deliberately not implemented (Phase 5+):** `verify runtime`, `verify hybrid`,
+  `assume`, `reject`/rejection engine, runtime enforcement, provenance/taint
+  tracking, security policies/capabilities/effects, proof certificates, verified
+  lowering, advanced concurrency/termination/liveness, SMT/theorem proving and
+  cross-module summary persistence. These remain later NVE phases and are
+  rejected rather than approximated.
 - **Limitations:** conservative handling of parameters/globals, dynamic loops,
-  loop invariants, narrowing casts, nullability refinement, dynamic array/string
-  `.length`, pointers/indexing/aggregates and external/impure calls. Native
-  Linux validation for this milestone is deferred; macOS remains out of scope.
-- **Version label:** `1.159-beta`; see [VERSION_LOG_v2.md](../docs/VERSION_LOG_v2.md)
+  unprovable loop/scoped invariants, narrowing casts, nullability refinement,
+  dynamic array/string `.length`, pointers/dynamic indexing/mutable-reference
+  field access, external/impure calls in contract paths, method/indirect
+  call-site precondition discharge, recursive summaries and `old()` outside
+  trackable entry state paths. Native Linux validation for this milestone is
+  deferred; macOS remains out of scope.
+- **Version label:** `1.163-beta`; see [VERSION_LOG_v2.md](../docs/VERSION_LOG_v2.md)
   and [TODO_FOR_LINUX.md](../TODO_FOR_LINUX.md).
-
