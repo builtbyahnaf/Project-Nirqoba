@@ -3,12 +3,12 @@
   "expect_stdout": "before\n10\nafter\n",
   "expect_ir_contains": [
     "!nirqoba.nve",
-    "NVE-MANIFEST-V2",
+    "NVE-MANIFEST-V3",
     "|main|main|1|require|proven|",
     "|main|main|2|assert|proven|"
   ],
   "expect_ir_counts": {
     "!nirqoba.nve": 1,
-    "NVE-MANIFEST-V2": 1
+    "NVE-MANIFEST-V3": 1
   }
 }

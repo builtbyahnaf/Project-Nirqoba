@@ -3,7 +3,7 @@
   "expect_stdout": "42\n",
   "expect_ir_contains": [
     "!nirqoba.nve",
-    "NVE-MANIFEST-V2|",
+    "NVE-MANIFEST-V3|",
     "|0\""
   ]
 }
