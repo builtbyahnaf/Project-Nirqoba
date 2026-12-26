@@ -1,0 +1,17 @@
+import http;
+
+int function main() {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create("GET", "https://example.com/");
+    switch (made) {
+        case Result.Ok(http.Request request_value): {
+            var http.Request request = request_value;
+            request.target.host = input();
+            let result.Result<http.Response, http.HttpError> sent =
+                http.send(&request);
+            return 0;
+        }
+        case Result.Err(http.HttpError error): { return 0; }
+    }
+    return 0;
+}
