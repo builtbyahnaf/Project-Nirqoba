@@ -23,6 +23,11 @@ struct MockState {
     int dummy_img1;
     int dummy_view0;
     int dummy_view1;
+    int begin_rendering_calls;
+    int end_rendering_calls;
+    int last_render_color_count;
+    int last_render_area_width;
+    int last_render_store_op;
 }
 
 vulkan_types.VkResult function mock_get_surface_caps(
@@ -151,6 +156,24 @@ void function mock_destroy_image_view(
     }
 }
 
+void function mock_cmd_begin_rendering(
+    vulkan_types.VkCommandBuffer cb,
+    borrow ptr vulkan_types.VkRenderingInfo info
+) {
+    let ptr MockState st = cb as ptr MockState;
+    (*st).begin_rendering_calls = (*st).begin_rendering_calls + 1;
+    (*st).last_render_color_count = (*info).colorAttachmentCount as int;
+    (*st).last_render_area_width = (*info).renderArea.extent.width as int;
+    if ((*info).pColorAttachments != nullptr) {
+        (*st).last_render_store_op = (*(*info).pColorAttachments).storeOp as int;
+    }
+}
+
+void function mock_cmd_end_rendering(vulkan_types.VkCommandBuffer cb) {
+    let ptr MockState st = cb as ptr MockState;
+    (*st).end_rendering_calls = (*st).end_rendering_calls + 1;
+}
+
 vulkan_types.VkSurfaceCapabilitiesKHR function make_caps(
     uint32 cur_w, uint32 cur_h,
     uint32 min_w, uint32 min_h,
@@ -224,7 +247,12 @@ int function main() {
         dummy_img0: 4,
         dummy_img1: 5,
         dummy_view0: 6,
-        dummy_view1: 7
+        dummy_view1: 7,
+        begin_rendering_calls: 0,
+        end_rendering_calls: 0,
+        last_render_color_count: 0,
+        last_render_area_width: 0,
+        last_render_store_op: 0
     };
     let ptr void st_ptr = (&st) as ptr void;
 
@@ -271,6 +299,8 @@ int function main() {
         pfn_end_command_buffer: nullptr,
         pfn_cmd_begin_render_pass: nullptr,
         pfn_cmd_end_render_pass: nullptr,
+        pfn_cmd_begin_rendering: nullptr,
+        pfn_cmd_end_rendering: nullptr,
         pfn_cmd_bind_pipeline: nullptr,
         pfn_cmd_set_viewport: nullptr,
         pfn_cmd_set_scissor: nullptr,
@@ -340,7 +370,54 @@ int function main() {
     if (dev.is_complete()) {
         return 6;
     }
+    // Optional dynamic rendering pointers are not part of is_complete().
+    if (dev.has_dynamic_rendering()) {
+        return 6;
+    }
+    // 7. Dispatch wrappers invoke the loaded dynamic rendering pointers and
+    //    pass the rendering info through unchanged.
+    dev.pfn_cmd_begin_rendering = mock_cmd_begin_rendering;
+    dev.pfn_cmd_end_rendering = mock_cmd_end_rendering;
+    if (!dev.has_dynamic_rendering()) {
+        return 7;
+    }
+    var vulkan_types.VkRenderingAttachmentInfo color_att =
+        vulkan_types.VkRenderingAttachmentInfo {
+            sType: vulkan_types.VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+            pNext: nullptr,
+            imageView: nullptr,
+            imageLayout: vulkan_types.VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+            resolveMode: vulkan_types.VK_RESOLVE_MODE_NONE,
+            resolveImageView: nullptr,
+            resolveImageLayout: vulkan_types.VK_IMAGE_LAYOUT_UNDEFINED,
+            loadOp: vulkan_types.VK_ATTACHMENT_LOAD_OP_CLEAR,
+            storeOp: vulkan_types.VK_ATTACHMENT_STORE_OP_STORE,
+            clearValue: vulkan_types.VkClearValue { r: 0.0 as float, g: 0.0 as float, b: 0.0 as float, a: 1.0 as float }
+        };
+    var vulkan_types.VkRenderingInfo render_info = vulkan_types.VkRenderingInfo {
+        sType: vulkan_types.VK_STRUCTURE_TYPE_RENDERING_INFO,
+        pNext: nullptr,
+        flags: 0 as uint32,
+        renderArea: vulkan_types.VkRect2D {
+            offset: vulkan_types.VkOffset2D { x: 0 as int32, y: 0 as int32 },
+            extent: vulkan_types.VkExtent2D { width: 320 as uint32, height: 200 as uint32 }
+        },
+        layerCount: 1 as uint32,
+        viewMask: 0 as uint32,
+        colorAttachmentCount: 1 as uint32,
+        pColorAttachments: &color_att,
+        pDepthAttachment: nullptr,
+        pStencilAttachment: nullptr
+    };
+    dev.begin_rendering(st_ptr as vulkan_types.VkCommandBuffer, &render_info);
+    dev.end_rendering(st_ptr as vulkan_types.VkCommandBuffer);
+    if (st.begin_rendering_calls != 1 || st.end_rendering_calls != 1 ||
+        st.last_render_color_count != 1 || st.last_render_area_width != 320 ||
+        st.last_render_store_op != (vulkan_types.VK_ATTACHMENT_STORE_OP_STORE as int)) {
+        return 7;
+    }
     print("loader_incomplete_ok");
+    print("dynamic_rendering_dispatch_ok");
 
     return 0;
 }

@@ -1,5 +1,5 @@
 {
   "mode": "project_run",
   "expect_exit": 0,
-  "expect_stdout": "extent_ok\nminimized_skip_ok\nrestore_ok\nreminimize_ok\npartial_rollback_ok\nloader_incomplete_ok\n"
+  "expect_stdout": "extent_ok\nminimized_skip_ok\nrestore_ok\nreminimize_ok\npartial_rollback_ok\nloader_incomplete_ok\ndynamic_rendering_dispatch_ok\n"
 }

@@ -14,6 +14,20 @@ public extern "C" __stdcall ptr void function vkGetDeviceProcAddr(
     vulkan_types.VkDevice device,
     ptr byte name
 );
+
+// Tries the Vulkan 1.3 core command name first and falls back to its
+// VK_KHR_dynamic_rendering alias on drivers that only export the suffixed entry.
+ptr void function load_device_proc(
+    vulkan_types.VkDevice dev,
+    string core_name,
+    string khr_name
+) {
+    let ptr void proc = vkGetDeviceProcAddr(dev, core_name);
+    if (proc != nullptr) {
+        return proc;
+    }
+    return vkGetDeviceProcAddr(dev, khr_name);
+}
 // Global and instance-level Vulkan C function pointer types.
 public type PFN_vkCreateInstance = ptr fn(
     ptr vulkan_types.VkInstanceCreateInfo,
@@ -248,6 +262,27 @@ public type PFN_vkCmdBeginRenderPass = ptr fn(
 ) -> void;
 
 public type PFN_vkCmdEndRenderPass = ptr fn(
+    vulkan_types.VkCommandBuffer
+) -> void;
+
+// Vulkan 1.3 core dynamic rendering entry points; the KHR aliases have the
+// same signature and are used when a 1.3-capable loader does not export the
+// unsuffixed name (for example when the extension is enabled on 1.2).
+public type PFN_vkCmdBeginRendering = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    ptr vulkan_types.VkRenderingInfo
+) -> void;
+
+public type PFN_vkCmdEndRendering = ptr fn(
+    vulkan_types.VkCommandBuffer
+) -> void;
+
+public type PFN_vkCmdBeginRenderingKHR = ptr fn(
+    vulkan_types.VkCommandBuffer,
+    ptr vulkan_types.VkRenderingInfo
+) -> void;
+
+public type PFN_vkCmdEndRenderingKHR = ptr fn(
     vulkan_types.VkCommandBuffer
 ) -> void;
 
@@ -530,6 +565,10 @@ public class VulkanDevice {
     public PFN_vkEndCommandBuffer pfn_end_command_buffer;
     public PFN_vkCmdBeginRenderPass pfn_cmd_begin_render_pass;
     public PFN_vkCmdEndRenderPass pfn_cmd_end_render_pass;
+    // Optional dynamic rendering commands; is_complete() does not require them
+    // because they are absent on devices without core 1.3 / the KHR extension.
+    public PFN_vkCmdBeginRendering pfn_cmd_begin_rendering;
+    public PFN_vkCmdEndRendering pfn_cmd_end_rendering;
     public PFN_vkCmdBindPipeline pfn_cmd_bind_pipeline;
     public PFN_vkCmdSetViewport pfn_cmd_set_viewport;
     public PFN_vkCmdSetScissor pfn_cmd_set_scissor;
@@ -574,6 +613,8 @@ public class VulkanDevice {
             pfn_end_command_buffer: vkGetDeviceProcAddr(dev, "vkEndCommandBuffer") as PFN_vkEndCommandBuffer,
             pfn_cmd_begin_render_pass: vkGetDeviceProcAddr(dev, "vkCmdBeginRenderPass") as PFN_vkCmdBeginRenderPass,
             pfn_cmd_end_render_pass: vkGetDeviceProcAddr(dev, "vkCmdEndRenderPass") as PFN_vkCmdEndRenderPass,
+            pfn_cmd_begin_rendering: load_device_proc(dev, "vkCmdBeginRendering", "vkCmdBeginRenderingKHR") as PFN_vkCmdBeginRendering,
+            pfn_cmd_end_rendering: load_device_proc(dev, "vkCmdEndRendering", "vkCmdEndRenderingKHR") as PFN_vkCmdEndRendering,
             pfn_cmd_bind_pipeline: vkGetDeviceProcAddr(dev, "vkCmdBindPipeline") as PFN_vkCmdBindPipeline,
             pfn_cmd_set_viewport: vkGetDeviceProcAddr(dev, "vkCmdSetViewport") as PFN_vkCmdSetViewport,
             pfn_cmd_set_scissor: vkGetDeviceProcAddr(dev, "vkCmdSetScissor") as PFN_vkCmdSetScissor,
@@ -630,6 +671,29 @@ public class VulkanDevice {
                self.pfn_wait_for_fences != nullptr &&
                self.pfn_reset_fences != nullptr &&
                self.pfn_queue_submit != nullptr;
+    }
+
+    public function has_dynamic_rendering() -> bool {
+        return self.handle != nullptr &&
+               self.pfn_cmd_begin_rendering != nullptr &&
+               self.pfn_cmd_end_rendering != nullptr;
+    }
+
+    public function begin_rendering(
+        vulkan_types.VkCommandBuffer command_buffer,
+        borrow ptr vulkan_types.VkRenderingInfo info
+    ) -> void {
+        if (command_buffer != nullptr && self.pfn_cmd_begin_rendering != nullptr) {
+            let PFN_vkCmdBeginRendering fn_begin = self.pfn_cmd_begin_rendering;
+            fn_begin(command_buffer, info);
+        }
+    }
+
+    public function end_rendering(vulkan_types.VkCommandBuffer command_buffer) -> void {
+        if (command_buffer != nullptr && self.pfn_cmd_end_rendering != nullptr) {
+            let PFN_vkCmdEndRendering fn_end = self.pfn_cmd_end_rendering;
+            fn_end(command_buffer);
+        }
     }
 
     public function wait_idle() -> vulkan_types.VkResult {
