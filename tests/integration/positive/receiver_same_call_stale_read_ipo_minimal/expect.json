@@ -1,0 +1,9 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "-O2",
+    "--ipo=minimal"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "385\n70\n"
+}
