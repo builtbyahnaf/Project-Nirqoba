@@ -1469,3 +1469,47 @@ NIRQOBA_PROVENANCE_STATS=1 build/linux-1178/bin/nirqoba check \
 
 macOS remains out of scope. Until these checks pass on Linux, native Linux
 validation for `1.178-beta` remains deferred.
+
+## NVE Phase 6.1 standard-library sink coverage closure (`1.181-beta`) validation - deferred
+
+Native Linux validation for `1.181-beta` was not performed; Windows x64 is the
+only validated target for Phase 6.1. The changes are portable C++ and standard
+library code (`compiler/include/nirqoba/NVE/Provenance.h`,
+`compiler/lib/NVE/Provenance.cpp`, `lib/std/sanitize.nrqba`), but no native
+Linux build, unit run, integration run or measurement was performed for this
+milestone. Before claiming Linux support:
+
+- Build a fresh Linux tree with the pinned LLVM/MLIR toolchain (for example
+  `build/linux-1181`, `RelWithDebInfo`, assertions ON) using the repository
+  build conventions.
+- Run the complete NVE unit suite and `nve_prov_` fixture selection (Windows
+  x64 passed 91/91 unit tests and 60/60 fixtures):
+
+```sh
+python3 tests/run_tests.py --compiler build/linux-1181/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 --filter 'nve_prov_'
+python3 tests/run_tests.py --compiler build/linux-1181/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 --filter 'nve_'
+```
+
+- Run the targeted standard-library batch used on Windows (63/63 passed
+there):
+
+```sh
+python3 tests/run_tests.py --compiler build/linux-1181/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 --skip-memory-model \
+  --filter 'std_(url|http|tls|net_|process|json|toml|archive|compression|hash|fs_|path_fs)'
+```
+
+- Re-run the full repository regression suite (including
+  `positive/comptime_cross_module` and
+  `positive/qa_large_file_text_read_windows` where applicable) and the
+  `-O2` integrity fixtures `positive/nve_prov_manifest_integrity_o2`,
+  `negative/nve_prov_verify_integrity_o2` and
+  `negative/nve_prov_url_query_o2`.
+- Reproduce compile-time measurements with `NIRQOBA_PROVENANCE_STATS=1` and a
+  Linux-compatible peak-RSS sampler; do not reuse Windows timing/memory numbers
+  as Linux evidence. A skipped test is not a pass.
+
+macOS remains out of scope. Until these checks pass on Linux, native Linux
+validation for `1.181-beta` remains deferred.
