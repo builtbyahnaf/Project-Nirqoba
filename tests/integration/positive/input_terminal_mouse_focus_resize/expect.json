@@ -2,5 +2,5 @@
   "mode": "build_and_run",
   "source_file": "examples/input/02_terminal_mouse_focus_resize/main.nrqba",
   "expect_exit": 0,
-  "expect_stdout": "1\nmouse_down\n1\n9\n4\n0\n0\n0\n0\n0\n2\nmouse_move\n1\n11\n5\n0\n0\n0\n0\n0\n3\nmouse_up\n1\n11\n5\n0\n0\n0\n0\n0\n4\nmouse_wheel\n0\n9\n4\n0\n1\n0\n0\n0\n5\nmouse_wheel\n0\n9\n4\n1\n0\n0\n0\n0\n6\nmouse_down\n1\n3\n2\n0\n0\n0\n0\n2\n7\nmouse_down\n4\n1\n1\n0\n0\n0\n0\n0\n8\nmouse_up\n5\n1\n1\n0\n0\n0\n0\n0\n9\nfocus_gained\n0\n0\n0\n0\n0\n0\n0\n0\n10\nfocus_lost\n0\n0\n0\n0\n0\n0\n0\n0\n11\nresize\n0\n0\n0\n0\n0\n80\n24\n0\n0\nfalse\n2\n11\n0\n"
+  "expect_stdout": "1\nmouse_down\n1\n9\n4\n0\n0\n0\n0\n0\n2\nmouse_move\n1\n11\n5\n0\n0\n0\n0\n0\n3\nmouse_up\n1\n11\n5\n0\n0\n0\n0\n0\n4\nmouse_wheel\n0\n9\n4\n0\n1\n0\n0\n0\n5\nmouse_wheel\n0\n9\n4\n1\n0\n0\n0\n0\n6\nmouse_down\n1\n3\n2\n0\n0\n0\n0\n2\n7\nmouse_down\n4\n1\n1\n0\n0\n0\n0\n0\n8\nmouse_up\n5\n1\n1\n0\n0\n0\n0\n0\n9\nfocus_gained\n0\n0\n0\n0\n0\n0\n0\n0\n10\nfocus_lost\n0\n0\n0\n0\n0\n0\n0\n0\n11\nresize\n0\n0\n0\n0\n0\n80\n24\n0\n0\nfalse\n1\n11\n0\n"
 }
