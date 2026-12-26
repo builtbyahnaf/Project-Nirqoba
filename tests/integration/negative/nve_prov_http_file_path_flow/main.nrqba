@@ -1,0 +1,16 @@
+import http;
+
+int function main() {
+    let result.Result<http.Request, http.HttpError> made =
+        http.request_create("POST", "https://example.com/upload");
+    switch (made) {
+        case Result.Ok(http.Request request_value): {
+            var http.Request request = request_value;
+            let result.Result<bool, http.HttpError> body =
+                request.set_body_file(input());
+            return 0;
+        }
+        case Result.Err(http.HttpError error): { return 0; }
+    }
+    return 0;
+}
