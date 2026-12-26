@@ -1,0 +1,45 @@
+// Verify clauses that appear after an unconditional terminator are still
+// recorded by static verification as vacuous obligations. TIR lowering must
+// retain one metadata marker per obligation without emitting code behind the
+// block terminator or moving that terminator off the end of the function.
+int function after_return(int x) {
+    return x;
+    verify { assert x > 1000; }
+    if (x > 5) {
+        verify { assert x < 0; }
+    }
+    {
+        verify { assert x == -1; }
+    }
+}
+
+int function after_break(int n) {
+    var int i = 0;
+    while (i < n) {
+        i = i + 1;
+        if (i == 2) {
+            break;
+            verify { assert n == 999; }
+        }
+    }
+    return i;
+}
+
+int function after_continue(int n) {
+    var int i = 0;
+    while (i < n) {
+        i = i + 1;
+        continue;
+        if (i > 0) {
+            verify { assert i < 0; }
+        }
+    }
+    return i;
+}
+
+int function main() {
+    print(after_return(3));
+    print(after_break(5));
+    print(after_continue(3));
+    return 0;
+}

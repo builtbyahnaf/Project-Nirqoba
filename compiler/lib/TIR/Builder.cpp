@@ -476,7 +476,8 @@ void TirBuilder::lower_module(const string& symbol_prefix, const Program& progra
 
 void TirBuilder::emit_verification_marker(tir::Function& function,
                                           const nve::Obligation& obligation,
-                                          const SourceLocation& location) {
+                                          const SourceLocation& location,
+                                          bool before_terminator) {
   tir::Op marker;
   marker.kind = tir::OpKind::VerifyObligation;
   marker.location = location;
@@ -489,6 +490,129 @@ void TirBuilder::emit_verification_marker(tir::Function& function,
   marker.verification_trust = nve::trust_classification_name(obligation.trust);
   emitted_verification_ids_.insert(marker.verification_id);
   function.add_operation(std::move(marker));
+  if (!before_terminator) return;
+  // A verify clause skipped as unreachable sits after the block terminator.
+  // Move its metadata-only marker before that terminator so the TIR function
+  // keeps its structural invariant that the final operation terminates.
+  auto& operations = function.operations();
+  if (operations.empty()) return;
+  const std::size_t marker_index = operations.size() - 1;
+  std::size_t terminator_index = operations.size();
+  for (std::size_t i = marker_index; i > 0; --i) {
+    const tir::OpKind kind = operations[i - 1].kind;
+    if (kind == tir::OpKind::VerifyObligation) continue;
+    if (kind == tir::OpKind::Return || kind == tir::OpKind::Branch ||
+        kind == tir::OpKind::BranchCond ||
+        kind == tir::OpKind::Unreachable) {
+      terminator_index = i - 1;
+    }
+    break;
+  }
+  if (terminator_index >= marker_index) return;
+  tir::Op moved = std::move(operations[marker_index]);
+  operations.erase(operations.begin() +
+                   static_cast<std::ptrdiff_t>(marker_index));
+  operations.insert(operations.begin() +
+                        static_cast<std::ptrdiff_t>(terminator_index),
+                    std::move(moved));
+}
+
+void TirBuilder::lower_verify_statement(const VerifyStmt& verify,
+                                        tir::Function& function,
+                                        bool before_terminator) {
+  // Verification clauses are static specifications. Lowering emits one durable
+  // marker per obligation and never evaluates the condition at run time, so
+  // verification introduces no side effects or UB.
+  for (const VerifyClause& clause : verify.clauses()) {
+    const SourceLocation marker_location =
+        clause.condition_location.is_valid() ? clause.condition_location
+                                             : clause.location;
+    const nve::Obligation* obligation = find_verification_obligation(
+        clause.kind, clause.scope, marker_location, clause.source_text);
+    if (obligation == nullptr) {
+      diagnostics_.error(
+          diag::kVerifyPipelineIntegrity, verify.location(),
+          "internal: verify clause has no matching NVE obligation record "
+          "in function '" + function.name() + "'");
+      return;
+    }
+    emit_verification_marker(function, *obligation, marker_location,
+                             before_terminator);
+  }
+}
+
+void TirBuilder::emit_unreachable_verification_markers(
+    const Stmt& statement, tir::Function& function) {
+  switch (statement.kind()) {
+    case Stmt::Kind::Verify:
+      lower_verify_statement(static_cast<const VerifyStmt&>(statement),
+                             function, true);
+      return;
+    case Stmt::Kind::Block: {
+      const auto& block = static_cast<const BlockStmt&>(statement);
+      for (const StmtPtr& child : block.statements())
+        if (child) emit_unreachable_verification_markers(*child, function);
+      return;
+    }
+    case Stmt::Kind::If: {
+      const auto& branch = static_cast<const IfStmt&>(statement);
+      emit_unreachable_verification_markers(branch.then_branch(), function);
+      if (branch.else_branch())
+        emit_unreachable_verification_markers(*branch.else_branch(), function);
+      return;
+    }
+    case Stmt::Kind::While:
+      emit_unreachable_verification_markers(
+          static_cast<const WhileStmt&>(statement).body(), function);
+      return;
+    case Stmt::Kind::DoWhile:
+      emit_unreachable_verification_markers(
+          static_cast<const DoWhileStmt&>(statement).body(), function);
+      return;
+    case Stmt::Kind::For: {
+      const auto& loop = static_cast<const ForStmt&>(statement);
+      if (loop.has_initializer())
+        emit_unreachable_verification_markers(*loop.initializer(), function);
+      if (loop.has_step())
+        emit_unreachable_verification_markers(*loop.step(), function);
+      emit_unreachable_verification_markers(loop.body(), function);
+      return;
+    }
+    case Stmt::Kind::ForIn:
+      emit_unreachable_verification_markers(
+          static_cast<const ForInStmt&>(statement).body(), function);
+      return;
+    case Stmt::Kind::TaskScope:
+      emit_unreachable_verification_markers(
+          static_cast<const TaskScopeStmt&>(statement).body(), function);
+      return;
+    case Stmt::Kind::Timeout:
+      emit_unreachable_verification_markers(
+          static_cast<const TimeoutStmt&>(statement).body(), function);
+      return;
+    case Stmt::Kind::Switch: {
+      const auto& selector = static_cast<const SwitchStmt&>(statement);
+      for (const SwitchCase& arm : selector.cases())
+        if (arm.body)
+          emit_unreachable_verification_markers(*arm.body, function);
+      return;
+    }
+    case Stmt::Kind::Match: {
+      const auto& selector = static_cast<const MatchStmt&>(statement);
+      for (const MatchStmtArm& arm : selector.arms())
+        if (arm.body)
+          emit_unreachable_verification_markers(*arm.body, function);
+      return;
+    }
+    case Stmt::Kind::Label: {
+      const auto& label = static_cast<const LabelStmt&>(statement);
+      if (label.body())
+        emit_unreachable_verification_markers(*label.body(), function);
+      return;
+    }
+    default:
+      return;
+  }
 }
 
 const nve::Obligation* TirBuilder::find_verification_obligation(
@@ -842,16 +966,23 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
 }
 
 bool TirBuilder::block_terminated(const tir::Function& function) {
-  if (function.operations().empty()) return false;
-  switch (function.operations().back().kind) {
-    case tir::OpKind::Return:
-    case tir::OpKind::Branch:
-    case tir::OpKind::BranchCond:
-    case tir::OpKind::Unreachable:
-      return true;
-    default:
-      return false;
+  const auto& operations = function.operations();
+  for (auto it = operations.rbegin(); it != operations.rend(); ++it) {
+    // VerifyObligation is metadata-only: an unreachable clause still emits its
+    // marker after the block terminator, and that marker must not make the
+    // block look like it can fall through.
+    if (it->kind == tir::OpKind::VerifyObligation) continue;
+    switch (it->kind) {
+      case tir::OpKind::Return:
+      case tir::OpKind::Branch:
+      case tir::OpKind::BranchCond:
+      case tir::OpKind::Unreachable:
+        return true;
+      default:
+        return false;
+    }
   }
+  return false;
 }
 
 static bool contains_shared_pointer_impl(const Type& type,
@@ -914,10 +1045,15 @@ void TirBuilder::lower_block(const BlockStmt& block, tir::Function& function) {
   for (const StmtPtr& statement : block.statements()) {
     // Statements after `return`, `break` or `continue` are unreachable and the
     // backend cannot represent operations behind a terminator, so they are
-    // dropped. A label is the exception: it is a branch target, so its block must
-    // exist even when the code that falls into it is dead. The branch already
-    // ended the previous block, which is exactly the split the label needs.
-    if (block_terminated(function) && statement->kind() != Stmt::Kind::Label) continue;
+    // dropped. Two kinds are exceptions: a label is a branch target, so its
+    // block must exist even when the code that falls into it is dead; and a
+    // verify clause is metadata-only (the static engine still records a
+    // vacuous obligation for it), so its marker must be emitted even when the
+    // clause itself is unreachable.
+    if (block_terminated(function) && statement->kind() != Stmt::Kind::Label) {
+      emit_unreachable_verification_markers(*statement, function);
+      continue;
+    }
     lower_statement(*statement, function);
   }
   if (!block_terminated(function)) {
@@ -5256,7 +5392,10 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       deferred_expressions_.back().push_back(std::move(exit_call));
 
       for (const StmtPtr& child : region.body().statements()) {
-        if (block_terminated(function) && child->kind() != Stmt::Kind::Label) continue;
+        if (block_terminated(function) && child->kind() != Stmt::Kind::Label) {
+          emit_unreachable_verification_markers(*child, function);
+          continue;
+        }
         lower_statement(*child, function);
       }
       if (!block_terminated(function)) {
@@ -5297,7 +5436,10 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       deferred_expressions_.back().push_back(std::move(exit_call));
 
       for (const StmtPtr& child : scope.body().statements()) {
-        if (block_terminated(function) && child->kind() != Stmt::Kind::Label) continue;
+        if (block_terminated(function) && child->kind() != Stmt::Kind::Label) {
+          emit_unreachable_verification_markers(*child, function);
+          continue;
+        }
         lower_statement(*child, function);
       }
       if (!block_terminated(function)) {
@@ -5464,28 +5606,10 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       function.add_operation(std::move(branch));
       return;
     }
-    case Stmt::Kind::Verify: {
-      // Verification clauses are static specifications. Lowering emits one
-      // durable marker per obligation and never evaluates the condition at
-      // run time, so verification introduces no side effects or UB.
-      const auto& verify = static_cast<const VerifyStmt&>(statement);
-      for (const VerifyClause& clause : verify.clauses()) {
-        const SourceLocation marker_location =
-            clause.condition_location.is_valid() ? clause.condition_location
-                                                 : clause.location;
-        const nve::Obligation* obligation = find_verification_obligation(
-            clause.kind, clause.scope, marker_location, clause.source_text);
-        if (obligation == nullptr) {
-          diagnostics_.error(
-              diag::kVerifyPipelineIntegrity, statement.location(),
-              "internal: verify clause has no matching NVE obligation record "
-              "in function '" + function.name() + "'");
-          return;
-        }
-        emit_verification_marker(function, *obligation, marker_location);
-      }
+    case Stmt::Kind::Verify:
+      lower_verify_statement(static_cast<const VerifyStmt&>(statement),
+                             function);
       return;
-    }
     case Stmt::Kind::Expression: {
       const auto& expression_statement = static_cast<const ExprStmt&>(statement);
       const tir::Value value = lower_expression(expression_statement.expr(), function);

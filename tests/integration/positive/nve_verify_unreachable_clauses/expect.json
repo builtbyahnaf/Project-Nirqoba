@@ -1,0 +1,10 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "3\n2\n3\n",
+  "expect_stderr_not_contains": [
+    "error[NRQ305",
+    "error[NRQ4003]",
+    "error[NRQ5004]"
+  ]
+}

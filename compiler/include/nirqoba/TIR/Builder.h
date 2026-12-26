@@ -88,7 +88,17 @@ class TirBuilder {
   std::unordered_set<int> emitted_verification_ids_;
   void emit_verification_marker(tir::Function& function,
                                 const nve::Obligation& obligation,
-                                const SourceLocation& location);
+                                const SourceLocation& location,
+                                bool before_terminator = false);
+  void lower_verify_statement(const VerifyStmt& verify,
+                              tir::Function& function,
+                              bool before_terminator = false);
+  // Emits markers for verify clauses inside a statement that TIR lowering had
+  // to skip because the surrounding block is already terminated. The static
+  // engine still records those clauses as vacuous obligations, so their
+  // metadata markers must be retained without lowering any executable code.
+  void emit_unreachable_verification_markers(const Stmt& statement,
+                                             tir::Function& function);
   void emit_call_site_verification_markers(const CallExpr& call,
                                            tir::Function& function);
   const nve::Obligation* find_verification_obligation(
