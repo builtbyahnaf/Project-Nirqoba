@@ -1,0 +1,11 @@
+# A two-segment dotted import without an exact mapping keeps selective-import meaning.
+[package]
+name = "dotted_package_selective_legacy"
+version = "0.1.0"
+
+[bin]
+name = "dotted_package_selective_legacy"
+path = "src/main.nrqba"
+
+[dependencies]
+pkg = { path = "deps/pkg" }

@@ -1,0 +1,6 @@
+import pkg.root_value;
+
+int function main() {
+    print(root_value());
+    return 0;
+}
