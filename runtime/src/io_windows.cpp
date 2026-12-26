@@ -265,6 +265,7 @@ void nrq_runtime_shutdown(void) {
     // cancellation token and event waits borrow the token's native signal, so
     // waking and draining those waiters first leaves every token idle for the
     // cancel registry to retire.
+    nirq::runtime::release_input_resources(true);
     nirq::runtime::release_timer_resources(true);
     nirq::runtime::release_event_resources(true);
     nirq::runtime::release_cancel_resources(true);
@@ -292,6 +293,7 @@ void nrq_runtime_shutdown(void) {
 extern "C" void nrq_runtime_shutdown_for_exit(void) {
     nirq::runtime::shutdown_scheduler(false);
     nirq::runtime::release_thread_resources(false);
+    nirq::runtime::release_input_resources(false);
     nirq::runtime::release_timer_resources(false);
     nirq::runtime::release_event_resources(false);
     nirq::runtime::release_cancel_resources(false);
