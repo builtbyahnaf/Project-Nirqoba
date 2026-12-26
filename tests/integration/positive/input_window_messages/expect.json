@@ -1,0 +1,9 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/input/04_window_messages/main.nrqba",
+  "platforms": [
+    "win32"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "true\n3\nfalse\n1\nkey_down\n1114150\n42\n0\n0\n1\n0\n0\n0\n0\n0\n0\n0\n2\nkey_down\n65\n30\n0\n0\n1\n0\n0\n0\n0\n0\n0\n0\n3\ntext\n0\n0\n65\n0\n1\n0\n0\n0\n0\n0\n0\n0\n4\nkey_up\n1114150\n42\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n5\nkey_down\n65\n30\n0\n0\n0\n1\n0\n0\n0\n0\n0\n0\n6\ntext\n0\n0\n97\n0\n0\n0\n0\n0\n0\n0\n0\n0\n7\nkey_up\n65\n30\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n8\nkey_down\n1114151\n29\n0\n0\n2\n0\n0\n0\n0\n0\n0\n0\n9\nkey_down\n1114152\n56\n0\n0\n6\n0\n0\n0\n0\n0\n0\n0\n10\nfocus_lost\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n11\nfocus_gained\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n12\nkey_down\n81\n16\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n13\nkey_up\n81\n16\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n14\nmouse_move\n0\n0\n0\n1\n0\n0\n40\n20\n0\n0\n0\n0\n15\nmouse_down\n0\n0\n0\n1\n1\n0\n40\n20\n0\n0\n0\n0\n16\nmouse_up\n0\n0\n0\n1\n0\n0\n42\n21\n0\n0\n0\n0\n17\nmouse_down\n0\n0\n0\n2\n0\n0\n44\n22\n0\n0\n0\n0\n18\nmouse_down\n0\n0\n0\n4\n0\n0\n46\n23\n0\n0\n0\n0\n19\nmouse_wheel\n0\n0\n0\n0\n2\n0\n100\n60\n0\n1\n0\n0\n20\nmouse_wheel\n0\n0\n0\n0\n0\n0\n100\n60\n1\n0\n0\n0\n21\nresize\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n1024\n768\n22\nclose\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\n0\nfalse\n0\n0\n0\n"
+}
