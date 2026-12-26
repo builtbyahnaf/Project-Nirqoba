@@ -1,0 +1,6 @@
+{
+  "mode": "build_and_run",
+  "source_file": "examples/input/01_terminal_keyboard/main.nrqba",
+  "expect_exit": 0,
+  "expect_stdout": "true\n1\n1\ntext\n0\n65\n0\n0\n2\ntext\n0\n233\n0\n0\n3\ntext\n0\n20013\n0\n0\n0\n1\n4\nkey_down\n1114122\n0\n0\n0\n5\nkey_down\n1114125\n0\n2\n0\n6\nkey_down\n1114130\n0\n0\n0\n7\nkey_down\n65\n0\n0\n0\n8\ntext\n0\n97\n0\n0\n9\nkey_down\n65\n0\n1\n1\n10\ntext\n0\n97\n1\n1\n11\nkey_up\n65\n0\n0\n0\n1\n12\nkey_down\n1114113\n0\n0\n0\n0\nfalse\n0\n"
+}
