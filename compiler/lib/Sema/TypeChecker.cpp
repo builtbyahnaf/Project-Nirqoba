@@ -4196,7 +4196,12 @@ void TypeChecker::check_function(FunctionDecl& function) {
     }
   }
 
-  check_block(const_cast<BlockStmt&>(function.body()));
+  current_function_has_self_ =
+      !function.parameters().empty() &&
+      function.parameters().front().name == "self";
+  verify_block_roles_.clear();
+  check_block(const_cast<BlockStmt&>(function.body()),
+              VerifyBlockRole::FunctionBody);
   publish_function_effects(function);
 
   if (!current_return_type_.is_void() && block_can_fall_through(function.body())) {
@@ -4228,12 +4233,13 @@ void TypeChecker::report_expression_depth_limit(SourceLocation location) {
           std::to_string(kMaxCheckExpressionDepth) + " levels)");
 }
 
-void TypeChecker::check_block(BlockStmt& block) {
+void TypeChecker::check_block(BlockStmt& block, VerifyBlockRole role) {
   if (check_statement_depth_ >= kMaxCheckStatementDepth) {
     report_statement_depth_limit(block.location());
     return;
   }
   CheckStatementDepthGuard depth_guard(*this);
+  verify_block_roles_.push_back(role);
   check_jump_initializations(block);
   symbols_.push_scope();
   deferred_calls_.emplace_back();
@@ -4261,6 +4267,7 @@ void TypeChecker::check_block(BlockStmt& block) {
   }
   deferred_calls_.pop_back();
   symbols_.pop_scope();
+  verify_block_roles_.pop_back();
 }
 
 void TypeChecker::check_statement(Stmt& statement) {
@@ -7668,16 +7675,219 @@ void TypeChecker::check_verify(VerifyStmt& statement) {
                        "'verify' is not supported in an async function; "
                        "the coroutine transform would rewrite the verified locals");
   }
+  const VerifyBlockRole role = verify_block_roles_.empty()
+                                   ? VerifyBlockRole::Ordinary
+                                   : verify_block_roles_.back();
+  const auto trackable_old_operand = [](const Expr& operand) {
+    const Expr* current = &operand;
+    while (current != nullptr) {
+      if (current->kind() == Expr::Kind::MemberAccess) {
+        current = &static_cast<const MemberAccessExpr&>(*current).base();
+      } else if (current->kind() == Expr::Kind::Index) {
+        const auto& index = static_cast<const IndexExpr&>(*current);
+        if (index.index().kind() != Expr::Kind::IntegerLiteral) return false;
+        current = &index.base();
+      } else {
+        return current->kind() == Expr::Kind::Name;
+      }
+    }
+    return false;
+  };
   for (VerifyClause& clause : statement.clauses()) {
+    bool placement_ok = true;
+    if (clause.kind == VerifyClauseKind::Require ||
+        clause.kind == VerifyClauseKind::Assert) {
+      clause.scope = role == VerifyBlockRole::FunctionBody
+                         ? VerifyClauseScope::FunctionScope
+                         : role == VerifyBlockRole::LoopBody
+                               ? VerifyClauseScope::Loop
+                               : VerifyClauseScope::ScopedBlock;
+    } else if (clause.kind == VerifyClauseKind::Ensure) {
+      clause.scope = VerifyClauseScope::FunctionScope;
+      if (role != VerifyBlockRole::FunctionBody) {
+        diagnostics_.error(
+            diag::kInvalidVerifyContext, clause.location,
+            "'ensure' is only valid at the top level of a function body; "
+            "write it directly in a 'verify' block in the function body");
+        placement_ok = false;
+      }
+    } else if (clause.kind == VerifyClauseKind::Invariant) {
+      if (role == VerifyBlockRole::FunctionBody) {
+        if (!current_function_has_self_) {
+          diagnostics_.error(
+              diag::kInvalidVerifyContext, clause.location,
+              "'invariant' at function scope is an object-state invariant and "
+              "requires a method with a 'self' receiver; use a nested block for "
+              "a scoped invariant");
+          clause.scope = VerifyClauseScope::ScopedBlock;
+          placement_ok = false;
+        } else {
+          clause.scope = VerifyClauseScope::ObjectState;
+        }
+      } else if (role == VerifyBlockRole::LoopBody) {
+        clause.scope = VerifyClauseScope::Loop;
+      } else {
+        clause.scope = VerifyClauseScope::ScopedBlock;
+      }
+    }
+
+    const bool allow_old =
+        clause.kind == VerifyClauseKind::Ensure ||
+        (clause.kind == VerifyClauseKind::Invariant &&
+         clause.scope == VerifyClauseScope::ObjectState);
+    const bool allow_result = clause.kind == VerifyClauseKind::Ensure;
+    bool expressions_ok = true;
+    auto scan_expressions = [&](const Expr& node, bool inside_old,
+                                auto&& self) -> void {
+      switch (node.kind()) {
+        case Expr::Kind::Old: {
+          const auto& old = static_cast<const OldExpr&>(node);
+          if (!allow_old) {
+            diagnostics_.error(
+                diag::kInvalidVerifyContext, node.location(),
+                "'old(...)' is only valid in an 'ensure' postcondition or an "
+                "object-state 'invariant'");
+            expressions_ok = false;
+          } else if (inside_old) {
+            diagnostics_.error(diag::kInvalidVerifyContext, node.location(),
+                               "'old(...)' cannot be nested inside another "
+                               "'old(...)'");
+            expressions_ok = false;
+          } else if (!trackable_old_operand(old.operand())) {
+            diagnostics_.error(
+                diag::kInvalidVerifyContext, node.location(),
+                "'old(...)' must wrap a trackable state path: a variable, a "
+                "field access, or a fixed-array constant index");
+            expressions_ok = false;
+          }
+          self(old.operand(), true, self);
+          return;
+        }
+        case Expr::Kind::Result:
+          if (!allow_result) {
+            diagnostics_.error(
+                diag::kInvalidVerifyContext, node.location(),
+                "'result' is only valid in an 'ensure' postcondition");
+            expressions_ok = false;
+          } else if (inside_old) {
+            diagnostics_.error(diag::kInvalidVerifyContext, node.location(),
+                               "'result' cannot appear inside 'old(...)'");
+            expressions_ok = false;
+          } else if (current_return_type_.is_void()) {
+            diagnostics_.error(
+                diag::kInvalidVerifyContext, node.location(),
+                "'result' cannot be used in a function that returns 'void'");
+            expressions_ok = false;
+          }
+          return;
+        case Expr::Kind::Unary:
+          self(static_cast<const UnaryExpr&>(node).operand(), inside_old, self);
+          return;
+        case Expr::Kind::Binary: {
+          const auto& binary = static_cast<const BinaryExpr&>(node);
+          self(binary.lhs(), inside_old, self);
+          self(binary.rhs(), inside_old, self);
+          return;
+        }
+        case Expr::Kind::Conditional: {
+          const auto& conditional = static_cast<const ConditionalExpr&>(node);
+          self(conditional.condition(), inside_old, self);
+          self(conditional.then_value(), inside_old, self);
+          self(conditional.else_value(), inside_old, self);
+          return;
+        }
+        case Expr::Kind::Cast:
+          self(static_cast<const CastExpr&>(node).operand(), inside_old, self);
+          return;
+        case Expr::Kind::Readonly:
+          self(static_cast<const ReadonlyExpr&>(node).operand(), inside_old,
+               self);
+          return;
+        case Expr::Kind::MemberAccess:
+          self(static_cast<const MemberAccessExpr&>(node).base(), inside_old,
+               self);
+          return;
+        case Expr::Kind::Index: {
+          const auto& index = static_cast<const IndexExpr&>(node);
+          self(index.base(), inside_old, self);
+          self(index.index(), inside_old, self);
+          return;
+        }
+        case Expr::Kind::Call: {
+          const auto& call = static_cast<const CallExpr&>(node);
+          if (call.receiver()) self(*call.receiver(), inside_old, self);
+          if (call.callee_expr()) self(*call.callee_expr(), inside_old, self);
+          for (const ExprPtr& argument : call.arguments())
+            if (argument) self(*argument, inside_old, self);
+          return;
+        }
+        case Expr::Kind::ArrayLiteral:
+          for (const ExprPtr& element :
+               static_cast<const ArrayLiteralExpr&>(node).elements())
+            if (element) self(*element, inside_old, self);
+          return;
+        case Expr::Kind::TupleLiteral:
+          for (const ExprPtr& element :
+               static_cast<const TupleLiteralExpr&>(node).elements())
+            if (element) self(*element, inside_old, self);
+          return;
+        case Expr::Kind::StructInit: {
+          const auto& init = static_cast<const StructInitExpr&>(node);
+          for (const auto& field : init.field_inits())
+            if (field.second) self(*field.second, inside_old, self);
+          for (const ExprPtr& field : init.positional_inits())
+            if (field) self(*field, inside_old, self);
+          return;
+        }
+        case Expr::Kind::Is:
+          self(static_cast<const IsExpr&>(node).subject(), inside_old, self);
+          return;
+        case Expr::Kind::Await:
+          self(static_cast<const AwaitExpr&>(node).operand(), inside_old, self);
+          return;
+        case Expr::Kind::Propagate:
+          self(static_cast<const PropagateExpr&>(node).operand(), inside_old,
+               self);
+          return;
+        case Expr::Kind::Match: {
+          const auto& match = static_cast<const MatchExpr&>(node);
+          self(match.subject(), inside_old, self);
+          for (const MatchArm& arm : match.arms()) {
+            if (arm.guard) self(*arm.guard, inside_old, self);
+            if (arm.body) self(*arm.body, inside_old, self);
+          }
+          return;
+        }
+        default:
+          return;
+      }
+    };
+    if (placement_ok && clause.condition) {
+      scan_expressions(*clause.condition, false, scan_expressions);
+    }
+    if (!placement_ok || !expressions_ok) continue;
+
     Expr& condition = const_cast<Expr&>(*clause.condition);
+    const bool previous_old = allow_old_in_condition_;
+    const bool previous_result = allow_result_in_condition_;
+    allow_old_in_condition_ = allow_old;
+    allow_result_in_condition_ = allow_result;
     const Type type = check_expression(condition);
+    allow_old_in_condition_ = previous_old;
+    allow_result_in_condition_ = previous_result;
     if (!type.is_valid()) continue;
     if (!type.is_bool()) {
-      diagnostics_.error(
-          diag::kInvalidVerifyContext, clause.condition_location,
-          std::string(clause.kind == VerifyClauseKind::Require ? "'require'"
-                                                               : "'assert'") +
-              " condition must be 'bool', not '" + type.to_string() + "'");
+      const char* keyword =
+          clause.kind == VerifyClauseKind::Require
+              ? "'require'"
+              : clause.kind == VerifyClauseKind::Assert
+                    ? "'assert'"
+                    : clause.kind == VerifyClauseKind::Ensure ? "'ensure'"
+                                                              : "'invariant'";
+      diagnostics_.error(diag::kInvalidVerifyContext, clause.condition_location,
+                         std::string(keyword) +
+                             " condition must be 'bool', not '" +
+                             type.to_string() + "'");
     }
   }
 }
@@ -7781,7 +7991,8 @@ void TypeChecker::check_while(WhileStmt& statement) {
   loop_continue_states_.emplace_back();
   loop_deferred_scope_depths_.push_back(deferred_calls_.size());
   ++loop_depth_;
-  check_block(const_cast<BlockStmt&>(statement.body()));
+  check_block(const_cast<BlockStmt&>(statement.body()),
+              VerifyBlockRole::LoopBody);
   --loop_depth_;
   std::vector<SymbolTable> break_states = std::move(loop_break_states_.back());
   loop_break_states_.pop_back();
@@ -7828,7 +8039,8 @@ void TypeChecker::check_do_while(DoWhileStmt& statement) {
   loop_continue_states_.emplace_back();
   loop_deferred_scope_depths_.push_back(deferred_calls_.size());
   ++loop_depth_;
-  check_block(const_cast<BlockStmt&>(statement.body()));
+  check_block(const_cast<BlockStmt&>(statement.body()),
+              VerifyBlockRole::LoopBody);
   --loop_depth_;
   std::vector<SymbolTable> break_states = std::move(loop_break_states_.back());
   loop_break_states_.pop_back();
@@ -8043,7 +8255,8 @@ void TypeChecker::check_for(ForStmt& statement) {
   loop_continue_states_.emplace_back();
   loop_deferred_scope_depths_.push_back(deferred_calls_.size());
   ++loop_depth_;
-  check_block(const_cast<BlockStmt&>(statement.body()));
+  check_block(const_cast<BlockStmt&>(statement.body()),
+              VerifyBlockRole::LoopBody);
   --loop_depth_;
   std::vector<SymbolTable> continue_states = std::move(loop_continue_states_.back());
   loop_continue_states_.back().clear();
@@ -8163,7 +8376,8 @@ void TypeChecker::check_for_in(ForInStmt& statement) {
   loop_continue_states_.emplace_back();
   loop_deferred_scope_depths_.push_back(deferred_calls_.size());
   ++loop_depth_;
-  check_block(const_cast<BlockStmt&>(statement.body()));
+  check_block(const_cast<BlockStmt&>(statement.body()),
+              VerifyBlockRole::LoopBody);
   --loop_depth_;
   std::vector<SymbolTable> break_states = std::move(loop_break_states_.back());
   loop_break_states_.pop_back();
@@ -10821,6 +11035,11 @@ std::string TypeChecker::closure_escape_reason(const Expr& expr) const {
     case Expr::Kind::Readonly:
       return closure_escape_reason(
           static_cast<const ReadonlyExpr&>(expr).operand());
+    case Expr::Kind::Old:
+      return closure_escape_reason(
+          static_cast<const OldExpr&>(expr).operand());
+    case Expr::Kind::Result:
+      return {};
     case Expr::Kind::Propagate:
       return closure_escape_reason(
           static_cast<const PropagateExpr&>(expr).operand());
@@ -11941,6 +12160,37 @@ Type TypeChecker::check_expression(Expr& expr) {
     case Expr::Kind::Readonly:
       type = check_readonly_expression(static_cast<ReadonlyExpr&>(expr));
       break;
+    case Expr::Kind::Old: {
+      auto& old = static_cast<OldExpr&>(expr);
+      if (!allow_old_in_condition_) {
+        diagnostics_.error(
+            diag::kInvalidVerifyContext, old.location(),
+            "'old(...)' is only valid in an 'ensure' postcondition or an "
+            "object-state 'invariant'");
+        type = Type::error();
+        break;
+      }
+      type = check_expression(const_cast<Expr&>(old.operand()));
+      break;
+    }
+    case Expr::Kind::Result: {
+      if (!allow_result_in_condition_) {
+        diagnostics_.error(
+            diag::kInvalidVerifyContext, expr.location(),
+            "'result' is only valid in an 'ensure' postcondition");
+        type = Type::error();
+        break;
+      }
+      if (current_return_type_.is_void()) {
+        diagnostics_.error(
+            diag::kInvalidVerifyContext, expr.location(),
+            "'result' cannot be used in a function that returns 'void'");
+        type = Type::error();
+        break;
+      }
+      type = current_return_type_;
+      break;
+    }
     case Expr::Kind::Propagate:
       type = check_propagate(static_cast<PropagateExpr&>(expr));
       break;
@@ -16652,6 +16902,10 @@ TypeChecker::FunctionStateSnapshot TypeChecker::capture_function_state() const {
   state.function_labels = function_labels_;
   state.loop_depth = loop_depth_;
   state.switch_depth = switch_depth_;
+  state.verify_block_roles = verify_block_roles_;
+  state.function_has_self = current_function_has_self_;
+  state.allow_old_in_condition = allow_old_in_condition_;
+  state.allow_result_in_condition = allow_result_in_condition_;
   state.loop_break_states = loop_break_states_;
   state.loop_continue_states = loop_continue_states_;
   state.loop_deferred_scope_depths = loop_deferred_scope_depths_;
@@ -16691,6 +16945,10 @@ void TypeChecker::restore_function_state(FunctionStateSnapshot& state) {
   function_labels_ = std::move(state.function_labels);
   loop_depth_ = state.loop_depth;
   switch_depth_ = state.switch_depth;
+  verify_block_roles_ = std::move(state.verify_block_roles);
+  current_function_has_self_ = state.function_has_self;
+  allow_old_in_condition_ = state.allow_old_in_condition;
+  allow_result_in_condition_ = state.allow_result_in_condition;
   loop_break_states_ = std::move(state.loop_break_states);
   loop_continue_states_ = std::move(state.loop_continue_states);
   loop_deferred_scope_depths_ = std::move(state.loop_deferred_scope_depths);
@@ -23591,6 +23849,10 @@ bool expr_mutates_variable(const std::string& name, const Expr& expr) {
     }
     case Expr::Kind::Cast:
       return expr_mutates_variable(name, static_cast<const CastExpr&>(expr).operand());
+    case Expr::Kind::Old:
+      return expr_mutates_variable(name, static_cast<const OldExpr&>(expr).operand());
+    case Expr::Kind::Result:
+      return false;
     case Expr::Kind::Await:
       return expr_mutates_variable(name, static_cast<const AwaitExpr&>(expr).operand());
     case Expr::Kind::Propagate:
@@ -23940,6 +24202,11 @@ class ClosureBodyRewriter {
       }
       case Expr::Kind::Cast:
         rewrite_expression(static_cast<CastExpr&>(*expr).operand_ref());
+        return;
+      case Expr::Kind::Old:
+        rewrite_expression(static_cast<OldExpr&>(*expr).operand_ref());
+        return;
+      case Expr::Kind::Result:
         return;
       case Expr::Kind::Await:
         rewrite_expression(static_cast<AwaitExpr&>(*expr).operand_ref());
@@ -24405,6 +24672,10 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
   inferring_closure_return_ = !had_return_annotation;
   loop_depth_ = 0;
   switch_depth_ = 0;
+  current_function_has_self_ = false;
+  verify_block_roles_.clear();
+  allow_old_in_condition_ = false;
+  allow_result_in_condition_ = false;
   loop_break_states_.clear();
   loop_continue_states_.clear();
   loop_deferred_scope_depths_.clear();
@@ -24487,6 +24758,10 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
   expected_value_type_ = saved_state.expected_value_type;
   expected_result_type_ = saved_state.expected_result_type;
   active_call_borrows_ = std::move(saved_state.active_call_borrows);
+  verify_block_roles_ = std::move(saved_state.verify_block_roles);
+  current_function_has_self_ = saved_state.function_has_self;
+  allow_old_in_condition_ = saved_state.allow_old_in_condition;
+  allow_result_in_condition_ = saved_state.allow_result_in_condition;
 
   // Moving an owned or `Drop`-bearing binding into a closure by value consumes
   // the outer binding so subsequent uses in the enclosing frame are rejected.

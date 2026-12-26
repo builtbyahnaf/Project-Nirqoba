@@ -418,6 +418,13 @@ ExprPtr clone_expression(const Expr& source, const Substitution& substitution) {
       return std::make_unique<ReadonlyExpr>(
           location, clone_expression(readonly.operand(), substitution));
     }
+    case Expr::Kind::Old: {
+      const auto& old = static_cast<const OldExpr&>(source);
+      return std::make_unique<OldExpr>(
+          location, clone_expression(old.operand(), substitution));
+    }
+    case Expr::Kind::Result:
+      return std::make_unique<ResultExpr>(location);
     case Expr::Kind::Call: {
       const auto& call = static_cast<const CallExpr&>(source);
       std::vector<ExprPtr> arguments =

@@ -721,6 +721,11 @@ class AsyncBindingRewriter {
         rewrite_expression(
             static_cast<ReadonlyExpr&>(*expression).operand_ref());
         return;
+      case Expr::Kind::Old:
+        rewrite_expression(static_cast<OldExpr&>(*expression).operand_ref());
+        return;
+      case Expr::Kind::Result:
+        return;
       case Expr::Kind::Cast:
         rewrite_expression(static_cast<CastExpr&>(*expression).operand_ref());
         return;
@@ -4773,9 +4778,20 @@ StmtPtr Parser::parse_verify() {
   };
 
   while (!check(TokenKind::RBrace) && !check(TokenKind::EndOfFile)) {
-    const bool require_clause = check(TokenKind::Identifier) && peek().text == "require";
-    const bool assert_clause = check(TokenKind::Identifier) && peek().text == "assert";
-    if (require_clause || assert_clause) {
+    bool has_clause_keyword = check(TokenKind::Identifier);
+    VerifyClauseKind clause_kind = VerifyClauseKind::Assert;
+    if (has_clause_keyword && peek().text == "require") {
+      clause_kind = VerifyClauseKind::Require;
+    } else if (has_clause_keyword && peek().text == "assert") {
+      clause_kind = VerifyClauseKind::Assert;
+    } else if (has_clause_keyword && peek().text == "ensure") {
+      clause_kind = VerifyClauseKind::Ensure;
+    } else if (has_clause_keyword && peek().text == "invariant") {
+      clause_kind = VerifyClauseKind::Invariant;
+    } else {
+      has_clause_keyword = false;
+    }
+    if (has_clause_keyword) {
       const Token clause_keyword = advance();
       if (check(TokenKind::Semicolon)) {
         error_at(peek(), diag::kInvalidVerifySyntax,
@@ -4786,7 +4802,15 @@ StmtPtr Parser::parse_verify() {
       }
       const std::size_t expression_start = position_;
       const Token start_token = peek();
+      const bool saved_old = allow_old_expression_;
+      const bool saved_result = allow_result_expression_;
+      allow_old_expression_ =
+          clause_kind == VerifyClauseKind::Ensure ||
+          clause_kind == VerifyClauseKind::Invariant;
+      allow_result_expression_ = clause_kind == VerifyClauseKind::Ensure;
       ExprPtr condition = parse_expression();
+      allow_old_expression_ = saved_old;
+      allow_result_expression_ = saved_result;
       const std::size_t expression_end = position_;
       if (!condition) {
         saw_error = true;
@@ -4807,7 +4831,7 @@ StmtPtr Parser::parse_verify() {
       if (position_ == expression_start) advance();
 
       VerifyClause clause;
-      clause.kind = require_clause ? VerifyClauseKind::Require : VerifyClauseKind::Assert;
+      clause.kind = clause_kind;
       clause.location = clause_keyword.location;
       clause.condition_location = start_token.location;
       const std::size_t start_offset = start_token.location.offset;
@@ -4831,23 +4855,23 @@ StmtPtr Parser::parse_verify() {
 
     const bool unsupported_clause =
         check(TokenKind::Identifier) &&
-        (peek().text == "assume" || peek().text == "ensure" ||
-         peek().text == "invariant" || peek().text == "old" ||
-         peek().text == "reject" || peek().text == "runtime" ||
-         peek().text == "hybrid");
+        (peek().text == "assume" || peek().text == "reject" ||
+         peek().text == "runtime" || peek().text == "hybrid");
     if (unsupported_clause) {
       const Token bad = advance();
       error_at(bad, diag::kUnsupportedVerifyMode,
                "'" + bad.text +
-                   "' is not available in NVE 1.159-beta; a strict static verify "
-                   "block accepts only 'require' and 'assert' clauses");
+                   "' is not available in NVE 1.163-beta; a strict static verify "
+                   "block accepts only 'require', 'assert', 'ensure', and "
+                   "'invariant' clauses");
       saw_error = true;
       skip_clause();
       continue;
     }
 
     error_at(peek(), diag::kInvalidVerifySyntax,
-             "a verify block may contain only 'require' and 'assert' clauses");
+             "a verify block may contain only 'require', 'assert', 'ensure', and "
+             "'invariant' clauses");
     saw_error = true;
     const std::size_t before = position_;
     skip_clause();
@@ -4862,7 +4886,8 @@ StmtPtr Parser::parse_verify() {
   }
   if (clauses.empty() && !saw_error) {
     error_at(open, diag::kInvalidVerifySyntax,
-             "a verify block must contain at least one 'require' or 'assert' clause");
+             "a verify block must contain at least one clause ('require', "
+             "'assert', 'ensure', or 'invariant')");
   }
   return make_unique<VerifyStmt>(keyword.location, move(clauses));
 }
@@ -6922,6 +6947,21 @@ ExprPtr Parser::parse_primary() {
     }
     case TokenKind::Identifier: {
       advance();
+      // Inside `ensure` and `invariant` clauses, `old(expr)` captures the
+      // verification state at the contract entry point. It is recognized only
+      // when immediately called; elsewhere `old` stays an ordinary identifier.
+      if (allow_old_expression_ && token.text == "old" &&
+          check(TokenKind::LParen)) {
+        advance();  // '('
+        ExprPtr operand = parse_expression();
+        expect(TokenKind::RParen, "to close 'old(...)'");
+        return make_unique<OldExpr>(token.location, move(operand));
+      }
+      // Inside `ensure`, `result` names the returned value of the current
+      // return path. Outside postconditions it remains an ordinary identifier.
+      if (allow_result_expression_ && token.text == "result") {
+        return make_unique<ResultExpr>(token.location);
+      }
       if (token.text == "attempt" && !check(TokenKind::LParen) &&
           !check(TokenKind::Dot))
         return parse_attempt(token);

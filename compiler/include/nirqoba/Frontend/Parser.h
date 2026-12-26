@@ -304,6 +304,11 @@ class Parser {
   bool parse_depth_reported_ = false;
   DiagnosticEngine& diagnostics_;
   bool allow_struct_init_ = true;
+  // Verification-expression modes. `old(...)` is recognized only while parsing
+  // an `ensure` or `invariant` condition; `result` is recognized only inside an
+  // `ensure` condition. Outside those clauses they remain ordinary identifiers.
+  bool allow_old_expression_ = false;
+  bool allow_result_expression_ = false;
   // Names visible while parsing a generic function body whose value can be
   // written as a compile-time generic argument (`helper<T, N>`). Top-level
   // constants are also remembered so `f<int, SIZE>` can distinguish the value

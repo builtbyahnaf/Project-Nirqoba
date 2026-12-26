@@ -635,6 +635,11 @@ class Printer {
       case Expr::Kind::Readonly:
         return "readonly " + expression(
             static_cast<const ReadonlyExpr&>(expr).operand());
+      case Expr::Kind::Old:
+        return "old(" + expression(static_cast<const OldExpr&>(expr).operand()) +
+               ")";
+      case Expr::Kind::Result:
+        return "result";
       case Expr::Kind::Call: {
         const auto& call = static_cast<const CallExpr&>(expr);
         std::string text = call.callee_expr()

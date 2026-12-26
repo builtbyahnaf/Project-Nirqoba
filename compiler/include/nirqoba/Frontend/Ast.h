@@ -42,7 +42,15 @@ class Expr {
     Is,
     Attempt,
     Match,
-    Readonly
+    Readonly,
+    // `old(expression)` snapshots the verification analysis state at the
+    // enclosing contract entry point. It is only legal inside `ensure` and
+    // object-state `invariant` clauses.
+    Old,
+    // `result` names the return value inside an `ensure` postcondition. It is
+    // a distinct node so an ordinary identifier named `result` keeps its usual
+    // meaning everywhere else.
+    Result
   };
 
   Expr(Kind kind, SourceLocation location) : kind_(kind), location_(std::move(location)) {}
@@ -721,6 +729,29 @@ class ReadonlyExpr : public Expr {
   ExprPtr operand_;
 };
 
+// `old(expression)` in a postcondition or object invariant. The verifier
+// captures the abstract analysis state at entry, so no runtime object is
+// copied and no ownership transfer occurs. Sema restricts the operand to a
+// trackable state path (scalar bindings, fields, and constant array elements).
+class OldExpr : public Expr {
+ public:
+  OldExpr(SourceLocation location, ExprPtr operand)
+      : Expr(Kind::Old, std::move(location)), operand_(std::move(operand)) {}
+  const Expr& operand() const { return *operand_; }
+  ExprPtr& operand_ref() { return operand_; }
+
+ private:
+  ExprPtr operand_;
+};
+
+// `result` in an `ensure` postcondition: the value returned on the current
+// successful return path. Its type is the enclosing function's return type.
+class ResultExpr : public Expr {
+ public:
+  explicit ResultExpr(SourceLocation location)
+      : Expr(Kind::Result, std::move(location)) {}
+};
+
 class BinaryExpr : public Expr {
  public:
   BinaryExpr(SourceLocation location, BinaryOp op, ExprPtr lhs, ExprPtr rhs)
@@ -898,14 +929,34 @@ class Stmt {
 
 using StmtPtr = std::unique_ptr<Stmt>;
 
-// One clause inside a strict static `verify { ... }` scope: a mandatory
-// precondition (`require`) or a local correctness obligation (`assert`).
+// One clause inside a strict static `verify { ... }` scope.
+//
+//   require   - precondition / inline proof fact at the clause point
+//   assert    - local correctness obligation at the clause point
+//   ensure    - function postcondition, checked on every successful return
+//               path; may use `result` and `old(...)`
+//   invariant - scoped, loop, or object-state invariant depending on the
+//               context Sema records in `scope`
+//
 // `source_text` is the exact original source slice of the condition; lowering
 // never evaluates it at runtime, it only carries the obligation for integrity.
-enum class VerifyClauseKind { Require, Assert };
+enum class VerifyClauseKind { Require, Assert, Ensure, Invariant };
+
+// The contract context Sema assigns to a clause. `Ensure` is always
+// `FunctionScope`; `Invariant` becomes `ScopedBlock` in a nested block,
+// `Loop` when written directly in a loop body, and `ObjectState` at the top
+// level of a method that has a `self` receiver.
+enum class VerifyClauseScope {
+  FunctionScope,
+  ScopedBlock,
+  Loop,
+  ObjectState,
+  CallSite
+};
 
 struct VerifyClause {
   VerifyClauseKind kind = VerifyClauseKind::Assert;
+  VerifyClauseScope scope = VerifyClauseScope::FunctionScope;
   ExprPtr condition;
   SourceLocation location;
   SourceLocation condition_location;

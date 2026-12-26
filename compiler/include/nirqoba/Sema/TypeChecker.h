@@ -600,7 +600,11 @@ class TypeChecker {
 
   void check_function(FunctionDecl& function);
   void check_statement(Stmt& statement);
-  void check_block(BlockStmt& block);
+  // Placement of the block currently being checked, used to validate contract
+  // clauses and assign each clause its semantic scope.
+  enum class VerifyBlockRole { Ordinary, FunctionBody, LoopBody };
+  void check_block(BlockStmt& block,
+                   VerifyBlockRole role = VerifyBlockRole::Ordinary);
   void check_variable_declaration(VariableDeclarationStmt& declaration);
   // Source-aware readonly: `readonly T&` borrows and `T w = readonly src`
   // creates a tracked working value. Returns false when the declaration is not
@@ -931,6 +935,11 @@ class TypeChecker {
   uint64_t current_return_borrow_allocation_id_ = 0;
   bool current_return_mutable_borrow_ = false;
   int loop_depth_ = 0;
+  // Verification-contract placement context.
+  std::vector<VerifyBlockRole> verify_block_roles_;
+  bool current_function_has_self_ = false;
+  bool allow_old_in_condition_ = false;
+  bool allow_result_in_condition_ = false;
   // Labels of the function currently being checked. Collected from the whole body
   // before the first statement is checked, because `goto` may name a label that
   // appears later in the function.
@@ -1338,6 +1347,10 @@ class TypeChecker {
     std::vector<std::string> function_labels;
     int loop_depth = 0;
     int switch_depth = 0;
+    std::vector<VerifyBlockRole> verify_block_roles;
+    bool function_has_self = false;
+    bool allow_old_in_condition = false;
+    bool allow_result_in_condition = false;
     std::vector<std::vector<SymbolTable>> loop_break_states;
     std::vector<std::vector<SymbolTable>> loop_continue_states;
     std::vector<std::size_t> loop_deferred_scope_depths;

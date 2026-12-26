@@ -7862,6 +7862,13 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
     case Expr::Kind::Readonly:
       return lower_expression(static_cast<const ReadonlyExpr&>(expr).operand(),
                               function);
+    case Expr::Kind::Old:
+      // Specifications are not evaluated at runtime; `old(...)` only carries
+      // its operand for verifier analysis.
+      return lower_expression(static_cast<const OldExpr&>(expr).operand(),
+                              function);
+    case Expr::Kind::Result:
+      return tir::Value{};
     case Expr::Kind::Call: {
       const auto& call = static_cast<const CallExpr&>(expr);
       if (call.is_readonly_call())

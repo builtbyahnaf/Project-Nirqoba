@@ -330,6 +330,11 @@ void collect_expr_names(const Expr& expr, std::set<std::string>& names) {
     case Expr::Kind::Readonly:
       collect_expr_names(static_cast<const ReadonlyExpr&>(expr).operand(), names);
       return;
+    case Expr::Kind::Old:
+      collect_expr_names(static_cast<const OldExpr&>(expr).operand(), names);
+      return;
+    case Expr::Kind::Result:
+      return;
     case Expr::Kind::Await:
       collect_expr_names(static_cast<const AwaitExpr&>(expr).operand(), names);
       return;
@@ -432,6 +437,12 @@ void collect_address_taken_expr(const Expr& expr, std::set<std::string>& names) 
     case Expr::Kind::Readonly:
       collect_address_taken_expr(
           static_cast<const ReadonlyExpr&>(expr).operand(), names);
+      return;
+    case Expr::Kind::Old:
+      collect_address_taken_expr(
+          static_cast<const OldExpr&>(expr).operand(), names);
+      return;
+    case Expr::Kind::Result:
       return;
     default:
       return;
@@ -666,6 +677,11 @@ std::uint64_t hash_expression(std::uint64_t hash, const Expr& expr) {
     case Expr::Kind::Readonly:
       return hash_expression(
           hash, static_cast<const ReadonlyExpr&>(expr).operand());
+    case Expr::Kind::Old:
+      hash = hash_mix(hash, 0x01dULL);
+      return hash_expression(hash, static_cast<const OldExpr&>(expr).operand());
+    case Expr::Kind::Result:
+      return hash_mix(hash, 0x01eULL);
     case Expr::Kind::Await:
       return hash_expression(hash,
                              static_cast<const AwaitExpr&>(expr).operand());
@@ -1116,6 +1132,12 @@ struct StaticVerifier::Impl {
       case Expr::Kind::Readonly:
         return eval_expr(static_cast<const ReadonlyExpr&>(expr).operand(),
                          state, ctx);
+      case Expr::Kind::Old:
+      case Expr::Kind::Result:
+        return EvalResult::unsupported_result(
+            "unsupported_expression",
+            "'old(...)' and 'result' are only supported in postconditions and "
+            "object-state invariants");
       case Expr::Kind::Is:
         return EvalResult::unsupported_result(
             "unsupported_expression",
