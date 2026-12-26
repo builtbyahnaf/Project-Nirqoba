@@ -228,3 +228,44 @@ report.
 - No full-suite or complete-test-suite runs were repeated during this
   milestone's finalization; focused Nve suites were run after the last code and
   fixture changes.
+
+## Benchmarks
+
+Harness: `benchmarks/nve/run_benchmark.py`, methodology in
+`benchmarks/nve/README.md`, recorded results in `benchmarks/nve/results.json`.
+Environment: Windows 11 (`Windows-11-10.0.26300-SP0`), Python 3.12.7, baseline
+`Nirqoba version 1.155-beta`, candidate `Nirqoba version 1.163-beta`. Each
+measurement uses 1 warmup and 7 runs; wall time is the median and memory is the
+peak working set.
+
+Corpora: ordinary 120-function program; verified program with 361 obligations;
+contract-heavy program with 630 obligations; call-heavy program with 540
+obligations (60 leaf + 60 mid functions, main calls each mid twice plus 60 leaf
+calls).
+
+| Workload | Baseline median | Candidate median | Peak working set | Delta |
+|---|---:|---:|---:|---:|
+| Ordinary program `check` | 50.334 ms | 63.648 ms | 26.336 MB -> 28.32 MB | +26.45% time |
+| Ordinary program `build --emit=llvm-raw -O2` | 117.522 ms | 126.398 ms | 41.586 MB -> 43.578 MB | +7.55% time |
+| Verified program `check` | ? | 72.886 ms | 31.219 MB | +14.51% vs ordinary candidate |
+| Verified program `build -O2` | ? | 152.765 ms | 46.488 MB | +20.86% vs ordinary candidate |
+| Contract-heavy `check` | ? | 99.561 ms | 33.203 MB | ? |
+| Contract-heavy `build -O2` | ? | 169.105 ms | 48.27 MB | ? |
+| Call-heavy `check` | ? | 62.122 ms | 27.527 MB | ? |
+| Call-heavy `build -O2` | ? | 134.176 ms | 37.582 MB | ? |
+
+Interpretation: the ordinary-program overhead is nonzero and recorded as
+observed (contract-pass scaffolding, extra metadata and manifest work); it is
+concentrated in `check` (which is dominated by front-end and verifier
+processing), while the `-O2` build path grows less because LLVM work dominates.
+Contract-heavy and call-heavy corpora stay well within linear scaling with
+obligation/call counts, and peak memory growth is small (about 2 MB on the
+ordinary program, up to ~6.7 MB for 630 obligations).
+
+## Platform status
+
+| Platform | Status |
+|---|---|
+| Windows x64 MSVC (`x86_64-pc-windows-msvc`), LLVM/MLIR 23.1.4 | Validated: build, unit tests, focused integration fixtures, benchmarks |
+| Linux x64 | Source-compatible C++ implementation exists (no Windows-specific verification code), but native build/test/benchmark validation was not performed and is deferred in `TODO_FOR_LINUX.md`; benchmark harness memory counters are Windows-specific |
+| macOS / other targets | Unsupported and out of scope for this milestone |
