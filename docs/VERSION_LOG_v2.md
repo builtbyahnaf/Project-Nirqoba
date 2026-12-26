@@ -39,7 +39,7 @@ Phase 5 was not started**. The numeric project version remains `0.431.0`; only
 - **Runtime input ABI and event layout
   (`runtime/include/nirqoba/runtime/input.h`,
   `runtime/src/input_internal.h`, `input_common.cpp`):** `nrq_input_*` C ABI
-  with three source kinds (`TERMINAL`, `CONSOLE`, `WINDOW`), starter/status
+  with three source kinds (`TERMINAL`, `CONSOLE`, `WINDOW`), status
   codes (`OK`, `TIMEOUT`, `ERR_INVALID`, `ERR_UNSUPPORTED`, `ERR_NOT_CONSOLE`,
   `ERR_IO`), event kinds (`KEY_DOWN`/`KEY_UP`/`TEXT`/mouse/wheel/resize/focus/
   close, reserved `PASTE`), `FLAG_REPEAT`, `MOD_*` bits, 1-based `BUTTON_*`,
