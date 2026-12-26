@@ -1,0 +1,13 @@
+import fs;
+import sanitize;
+
+extern string_owned function evil_source();
+extern void function fill_out(ptr string_owned out);
+
+int function main() {
+    fs.remove_file(sanitize.path_segment(evil_source()));
+    var string_owned x = "safe" + ".txt";
+    fill_out(&x);
+    fs.remove_file(sanitize.path_segment(x));
+    return 0;
+}
