@@ -31,6 +31,60 @@ TEST(CliTest, ParseVersionAndHelp) {
   }
 }
 
+TEST(CliTest, ParseNvePolicyFlag) {
+  {
+    const char* argv[] = {"nirqoba", "check", "main.nrqba"};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_TRUE(parse_command_line(3, argv, opts, err));
+    ASSERT_TRUE(opts.nve_policy.mode == nve::NvePolicyMode::Advisory);
+    ASSERT_TRUE(opts.nve_policy.source == nve::NvePolicySource::Default);
+  }
+  {
+    const char* argv[] = {"nirqoba", "check", "main.nrqba", "--nve-policy=enforce"};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(opts.nve_policy.mode == nve::NvePolicyMode::Enforce);
+    ASSERT_TRUE(opts.nve_policy.source == nve::NvePolicySource::CommandLine);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--nve-policy", "advisory"};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_TRUE(parse_command_line(5, argv, opts, err));
+    ASSERT_TRUE(opts.nve_policy.mode == nve::NvePolicyMode::Advisory);
+    ASSERT_TRUE(opts.nve_policy.source == nve::NvePolicySource::CommandLine);
+  }
+  {
+    // --no-warnings is an output filter only; it never changes the policy mode.
+    const char* argv[] = {"nirqoba", "check", "main.nrqba", "--no-warnings",
+                          "--nve-policy=enforce"};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_TRUE(parse_command_line(5, argv, opts, err));
+    ASSERT_TRUE(!opts.warning_filter.enabled);
+    ASSERT_TRUE(opts.nve_policy.mode == nve::NvePolicyMode::Enforce);
+    ASSERT_TRUE(opts.nve_policy.source == nve::NvePolicySource::CommandLine);
+  }
+  {
+    const char* argv[] = {"nirqoba", "check", "main.nrqba", "--nve-policy=bogus"};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_TRUE(!parse_command_line(4, argv, opts, err));
+    ASSERT_EQ(err, std::string("invalid NVE policy 'bogus'; expected advisory or enforce"));
+    ASSERT_TRUE(opts.nve_policy.mode == nve::NvePolicyMode::Advisory);
+    ASSERT_TRUE(opts.nve_policy.source == nve::NvePolicySource::Default);
+  }
+  {
+    const char* argv[] = {"nirqoba", "check", "main.nrqba", "--nve-policy"};
+    CommandLineOptions opts;
+    std::string err;
+    ASSERT_TRUE(!parse_command_line(4, argv, opts, err));
+    ASSERT_EQ(err, std::string("missing mode after '--nve-policy'"));
+  }
+}
+
 TEST(CliTest, ParseBuildCommand) {
   const char* argv[] = {"nirqoba", "build", "main.nrqba", "-o", "bin/main.exe", "--emit=obj"};
   CommandLineOptions opts;
