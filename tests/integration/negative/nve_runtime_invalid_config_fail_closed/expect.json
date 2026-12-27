@@ -1,0 +1,17 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 70,
+  "env": {
+    "NIRQOBA_NVE_MAX_GUARDS": "not-a-number",
+    "NIRQOBA_NVE_CAPABILITIES": "probe"
+  },
+  "expect_stdout_not_contains": [
+    "after"
+  ],
+  "expect_stderr_contains": [
+    "NVE runtime violation: code=NRQ3061",
+    "category=enforcement_error",
+    "invalid NVE runtime policy configuration",
+    "obligation=nve-"
+  ]
+}
