@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "args": ["--ignore-warnings"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ2022",
+  "expect_stderr_contains": [
+    "error[NRQ2022]",
+    "only supported in static NVE mode"
+  ],
+  "expect_stderr_not_contains": [
+    "warning["
+  ]
+}
