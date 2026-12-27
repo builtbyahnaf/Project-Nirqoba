@@ -1,11 +1,11 @@
-# NVE Implementation Status (`1.195-beta`)
+# NVE Implementation Status (`1.197-beta`)
 
-Milestone: **NVE Milestone 1.195-beta** (Phases 0-7, Phase 8.1, the 1.193-beta
+Milestone: **NVE Milestone 1.197-beta** (Phases 0-7, Phase 8.1, the 1.193-beta
 compiler-only opt-in policy, security advisory catalog and fixed runtime
-rejection event, and 1.195-beta per-invocation advisory warning suppression),
-with static verification, contracts, static rejection, Phase 6/6.1
-compile-time provenance, Phase 7 runtime enforcement and Phase 8.1 memory-safety
-integration maintained.
+rejection event, 1.195-beta per-invocation advisory warning suppression, and
+Phase 8.2 compile-time secret handling), with static verification, contracts,
+static rejection, Phase 6/6.1 compile-time provenance, Phase 7 runtime
+enforcement and Phase 8.1 memory-safety integration maintained.
 Branch: `main`. Target: Windows x64 (`x86_64-pc-windows-msvc`).
 Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 4)
 -> `1.171-beta` (Phase 5) -> `1.175-beta` (maintenance) -> `1.178-beta`
@@ -13,7 +13,8 @@ Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 
 sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
 -> `1.189-beta` (Phase 8.1 memory-safety integration) -> `1.193-beta`
 (opt-in compiler policy, security advisories and runtime rejection event)
--> `1.195-beta` (per-invocation advisory warning suppression).
+-> `1.195-beta` (per-invocation advisory warning suppression) -> `1.197-beta`
+(Phase 8.2 secret handling and sensitive-memory qualification).
 
 ## Phase summary
 
@@ -26,13 +27,14 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
 | 4 | Contracts, `old()`, scoped/loop/object-state invariants, mutation-aware postconditions, call-site precondition discharge, compositional summaries | Complete for the supported static subset; unsupported forms fail closed |
 | 5 | Rejection engine: `verify { reject P; }`, standalone `reject { forbid P; }`, fail-closed negative proofs, `forbidden_state` diagnostics, trust/summary/refinement integration | Complete for the strict static subset; conditional and operation-form rejection remain rejected with `NRQ2022`; runtime/hybrid rejection blocks are added by Phase 7; unsupported forms fail closed |
 | Maintenance | `1.175-beta` compiler-correctness fixes: keep `VerifyObligation` markers for verify clauses after terminators; preserve generated link symbols for closures in non-root modules | Complete; TIR no longer drops vacuous obligations or double-qualifies closure symbols, covered by `nve_verify_unreachable_clauses`/`_o2` and closure fixtures |
-| 6 | Provenance and taint engine: origins, contexts, propagation, context-specific sanitizers, sensitive sinks, interprocedural summaries, FFI/external handling, SQL protection | Implemented for the reviewed catalog and standard-library APIs; compile-time only and manifest/TIR-integrity preserving. Since `1.193-beta`, modeled flows are advisory security warnings by default (`NRQ4100`-`NRQ4109`) and `NRQ3060` errors only under `--nve-policy=enforce` or manifest `[nve] policy = "enforce"` |
+| 6 | Provenance and taint engine: origins, contexts, propagation, context-specific sanitizers, sensitive sinks, interprocedural summaries, FFI/external handling, SQL protection | Implemented for the reviewed catalog and standard-library APIs; compile-time only and manifest/TIR-integrity preserving. Since `1.193-beta`, modeled flows are advisory security warnings by default (`NRQ4100`-`NRQ4110` since `1.197-beta`) and `NRQ3060` errors only under `--nve-policy=enforce` or manifest `[nve] policy = "enforce"` |
 | 6.1 | Standard-library sink coverage closure: URL destination/path/query components, HTTP/TLS/socket destinations, JSON/TOML/archive/compression deserialization sources, process argv versus program, filesystem stream reads, GPU shader dynamic code, URL sanitizers, pointer/borrow sink mutation | Implemented for real APIs in `1.181-beta`. Contexts with no standard-library API (HTML/JS rendering, executable-object deserialization, authentication/credentials) are explicitly documented as unsupported rather than given fake sinks; runtime taint tracking remains not implemented |
 | 7 | Runtime enforcement engine: `verify runtime`/`verify hybrid` and `reject runtime`/`reject hybrid` clause-point guards; static elimination; manifest V4; runtime policy/trust/capability/provenance allow-lists, guard budget/deadline; `lib/std/nve.nrqba` helpers | Implemented for `require`, `assert` and `reject`/`forbid` only. In `1.193-beta`, explicit runtime rejection clauses emit only the fixed non-fatal `NRQ_NVE: Operation rejected.` event and return safely; runtime `require`/`assert` guards keep deterministic `NRQ3061` fatal enforcement (exit 70). Runtime/hybrid `ensure`/`invariant`, `assume`, conditional/operation-form rejection and runtime taint tracking remain rejected/absent; guards are clause-point predicates, not atomic transactions |
 | 8.1 | Memory-safety integration with HMMM/CDMM ownership: `nve::MemorySafetyVerifier`, eight memory obligation kinds, manifest V5, TIR-bound nullability/static-bounds runtime guards | Implemented for the NVE-enabled subset (NVE unit suite 111 tests; 17 `nve_memory_*` fixtures; Windows x64 RelWithDebInfo and Release-qualified). Contradicted/unproven/unsupported memory obligations fail compilation except runtime-eligible unproven nullability and bounded index in runtime/hybrid mode; no universal memory-safety/erasure/termination/liveness claim |
 | 1.193 | Compiler-only opt-in policy (`advisory` default / `enforce`), `--nve-policy` and root manifest `[nve] policy`, dedicated security warning catalog `NRQ4100`-`NRQ4109` with exact AI-agent directive and limits, structured JSON fields, fixed non-fatal runtime rejection event, deserialization sink-context completion, NCA/Altair integration contracts | Implemented and documented in `docs/nve/OPT_IN_POLICY.md`, `docs/nca/INTEGRATION.md`, `docs/altair/INTEGRATION.md` and `reports/nve-1.193-beta.md`. No source-level unchecked scope exists; NCA and Altair implementations themselves remain separate repository work |
 | 1.195 | Per-invocation `--ignore-warnings` human warning presentation suppression for `build`, `run`, `check` and `test`; no analysis, warning-recording, JSON, error, enforcement or persistence change | Implemented and documented in `docs/nve/WARNING_SUPPRESSION.md`, `docs/nve/OPT_IN_POLICY.md`, `docs/compiler/cli.md` and `reports/nve-1.195-beta.md`; covered by CLI/renderer unit tests and `ignore_warnings` integration fixtures |
-| Later | Phase 8.2+ compatibility integration (secrets/zeroization, capabilities/effects, resources/`budget`/`deadline`/`tmr<T>`), proof certificates | Not implemented; deliberately absent; exact prerequisites and integration points documented in `docs/nve/MEMORY_SAFETY_INTEGRATION.md` and `docs/nve/ARCHITECTURE.md` |
+| 8.2 | Secret handling: `lib/std/secret.nrqba` (`classify<T>`, `declassify<T>`, `require_public<T>`, `redact`), `Origin::Secret`, `Context::SecretDisclosure`, deep aggregate/container/alias propagation, reviewed disclosure boundaries, `NRQ4110` advisory (`NRQ3060` under enforce), policy-independent `NRQ3062` guarantee, and qualification of existing `memory.secure_allocate`/`secure_zero`/`secure_release` lifecycle and optimized zeroization survival | Implemented and documented in `docs/nve/SECRET_HANDLING_DESIGN.md`, `docs/nve/SEMANTICS.md` section 15 and `reports/nve-1.197-beta.md`; 32 `nve_secret_*` fixtures (27 positive, 5 negative) pass. Compile-time only: no keyword, runtime metadata/guard, encryption or universal erasure; Linux deferred |
+| Later | Phase 8.3+ compatibility integration (capabilities/effects, resources/`budget`/`deadline`/`tmr<T>`, full resource lifetime accounting), proof certificates | Not implemented; deliberately absent; exact prerequisites and integration points documented in `docs/nve/MEMORY_SAFETY_INTEGRATION.md` and `docs/nve/ARCHITECTURE.md` |
 
 ## What is implemented
 
@@ -246,7 +248,7 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   No new database driver or runtime was added.
 - **Diagnostics** (`Diagnostic.h`, `DiagnosticRenderer.cpp`): under the default
   advisory policy (`1.193-beta`), confirmed modeled violations are
-  `NRQ4100`-`NRQ4109` security warnings with operation-specific explanation,
+  `NRQ4100`-`NRQ4110` security warnings with operation-specific explanation,
   recommendation, limits and AI-agent directive, deduplicated by
   location/sink/context; under `--nve-policy=enforce` or manifest
   `[nve] policy = "enforce"`, they remain `NRQ3060` `kProvenanceViolation`
@@ -481,13 +483,70 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   authentication sink (cataloged and unit-tested, no active fixture flow);
   `NRQ4109` attaches only to modeled sleep APIs; secret detection is
   name-based for environment lookups; arbitrary loops/allocations/concurrency,
-  native FFI internals, dynamic taint tracking, secret zeroization,
-  capabilities/effects and proof certificates remain unimplemented.
+  native FFI internals and dynamic taint tracking remain unmodeled. Phase 8.2
+  (`1.197-beta`) adds compile-time secret handling and qualification of the
+  existing secure-allocation/zeroization API, but not automatic erasure,
+  encryption, constant-time execution, capabilities/effects or proof
+  certificates; no universal erasure or complete leakage-prevention claim is
+  made.
 - **NCA/Altair foundation:** integration contracts are recorded in
   `docs/nca/INTEGRATION.md` and `docs/altair/INTEGRATION.md`. Both tools are
   external repositories; this milestone does not claim their implementations
   are complete. There is no source-level `unchecked` scope; ordinary code is
   accepted without NVE annotations and does not receive runtime instrumentation.
+
+### Secret handling (Phase 8.2, `1.197-beta`)
+
+- **Opt-in API** (`lib/std/secret.nrqba`): `secret.classify<T>(value)` and
+  `secret.declassify<T>(value)` are runtime identity functions; `secret.redact`
+  builds the constant `"[REDACTED]"`; `secret.require_public<T>(value)` is an
+  explicit identity guarantee checked at compile time. There is no keyword,
+  storage class, unchecked scope or runtime secret metadata.
+- **Provenance and propagation** (`compiler/include/nirqoba/NVE/Provenance.h`,
+  `compiler/lib/NVE/Provenance.cpp`): `Origin::Secret` (bit 8) plus
+  `Context::SecretDisclosure` (context bit 17, `kContextCount = 18`) with an
+  unsatisfiable requirement; `is_secret_value` checks origin, requirement and
+  nested fields. `classify` deep-marks reachable aggregate/container fields,
+  removes constant-origin trust and propagates through assignments, function
+  summaries, cross-module/FFI boundaries, closures, branches/loops, aliases,
+  `string_builder`/JSON mutation, serialization and at least one reviewed
+  transform; sanitizers other than the explicit `declassify` path preserve
+  the disclosure requirement. `env.get` is a secret source for variable names
+  containing `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or
+  `PRIVATE` (case-insensitive, name-based only).
+- **Disclosure boundaries and mutations:** reviewed catalog sinks include
+  console/log output, filesystem/file writes, HTTP request body/header/query
+  and send, TLS write, process program/argv/environment/stdin, terminal output
+  and FFI/external calls. Pointer/borrow sink arguments join pointee and
+  target-storage provenance; HTTP `Request_set_header`, `Request_add_header`,
+  `Request_add_query`, `Headers_set`, `Headers_add` and headers-field mutation
+  propagate stored secret provenance to receivers. Unmodeled calls stay
+  conservative.
+- **Policy and diagnostics:** confirmed explicit disclosure is `NRQ4110`
+  (High-severity warning, category `security`) under `advisory` with the
+  exact existing AI-agent directive, risk/recommendation/suggestion and
+  limits; under `enforce` it is `NRQ3060` with an explicit-disclosure hint and
+  fails compilation. `require_public` on a still-secret value is `NRQ3062`
+  independently of policy and `--ignore-warnings`; it is a source guarantee,
+  not an advisory. `--ignore-warnings` remains presentation-only: human warning
+  text is hidden, while JSON records, `NRQ3060`, `NRQ3062`, runtime guards and
+  the fixed `NRQ_NVE: Operation rejected.` event stay active. Secret analysis
+  adds no TIR obligation, manifest entry, guard or executable change.
+- **Sensitive memory and zeroization:** reuses `memory.secure_allocate<T>`,
+  `memory.secure_zero` and `memory.secure_release` with existing HMMM/CDMM
+  ownership/cleanup. Windows uses `SecureZeroMemory`; the Linux runtime uses a
+  volatile byte loop plus a `seq_cst` fence (Linux execution not qualified).
+  `secure_release` zeroes allocator-tracked bytes before deallocation; ordinary
+  `memory.deallocate` is not converted. Optimized `-O2` and
+  `-O2 --ipo=aggressive` fixtures (including the dead-store probe) retain
+  `nrq_memory_secure_zero`/`nrq_memory_secure_release` calls.
+- **Limits:** no universal secret erasure, complete leakage prevention,
+  encryption, constant-time execution or side-channel protection. Copies,
+  aliases, registers, stack spills, allocator caches, temporary buffers,
+  unmodeled external libraries, OS/syscall behavior and hardware remain
+  outside any erasure claim. Classification does not change ownership or
+  inject cleanup for ordinary values. See `docs/nve/SECRET_HANDLING_DESIGN.md`
+  and `docs/nve/THREAT_MODEL.md`.
 
 ### Tests
 
@@ -601,6 +660,15 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   The 45 negative `nve_prov_*` fixtures are run with `--nve-policy=enforce`;
   all 61 `nve_prov_*` fixtures pass, and the 9 operation-family advisories
   cover `NRQ4100`-`NRQ4107` and `NRQ4109` (no shipped `NRQ4108` sink).
+- Phase 8.2 (`1.197-beta`): 32 permanent `nve_secret_*` integration fixtures
+  (27 positive, 5 negative) cover classification, function/aggregate/nested/
+  container/alias/closure/branch-loop/cross-module/FFI/transform propagation,
+  filesystem/network/HTTP mutation/headers/TLS/process/environment/stdin
+  disclosure, sanitizer preservation, declassify/redact, ignore-warnings
+  check/JSON/enforce/require_public, exact fixed runtime rejection, early-return
+  cleanup and optimized zeroization survival. Final unit, targeted
+  `nve_`/`nve_policy`/`warning_*`/`help_warnings`, full integration and
+  `memory_model/` results are recorded in `reports/nve-1.197-beta.md`.
 - Opt-in policy qualification (`1.193-beta`, Windows x64; Debug unsupported by
   design): on MSVC RelWithDebInfo, 1279/1279 unit tests pass (including
   `NvePolicy` 6, `NveSecurityWarning` 6 and `ParseNvePolicyFlag` 1),
@@ -620,8 +688,10 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   historical measurements in `results.json`, milestone measurements in
   `results-1.171-beta.json`, and methodology in its README.
 - Required documentation: `docs/nve/ARCHITECTURE.md`, `THREAT_MODEL.md`,
-  `SEMANTICS.md`, `IMPLEMENTATION_STATUS.md`, `VERIFICATION_MATRIX.md`;
-  `TODO_FOR_LINUX.md`, `docs/VERSION_LOG_v2.md`, `docs/TODO.md`; phase reports
+  `SEMANTICS.md`, `IMPLEMENTATION_STATUS.md`, `VERIFICATION_MATRIX.md`,
+  `SECRET_HANDLING_DESIGN.md`, `OPT_IN_POLICY.md` and
+  `MEMORY_SAFETY_INTEGRATION.md`; `TODO_FOR_LINUX.md`,
+  `docs/VERSION_LOG_v2.md`, `docs/TODO.md`; phase reports
   `reports/nve-1.189-beta.md`, `reports/nve-1.185-beta.md` and historical
   `reports/nve-1.181-beta.md`,
   `reports/nve-1.178-beta.md`, `reports/nve-1.171-beta.md` and
@@ -678,6 +748,17 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   / 144,384 bytes (+7,168), compile 131.2304 ms, run 33.9227 ms (+8.3484 ms,
   1.3264x), peak 10,444,800 bytes (+28,672). Statically proven paths show zero
   guard cost.
+- Phase 8.2 secret-handling benchmark (`benchmarks/nve/run_secret_benchmark.py`,
+  `benchmarks/nve/results-secret-1.197-beta.json`, Windows AMD64, single host,
+  `-O2` and `-O2 --ipo=aggressive`, median of 5 compile runs after warmup and
+  7 runtime runs after warmup): separates compile-time ordinary, advisory
+  secret-sensitive, explicit compile-analysis and enforce-rejection workloads
+  from runtime statically-proven/runtime-enforced guard controls, ordinary
+  allocation/release, sensitive allocation/cleanup and explicit zeroization;
+  records IR guard/secure-call counts, warnings, executable sizes and peak
+  working set. Exact measured values and methodology are in the JSON and
+  `benchmarks/nve/README.md`; results are single-host comparisons and the
+  timed zeroization delta is not treated as proof (optimized-IR retention is).
 
 ## Known limitations (Phase 5 scope; not defects against `1.175-beta`)
 
@@ -849,9 +930,9 @@ trust assumptions:
   contract, and makes no universal memory-safety, erasure, termination or
   liveness claim.
 - **Platform validation.** Windows x64 is the only qualified platform. Native
-  Linux validation for `1.189-beta` and `1.193-beta` is deferred because no
-  Linux host or WSL distribution is available (`TODO_FOR_LINUX.md`); macOS is
-  out of scope.
+  Linux validation for `1.189-beta`, `1.193-beta`, `1.195-beta` and
+  `1.197-beta` is deferred because no Linux host or WSL distribution is
+  available (`TODO_FOR_LINUX.md`); macOS is out of scope.
 
 ### Opt-in policy and advisory limitations (`1.193-beta`)
 
@@ -879,6 +960,35 @@ trust assumptions:
 - **NCA/Altair are integration contracts only here.** Their repositories must
   implement and qualify the documented test/report behavior separately.
 
+### Phase 8.2 secret-handling limitations (`1.197-beta`)
+
+- **No universal erasure or complete leakage prevention.** `secret.classify` is
+  a compile-time provenance fact, not a storage class. It does not move an
+  ordinary value into secure memory, encrypt it, make access constant-time,
+  erase copies or inject cleanup. Explicit secure zeroization clears only the
+  allocator-tracked bytes; copies, aliases, registers, stack spills, allocator
+  caches, temporaries, unmodeled external libraries, the OS and hardware can
+  retain or observe secret bytes outside the claim.
+- **Catalog- and name-based detection.** Disclosure checking covers reviewed
+  catalog sinks and pointer/borrow mutations; arbitrary loops, allocations,
+  concurrency, dynamic libraries and native FFI internals are not fully modeled
+  and unknown calls remain conservative. `env.get` secret detection examines
+  the requested variable name only. Context-specific sanitizers do not clear
+  secret classification; only `secret.declassify` does, and it is a reviewed
+  source decision rather than proof of safe disclosure.
+- **No runtime secret mechanism.** There is no secret-specific runtime guard,
+  metadata, dynamic taint tracking, allocation or diagnostic path; the fixed
+  runtime reject/fatal events remain unchanged and leak no operands or
+  secrets. Classification itself does not provide memory safety; Phase 8.1
+  memory verification remains bounded to its documented subset and triggers.
+- **No capabilities/resources in this phase.** Least-privilege
+  capabilities/effects, first-class `budget`/`deadline`/`tmr<T>`, full resource
+  lifetime accounting and proof certificates remain absent.
+- **Platform limits.** Windows x64 `RelWithDebInfo`/`Release` is the only
+  validated target; the Linux secure-zero implementation exists but native
+  Linux execution is deferred in `TODO_FOR_LINUX.md`. Debug is unsupported by
+  design. NCA/Altair remain integration contracts only.
+
 ## Explicitly absent (future NVE phases)
 
 `assume`, runtime/hybrid `ensure` and `invariant`, conditional or
@@ -890,18 +1000,25 @@ link-symbol/declaration maps, native Linux validation, any source-level
 unchecked/opt-out scope, and the NCA/Altair tool implementations themselves are
 absent.
 
-**Phase 8 boundary (`1.189-beta`).** Phase 8.1 (`1.189-beta`) implements
+**Phase 8 boundary (`1.197-beta`).** Phase 8.1 (`1.189-beta`) implements
 memory-safety verification integrated with HMMM/CDMM ownership, borrowing,
 lifetimes, bounds, aliasing, initialization, deallocation and permission checks
-for the NVE-enabled subset, as described above. Still not implemented in
-`1.189-beta`: secret classification, propagation, restricted access,
-zeroization and lifecycle; least-privilege capabilities/effects; full resource
-lifetime accounting and first-class `budget`, `deadline` and `tmr<T>`
-constructs. Their exact prerequisites and integration points are documented in
-`docs/nve/MEMORY_SAFETY_INTEGRATION.md`. Phase 7 supplies the clause-point
-guards, named allow-list helpers, process-wide guard-call budget and deadline
-clock that memory runtime guards reuse. `1.193-beta` adds the compiler-only
-opt-in policy, security advisories and non-fatal runtime rejection event
-without changing manifest V5 or that ABI. Native Linux validation for
-`1.185-beta`, `1.189-beta` and `1.193-beta` is deferred in `TODO_FOR_LINUX.md`;
-macOS remains out of scope, and Windows x64 is the only validated target.
+for the NVE-enabled subset. Phase 8.2 (`1.197-beta`) adds opt-in compile-time
+secret classification/propagation/disclosure checking, the policy-independent
+`secret.require_public` guarantee and documentation/tests for the existing
+secure-allocation/zeroization lifecycle, as described above. These are bounded
+mechanisms; no universal memory-safety, universal erasure, complete leakage
+prevention, constant-time execution, termination or liveness claim is made.
+Still not implemented in `1.197-beta`: least-privilege capabilities/effects;
+full resource lifetime accounting and first-class `budget`, `deadline` and
+`tmr<T>` constructs; automatic erasure of ordinary values; encryption and
+side-channel protections. Their exact prerequisites and integration points are
+documented in `docs/nve/MEMORY_SAFETY_INTEGRATION.md`. Phase 7 supplies the
+clause-point guards, named allow-list helpers, process-wide guard-call budget
+and deadline clock that memory runtime guards reuse. `1.193-beta` added the
+compiler-only opt-in policy, security advisories and non-fatal runtime
+rejection event, `1.195-beta` added presentation-only `--ignore-warnings`, and
+`1.197-beta` adds secret handling without changing manifest V5 or that ABI.
+Native Linux validation for `1.185-beta` through `1.197-beta` is deferred in
+`TODO_FOR_LINUX.md`; macOS remains out of scope, and Windows x64 is the only
+validated target.
