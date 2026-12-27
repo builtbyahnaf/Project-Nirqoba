@@ -1,31 +1,39 @@
-# NVE Semantics (`1.181-beta`)
+# NVE Semantics (`1.185-beta`)
 
 This document defines the syntax, typing, proof states, trust classification,
-abstract evaluation rules and diagnostic contract of strict static verification
-with contracts, invariants and static rejection policies in NVE, plus the
-Phase 6 provenance and taint semantics introduced in `1.178-beta` and the
-Phase 6.1 standard-library coverage closure in `1.181-beta`. Phase 5
-semantics remain those of `1.171-beta`; `1.175-beta` was a
-compiler-correctness maintenance update, `1.178-beta` adds the compile-time
-provenance layer without changing Phase 5 rules, and `1.181-beta` connects
-additional real standard-library APIs without changing the algebra.
+abstract evaluation rules and diagnostic contract of NVE verification with
+contracts, invariants, rejection policies and the Phase 7 runtime enforcement
+engine, plus the Phase 6 provenance and taint semantics introduced in
+`1.178-beta` and the Phase 6.1 standard-library coverage closure in
+`1.181-beta`. Phase 5 static semantics remain those of `1.171-beta`;
+`1.175-beta` was a compiler-correctness maintenance update, `1.178-beta` adds
+the compile-time provenance layer without changing Phase 5 rules, `1.181-beta`
+connects additional real standard-library APIs without changing the algebra,
+and `1.185-beta` adds explicit runtime/hybrid clause guards without changing
+static-mode rules.
 
-NVE remains a **strict static verification** system. Contracts, invariants and
-rejection policies are checked at compile time and are never emitted as runtime
-checks, runtime rejections or assumptions about unverified conditions.
-Provenance analysis is likewise compile-time only: a confirmed violation is a
-compile error (`NRQ3060`), never runtime metadata or a runtime check.
+NVE static mode remains a **strict static verification** system. Static
+contracts, invariants and rejection policies are checked at compile time and
+are never emitted as runtime checks, runtime rejections or assumptions about
+unverified conditions. Phase 7 adds `verify runtime` / `verify hybrid` and
+`reject runtime` / `reject hybrid`: clauses statically proven emit no runtime
+code; contradicted clauses still fail compilation; unresolved clauses are
+enforced at their clause point by a mandatory `nrq_nve_guard` call that fails
+closed with `NRQ3061`. Provenance analysis is likewise compile-time only: a
+confirmed violation is a compile error (`NRQ3060`), never runtime taint
+metadata or a runtime taint check. The runtime `provenance("label")` helper is
+a deployment allow-list predicate, not dynamic taint tracking.
 
 ## 1. Surface syntax and placement
 
-`verify` and `reject` are statements and contextual keywords. The strict
-static forms accepted in `1.175-beta` (unchanged from `1.171-beta`) are:
+`verify` and `reject` are statements and contextual keywords. The forms
+accepted in `1.185-beta` are:
 
 ```
-verify-statement ::= "verify" "{" verify-clause+ "}"
+verify-statement ::= "verify" ["runtime" | "hybrid"] "{" verify-clause+ "}"
 verify-clause    ::= ("require" | "assert" | "ensure" | "invariant" | "reject")
                      expression ";"
-reject-statement ::= "reject" "{" forbid-clause+ "}"
+reject-statement ::= "reject" ["runtime" | "hybrid"] "{" forbid-clause+ "}"
 forbid-clause    ::= "forbid" expression ";"
 ```
 
@@ -35,26 +43,33 @@ Rules common to all clauses:
 - Only `require`, `assert`, `ensure`, `invariant` and `reject` are accepted
   inside `verify`; a standalone `reject` block accepts only `forbid` clauses.
 - Every clause condition must end with `;` (`NRQ2021`).
-- `verify runtime { ... }` and `verify hybrid { ... }` are explicitly rejected
-  with `NRQ2022` (single diagnostic, no cascading parser errors).
-- `reject runtime`, `reject hybrid`, `forbid runtime/hybrid`, conditional
-  `reject P if C` / `forbid P when C`, operation-form `reject x += 1 ...`, and
-  `forbid` used as a verify clause are rejected with `NRQ2022`. Static
-  conditional rejection uses ordinary `if`/loop control flow around the clause.
+- `verify runtime { ... }` and `verify hybrid { ... }` accept `require`,
+  `assert` and `reject` as clause-point guards. `ensure` and `invariant` in
+  runtime/hybrid mode are rejected with `NRQ2022` (single diagnostic, no
+  cascading parser errors).
+- `reject runtime { forbid ...; }` and `reject hybrid { forbid ...; }` are
+  standalone runtime-guard rejection blocks. Conditional `reject P if C` /
+  `forbid P when C`, operation-form `reject x += 1 ...`, `reject runtime` or
+  `reject hybrid` without a block, and `forbid` used as a verify clause are
+  rejected with `NRQ2022`. Static conditionality is expressed with ordinary
+  `if`/loop control flow around the clause.
 - `assume` and any other clause keyword are rejected with `NRQ2022`; they are not
   accepted merely to parse them.
 - `verify` and `reject` remain contextual keywords usable as ordinary
   identifiers elsewhere in a program.
-- A `verify` or standalone `reject` block is not permitted in an `async`
-  function (top-level or nested) or in a `comptime` function (`NRQ3049`).
+- A `verify` or standalone `reject` block (static or runtime/hybrid) is not
+  permitted in an `async` function (top-level or nested) or in a `comptime`
+  function (`NRQ3049`).
 
 Placement depends on the clause kind and on the block role:
 
 - A `verify` block written directly in a function body has role
   *function body*. `require` and `assert` there are function-scope clauses.
-- `ensure` is only valid in a function-body `verify` block. In a nested block
-  or loop body it reports `NRQ3049` rather than being silently checked at the
-  wrong point.
+  In runtime/hybrid mode they are clause-point guards, not entry assumptions or
+  call-site contracts.
+- `ensure` is only valid in a function-body static `verify` block. In a nested
+  block, loop body, or runtime/hybrid block it reports `NRQ3049`/`NRQ2022`
+  rather than being silently checked at the wrong point.
 - `invariant` uses the block role to select its scope:
   - directly in a method body with a `self` receiver: an **object-state
     invariant**;
@@ -92,23 +107,31 @@ trust classification `Assumed`, never as `Proven`.
 - `verify` blocks are checked in runtime function bodies only.
 - `old(...)` preserves the type of its operand and `result` has the enclosing
   function's return type; conditions still have to be `bool`.
-- Conditions are never evaluated at runtime, so expression side effects inside a
-  condition (calls, writes) are not permitted to become proof facts: impure or
-  unverified calls are classified `unsupported`.
+- In static mode, conditions are never evaluated at runtime, so expression
+  side effects inside a condition (calls, writes) are not permitted to become
+  proof facts: impure or unverified calls are classified `unsupported`.
+- In runtime/hybrid mode, a runtime-enforced clause condition is evaluated
+  exactly once at its clause point and passed to `nrq_nve_guard`; condition
+  side effects are runtime effects, not static proof facts. Static analysis
+  still classifies such clauses as `Unproven`/`Unsupported` unless the clause is
+  independently proven, in which case the guard is eliminated and the
+  condition is not evaluated at runtime.
 
 ## 3. Proof states and trust classification
 
-Exactly four proof states exist:
+Five proof states exist:
 
 | State | Meaning | Diagnostic |
 |---|---|---|
-| `Proven` | Static analysis establishes the condition is true on every reachable path at this program point | None; compilation continues |
-| `Contradicted` | Static analysis establishes the condition is false on every reachable path at this program point | `NRQ3051` |
-| `Unproven` | The condition may be true or false given the available facts | `NRQ3050` |
-| `Unsupported` | The condition contains an expression, call or statement outside the supported verification subset, or comes from such a value | `NRQ3052` |
+| `Proven` | Static analysis establishes the condition is true on every reachable path at this program point | None; compilation continues; no runtime guard |
+| `Contradicted` | Static analysis establishes the condition is false on every reachable path at this program point | `NRQ3051` at compile time |
+| `Unproven` | The condition may be true or false given the available facts | `NRQ3050` in static mode; becomes `RuntimeEnforced` in runtime/hybrid mode |
+| `Unsupported` | The condition contains an expression, call or statement outside the supported verification subset, or comes from such a value | `NRQ3052` in static mode; becomes `RuntimeEnforced` in runtime/hybrid mode |
+| `RuntimeEnforced` | Static analysis did not establish a runtime/hybrid clause, so lowering emitted a mandatory clause-point guard | None at compile time; `NRQ3061` at execution if the guard fails |
 
-There is no `Runtime`, `Unknown`, `Timeout` or `Warning` state. Trust is stored
-separately from proof state so an assumption can never look like a proof:
+There is no `Unknown`, `Timeout` or `Warning` state. `RuntimeEnforced` is not a
+static proof; only the original four states occur in static mode. Trust is
+stored separately from proof state so an assumption can never look like a proof:
 
 - `Verified`: established by the static engine, or depending only on verified
   obligations.
@@ -126,13 +149,25 @@ the clause becomes an entry fact for the function body; it is not reported as a
 proof and does not exempt callers. In particular, an uncalled function still
 records the assumption in its verification table and manifest.
 
-**Strictness law:** compilation succeeds only when every reachable obligation
-that is not an assumed function-entry precondition is `Proven`, and every call
-site discharges the callee's signalable preconditions. A `Reject` obligation
-has no assumed-entry exemption: its forbidden predicate must be provably false.
-An `Unproven` or `Unsupported` obligation never degrades into `Proven`; an
-`Unsupported` value is never treated as satisfying a predicate, even under
-negation.
+**Strictness law (static mode):** compilation succeeds only when every
+reachable obligation that is not an assumed function-entry precondition is
+`Proven`, and every call site discharges the callee's signalable preconditions.
+A static `Reject` obligation has no assumed-entry exemption: its forbidden
+predicate must be provably false. An `Unproven` or `Unsupported` obligation
+never degrades into `Proven`; an `Unsupported` value is never treated as
+satisfying a predicate, even under negation.
+
+**Runtime/hybrid law:** a clause independent of static facts is still checked
+by the static engine. `Proven` stays `Proven` and emits no guard; `Contradicted`
+still fails compilation with `NRQ3051`; `Unproven` or `Unsupported` becomes
+`RuntimeEnforced` and emits a mandatory guard. `RuntimeEnforced` is not a
+proof of the condition; it records that execution will decide. A runtime
+`require` at function scope is not recorded as an assumed entry precondition,
+and runtime/hybrid clauses do not create call-site contracts or deferred
+postconditions. After an accepted or guarded clause, the condition is treated
+as a fact for subsequent static checks, allowing later clauses to be proven and
+eliminated. A `RuntimeEnforced` rejection guard passes only when the forbidden
+predicate evaluates false at its clause point.
 
 Obligations on statically unreachable paths (for example after a proven false
 branch guard, or after a function summary establishes an unreachable call) are
@@ -356,11 +391,18 @@ Stable failure categories used in obligations and diagnostics include:
 | `unsupported_statement` | Statement outside the supported verification subset |
 | `mutation_invalidated` | A mutation or alias invalidated tracked state |
 | `assumed_precondition` | Entry precondition recorded as unproven trust `Assumed` (not a failure diagnostic on its own) |
+| `capability` | Runtime/hybrid clause condition calls `capability(...)` and fails |
+| `policy` | Runtime/hybrid clause condition calls `policy(...)` and fails |
+| `trust_boundary` | Runtime/hybrid clause condition calls `trust_boundary(...)` and fails |
+| `provenance` | Runtime/hybrid clause condition calls `provenance(...)` and fails |
+| `resource_limit` | Runtime guard budget or deadline exceeded (or clause uses a resource helper and fails) |
+| `enforcement_error` | Runtime policy configuration is malformed; fail-closed guard failure |
+| `runtime_guard` | Generic runtime/hybrid predicate failure (for example `assert`/`require`/`reject`) |
 
 The `rule` field names the reasoning path that produced the state (for example
 `range_analysis`, `abstract_interpretation`, `function_summary`,
 `precondition_assumed`, `contract_call_site`, `unsupported_expression`,
-`unreachable_path`).
+`unreachable_path`, `runtime_guard`).
 
 ## 8. Diagnostics contract
 
@@ -368,9 +410,11 @@ Every failed obligation produces a structured diagnostic with:
 
 - **Stable code:** `NRQ3050` unproven, `NRQ3051` contradicted, `NRQ3052`
   unsupported. Syntax/sema/integrity codes are `NRQ2021` (malformed verify
-  syntax), `NRQ2022` (unsupported mode/clause), `NRQ3049` (invalid context,
-  placement, `old()`/`result` use, or non-bool condition) and `NRQ3053`
-  (pipeline integrity failure).
+  syntax), `NRQ2022` (unsupported clause/mode combination such as runtime
+  `ensure`/`invariant`, conditional or operation-form rejection, or `assume`),
+  `NRQ3049` (invalid context, placement, `old()`/`result` use, or non-bool
+  condition) and `NRQ3053` (pipeline integrity failure). Runtime guard failure
+  uses `NRQ3061` (one deterministic stderr message and exit code 70).
 - **Source location:** the condition expression location when available
   (falling back to the clause keyword location `require`/`assert`/`ensure`/
   `invariant`/`reject`/`forbid`), or the call expression location for call-site
@@ -384,29 +428,49 @@ Every failed obligation produces a structured diagnostic with:
   contradiction, add a guard/earlier proven requirement for insufficient
   information, rewrite using supported expressions for unsupported cases).
 
+A runtime guard failure prints one line of the form
+`NVE runtime violation: code=NRQ3061 kind=<kind> condition="<text>"
+location=<file>:<line>:<column> function=<name> context="<context>"
+category=<category> obligation=<nve-id>` (with `detail="..."` for
+configuration/resource failures). It includes the violated condition, source
+location, obligation identity, failure category, function and control-flow
+context, and includes no runtime operand values or secrets. The process exits
+with code 70 and performs no user cleanup.
+
 No diagnostic is emitted for proven obligations or for an assumed entry
 precondition considered on its own (callers are still responsible for
-discharging it). Compilation exits with a non-zero status when any diagnostic
-error exists.
+discharging it). `RuntimeEnforced` obligations also emit no compile-time
+diagnostic; they are enforced at execution. Compilation exits with a non-zero
+status when any diagnostic error exists.
 
 ## 9. Non-evaluation and durability semantics
 
 - TIR `VerifyObligation` is a bookkeeping operation only; it emits no runtime
-  instructions. Verification conditions, `old()` snapshots, contract checks and
-  rejection policies have no runtime evaluation semantics. Accepted reject
-  clauses add no runtime code.
-- Each obligation records its `contract_id` (stable clause identity) and
-  `contract_scope` (`function`, `scoped`, `loop`, `object`, `call-site`) and
-  trust classification (`Verified`, `Assumed`, `External`) in the function's
-  durable verification table, in TIR markers, MLIR
+  instructions. In static mode, verification conditions, `old()` snapshots,
+  contract checks and rejection policies have no runtime evaluation semantics;
+  accepted static reject clauses add no runtime code. In runtime/hybrid mode,
+  only `RuntimeEnforced` clauses emit executable code: the clause condition is
+  evaluated once and passed to `nrq_nve_guard` at the clause point. Statically
+  proven runtime/hybrid clauses still emit no executable code.
+- Each obligation records its `proof_state` (including `runtime_enforced`),
+  `contract_id` (stable clause identity), `contract_scope` (`function`,
+  `scoped`, `loop`, `object`, `call-site`) and trust classification
+  (`Verified`, `Assumed`, `External`) in the function's durable verification
+  table, in TIR markers, MLIR
   `nirqoba.nve_obligations`/`nirqoba.nve_manifest` attributes and LLVM named
   metadata `nirqoba.nve`. Call-site obligations share the callee clause's
   `contract_id` so both sides of a contract remain traceable through every
   compiler stage.
-- The canonical manifest (`NVE-MANIFEST-V3`) is compared at six pipeline points;
+- The canonical manifest (`NVE-MANIFEST-V4`) is compared at six pipeline points;
   any mismatch is `NRQ3053`. Thus obligations, including contracts, invariants,
-  entry assumptions and call-site discharges, cannot be silently dropped or
-  weakened by TIR lowering, MLIR passes, LLVM optimization, LTO or build mode.
+  entry assumptions, runtime-enforced guards and call-site discharges, cannot be
+  silently dropped or weakened by TIR lowering, MLIR passes, LLVM optimization,
+  LTO or build mode.
+- Runtime guard calls are not bookkeeping: `nrq_nve_guard` is marked
+  side-effecting and non-`willreturn` (and metadata arguments non-capturing), so
+  LLVM optimization/LTO cannot delete, hoist, duplicate or replace it with a
+  constant. The evaluated predicate is an argument to that call, so a
+  side-effecting condition is evaluated once and its result is consumed.
 - Unreachable verify clauses are still recorded as vacuous `Proven`
   obligations (`reachable=false`). Lowering emits their metadata-only
   `VerifyObligation` markers before the block terminator even when the source
@@ -418,34 +482,50 @@ error exists.
 - Programs without obligations carry the canonical empty manifest and compile
   normally; contract processing is skipped when a function has no clauses.
 
-## 10. Rejection engine boundary (`1.171-beta`, maintained in `1.175-beta`, `1.178-beta` and `1.181-beta`)
+## 10. Rejection engine boundary (`1.171-beta`, maintained through `1.185-beta`)
 
-Phase 5 is a strict static rejection engine, not a runtime policy system:
+Phase 5 static rejection remains a strict negative-proof engine; Phase 7 adds
+clause-point runtime guards for explicit runtime/hybrid rejection blocks:
 
-- Accepted forms are `verify { reject <bool-expr>; }` and standalone
-  `reject { forbid <bool-expr>; ... }`. Conditions must be `bool`.
-- Semantics are negative proofs: `P` must be provably false. A true forbidden
-  predicate is a compile-time contradiction (`NRQ3051`, category
+- Static accepted forms are `verify { reject <bool-expr>; }` and standalone
+  `reject { forbid <bool-expr>; ... }`. Runtime/hybrid forms are
+  `verify runtime|hybrid { reject <bool-expr>; }` and
+  `reject runtime|hybrid { forbid <bool-expr>; ... }`. Conditions must be
+  `bool`.
+- Static semantics are negative proofs: `P` must be provably false. A true
+  forbidden predicate is a compile-time contradiction (`NRQ3051`, category
   `forbidden_state`); unknown or unsupported predicates fail closed with
-  `NRQ3050`/`NRQ3052`. There is no warning-only rejection.
+  `NRQ3050`/`NRQ3052`. There is no warning-only static rejection.
+- Runtime/hybrid rejection uses the same static proof attempt. If proven false
+  no guard is emitted; if proven true compilation fails `NRQ3051`; if unknown or
+  unsupported it becomes `RuntimeEnforced` and lowering passes the negated
+  predicate to `nrq_nve_guard`, so execution fails closed with `NRQ3061`
+  (category `runtime_guard` unless a runtime helper category applies) when the
+  forbidden predicate is true at the clause point. A runtime rejection is a
+  predicate at that point, not an atomic operation transaction.
 - Reject clauses participate in ordinary branch refinement, early returns,
   loops, mutation tracking, aliasing invalidation, contracts, summaries and
   trust propagation exactly like local obligations. They are never added to the
-  top-level assumed-precondition facts and cannot be assumed.
-- Runtime, hybrid, conditional (`if`/`when`) and operation-form rejection
-  policies are explicitly unsupported (`NRQ2022`); static conditionality is
-  expressed with ordinary control flow. `assume` remains absent.
-- Rejection records use obligation kind `reject` in `NVE-MANIFEST-V3` and
-  survive TIR/MLIR/LLVM integrity checks unchanged.
+  top-level assumed-precondition facts and cannot be assumed; runtime
+  rejection does not create a static entry assumption.
+- Conditional (`if`/`when`), operation-form rejection policies, `forbid`
+  inside `verify`, and `assume` remain explicitly unsupported (`NRQ2022`).
+  Conditionality is expressed with ordinary control flow around a block.
+- Rejection records use obligation kind `reject` and proof state
+  `RuntimeEnforced` when applicable in `NVE-MANIFEST-V4` and survive
+  TIR/MLIR/LLVM integrity checks unchanged.
 
 ## 11. Provenance and taint semantics (Phase 6, `1.178-beta`; Phase 6.1, `1.181-beta`)
 
 Phase 6 is a **compile-time taint/provenance analysis**, not runtime taint
 tracking. It runs after static verification on a fully typed AST and reports
 confirmed unsafe source-to-sink flows as `NRQ3060`. It does not alter
-contract proof states, reject clauses, verification tables, `NVE-MANIFEST-V3`
-or lowering; no value carries runtime provenance metadata and no check or
-allocation is inserted.
+contract proof states, reject clauses, verification tables, `NVE-MANIFEST-V4`
+or lowering; no value carries runtime provenance metadata and no taint
+propagation, check or allocation is inserted. Phase 7's runtime
+`provenance("label")` helper is a separate deployment allow-list predicate
+checked against `NIRQOBA_NVE_PROVENANCE`; it does not track data flow and must
+not be confused with this compile-time analysis.
 
 ### 11.1 Origins and contexts
 
@@ -668,4 +748,102 @@ its call sites and never silently converted into unconditional safety for a
 different argument. Violations reported during muted loop iterations are
 deferred to the final pass, while summaries carry the same formal obligations
 as non-loop code.
+
+## 12. Runtime enforcement semantics (Phase 7, `1.185-beta`)
+
+### 12.1 Modes, lowering and static elimination
+
+- `verify runtime` / `verify hybrid` accept `require`, `assert` and `reject`;
+  `reject runtime` / `reject hybrid` accept `forbid`. `ensure` and `invariant`
+  remain static-only (`NRQ2022`). Runtime/hybrid clauses are clause-point
+  predicates, not call-site contracts, deferred postconditions or assumed entry
+  preconditions.
+- The static engine still evaluates each runtime/hybrid clause. `Proven` emits
+  no guard in both modes (static elimination); `Contradicted` fails compilation
+  with `NRQ3051`; `Unproven`/`Unsupported` becomes `RuntimeEnforced` and gets a
+  mandatory guard. A guard condition is treated as a fact after its clause, so
+  later clauses may be proven and eliminated.
+- For each `RuntimeEnforced` clause, TIR lowering evaluates the condition
+  expression exactly once, negates it for `reject`/`forbid`, and calls
+  `nrq_nve_guard(passed, metadata, obligation_id, predicate_category)` at the
+  clause point. `passed` is non-zero when the clause holds (`require`/`assert`:
+  condition true; `reject`/`forbid`: forbidden predicate false).
+- `metadata` contains static fields `kind`, `condition` (original source text),
+  `location`, `function` and control-flow `context`; `obligation_id` is the
+  stable `nve-...` identity from the verification table and manifest. The guard
+  runtime appends `category`, `obligation` and, for configuration/resource
+  failures, `detail`. No runtime operand values or secrets are included; long
+  or unsafe metadata characters are sanitized/bounded at lowering.
+- A guard call is a side-effecting call with `OtherReadWriteArgRead` memory
+  effects, `nounwind`, no `willreturn`, and `nocapture` on metadata/id/category
+  arguments. Optimization and LTO cannot delete, duplicate, hoist or reorder it
+  across observable effects, or replace the dynamic guard with a constant even
+  when the predicate folds. A side-effecting condition is evaluated once because
+  its result is consumed by the guard.
+
+### 12.2 Runtime policy snapshot and named checks
+
+The runtime reads configuration once on the first NVE runtime call under
+`std::call_once` and treats it as immutable for the process lifetime; later
+environment mutation cannot loosen or bypass the snapshot.
+
+| Variable | Meaning | Missing/invalid behavior |
+|---|---|---|
+| `NIRQOBA_NVE_CAPABILITIES` | Comma-separated allowed capability names | Missing list is empty; named checks deny |
+| `NIRQOBA_NVE_POLICIES` | Comma-separated enabled policy names | Missing list is empty; named checks deny |
+| `NIRQOBA_NVE_TRUST_BOUNDARIES` | Comma-separated permitted crossed boundaries | Missing list is empty; named checks deny |
+| `NIRQOBA_NVE_PROVENANCE` | Comma-separated accepted provenance labels | Missing list is empty; named checks deny; allow-list only, not taint tracking |
+| `NIRQOBA_NVE_MAX_GUARDS` | Non-negative integer guard-call budget | Missing means no budget; malformed/empty latches `enforcement_error` |
+| `NIRQOBA_NVE_DEADLINE_MS` | Non-negative integer deadline from first NVE call | Missing means no deadline; malformed/empty latches `enforcement_error` |
+
+List entries are trimmed and matched exactly (no prefix, suffix or substring
+matching); empty names and missing entries deny. The standard-library module
+`lib/std/nve.nrqba` exposes `capability(name)`, `policy(name)`,
+`trust_boundary(name)`, `provenance(name)`, `deadline_ok()`, `guard_budget_ok()`,
+`remaining_guards()` and `remaining_ms()` over the same runtime ABI. With no
+limit, `deadline_ok()`/`guard_budget_ok()` return true and the remaining
+helpers return `-1`; when exhausted or configuration is invalid they return
+false/`0`. Runtime policy calls are side-effecting from static analysis's view,
+so guards over them remain dynamic unless the compiler proves the full clause.
+
+### 12.3 Guard evaluation order, resources and failure
+
+1. Load/initialize the immutable snapshot; any latched configuration error
+   fails the guard with category `enforcement_error`.
+2. Increment the process-wide atomic guard counter and check
+   `NIRQOBA_NVE_MAX_GUARDS`; exceeding it fails with `resource_limit`. The
+   budget counts every guard call, including failing guard calls, and does not
+   count statically eliminated clauses or helper calls.
+3. Check the monotonic deadline started at the first NVE runtime call; elapsed
+   time greater than or equal to `NIRQOBA_NVE_DEADLINE_MS` fails with
+   `resource_limit`. `DEADLINE_MS=0` therefore fails every guard as expired.
+4. If `passed == 0`, fail with `predicate_category` (for example `capability`,
+   `policy`, `trust_boundary`, `provenance`, `resource_limit` or
+   `runtime_guard`).
+
+Configuration and resource failures override the predicate's failure category
+while preserving the clause kind, condition, source location, function and
+context. Failure writes the deterministic `NRQ3061` diagnostic described in
+section 8 and terminates through `nrq_runtime_fatal` with exit code 70. No
+user cleanup or `Drop` runs; deterministic process termination leaves reclamation
+to the operating system. Guard state and the immutable policy snapshot do not
+race under concurrent guard calls because the counter is atomic and the
+snapshot is read once.
+
+### 12.4 Boundary and limitations
+
+- A runtime guard checks a predicate at its clause point; it is not an atomic
+  operation transaction. A value checked by a guard may change before a later
+  operation uses it (a check-use race between threads or an interrupt/reentrant
+  effect). Operation-form rejection remains rejected rather than approximated.
+- Runtime `provenance("label")` is a deployment allow-list predicate configured
+  by `NIRQOBA_NVE_PROVENANCE`; it is not dynamic taint tracking and does not
+  replace Phase 6 compile-time provenance. Runtime guards do not add provenance
+  metadata to values.
+- Runtime/hybrid `ensure`/`invariant`, `assume`, conditional/operation-form
+  rejection, runtime taint tracking, proof certificates and Phase 8 memory,
+  secret, capability-effect or `budget`/`deadline`/`tmr<T>` integration remain
+  absent. Section 9 and the threat model document durability and fail-closed
+  limits; no universal memory-safety, erasure, termination or liveness claim is
+  made.
 
