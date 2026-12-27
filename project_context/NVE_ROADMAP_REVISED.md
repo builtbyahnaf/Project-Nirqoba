@@ -766,21 +766,17 @@ The following implementation is reported complete:
 
 **Limitations:** Debug is unsupported by design because of the pinned Release-CRT MLIR SDK. Native Linux qualification is deferred in `TODO_FOR_LINUX.md`. Do not claim cross-platform qualification.
 
-## 8.2 Secret handling — future opt-in capability
+## 8.2 Secret handling — implemented in `1.197-beta` (Windows x64 qualified)
 
-Integrate:
+**Status:** Implemented and qualified on Windows x64 in `1.197-beta`. Report: `reports/nve-1.197-beta.md`; design: `docs/nve/SECRET_HANDLING_DESIGN.md`; semantics: `docs/nve/SEMANTICS.md` section 15. The original integration goals and their delivered status are:
 
-- Secret classification.
-- Secret propagation.
-- Restricted secret access.
-- Zeroization.
-- Sensitive-memory lifecycle.
-- Compiler-resistant zeroization.
-- Explicit trust boundaries.
+- Secret classification — `lib/std/secret.nrqba` provides opt-in `secret.classify<T>`, `secret.declassify<T>`, `secret.require_public<T>` and `secret.redact`; there is no secret keyword and no `unchecked` scope. Marked values carry `Origin::Secret`.
+- Secret propagation — `Origin::Secret` and `Context::SecretDisclosure` propagate through assignments, aggregates, containers, aliases, closures, summaries, cross-module calls and FFI; disclosure checks apply only to values carrying explicit `Origin::Secret`, so ordinary untrusted flows keep their operation-specific `NRQ41xx` diagnostics.
+- Restricted secret access / explicit trust boundaries — reviewed disclosure sinks (console/log, filesystem write, HTTP/TLS/network, process arguments/environment/stdin, terminal and FFI) report `NRQ4110` advisory by default or `NRQ3060` under `enforce`. `secret.require_public<T>` failure is the policy-independent `NRQ3062` guarantee. `--ignore-warnings` remains presentation-only, and the fixed runtime rejection event `NRQ_NVE: Operation rejected.` leaks no secret, address, location or diagnostic metadata.
+- Sensitive-memory lifecycle and zeroization — reuses the existing `memory.secure_allocate<T>`/`memory.secure_zero`/`memory.secure_release` APIs; release zeroes tracked allocations before deallocation, and lifecycle, early-return cleanup and zeroization calls are verified to survive `-O2 --ipo=aggressive` in optimized IR.
+- Compiler-resistant zeroization and limits — verified in optimized IR for the documented lifecycle; copies, aliases, registers, stack spills, allocator caches, temporaries, external libraries, OS or hardware memory outside the designated region are explicitly out of scope. Never claim universal secret erasure or complete leakage prevention.
 
-Ensure zeroization semantics account for optimization, aliases, registers, temporary copies, and ownership. Never claim universal secret erasure when copies may exist outside the designated memory region.
-
-NCA should recommend these mechanisms when it detects secret-bearing data or sensitive flows. They become enforced guarantees only when explicitly enabled by source or project policy.
+**Qualification and limits:** Windows x64 is the only qualified platform; native Linux validation is deferred in `TODO_FOR_LINUX.md` and Debug is unsupported by design. Capabilities (8.3) and resource guarantees (8.4) remain future opt-in work. NCA and Altair secret-advisory integration remains a contract only; their external implementations are not claimed. Earlier milestone reports remain historical records.
 
 ## 8.3 Capabilities — future opt-in capability
 
@@ -1399,7 +1395,7 @@ Build NVE to make strong verification practical without making it an unavoidable
 
 ---
 
-# 24. Implementation status (updated after 1.193-beta)
+# 24. Implementation status (updated after 1.197-beta)
 
 This section supersedes the historical `1.163-beta` status below. Earlier milestone reports remain historical records and must not be rewritten to imply that later features existed at those milestones.
 
@@ -1412,7 +1408,8 @@ This section supersedes the historical `1.163-beta` status below. Earlier milest
 - **Phase 7:** Runtime enforcement engine completed in 1.185-beta, with Windows x64 qualification recorded in `reports/nve-1.185-beta.md`.
 - **Phase 8.1:** Memory safety integration completed in 1.189-beta. Report: `reports/nve-1.189-beta.md`. Commit range: `9f419ccd` to `daa69aab`; 44 conventional commits. Windows x64 qualification: RelWithDebInfo NVE unit 111/111, `nve_*` 248/248, `memory_model/` 167/167; Release NVE unit 111/111, `nve_*` 248/248; full regression 1,975 passed, 0 failed, 2 pre-existing PGO skips.
 - **1.193-beta verification policy and advisories:** Opt-in NVE policy with default `advisory`, CLI/manifest precedence and visible build summary; dedicated security warning catalog `NRQ4100`-`NRQ4109` with structured directive and limits; fixed runtime rejection event `NRQ_NVE: Operation rejected.`; NCA and Altair advisory integration contracts. Report: `reports/nve-1.193-beta.md`. Commit range: `daa69aab` through the `1.193-beta` release commit. Windows x64 qualification and measured benchmark results are recorded in that report; unmeasured configurations are not claimed.
-- **Phase 8 remaining:** Secrets, capabilities, and resource guarantees are not implemented. Their integration points are recorded in `docs/nve/MEMORY_SAFETY_INTEGRATION.md`.
+- **Phase 8.2 (1.197-beta):** Secret handling and sensitive memory implemented in `lib/std/secret.nrqba`, `Origin::Secret`/`Context::SecretDisclosure` provenance, reviewed disclosure boundaries with `NRQ4110`/`NRQ3060`, policy-independent `NRQ3062` guarantee, existing `memory.secure_allocate`/`secure_zero`/`secure_release` lifecycle and optimized zeroization survival; 32 `nve_secret_*` fixtures. Report: `reports/nve-1.197-beta.md`; commit range `ce1513f3` through the `1.197-beta` release commit. Windows x64 qualification and benchmark results are recorded in that report; Linux validation is deferred and unmeasured configurations are not claimed.
+- **Phase 8 remaining:** Capabilities and resource guarantees (8.3/8.4) are not implemented. Their integration points are recorded in `docs/nve/MEMORY_SAFETY_INTEGRATION.md`.
 
 ## 1.189-beta limitations
 
@@ -1431,7 +1428,24 @@ This section supersedes the historical `1.163-beta` status below. Earlier milest
 - The fixed runtime rejection event performs a safe return; it is not a transactional rollback of effects that already occurred before the clause.
 - Benchmark results in `reports/nve-1.193-beta.md` cover only the measured configurations; unmeasured configurations and platforms are not claimed.
 
-## Immediate next steps after 1.193-beta
+## 1.197-beta limitations
+
+- Debug is unsupported by design due to the pinned Release-CRT MLIR SDK.
+- Native Linux qualification is deferred in `TODO_FOR_LINUX.md`; only Windows x64 is validated for `1.197-beta`.
+- Secret handling is compile-time provenance plus the existing sensitive-memory APIs; it is not encryption, hardware protection or a universal erasure/leakage-prevention guarantee. Copies, aliases, registers, stack spills, allocator caches, temporaries, external libraries, OS or hardware memory outside the designated region cannot be universally controlled or erased.
+- Disclosure checking is scoped to explicit `Origin::Secret` values (secret.classify or secret-name env.get source); ordinary untrusted flows keep operation-specific advisories and are not relabeled as secret disclosures. Secret-name environment detection is still name-based.
+- Capabilities and resource guarantees (Phases 8.3/8.4) remain future opt-in work; NCA and Altair implementations remain separate repositories and are not claimed complete.
+- Benchmarks in `reports/nve-1.197-beta.md` cover only the measured Windows x64 single-host configurations; they are not universal overhead or zeroization-cost claims.
+
+## Immediate next steps after 1.197-beta
+
+1. Implement the NCA and Altair advisory/secret integration contracts in their respective repositories without claiming them from compiler tests.
+2. Complete native Linux qualification before claiming Linux support.
+3. Implement remaining Phase 8 work (capabilities and resource guarantees) as opt-in capabilities preserving the documented opt-in policy and advisory contracts.
+4. Extend benchmarks to additional configurations and platforms where measured; do not generalize single-host numbers.
+
+## Historical immediate next steps after 1.193-beta
+
 
 1. Implement the NCA and Altair advisory integration contracts recorded in `docs/nca/INTEGRATION.md` and `docs/altair/INTEGRATION.md` in their respective repositories; do not claim them implemented from compiler success.
 2. Extend project-policy precedence beyond the current compiler-only provenance reporting policy only with explicit, deterministic, auditable and visible rules; never silently disable an explicit guarantee.
@@ -1441,5 +1455,5 @@ This section supersedes the historical `1.163-beta` status below. Earlier milest
 
 ## Historical status note
 
-The original implementation status from `1.163-beta` is retained in the repository's milestone reports and version history. Do not use that historical status as the current implementation baseline. The latest reported baseline in this roadmap is 1.193-beta; confirm the actual checked-out branch and repository state before making further claims.
+The original implementation status from `1.163-beta` is retained in the repository's milestone reports and version history. Do not use that historical status as the current implementation baseline. The latest reported baseline in this roadmap is 1.197-beta; confirm the actual checked-out branch and repository state before making further claims.
 
