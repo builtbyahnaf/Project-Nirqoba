@@ -1,28 +1,29 @@
-# NVE Implementation Status (`1.181-beta`)
+# NVE Implementation Status (`1.185-beta`)
 
-Milestone: **NVE Milestone 1.181-beta** (Phases 0-6.1; Phase 6 provenance and
-taint engine plus Phase 6.1 standard-library sink coverage closure), with
-Phase 5 rejection and static verification maintained.
+Milestone: **NVE Milestone 1.185-beta** (Phases 0-7; Phase 7 runtime
+enforcement engine), with static verification, contracts, static rejection and
+Phase 6/6.1 compile-time provenance maintained.
 Branch: `main`. Target: Windows x64 (`x86_64-pc-windows-msvc`).
 Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 4)
 -> `1.171-beta` (Phase 5) -> `1.175-beta` (maintenance) -> `1.178-beta`
 (Phase 6 provenance and taint engine) -> `1.181-beta` (Phase 6.1 standard-library
-sink coverage closure).
+sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine).
 
 ## Phase summary
 
 | Phase | Scope | Status |
 |---|---|---|
 | 0 | Codebase recon and audit of existing integer/verification/compiler strata | Complete; findings recorded in `reports/nve-1.159-beta.md` and `docs/nve/ARCHITECTURE.md` |
-| 1 | Formal semantics, strict `verify { require ...; assert ...; }` syntax and sema | Complete for strict static subset; later-phase syntax rejected |
-| 2 | Verification IR preserved through AST -> TIR -> MLIR -> LLVM with integrity checks | Complete; manifest is `NVE-MANIFEST-V3` with contract metadata and the `reject` obligation kind |
+| 1 | Formal semantics, strict `verify { require ...; assert ...; }` syntax and sema | Complete for strict static subset; unsupported later-phase forms were rejected in Phase 1, with `runtime`/`hybrid` modes added by Phase 7 |
+| 2 | Verification IR preserved through AST -> TIR -> MLIR -> LLVM with integrity checks | Complete; manifest is `NVE-MANIFEST-V4` with contract metadata, the `reject` obligation kind and `RuntimeEnforced` proof state |
 | 3 | Conservative static verification engine and structured diagnostics | Complete for supported subset; documented limitations remain |
 | 4 | Contracts, `old()`, scoped/loop/object-state invariants, mutation-aware postconditions, call-site precondition discharge, compositional summaries | Complete for the supported static subset; unsupported forms fail closed |
-| 5 | Rejection engine: `verify { reject P; }`, standalone `reject { forbid P; }`, fail-closed negative proofs, `forbidden_state` diagnostics, trust/summary/refinement integration | Complete for the strict static subset; runtime/hybrid/conditional/operation-form rejection rejected with `NRQ2022`; unsupported forms fail closed |
+| 5 | Rejection engine: `verify { reject P; }`, standalone `reject { forbid P; }`, fail-closed negative proofs, `forbidden_state` diagnostics, trust/summary/refinement integration | Complete for the strict static subset; conditional and operation-form rejection remain rejected with `NRQ2022`; runtime/hybrid rejection blocks are added by Phase 7; unsupported forms fail closed |
 | Maintenance | `1.175-beta` compiler-correctness fixes: keep `VerifyObligation` markers for verify clauses after terminators; preserve generated link symbols for closures in non-root modules | Complete; TIR no longer drops vacuous obligations or double-qualifies closure symbols, covered by `nve_verify_unreachable_clauses`/`_o2` and closure fixtures |
 | 6 | Provenance and taint engine: origins, contexts, propagation, context-specific sanitizers, sensitive sinks, interprocedural summaries, FFI/external handling, SQL protection | Implemented for the reviewed catalog and standard-library APIs; `NRQ3060`; compile-time only and manifest/TIR-integrity preserving |
-| 6.1 | Standard-library sink coverage closure: URL destination/path/query components, HTTP/TLS/socket destinations, JSON/TOML/archive/compression deserialization sources, process argv versus program, filesystem stream reads, GPU shader dynamic code, URL sanitizers, pointer/borrow sink mutation | Implemented for real APIs in `1.181-beta`. Contexts with no standard-library API (HTML/JS rendering, executable-object deserialization, authentication/credentials) are explicitly documented as unsupported rather than given fake sinks; runtime taint tracking deferred to Phase 7 |
-| Later | Runtime verification/enforcement, hybrid mode, `assume`, runtime provenance checks (Phase 7), policies/effects, proof certificates | Not implemented; deliberately absent |
+| 6.1 | Standard-library sink coverage closure: URL destination/path/query components, HTTP/TLS/socket destinations, JSON/TOML/archive/compression deserialization sources, process argv versus program, filesystem stream reads, GPU shader dynamic code, URL sanitizers, pointer/borrow sink mutation | Implemented for real APIs in `1.181-beta`. Contexts with no standard-library API (HTML/JS rendering, executable-object deserialization, authentication/credentials) are explicitly documented as unsupported rather than given fake sinks; runtime taint tracking remains not implemented |
+| 7 | Runtime enforcement engine: `verify runtime`/`verify hybrid` and `reject runtime`/`reject hybrid` clause-point guards; static elimination; manifest V4; runtime policy/trust/capability/provenance allow-lists, guard budget/deadline, deterministic `NRQ3061` fail-closed enforcement; `lib/std/nve.nrqba` helpers | Implemented for `require`, `assert` and `reject`/`forbid` only. Runtime/hybrid `ensure`/`invariant`, `assume`, conditional/operation-form rejection and runtime taint tracking remain rejected/absent; guards are clause-point predicates, not atomic transactions |
+| Later | Phase 8 compatibility integration, security policies/effects, proof certificates | Not implemented; deliberately absent; compatibility points documented in `docs/nve/ARCHITECTURE.md` |
 
 ## What is implemented
 
@@ -34,10 +35,12 @@ sink coverage closure).
   accepts the five verify clause kinds with `;` and `parse_reject` accepts a
   standalone `reject { forbid ...; }` block, rejecting empty/malformed forms
   (`NRQ2021`).
-- Single-diagnostic rejection of `verify runtime`, `verify hybrid`, unknown
-  clauses such as `assume`, `reject runtime/hybrid`, `forbid runtime/hybrid`,
-  conditional `reject/forbid ... if|when`, operation-form `reject` and `forbid`
-  inside `verify` (`NRQ2022`), with balanced block skipping.
+- Mode parsing (`1.185-beta`): `verify runtime|hybrid { ... }` and
+  `reject runtime|hybrid { forbid ...; }` are accepted for runtime guard
+  clauses. Unsupported combinations (`ensure`/`invariant` in runtime/hybrid,
+  `assume`, conditional `reject/forbid ... if|when`, operation-form `reject`,
+  bare runtime/hybrid rejection without a block, `forbid` inside `verify`) are
+  rejected with `NRQ2022` as a single diagnostic with balanced block skipping.
 - Contextual `verify` and `reject` keywords (usable as identifiers).
 - `check_verify`: `bool` condition check including reject/forbid, rejects
   comptime and async contexts (`NRQ3049`), rejects nested/loop `ensure`,
@@ -52,11 +55,12 @@ sink coverage closure).
 ### Verification IR and pipeline
 
 - `compiler/include/nirqoba/NVE/VerificationIR.h` and
-  `compiler/lib/NVE/VerificationIR.cpp`: obligation/function records, four proof
-  states, five obligation kinds (including `Reject`), three trust
-  classifications, summary counting, FNV-1a 64-bit digest, percent-encoded
-  canonical manifest (`NVE-MANIFEST-V3`, same 24 fields including
-  `contract_id`, `contract_scope`, trust), decoder and manifest comparison.
+  `compiler/lib/NVE/VerificationIR.cpp`: obligation/function records, five proof
+  states (including `RuntimeEnforced`), five obligation kinds (including
+  `Reject`), three trust classifications, summary counting, FNV-1a 64-bit
+  digest, percent-encoded canonical manifest (`NVE-MANIFEST-V4`, same 24 fields
+  including `contract_id`, `contract_scope`, trust), decoder and manifest
+  comparison.
 - TIR: `OpKind::VerifyObligation`, function verification table,
   `tir::Builder` emission with contract metadata, `tir::Printing` inspection
   comments, `tir::Verifier` table/marker/source/contract consistency checks
@@ -65,8 +69,11 @@ sink coverage closure).
   declarations keep their generated module-prefixed link symbol so lowering
   does not qualify them twice and break obligation pairing.
 - `TirToMlir`: per-function `nirqoba.nve_obligations`, always-present module
-  `nirqoba.nve_manifest`, no runtime code for obligations.
-- `LLVMEmitter`: LLVM named metadata `nirqoba.nve`.
+  `nirqoba.nve_manifest`, no runtime code for static obligations. Runtime
+  guard calls lower through the ordinary call path with the `nrq_nve_guard`
+  runtime attribute policy.
+- `LLVMEmitter`: LLVM named metadata `nirqoba.nve`; runtime guard calls remain
+  side-effecting non-`willreturn` calls in LLVM IR.
 - `CompilationPipeline`: expected manifest derived from Sema/verification
   results and checked at TIR lowering, MLIR translation, MLIR optimization,
   MLIR lowering, LLVM translation and LLVM optimization/LTO; verbose `nve:`
@@ -143,8 +150,11 @@ sink coverage closure).
   scope frames, deferred contract state and entry snapshots; precondition
   results are cached; summaries are reused across call sites; `old()` uses an
   abstract snapshot rather than an object copy.
-- `Diagnostics/Diagnostic.h`: codes `NRQ2021`, `NRQ2022`, `NRQ3049`-`NRQ3053`
-  (including `NRQ3051` category `forbidden_state` for rejected forbidden states).
+- `Diagnostics/Diagnostic.h`: compile-time codes `NRQ2021`, `NRQ2022`,
+  `NRQ3049`-`NRQ3053` (including `NRQ3051` category `forbidden_state` for
+  rejected forbidden states); runtime guard failures use `NRQ3061` rendered in
+  release diagnostics. `--verbose` summary reports
+  `obligations= proven= contradicted= unproven= unsupported= runtime_enforced= verified_functions=`.
 
 ### Provenance and taint engine (Phase 6, `1.178-beta`; Phase 6.1 `1.181-beta`)
 
@@ -229,8 +239,76 @@ sink coverage closure).
 - **Integration** (`TypeChecker.cpp`, `compiler/CMakeLists.txt`): runs
   after `nve::StaticVerifier` inside `run_static_verification`; adds no
   traits, TIR obligations, manifest entries or runtime passes. Existing
-  `NRQ3053`/`NVE-MANIFEST-V3` integrity checks and Phase 5 proofs/rejections
+  `NRQ3053`/`NVE-MANIFEST-V4` integrity checks and Phase 5 proofs/rejections
   are unchanged.
+
+### Runtime enforcement engine (Phase 7, `1.185-beta`)
+
+- **Modes and static elimination:** `verify runtime`/`verify hybrid` accept
+  `require`, `assert` and `reject`; `reject runtime`/`reject hybrid` accept
+  `forbid`. `ensure`, `invariant`, `assume`, conditional/operation-form
+  rejection and `forbid` inside `verify` remain rejected (`NRQ2022`).
+  Both runtime and hybrid still run the static engine: `Proven` emits no guard
+  (static elimination), `Contradicted` fails compilation with `NRQ3051`,
+  `Unproven`/`Unsupported` becomes `RuntimeEnforced`. An accepted/guarded
+  clause refines later static checks so subsequent clauses can be proven and
+  eliminated. Runtime `require` is not an assumed entry precondition and does
+  not create call-site contracts.
+- **Guard lowering:** for a `RuntimeEnforced` clause, `compiler/lib/TIR/Builder.cpp`
+  evaluates the condition exactly once, negates it for `reject`/`forbid`, and
+  emits `call nrq_nve_guard(passed, metadata, obligation_id, predicate_category)`
+  at the clause point. Metadata carries static `kind`, original `condition`
+  text, `location`, `function` and control-flow `context`; obligation id is the
+  stable `nve-...` identity. No runtime operand values or secrets are passed.
+  `compiler/include/nirqoba/Lowering/RuntimeAttributes.h` marks the guard
+  side-effecting (`OtherReadWriteArgRead`), `nounwind`, non-`willreturn`, with
+  `nocapture` on metadata/id/category arguments, so optimization and LTO keep
+  the call even when the predicate folds.
+- **Runtime policy snapshot:** `runtime/include/nirqoba/runtime/nve.h` and
+  `runtime/src/nve_runtime.cpp` read configuration once on the first NVE call
+  under `std::call_once` and keep it immutable. Named allow-lists
+  `NIRQOBA_NVE_CAPABILITIES`, `NIRQOBA_NVE_POLICIES`,
+  `NIRQOBA_NVE_TRUST_BOUNDARIES` and `NIRQOBA_NVE_PROVENANCE` are trimmed
+  comma-separated exact whole-name matches; missing lists are empty and named
+  checks deny. `NIRQOBA_NVE_MAX_GUARDS` and `NIRQOBA_NVE_DEADLINE_MS` are
+  non-negative integers; absent means no limit, malformed/empty latches
+  `enforcement_error`. `provenance(label)` is an allow-list predicate, not
+  runtime taint tracking.
+- **Evaluation order, resources and failure:** guard evaluation first checks
+  configuration error, then increments the process-wide atomic guard counter
+  and checks the budget, then checks the monotonic deadline started at the
+  first NVE call, then checks the predicate. Configuration/resource failures
+  override predicate category while preserving clause metadata and obligation
+  identity (`resource_limit` for budget/deadline, `enforcement_error` for
+  invalid configuration). A failing guard prints one deterministic
+  `NVE runtime violation: code=NRQ3061 ...` line and terminates through
+  `nrq_runtime_fatal` with exit code 70; no user cleanup/`Drop` runs. The
+  budget counts every guard call including failing calls, not statically
+  eliminated clauses or helper calls.
+- **Standard-library helpers:** `lib/std/nve.nrqba` exposes `capability(name)`,
+  `policy(name)`, `trust_boundary(name)`, `provenance(name)`,
+  `deadline_ok()`, `guard_budget_ok()`, `remaining_guards()` and
+  `remaining_ms()`. With no limit, ok helpers return true and remaining
+  helpers return `-1`; invalid or exhausted state returns false/`0`.
+- **Manifest and durability:** `NVE-MANIFEST-V4` records the
+  `RuntimeEnforced` proof state (24-field layout unchanged) and is compared at
+  all six pipeline points; guard calls and metadata survive TIR/MLIR/LLVM
+  optimization. `TirToMlir`/LLVM lowering preserve the guard calls and
+  manifest.
+- **Benchmarks:** `benchmarks/nve/run_runtime_benchmark.py` and
+  `benchmarks/nve/results-runtime-1.185-beta.json` measure unverified,
+  statically proven and dynamically guarded paths by counting optimized-IR
+  `call void @nrq_nve_guard(` sites: 0/0, 0/0 and 1/1 respectively (1,000,000
+  iterations, median of 7 runs, `-O2`, Windows AMD64). Dynamically guarded
+  run median is 1.3808x unverified; statically proven is 0.9620x with no guard
+  overhead beyond metadata comparison. See `reports/nve-1.185-beta.md` for raw
+  numbers and methodology.
+- **Limitations:** runtime guards are clause-point predicates, not atomic
+  operation transactions; a check-use race remains possible. Runtime/hybrid
+  `ensure`/`invariant`, `assume`, conditional/operation-form rejection,
+  runtime taint tracking, proof certificates and all Phase 8 memory/secret/
+  effect/`budget`/`deadline`/`tmr<T>` integration are absent. No universal
+  memory-safety, erasure, termination or liveness claim is made.
 
 ### Tests
 
@@ -251,7 +329,8 @@ sink coverage closure).
   control flow/early returns/unreachable paths, loops, mutation/aliasing
   invalidation, contracts/trust, summaries, unsupported/conditional modes,
   malformed syntax, type/context/`old()`/`result`, async/comptime, TIR
-  markers and `NVE-MANIFEST-V3` consistency at debug/release/`-O0`/`-O2`,
+  markers and current `NVE-MANIFEST-V4` consistency at debug/release/`-O0`/`-O2`
+  (historical fixtures originally qualified under V3),
   plus all earlier `nve_verify_*` and `nve_contract_*` coverage. The
   `1.175-beta` qualification run passes 91/91 `Nve` unit tests and 143/143
   `nve_*` integration fixtures on Windows x64; those numbers are historical
@@ -278,8 +357,29 @@ sink coverage closure).
   --filter 'nve_prov_' --skip-memory-model` -> 61/61 PASS). The targeted
   standard-library batch matching
   `std_(url|http|tls|net_|process|json|toml|archive|compression|hash|fs_|path_fs)`
-  passes 63/63. Complete NVE unit suite: 91/91 PASS. Full repository suite
-  and Linux validation results are recorded in `reports/nve-1.181-beta.md`.
+  passes 63/63. Complete NVE unit suite at `1.181-beta` was 91/91 PASS. Full
+  repository suite and Linux validation results are recorded in
+  `reports/nve-1.181-beta.md` (historical).
+- Phase 7 (`1.185-beta`): `tests/unit/nve_runtime_test.cpp` adds 11
+  `NveRuntimeMode` tests (capability/policy/trust/provenance categories,
+  resource category for policy helpers, similarly named user functions, guard
+  state refinement/elimination, manifest V4 round-trip, runtime clause rejects
+  `ensure`/`invariant`, runtime `require` is not assumed, and related policy
+  behavior), wired into `tests/CMakeLists.txt`; total NVE unit tests are now
+  102 (91 historical + 11 runtime). Integration adds 27 `nve_runtime_*`
+  fixtures (9 positive, 18 negative): guard pass/fail, side-effect-once,
+  static elimination, nested/early-return, nested failure propagation, module
+  boundary failure, standalone and in-verify rejection, capability/policy/
+  trust-boundary/provenance allow/deny, capability spoof deny, invalid
+  configuration fail-closed, exact/exceeded guard budget, concurrent guard and
+  concurrent budget, deadline exceeded, no cleanup on guard failure,
+  unsupported construct, contradicted-static failure and async rejection.
+  Total `nve_*` integration fixtures are now 231 (143 historical + 61
+  provenance + 27 runtime), and the filtered run
+  (`--filter 'nve_' --skip-memory-model`) passes 231/231 on Windows x64
+  RelWithDebInfo. Release validation passes the 102-test `Nve` unit suite and
+  all 27 runtime fixtures. Final full-repository regression, platform coverage
+  and limitations are recorded in `reports/nve-1.185-beta.md`.
 
 ### Benchmarks and documentation
 
@@ -292,11 +392,11 @@ sink coverage closure).
 - Required documentation: `docs/nve/ARCHITECTURE.md`, `THREAT_MODEL.md`,
   `SEMANTICS.md`, `IMPLEMENTATION_STATUS.md`, `VERIFICATION_MATRIX.md`;
   `TODO_FOR_LINUX.md`, `docs/VERSION_LOG_v2.md`, `docs/TODO.md`; phase reports
-  `reports/nve-1.181-beta.md` and historical `reports/nve-1.178-beta.md`
-  (with earlier `reports/nve-1.171-beta.md` and
-  `reports/dependency-closure-1.175-beta.md` historical). `docs/TODO.md`
-  contains pre-existing user changes that are preserved unstaged; the Phase
-  6.1 entry is appended without altering the user's hunks.
+  `reports/nve-1.185-beta.md` and historical `reports/nve-1.181-beta.md`,
+  `reports/nve-1.178-beta.md`, `reports/nve-1.171-beta.md` and
+  `reports/dependency-closure-1.175-beta.md`. `docs/TODO.md` and
+  `docs/compiler/cli.md` contain pre-existing user changes that are preserved
+  unstaged; this milestone does not rewrite those hunks.
 - Phase 6 compile-time measurements (`NIRQOBA_PROVENANCE_STATS=1`, Windows
   x64 RelWithDebInfo, single `nirqoba check` per file; engine elapsed and
   sampled peak working set via 2 ms polling):
@@ -309,7 +409,18 @@ sink coverage closure).
   dominated by frontend/LLVM/process startup rather than the engine.   These are compile-time-only costs; emitted programs carry no provenance data.
   Phase 6.1 benchmarks ordinary and provenance-heavy compilation against the
   `1.155-beta` baseline and JSON/TOML/URL/network-heavy fixtures; measurements
-  and methodology are in `reports/nve-1.181-beta.md`.
+  and methodology are in `reports/nve-1.181-beta.md` (historical).
+- Phase 7 runtime benchmark (`benchmarks/nve/results-runtime-1.185-beta.json`,
+  Windows AMD64 `Windows-11-10.0.26300-SP0`, `-O2`, 1,000,000 iterations,
+  median of 7 timed runs after warmup): unverified 0 guard call sites / 0 guard
+  declarations, 137,216-byte executable, compile median 97.8042 ms, run median
+  19.0202 ms, peak working set 10,625,024 bytes; statically proven 0 call
+  sites / 0 declarations, 137,216 bytes, compile 108.0217 ms, run 18.2983 ms
+  (0.9620x), peak working set 10,637,312 bytes (+12,288); dynamically guarded
+  1 call site / 1 declaration, 144,384 bytes (+7,168), compile 102.5722 ms,
+  run 26.2635 ms (+7.2433 ms, 1.3808x), peak working set 10,637,312 bytes
+  (+12,288). Guard counts are actual optimized-IR `call void @nrq_nve_guard(`
+  sites, not declaration/text occurrences.
 
 ## Known limitations (Phase 5 scope; not defects against `1.175-beta`)
 
@@ -344,10 +455,12 @@ trust assumptions:
   markers are emitted before block terminators after `return`/`break`/
   `continue`, so this remains an internal integrity obligation rather than an
   `NRQ3053` failure.
-- Rejection is strictly static and supports only `verify { reject P; }` and
-  standalone `reject { forbid P; }`. Runtime/hybrid/conditional/operation-form
-  rejection is rejected (`NRQ2022`), not modeled; there is no runtime policy
-  engine, counterexample witness or proof certificate.
+- Static-mode rejection supports only `verify { reject P; }` and standalone
+  `reject { forbid P; }`; runtime/hybrid rejection adds clause-point guards
+  for `reject <P>`/`reject runtime|hybrid { forbid P; }` only. Conditional
+  `reject/forbid ... if|when` and operation-form rejection remain rejected
+  (`NRQ2022`), not modeled; there is no general runtime policy engine,
+  counterexample witness or proof certificate.
 
 ### Phase 6/6.1 provenance limitations (`1.181-beta`)
 
@@ -395,20 +508,66 @@ trust assumptions:
   parser/driver, validate database schema contracts, or model other DB APIs
   not in the catalog.
 - **No runtime taint enforcement.** Like Phase 5, Phase 6 is compile-time
-  only; dynamic enforcement, runtime provenance checks/capabilities and
-  policies are Phase 7+ and absent.
+  only; no dynamic taint tracking exists. Phase 7's runtime
+  `provenance("label")` helper is a deployment allow-list predicate checked
+  against `NIRQOBA_NVE_PROVENANCE`, not taint propagation or per-value
+  provenance metadata.
 - **Diagnostics precision.** Violations name origins, transformation trace,
   sink and missing context guarantee, but do not yet include a source-line
   path chain across function boundaries or an independent proof certificate.
 
+### Phase 7 runtime enforcement limitations (`1.185-beta`)
+
+- **Clause-point predicates, not atomic transactions.** A guard checks its
+  condition at the clause point. Mutable shared state can change before a later
+  operation uses it (check-use race), and the engine does not provide locks,
+  atomic sections or operation-form rejection. Runtime concurrency tests cover
+  atomic budget accounting and snapshot immutability, not atomic check-use.
+- **Limited clause and mode coverage.** `verify runtime`/`verify hybrid` and
+  `reject runtime`/`reject hybrid` support `require`, `assert` and
+  `reject`/`forbid` only. Runtime/hybrid `ensure`, `invariant` and
+  `assume`, conditional or operation-form rejection, and `forbid` in
+  `verify` remain rejected (`NRQ2022`). Runtime/hybrid static elimination and
+  rejection behavior are shared in both spellings rather than modeled as
+  separate policies.
+- **Allow-list policy helpers only.** Capability/policy/trust-boundary/
+  provenance checks are exact named allow-list predicates plus a process-wide
+  guard budget and monotonic deadline. `provenance("label")` is not dynamic
+  taint tracking. There is no least-privilege effect system, per-value
+  provenance, ownership/borrowing/lifetime check, secret classification/
+  propagation/restricted access/zeroization/lifecycle integration, or
+  `budget`/`deadline`/`tmr<T>` language construct. Secret-free diagnostics
+  report static condition text/metadata and categories, never runtime operand
+  values.
+- **Process-global resources.** Guard budget and deadline are process-wide, not
+  per-function or per-task; the deadline clock starts at the first NVE runtime
+  call. Budget counts every guard call including failing calls, not statically
+  eliminated clauses or helper calls. Missing named lists deny; absent limits
+  mean no limit; malformed/empty limits latch `enforcement_error`.
+- **Deterministic fatal failure, no cleanup.** A failing guard terminates via
+  `nrq_runtime_fatal` with exit code 70 and performs no user cleanup/Drop.
+  This is deterministic termination, not unwinding or resource reclamation.
+- **No universal safety claim.** Runtime enforcement does not prove memory
+  safety, termination, liveness, erasure or absence of all check-use races, and
+  Phase 8 integration points are documented only as a compatibility boundary.
+  See `docs/nve/SEMANTICS.md` section 12.4 and `docs/nve/THREAT_MODEL.md`.
+
 ## Explicitly absent (future NVE phases)
 
-`verify runtime`, `verify hybrid`, `assume`, runtime/hybrid/conditional
-rejection policies, runtime enforcement, runtime provenance/taint checking
-(Phase 7), security policies/capabilities/effects, machine-checkable proof
-certificates, verified lowering, advanced concurrency/termination/liveness
-reasoning, SMT/theorem proving, general SMT taint solving, cross-module
-summary persistence beyond link-symbol/declaration maps, and native Linux
-validation. Native Linux validation for `1.181-beta` is deferred in
+`assume`, runtime/hybrid `ensure` and `invariant`, conditional or
+operation-form rejection policies, runtime taint tracking, a least-privilege
+capability/effect system, machine-checkable proof certificates, verified
+lowering, advanced concurrency/termination/liveness reasoning, SMT/theorem
+proving, general SMT taint solving, cross-module summary persistence beyond
+link-symbol/declaration maps, and native Linux validation are absent.
+
+**Phase 8 compatibility boundary (not implemented in `1.185-beta`).**
+Documented integration points only: HMMM/CDMM ownership, borrowing, lifetimes,
+value provenance, bounds, aliasing, initialization, deallocation and memory
+region permissions; secret classification, propagation, restricted access,
+zeroization and lifecycle; least-privilege capabilities/effects; and
+first-class `budget`, `deadline` and `tmr<T>` constructs. Phase 7 supplies only
+clause-point guards, named allow-list helpers, a process-wide guard-call budget
+and a deadline clock. Native Linux validation for `1.185-beta` is deferred in
 `TODO_FOR_LINUX.md`; macOS remains out of scope, and Windows x64 is the only
 validated target.
