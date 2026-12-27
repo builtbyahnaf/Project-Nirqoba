@@ -81,10 +81,13 @@ constexpr ContextMask NetworkPath = 1u << 15;
 // limited to modeled standard-library sinks rather than guessed at for
 // arbitrary loops.
 constexpr ContextMask ResourceBudget = 1u << 16;
-constexpr ContextMask All = (1u << 17) - 1u;
+// An explicitly classified secret reaching a disclosure boundary (console/log
+// output, file write, network send, process argument/environment, or FFI).
+constexpr ContextMask SecretDisclosure = 1u << 17;
+constexpr ContextMask All = (1u << 18) - 1u;
 }  // namespace Context
 
-constexpr std::size_t kContextCount = 17;
+constexpr std::size_t kContextCount = 18;
 
 // Closed symbolic trust formula over parameters. "trusted" means the value is
 // not attacker-influenced in any context (a compile-time constant, a reviewed

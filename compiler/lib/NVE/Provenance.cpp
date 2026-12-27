@@ -17,6 +17,10 @@ namespace nve {
 
 namespace {
 
+constexpr std::size_t kSecretDisclosureIndex = 17;
+static_assert(kContextCount == kSecretDisclosureIndex + 1,
+              "secret disclosure context index must track kContextCount");
+
 constexpr std::uint64_t bit_for(std::size_t index) {
   return index < 64 ? (1ULL << index) : 0ULL;
 }
@@ -52,6 +56,7 @@ std::string context_name(ContextMask ctx) {
   if (ctx == Context::MemoryIndex) return "memory index";
   if (ctx == Context::NetworkPath) return "network path";
   if (ctx == Context::ResourceBudget) return "resource budget";
+  if (ctx == Context::SecretDisclosure) return "explicit secret disclosure clearance";
   return "sensitive context";
 }
 
@@ -283,6 +288,12 @@ Provenance sanitize_value(const Provenance& input, ContextMask ctx,
                           const std::string& name) {
   Provenance out = input;
   for (std::size_t i = 0; i < kContextCount; ++i) {
+    // Context-specific sanitization never declassifies an explicitly
+    // classified secret. Only secret.declassify releases SecretDisclosure.
+    if (i == kSecretDisclosureIndex) {
+      out.reqs[i] = input.reqs[i];
+      continue;
+    }
     if (i < 32 && (ctx & (1u << i)) != 0) {
       out.reqs[i] = Requirement::unconditional_req();
     } else {
@@ -294,6 +305,47 @@ Provenance sanitize_value(const Provenance& input, ContextMask ctx,
   out.fields.clear();
   out.targets.clear();
   return out;
+}
+
+// Explicit secret classification is an analysis fact, not runtime metadata.
+// Mark the value, nested aggregate fields and every reachable nested value so
+// aggregate copies and field extraction cannot silently drop classification.
+Provenance mark_secret_value(Provenance value) {
+  value.origins &= ~Origin::Constant;
+  value.origins |= Origin::Secret;
+  value.sensitive = true;
+  value.trace = append_trace(value.trace, "explicit secret classification");
+  value.reqs[kSecretDisclosureIndex] = Requirement::unsatisfiable_req();
+  for (auto& field : value.fields) {
+    field.second = mark_secret_value(std::move(field.second));
+  }
+  return value;
+}
+
+// Explicit declassification releases only secret classification. Independent
+// untrusted-input origins and their per-context requirements remain intact.
+Provenance clear_secret_value(Provenance value) {
+  value.origins &= ~Origin::Secret;
+  if ((value.origins & ~Origin::Constant) == 0 && value.origin_deps == 0) {
+    value.origins = Origin::Constant;
+  }
+  value.sensitive = (value.origins & (Origin::DatabaseResult |
+                                      Origin::UserInput |
+                                      Origin::NetworkInput)) != 0;
+  value.reqs[kSecretDisclosureIndex] = Requirement::unconditional_req();
+  for (auto& field : value.fields) {
+    field.second = clear_secret_value(std::move(field.second));
+  }
+  return value;
+}
+
+bool is_secret_value(const Provenance& value) {
+  if ((value.origins & Origin::Secret) != 0) return true;
+  if (!value.reqs[kSecretDisclosureIndex].unconditional) return true;
+  for (const auto& field : value.fields) {
+    if (is_secret_value(field.second)) return true;
+  }
+  return false;
 }
 
 bool same_provenance(const Provenance& a, const Provenance& b) {
@@ -495,6 +547,9 @@ struct Contract {
     TransformArgs,
     Source,
     Sanitize,
+    SecretClassify,
+    SecretDeclassify,
+    SecretRequirePublic,
   };
   ResultKind result = ResultKind::Constant;
   int pass_arg = 0;
@@ -547,6 +602,12 @@ Contract sanitize_contract(ContextMask ctx) {
   Contract c;
   c.result = Contract::ResultKind::Sanitize;
   c.sanitize_ctx = ctx;
+  return c;
+}
+
+Contract secret_contract(Contract::ResultKind kind) {
+  Contract c;
+  c.result = kind;
   return c;
 }
 
@@ -613,6 +674,18 @@ std::unordered_map<std::string, Contract> build_contracts() {
     add(name, sanitize_contract(ctx));
   };
 
+  // Explicit secret classification, controlled declassification and the
+  // source-level public-value guarantee. These are stdlib module functions;
+  // the contracts keep their runtime bodies identity operations while the
+  // compile-time analysis tracks classification.
+  add("secret.classify",
+      secret_contract(Contract::ResultKind::SecretClassify));
+  add("secret.declassify",
+      secret_contract(Contract::ResultKind::SecretDeclassify));
+  add("secret.require_public",
+      secret_contract(Contract::ResultKind::SecretRequirePublic));
+  add_constant("secret.redact");
+
   // Context-specific sanitizers.
   add_sanitize("sanitize.html_text", Context::HtmlText);
   add_sanitize("sanitize.html_attribute", Context::HtmlAttribute);
@@ -665,7 +738,7 @@ std::unordered_map<std::string, Contract> build_contracts() {
   // Process creation and output.
   {
     Contract c = constant_contract();
-    sink(c, 0, Context::ProcessProgram);
+    sink(c, 0, Context::ProcessProgram | Context::SecretDisclosure);
     add("process.Command_new", c);
   }
   add_constant("process.current_executable");
@@ -680,10 +753,15 @@ std::unordered_map<std::string, Contract> build_contracts() {
   // runtime's argv quoting rules. They are ordinary data, not shell words and
   // not executable code, so they are not checked against ShellArgument or
   // ProcessProgram. Only Command_new selects the executable program.
-  add_constant("process.Command_arg");
-  add_constant("process.Command_args");
+  for (const char* name : {"process.Command_arg", "process.Command_args",
+                           "process.Command_set_env"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::SecretDisclosure);
+    sink(c, 1, Context::SecretDisclosure);
+    sink(c, 2, Context::SecretDisclosure);
+    add(name, c);
+  }
   add_constant("process.Command_inherit_environment");
-  add_constant("process.Command_set_env");
   add_constant("process.Command_remove_env");
   add_constant("process.Command_set_stdio");
   add_constant("process.Command_clear_stdin");
@@ -719,11 +797,17 @@ std::unordered_map<std::string, Contract> build_contracts() {
            "process.StreamChunk_bytes", "process.Process_read_stream_text"}) {
     add(name, source_contract(Origin::ProcessOutput));
   }
+  for (const char* name : {"process.Process_write_stdin",
+                           "process.Process_write_stdin_text"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::SecretDisclosure);
+    sink(c, 1, Context::SecretDisclosure);
+    add(name, c);
+  }
   for (const char* name : {
            "process.Process_wait", "process.Process_wait_timeout",
            "process.Process_is_running", "process.Process_exit_status",
            "process.Process_terminate", "process.Process_terminate_tree",
-           "process.Process_write_stdin", "process.Process_write_stdin_text",
            "process.Process_close_stdin", "process.Process_close",
            "process.Process_stdout_truncated", "process.Process_stderr_truncated",
            "process.ExitStatus_success", "process.StreamChunk_length",
@@ -759,6 +843,18 @@ std::unordered_map<std::string, Contract> build_contracts() {
            "fs.File_open", "fs.File_open_existing", "fs.truncate"}) {
     Contract c = constant_contract();
     sink(c, 0, Context::FilesystemPath);
+    const std::string fname(name);
+    if (fname == "fs.write_text" || fname == "fs.write_bytes" ||
+        fname == "fs.write_atomic" || fname == "fs.write_text_atomic" ||
+        fname == "fs.append_text" || fname == "fs.append_bytes") {
+      sink(c, 1, Context::SecretDisclosure);
+    }
+    add(name, c);
+  }
+  for (const char* name : {"fs.File_write_text", "fs.File_write_bytes"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::SecretDisclosure);
+    sink(c, 1, Context::SecretDisclosure);
     add(name, c);
   }
   for (const char* name : {"fs.rename", "fs.copy_file", "fs.move_file",
@@ -774,7 +870,12 @@ std::unordered_map<std::string, Contract> build_contracts() {
   add("env.entries", source_contract(Origin::Environment));
   add("env.var", source_contract(Origin::Environment));
   add_constant("env.exists");
-  add_constant("env.set");
+  {
+    Contract c = constant_contract();
+    sink(c, 0, Context::SecretDisclosure);
+    sink(c, 1, Context::SecretDisclosure);
+    add("env.set", c);
+  }
   add_constant("env.remove");
   add_constant("env.exit");
 
@@ -784,6 +885,8 @@ std::unordered_map<std::string, Contract> build_contracts() {
     Contract c = source_contract(Origin::NetworkInput);
     sink(c, 0, Context::NetworkDestination);
     add("http.get", c);
+    sink(c, 1, Context::SecretDisclosure);
+    sink(c, 2, Context::SecretDisclosure);
     add("http.post_text", c);
   }
   {
@@ -798,6 +901,8 @@ std::unordered_map<std::string, Contract> build_contracts() {
     // taints the request value and is rejected here.
     Contract c = source_contract(Origin::NetworkInput);
     sink(c, 0, Context::NetworkDestination);
+    sink(c, 0, Context::SecretDisclosure);
+    sink(c, 1, Context::SecretDisclosure);
     add("http.send", c);
     add("http.Client_send", c);
     add("http.open", c);
@@ -809,14 +914,15 @@ std::unordered_map<std::string, Contract> build_contracts() {
     sink(c, 0, Context::FilesystemPath);
     add("http.Request_set_body_file", c);
   }
-  add_constant("http.Request_set_body_text");
-  add_constant("http.Request_set_body_bytes");
-  // Request.add_query percent-encodes both the parameter name and value with
-  // url.percent_encode before appending them, so dynamic query parameters are
-  // an intentional safe encoding boundary and cannot alter the destination.
-  add_constant("http.Request_add_query");
-  add_constant("http.Request_set_header");
-  add_constant("http.Request_add_header");
+  for (const char* name : {"http.Request_set_body_text",
+                           "http.Request_set_body_bytes",
+                           "http.Request_add_query",
+                           "http.Request_set_header",
+                           "http.Request_add_header"}) {
+    Contract c = constant_contract();
+    mutate(c, -1, 0, MutationSpec::Kind::Append);
+    add(name, c);
+  }
   add_constant("http.Request_set_follow_redirects");
   add_constant("http.Request_set_max_redirects");
   add_constant("http.Request_set_limits");
@@ -870,6 +976,9 @@ std::unordered_map<std::string, Contract> build_contracts() {
     Contract c = constant_contract();
     sink(c, 0, Context::NetworkDestination);
     sink(c, 1, Context::NetworkDestination);
+    // The payload argument is an external network disclosure boundary.
+    sink(c, 1, Context::SecretDisclosure);
+    sink(c, 2, Context::SecretDisclosure);
     add(name, c);
   }
   for (const char* name : {"net.resolve", "net.resolve_family"}) {
@@ -884,8 +993,14 @@ std::unordered_map<std::string, Contract> build_contracts() {
            "net.TcpStream_peer_address"}) {
     add(name, source_contract(Origin::NetworkInput));
   }
+  for (const char* name : {"net.TcpStream_write",
+                           "net.TcpStream_write_text"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::SecretDisclosure);
+    sink(c, 1, Context::SecretDisclosure);
+    add(name, c);
+  }
   for (const char* name : {
-           "net.TcpStream_write", "net.TcpStream_write_text",
            "net.TcpStream_close", "net.UdpSocket_close",
            "net.TcpStream_is_open", "net.TcpListener_accept"}) {
     add_constant(name);
@@ -1207,6 +1322,13 @@ std::unordered_map<std::string, Contract> build_contracts() {
     sink(c, 0, Context::FilesystemPath);
     add(name, c);
   }
+  // Digest rendering reads the digest pointee; a secret input hashed into a
+  // digest stays classified because hashing is a transformation, not an
+  // automatic declassification boundary.
+  for (const char* name : {"hash.digest_hex", "hash.digest_bytes",
+                           "hash.hex_encode"}) {
+    add(name, pass_pointee_contract(0));
+  }
 
   // Text and path helpers are transformations, never sanitizers.
   add("string.join", concat_contract());
@@ -1245,8 +1367,12 @@ std::unordered_map<std::string, Contract> build_contracts() {
   }
   add_constant("time.now_ms");
   add_constant("time.monotonic_ms");
-  add_constant("print");
-  add_constant("println");
+  for (const char* name : {"print", "println", "io.write_stdout",
+                           "io.write_stderr"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::SecretDisclosure);
+    add(name, c);
+  }
   add("input", source_contract(Origin::UserInput));
   add_constant("static_assert");
   add_constant("gc.collect");
@@ -1346,6 +1472,9 @@ struct ProvenanceEngine::Impl {
   void record_edge(const FunctionDecl* caller, const FunctionDecl* callee);
   void report_violation(const SinkObligation& obligation,
                         const SourceLocation& location, bool muted);
+  void report_explicit_secret_failure(const std::string& function_name,
+                                      const SourceLocation& location,
+                                      const std::string& value_trace);
   std::string format_message(const SinkObligation& obligation) const;
   void report_root_obligation(const SinkObligation& obligation,
                               const std::string& function_name);
@@ -1598,6 +1727,12 @@ std::string ProvenanceEngine::Impl::format_message(
   std::string trace = obligation.value_trace.empty()
                           ? "value"
                           : obligation.value_trace;
+  if ((obligation.context & Context::SecretDisclosure) != 0) {
+    return "provenance violation: " + sources + " source reaches sink '" +
+           obligation.sink + "' through " + trace +
+           " without explicit declassification or redaction "
+           "(missing secret disclosure clearance)";
+  }
   return "provenance violation: " + sources + " source reaches sink '" +
          obligation.sink + "' through " + trace + " without a " + contexts +
          " sanitizer (missing " + contexts + " sanitizer guarantee)";
@@ -1623,6 +1758,29 @@ SecurityAdvisoryInfo classify_security_advisory(const SinkObligation& obligation
   const ContextMask ctx = obligation.context;
   auto has = [&](ContextMask bit) { return (ctx & bit) != 0; };
   SecurityAdvisoryInfo info;
+  if (has(Context::SecretDisclosure)) {
+    info.code = diag::kSecurityAdvisorySecretDisclosure;
+    info.operation = "Explicit secret disclosure boundary";
+    info.risk =
+        "Explicitly classified secret data can be exposed through console or "
+        "log output, files, network requests, process arguments/environment "
+        "or FFI calls.";
+    info.recommendation =
+        "Keep classified values out of disclosure boundaries. Use "
+        "secret.redact for output, or call secret.declassify only at a "
+        "reviewed disclosure point and confirm it with secret.require_public; "
+        "enable --nve-policy=enforce to reject proven leaks.";
+    info.suggestion =
+        "print(secret.redact(secret_value));  // or secret.require_public("
+        "secret.declassify(secret_value)) at an explicit disclosure point";
+    info.scope_limit =
+        "Secret-flow analysis tracks values through modeled assignments, "
+        "aggregates, containers, closures, function summaries, modules and "
+        "FFI calls. It cannot claim universal erasure or prevent leakage "
+        "through copies, registers, stack spills, allocator caches, OS "
+        "facilities, hardware or unmodeled external code.";
+    return info;
+  }
   if ((obligation.value_origins & Origin::Secret) != 0) {
     info.code = diag::kSecurityAdvisorySecrets;
     info.operation = "Secret/sensitive data flow";
@@ -1807,8 +1965,13 @@ void ProvenanceEngine::Impl::report_violation(
   ++diagnostics_checked;
   ++violations_reported;
   if (policy.mode == NvePolicyMode::Enforce) {
-    diagnostics.error(diag::kProvenanceViolation, loc,
-                      format_message(obligation));
+    std::string message = format_message(obligation);
+    if ((obligation.context & Context::SecretDisclosure) != 0) {
+      message +=
+          " (explicit secret disclosure: use secret.redact for output or "
+          "secret.declassify only at a reviewed disclosure boundary)";
+    }
+    diagnostics.error(diag::kProvenanceViolation, loc, std::move(message));
     return;
   }
   // Advisory policy: compile-time warning only. No runtime guard, metadata
@@ -1828,6 +1991,25 @@ void ProvenanceEngine::Impl::report_violation(
                                info.recommendation, info.suggestion,
                                std::move(limits));
   ++advisory_warnings_reported;
+}
+
+void ProvenanceEngine::Impl::report_explicit_secret_failure(
+    const std::string& function_name, const SourceLocation& location,
+    const std::string& value_trace) {
+  const std::string key =
+      "explicit-secret:" + location.file + ":" + std::to_string(location.offset) +
+      ":" + std::to_string(location.line) + ":" +
+      std::to_string(location.column) + ":" + function_name;
+  if (!reported.insert(key).second) return;
+  std::string message =
+      "explicit secret guarantee '" + function_name +
+      "' failed: value";
+  if (!value_trace.empty()) message += " ('" + value_trace + "')";
+  message +=
+      " is still secret-classified; declassify it explicitly only after a "
+      "reviewed disclosure decision or redact it instead";
+  diagnostics.error(diag::kSecretGuaranteeViolation, location,
+                    std::move(message));
 }
 
 void ProvenanceEngine::Impl::record_edge(const FunctionDecl* caller,
@@ -3010,6 +3192,40 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
       result = sanitize_value(arg_prov(0), contract.sanitize_ctx, display);
       break;
     }
+    case Contract::ResultKind::SecretClassify: {
+      result = mark_secret_value(arg_prov(0));
+      // Classifying a pointer or reference also marks the reachable storage so
+      // aliases and later dereferences keep the classification.
+      for (int id : result.targets) {
+        storage_assign(s, id, mark_secret_value(storage_value(s, id)));
+      }
+      break;
+    }
+    case Contract::ResultKind::SecretDeclassify: {
+      Provenance input = arg_prov(0);
+      result = clear_secret_value(input);
+      // Explicit declassification of a pointer/reference clears secret marking
+      // on reachable storage while preserving independent untrusted origins.
+      for (int id : input.targets) {
+        storage_assign(s, id, clear_secret_value(storage_value(s, id)));
+      }
+      break;
+    }
+    case Contract::ResultKind::SecretRequirePublic: {
+      Provenance input = arg_prov(0);
+      Provenance checked = input;
+      auto pointee = find_field(checked, "pointee");
+      if (pointee) checked = join_provenance(checked, *pointee);
+      for (int id : input.targets) {
+        checked = join_provenance(checked, storage_value(s, id));
+      }
+      if (is_secret_value(checked)) {
+        owner.report_explicit_secret_failure(normalize_symbol_suffix(display),
+                                             call.location(), checked.trace);
+      }
+      result = input;
+      break;
+    }
   }
 
   for (const MutationSpec& mutation : contract.mutations) {
@@ -3494,6 +3710,16 @@ Provenance ProvenanceEngine::Impl::Analyzer::eval_call(const CallExpr& call,
       call.is_external_call() || (target != nullptr && target->is_external());
   if (external) {
     for (std::size_t i = 0; i < call.arguments().size(); ++i) {
+      // A classified secret passed across the FFI boundary is a disclosure
+      // risk even when the native callee copies or transforms the value.
+      Provenance checked = explicit_args[i];
+      auto pointee = find_field(checked, "pointee");
+      if (pointee) checked = join_provenance(checked, *pointee);
+      for (int id : explicit_args[i].targets) {
+        checked = join_provenance(checked, storage_value(s, id));
+      }
+      check_sink(checked, Context::SecretDisclosure,
+                 "FFI call '" + spelling + "'", call.location());
       bool is_out = call.is_external_out_parameter(i);
       // Only an explicit `out` argument, an address-of/pointer value, or a
       // pointer-derived target can be written through by the callee. A plain
