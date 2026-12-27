@@ -1,0 +1,15 @@
+@capability("fs.write")
+module main;
+
+import nve;
+
+@requires("fs.write")
+int function perform_write() {
+    print("before_deny");
+    verify runtime { assert capability("fs.write"); }
+    return 0;
+}
+
+int function main() {
+    return perform_write();
+}

@@ -1,0 +1,27 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "-O2",
+    "--ipo=aggressive",
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 70,
+  "env": {
+    "NIRQOBA_NVE_CAPABILITIES": null
+  },
+  "expect_stdout_contains": [
+    "before_deny"
+  ],
+  "expect_ir_contains": [
+    "nrq_nve_guard"
+  ],
+  "expect_optimized_ir_contains": [
+    "nrq_nve_guard"
+  ],
+  "expect_stderr_contains": [
+    "NVE runtime violation: code=NRQ3061",
+    "category=capability",
+    "obligation=nve-",
+    "condition=\"capability('fs.write')\""
+  ]
+}
