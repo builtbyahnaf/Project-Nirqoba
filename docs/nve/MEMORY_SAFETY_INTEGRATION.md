@@ -342,3 +342,66 @@ and unknown lifetime are never merged into a proof. Runtime guards are only
 inserted where the static proof cannot conclude and the program explicitly
 selects runtime/hybrid verification; they bind to the exact operation and use
 the existing fail-closed runtime failure path.
+
+
+## Limitations and unresolved issues
+
+- Analysis is intraprocedural except for the existing verified-call summaries
+  (pure summaries, return-borrow parameter summaries and the provenance
+  catalog). Interprocedural heap/borrow contracts beyond those are not
+  inferred; an unverified pointer-argument call is `Unsupported`.
+- Sema rejects several memory errors before NVE runs, so their NVE memory
+  obligations are not separately reported in those programs. The memory
+  verifier is a second, flow-sensitive check over the NVE-enabled subset, not
+  a replacement for Sema's tracked-binding rules.
+- Destructuring, `switch`, `match`, `goto`, `fallback`, `resolve`,
+  `task_scope`, stream loops and `timeout` blocks are unsupported for
+  memory-safety analysis and are rejected with `Unsupported` when they carry
+  memory operations; they are not silently analyzed.
+- Closures that capture pointers or borrowed references are rejected as
+  `Unsupported`. Escaping closures, higher-order pointer passing and
+  concurrency/shared-ownership transfer are not modelled.
+- Only nullability and bounded indexing with a known static bound can be
+  runtime-enforced. In particular, an unknown allocation size, descriptor-backed
+  array capacity and unknown permission/lifetime/aliasing never become runtime
+  guards; they stay compile-time `NRQ3050`/`NRQ3051`/`NRQ3052` errors.
+- Aggregate field initialization tracking covers the `uninit` form and direct
+  field assignments; it is not a general definite-assignment dataflow for
+  every aggregate construction. Sema's own initialization rules cover the
+  ordinary cases.
+- The runtime guard uses the existing process-wide guard budget/deadline
+  policy; memory guards are not separately budgeted. A guard failure exits
+  with code 70 and performs no user cleanup, as in Phase 7.
+- Native Linux validation of `1.189-beta` is deferred because no Linux host
+  or WSL distribution is available; see `TODO_FOR_LINUX.md`. Windows x64 is
+  the only qualified platform. macOS is out of scope.
+- These limitations are not defects against Phase 8.1 scope; they define its
+  exact boundary and are recorded so later phases do not infer unsupported
+  guarantees.
+
+## Phase 8 boundary and prerequisites for later milestones
+
+Phase 8.1 ends at memory-safety verification integrated with HMMM/CDMM
+ownership. The following subsystems are **not** implemented here and are only
+identified by their integration points:
+
+| Later Phase 8 area | Required prerequisite and exact integration point |
+|---|---|
+| Secrets / erasure | A secret type and secret-storage ownership category in `Common/Type.h` and Sema's ownership table; explicit `borrow`/`move` rules for secret handles; a compiler-recognized erasure/secure-release contract on `memory.secure_release` or a new secret release operation; memory obligation kinds (or a new trust scope) for secret non-disclosure and erasure; and a runtime ABI extension beyond `nrq_nve_guard` for zeroization proof. Phase 8.1 only models generic secure-allocation release family checks. |
+| Capabilities | Capability values with unforgeable origin in Sema's type/ownership system and a verified-call/catalog contract that carries capability provenance across function and FFI boundaries; NVE provenance contexts and failure category `capability` already exist as runtime allow-list predicates, but there is no static capability type, delegation, revocation or attenuation analysis. |
+| Resources | Resource handles with deterministic close/lease semantics in HMMM/CDMM and Sema's destruction rules; NVE obligations for acquire/release pairing, double close, use-after-close and cleanup on early exit, plus a runtime close-guard contract. Phase 8.1 only checks generic allocation/deallocation families; arena/pool region lifetimes are left to the existing HMMM checks. |
+| Full secrecy / threat guarantees | Constant-time or side-channel guarantees, hardware enclaves, encrypted memory and universal erasure are outside this milestone and are not claimed. |
+
+All later work must reuse the same `FunctionVerification`/`Obligation` table,
+the `NVE-MANIFEST-V5` encoder (extending it with an explicit new manifest
+version if fields change) and the one-marker-per-obligation TIR invariant. New
+obligation kinds must be added to `ObligationKind`, the manifest encoder and
+parser, and the TIR marker/guard binding without creating a competing memory
+model.
+
+## Preserved worktree state
+
+Pre-existing unstaged user changes in `docs/TODO.md` and
+`docs/compiler/cli.md` were preserved untouched throughout Phase 8.1 and are
+not part of any Phase 8.1 commit. The pre-existing `stash@{0}` entry was not
+applied, popped, dropped or modified.
