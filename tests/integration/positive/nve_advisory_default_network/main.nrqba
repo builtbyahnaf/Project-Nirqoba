@@ -1,0 +1,7 @@
+import url;
+
+int function main() {
+    let result.Result<url.Url, url.UrlError> made =
+        url.from_parts("https", input(), 443, "/", "");
+    return 0;
+}

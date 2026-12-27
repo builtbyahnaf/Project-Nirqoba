@@ -1,0 +1,6 @@
+import time;
+
+int function main() {
+    time.sleep_ms(input().length as int32);
+    return 0;
+}

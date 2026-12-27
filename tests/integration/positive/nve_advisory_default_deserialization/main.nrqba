@@ -1,0 +1,10 @@
+import json;
+
+int function main() {
+    let result.Result<json.JsonDocument, json.JsonError> parsed = json.parse(input());
+    switch (parsed) {
+        case Result.Ok(json.JsonDocument document): { return 0; }
+        case Result.Err(json.JsonError error): { return 0; }
+    }
+    return 0;
+}

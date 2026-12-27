@@ -1,0 +1,14 @@
+{
+  "mode": "build",
+  "args": [
+    "-O2"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "",
+  "expect_stderr": "",
+  "expect_ir_counts": {
+    "nrq_nve": 0,
+    "nve.runtime_guard": 0,
+    "nve.reject_guard": 0
+  }
+}

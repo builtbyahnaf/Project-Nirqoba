@@ -1,0 +1,15 @@
+{
+  "mode": "project_build",
+  "args": [
+    "--nve-policy=advisory"
+  ],
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "warning[NRQ4105]",
+    "nve-policy: mode=advisory source=command-line security_warnings=1 verified_functions=0 runtime_enforced=0"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "NRQ3060"
+  ]
+}

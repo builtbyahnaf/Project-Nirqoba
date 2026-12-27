@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=bogus"
+  ],
+  "expect_exit": 2,
+  "expect_error_code": "NRQ5002",
+  "expect_stderr_contains": [
+    "invalid NVE policy 'bogus'; expected advisory or enforce"
+  ]
+}

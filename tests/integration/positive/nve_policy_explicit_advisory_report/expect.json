@@ -1,0 +1,8 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=advisory"
+  ],
+  "expect_exit": 0,
+  "expect_stderr": "nve-policy: mode=advisory source=command-line security_warnings=0 verified_functions=0 runtime_enforced=0\n"
+}

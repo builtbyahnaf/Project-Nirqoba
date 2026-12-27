@@ -1,0 +1,12 @@
+import fs;
+
+void function at_index(string_owned s, int idx) {
+    let char c = s[idx];
+    print(c);
+}
+
+int function main() {
+    var string_owned text = "hello" + "";
+    at_index(text, input().length);
+    return 0;
+}

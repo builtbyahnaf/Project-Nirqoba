@@ -1,0 +1,15 @@
+import sqlite;
+
+int function main() {
+    switch (sqlite.Database.open_memory()) {
+        case Result.Ok(sqlite.Database opened_db): {
+            var sqlite.Database db = opened_db;
+            db.exec("CREATE TABLE t(x TEXT);");
+            var string_owned q = input();
+            var string_owned bad = "SELECT * FROM t WHERE x = '" + q + "';";
+            db.exec(bad);
+            return 0;
+        }
+        case Result.Err(sqlite.SqliteError e): { return 1; }
+    }
+}

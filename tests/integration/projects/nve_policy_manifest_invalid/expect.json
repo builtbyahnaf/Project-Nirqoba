@@ -1,0 +1,8 @@
+{
+  "mode": "project_build",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ5011",
+  "expect_stderr_contains": [
+    "invalid [nve] policy 'bogus'; expected advisory or enforce"
+  ]
+}
