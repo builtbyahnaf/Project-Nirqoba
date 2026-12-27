@@ -449,7 +449,7 @@ TEST(NveVerificationIR, ProofStateAndKindNamesRoundTrip) {
 
   for (ProofState state :
        {ProofState::Proven, ProofState::Contradicted, ProofState::Unproven,
-        ProofState::Unsupported}) {
+        ProofState::Unsupported, ProofState::RuntimeEnforced}) {
     ProofState parsed = ProofState::Proven;
     ASSERT_TRUE(parse_proof_state(proof_state_name(state), parsed));
     ASSERT_TRUE(parsed == state);
@@ -472,6 +472,9 @@ TEST(NveVerificationIR, FailedObligationDefinition) {
     Obligation failed = make_obligation(2, state, "x == 5");
     ASSERT_TRUE(obligation_failed(failed));
   }
+  Obligation runtime_guard =
+      make_obligation(3, ProofState::RuntimeEnforced, "x == 5");
+  ASSERT_FALSE(obligation_failed(runtime_guard));
 }
 
 TEST(NveVerificationIR, ManifestRoundTripPreservesEveryField) {
@@ -498,7 +501,7 @@ TEST(NveVerificationIR, ManifestRoundTripPreservesEveryField) {
   verification.obligations = {first, second};
 
   const std::string manifest = encode_manifest({verification});
-  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V3|", 0) == 0);
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V4|", 0) == 0);
   ASSERT_TRUE(manifest.find('\n') == std::string::npos);
 
   std::vector<Obligation> decoded;
@@ -1181,22 +1184,8 @@ TEST(NveStaticVerifier, UnsupportedClausesUseSingleNRQ2022) {
     ASSERT_FALSE(find_diagnostic(result.diag, diag::kExpectedToken) != nullptr);
   }
 
-  for (const std::string mode : {"runtime", "hybrid"}) {
-    VerifiedProgram result;
-    result.program = parse_source(
-        wrap_main("  int n = 5;\n  verify " + mode + " { require n > 0; }"),
-        result.diag);
-    ASSERT_TRUE(find_diagnostic(result.diag, diag::kUnsupportedVerifyMode) !=
-                nullptr);
-    ASSERT_TRUE(diagnostic_message_contains(result.diag,
-                                            diag::kUnsupportedVerifyMode,
-                                            "verify " + mode));
-    // The unsupported block's contents are skipped, not parsed as statements.
-    ASSERT_FALSE(find_diagnostic(result.diag, diag::kExpectedToken) != nullptr);
-    ASSERT_FALSE(find_diagnostic(result.diag, diag::kUnexpectedToken) != nullptr);
-    ASSERT_FALSE(find_diagnostic(result.diag, diag::kInvalidVerifySyntax) !=
-                 nullptr);
-  }
+  // Runtime and hybrid modes parse and are covered by the runtime enforcement
+  // tests below; only unsupported clauses remain NRQ2022.
 }
 
 TEST(NveStaticVerifier, MalformedVerifyBlocksUseNRQ2021) {
@@ -2152,7 +2141,7 @@ TEST(NveTirIntegrity, MissingMarkerIsRejectedWithNRQ3053) {
 
 // --------------------------------------------------------- rejection engine
 
-TEST(NveVerificationIR, RejectKindRoundTripsAndManifestsUseV3) {
+TEST(NveVerificationIR, RejectKindRoundTripsAndManifestsUseV4) {
   ASSERT_EQ(obligation_kind_name(ObligationKind::Reject), "reject");
   ObligationKind parsed = ObligationKind::Assert;
   ASSERT_TRUE(parse_obligation_kind("reject", parsed));
@@ -2169,7 +2158,7 @@ TEST(NveVerificationIR, RejectKindRoundTripsAndManifestsUseV3) {
   verification.obligations.push_back(obligation);
 
   const std::string manifest = encode_manifest({verification});
-  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V3|", 0) == 0);
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V4|", 0) == 0);
   ASSERT_TRUE(manifest.find("|main|main|1|reject|proven|") !=
               std::string::npos);
   std::vector<Obligation> decoded;
@@ -2485,8 +2474,6 @@ TEST(NveRejection, UnsupportedAndConditionalFormsUseNRQ2022) {
       {"verify { reject hybrid { forbid x == 5; } }", "reject hybrid"},
       {"verify { reject x == 5 if x > 0; }", "conditional rejection"},
       {"verify { forbid x == 5; }", "forbid"},
-      {"reject runtime { forbid x == 5; }", "reject runtime"},
-      {"reject hybrid { forbid x == 5; }", "reject hybrid"},
       {"reject { forbid x == 5 when x > 0; }", "conditional rejection"},
       {"reject x += 1 if x == uint.MAX;", "conditional or operation-form"},
   };
@@ -2628,7 +2615,7 @@ TEST(NveRejection, TirMarkersManifestAndTamperingForReject) {
   ASSERT_FALSE(diag.has_errors());
 
   const std::string manifest = encode_manifest(program->verifications());
-  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V3|", 0) == 0);
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V4|", 0) == 0);
   ASSERT_TRUE(manifest.find("|main|main|1|reject|proven|") !=
               std::string::npos);
 
