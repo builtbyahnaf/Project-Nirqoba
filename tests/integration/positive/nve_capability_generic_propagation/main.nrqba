@@ -1,0 +1,14 @@
+@capability("env.read")
+module main;
+
+import env;
+
+@requires("env.read")
+T function read_env<T>(T value) {
+    let r = exists("HOME");
+    return value;
+}
+
+int function main() {
+    return read_env<int>(1);
+}
