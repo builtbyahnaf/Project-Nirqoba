@@ -13,6 +13,7 @@
 // manifest, which overrides the default.
 #pragma once
 
+#include <string>
 #include <string_view>
 
 namespace nirq {
