@@ -197,6 +197,49 @@ shared-host measurements are deterministic. A run on an idle machine or with
 more sessions can refine a noisy result; no Linux/macOS result is inferred from
 Windows.
 
+### 6.3 NVE memory-safety verification (`1.189-beta`)
+
+NVE Phase 8.1 adds `nve::MemorySafetyVerifier`
+(`compiler/include/nirqoba/NVE/MemorySafety.h`,
+`compiler/lib/NVE/MemorySafety.cpp`) on top of the existing HMMM/CDMM ownership,
+borrow, lifetime and allocation-family state. It adds no per-object runtime
+metadata, no new allocator and no competing ownership model, and runs from
+`TypeChecker::run_static_verification` after `StaticVerifier` and
+`ProvenanceEngine` only for functions with an existing NVE verification record
+(`verify` clauses) when earlier diagnostics succeeded. Ordinary programs
+without `verify` blocks pay zero analysis and metadata cost.
+
+Statically `Proven` memory obligations (`NVE-MANIFEST-V5`,
+`contract_scope="memory"`, `trust=Verified`, `static_bound`) emit zero guard
+sites and zero executable-size delta. Only `RuntimeEnforced` obligations in
+`verify runtime`/`hybrid` mode (unproven `memory_nullability`, or unproven
+`memory_bounds` with known `static_bound >= 0`) emit a guard bound to the exact
+protected dereference/index/member operation in TIR Builder, reusing the same
+evaluated pointer/index value and calling `@nve.runtime_guard` ->
+`nrq_nve_guard(i32,ptr,ptr,ptr)` (deterministic `NRQ3061`, fatal exit `70`, no
+cleanup). `Contradicted` (`NRQ3051`), `Unproven` (`NRQ3050`) and `Unsupported`
+(`NRQ3052`) are compile errors; unknown aliasing, lifetime, permissions and
+bounds are never treated as safe.
+
+Measured Windows x64 benchmark (`-O2`, `1,000,000` iterations, median of 7;
+`benchmarks/nve/results-memory-1.189-beta.json`):
+
+- `proven`: `0` guard calls, `executable_bytes_delta=0`, run ratio `0.8823` vs
+  unverified (host noise; no guard cost).
+- `runtime_guarded`: `1` guard call, `+7168` bytes executable delta, run ratio
+  `1.3264` vs unverified.
+
+Set `NIRQOBA_MEMORY_STATS=1` to emit
+`NVE-MEMORY-STATS functions=... obligations=... runtime_enforced=... elapsed_ms=...`.
+Test coverage: 9 `NveMemory*` unit tests (full `Nve` unit suite: 111 tests) and
+17 `nve_memory_*` integration fixtures (`nve_*` integration: 248 fixtures).
+Scope limits match [ownership.md](ownership.md): reusing the evaluated value
+avoids a check-use race on the guarded operation itself but is not an atomic
+transaction across later uses; concurrency races, union punning, external FFI
+violations and secrecy/capability/resource subsystems are out of scope, with no
+universal memory-safety, erasure, termination or liveness claim. Linux
+validation is deferred (no Linux/WSL host).
+
 ## 7. Accepted limits in this milestone
 
 The following are intentionally not claimed closed by `1.151-beta`:
@@ -229,4 +272,5 @@ The following are intentionally not claimed closed by `1.151-beta`:
   — TIR ownership representation.
 - [../cleanup.md](../cleanup.md) — cleanup guarantees and limits.
 - `benchmarks/phase5_arena/`, `benchmarks/aor/phase7/`,
-  `benchmarks/stdlib_perf/` — recorded evidence.
+  `benchmarks/stdlib_perf/`, `benchmarks/nve/results-memory-1.189-beta.json` —
+  recorded evidence.
