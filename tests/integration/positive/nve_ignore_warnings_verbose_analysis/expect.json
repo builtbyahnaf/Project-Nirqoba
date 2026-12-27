@@ -1,0 +1,19 @@
+{
+  "mode": "check",
+  "args": ["--ignore-warnings", "--verbose"],
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "nve-policy: mode=advisory source=default security_warnings=1 verified_functions=0 runtime_enforced=0",
+    "nve: obligations=0 proven=0 contradicted=0 unproven=0 unsupported=0 runtime_enforced=0 verified_functions=0"
+  ],
+  "expect_stderr_not_contains": [
+    "warning[NRQ4001]",
+    "warning[NRQ4105]",
+    "Security warning: NVE protection recommended",
+    "= ai-agent:",
+    "= limits:",
+    "error[",
+    "NRQ3060",
+    "Do you want to ignore this warning"
+  ]
+}
