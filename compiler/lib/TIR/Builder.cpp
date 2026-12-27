@@ -336,6 +336,47 @@ tir::Value zero_value(tir::Function& function, SourceLocation location,
   return result;
 }
 
+std::string runtime_guard_field(std::string text, std::size_t limit = 240) {
+  for (char& c : text) {
+    if (c == '\n' || c == '\r' || c == '\t' || c == '\0') c = ' ';
+    if (c == '"') c = '\'';
+  }
+  if (text.size() > limit) {
+    text.resize(limit);
+    text += "...";
+  }
+  return text;
+}
+
+// Static metadata for one runtime guard. The runtime appends the failure
+// category and obligation identity, so config/resource failures override the
+// predicate category while keeping the clause's condition, source location,
+// function and control-flow context. No runtime operand value is included.
+std::string runtime_guard_message(const nve::Obligation& obligation,
+                                  const VerifyClause& clause) {
+  const SourceLocation& location = obligation.location.is_valid()
+                                       ? obligation.location
+                                       : clause.location;
+  std::string function = obligation.function_symbol.empty()
+                             ? obligation.function_name
+                             : obligation.function_symbol;
+  std::string message =
+      "kind=" + std::string(nve::obligation_kind_name(obligation.kind)) +
+      " condition=\"" + runtime_guard_field(obligation.source_text) +
+      "\" location=";
+  if (location.file.empty()) {
+    message += "<unknown>";
+  } else {
+    message += runtime_guard_field(location.file, 200);
+  }
+  message += ":" + std::to_string(location.line) + ":" +
+             std::to_string(location.column);
+  message += " function=" + runtime_guard_field(function, 160);
+  message += " context=\"" +
+             runtime_guard_field(obligation.control_flow_context, 120) + "\"";
+  return message;
+}
+
 tir::Value constant_text(tir::Function& function, SourceLocation location,
                          const std::string& text) {
   tir::Value result = function.allocate_value(Type::string_type());
@@ -521,9 +562,12 @@ void TirBuilder::emit_verification_marker(tir::Function& function,
 void TirBuilder::lower_verify_statement(const VerifyStmt& verify,
                                         tir::Function& function,
                                         bool before_terminator) {
-  // Verification clauses are static specifications. Lowering emits one durable
-  // marker per obligation and never evaluates the condition at run time, so
-  // verification introduces no side effects or UB.
+  // Every clause keeps its durable metadata marker. Static-proven clauses
+  // emit no executable code. Runtime-enforced clauses evaluate their condition
+  // exactly once at the clause point and pass the boolean result to the
+  // mandatory runtime guard; the guard call consumes the value, so a
+  // side-effecting condition can never be duplicated by lowering or folded
+  // away by optimization.
   for (const VerifyClause& clause : verify.clauses()) {
     const SourceLocation marker_location =
         clause.condition_location.is_valid() ? clause.condition_location
@@ -539,6 +583,46 @@ void TirBuilder::lower_verify_statement(const VerifyStmt& verify,
     }
     emit_verification_marker(function, *obligation, marker_location,
                              before_terminator);
+    if (before_terminator || !clause.condition) continue;
+    if (obligation->state != nve::ProofState::RuntimeEnforced) continue;
+    if (clause.kind != VerifyClauseKind::Require &&
+        clause.kind != VerifyClauseKind::Assert &&
+        clause.kind != VerifyClauseKind::Reject)
+      continue;
+    tir::Value condition = lower_expression(*clause.condition, function);
+    if (!condition.is_valid() || !condition.type.is_bool()) {
+      diagnostics_.error(
+          diag::kVerifyPipelineIntegrity, marker_location,
+          "internal: runtime-enforced clause condition is not a boolean "
+          "value in function '" + function.name() + "'");
+      return;
+    }
+    tir::Value passed = condition;
+    if (clause.kind == VerifyClauseKind::Reject) {
+      tir::Value inverted = function.allocate_value(Type::bool_type());
+      tir::Op negate;
+      negate.kind = tir::OpKind::Unary;
+      negate.location = marker_location;
+      negate.unary_op = tir::UnaryOp::LogicalNot;
+      negate.operand = condition;
+      negate.result = inverted;
+      function.add_operation(std::move(negate));
+      passed = inverted;
+    }
+    tir::Value message = constant_text(
+        function, marker_location, runtime_guard_message(*obligation, clause));
+    tir::Value obligation_id = constant_text(
+        function, marker_location, obligation->contract_id);
+    tir::Value category = constant_text(
+        function, marker_location,
+        obligation->failure_category.empty() ? "runtime_guard"
+                                             : obligation->failure_category);
+    tir::Op guard;
+    guard.kind = tir::OpKind::Call;
+    guard.location = marker_location;
+    guard.callee = "nve.runtime_guard";
+    guard.arguments = {passed, message, obligation_id, category};
+    function.add_operation(std::move(guard));
   }
 }
 
