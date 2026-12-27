@@ -307,6 +307,8 @@ DiagnosticRenderOptions render_options_for(const PipelineOptions& options) {
                            ? DiagnosticFormat::Json
                            : DiagnosticFormat::Human;
   render_opts.color = diagnostic_color_enabled();
+  render_opts.suppress_warnings =
+      options.ignore_warnings && !options.json_diagnostics;
   return render_opts;
 }
 
@@ -677,7 +679,10 @@ int run_pipeline(const PipelineOptions& options,
           options.warning_confirmation == WarningConfirmation::Always ||
           (options.warning_confirmation == WarningConfirmation::Auto &&
            stdin_is_interactive());
-      if (should_prompt && !confirm_high_warnings()) return 5;
+      const bool warnings_suppressed =
+          options.ignore_warnings && !options.json_diagnostics;
+      if (should_prompt && !warnings_suppressed && !confirm_high_warnings())
+        return 5;
     }
   }
 
@@ -695,7 +700,7 @@ int run_pipeline(const PipelineOptions& options,
   if (!options.json_diagnostics &&
       (options.verbose ||
        options.nve_policy.source != nve::NvePolicySource::Default ||
-       security_warning_count > 0)) {
+       (security_warning_count > 0 && !options.ignore_warnings))) {
     cerr << "nve-policy: mode="
          << nve::nve_policy_mode_name(options.nve_policy.mode)
          << " source=" << nve::nve_policy_source_name(options.nve_policy.source)
