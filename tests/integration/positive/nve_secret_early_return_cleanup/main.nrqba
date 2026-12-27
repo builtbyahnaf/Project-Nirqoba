@@ -1,0 +1,26 @@
+import secret;
+
+owned secure byte* function make_secret_buffer() {
+    var string_owned token = classify("cleanup-secret" + "-value");
+    var buffer = memory.secure_allocate<byte>(16);
+    buffer[0] = token.length as byte;
+    return buffer;
+}
+
+void function use_secret(bool early) {
+    var buffer = make_secret_buffer();
+    if (early) {
+        memory.secure_zero(buffer, 16);
+        memory.secure_release(buffer);
+        return;
+    }
+    memory.secure_zero(buffer, 16);
+    memory.secure_release(buffer);
+}
+
+int function main() {
+    use_secret(true);
+    use_secret(false);
+    print(0);
+    return 0;
+}
