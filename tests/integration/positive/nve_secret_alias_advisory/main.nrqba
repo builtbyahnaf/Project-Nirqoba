@@ -1,0 +1,8 @@
+import secret;
+
+int function main() {
+    var int secret_value = classify(12345);
+    var ptr int alias = &secret_value;
+    print(*alias);
+    return 0;
+}
