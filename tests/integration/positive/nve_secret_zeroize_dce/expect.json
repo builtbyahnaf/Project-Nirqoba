@@ -1,0 +1,14 @@
+{
+  "mode": "build_and_run",
+  "args": ["-O2", "--ipo=aggressive"],
+  "expect_exit": 0,
+  "expect_stdout": "0\n",
+  "expect_optimized_ir_contains": [
+    "call void @nrq_memory_secure_zero",
+    "call void @nrq_memory_secure_release"
+  ],
+  "expect_stderr_not_contains": [
+    "warning[NRQ4110]",
+    "error["
+  ]
+}

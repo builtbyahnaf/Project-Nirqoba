@@ -1,0 +1,11 @@
+import secret;
+
+int function main() {
+    var string_owned token = classify("zeroize-dce" + "-secret");
+    var byte* p = memory.secure_allocate<byte>(16);
+    p[0] = token.length as byte;
+    memory.secure_zero(p, 16);
+    memory.secure_release(p);
+    print(0);
+    return 0;
+}
