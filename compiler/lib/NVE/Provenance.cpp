@@ -1802,6 +1802,7 @@ void ProvenanceEngine::Impl::report_violation(
   std::string detail = format_message(obligation);
   const std::string prefix = "provenance violation: ";
   if (detail.rfind(prefix, 0) == 0) detail.erase(0, prefix.size());
+  if (!detail.empty() && detail.back() != '.') detail += ".";
   std::string message = std::string(diag::kSecurityBaselineMessage) + ": " +
                         info.operation + ": " + detail + " " + info.risk;
   std::string limits = std::string(diag::kSecurityLimitsDisclosure) + " " +
