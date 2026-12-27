@@ -3,9 +3,14 @@
 // Runs after Sema and after StaticVerifier on a fully type-checked AST. The
 // engine is compile-time only: it attaches no runtime metadata to values and
 // adds no verification-table entries, so TIR/LLVM lowering and the NVE
-// manifest integrity chain are unchanged. A confirmed provenance violation is
-// reported through DiagnosticEngine (NRQ3060) and fails compilation with the
-// same status as an NVE rejection.
+// manifest integrity chain are unchanged.
+//
+// Since 1.193-beta the compiler policy decides how a confirmed violation is
+// reported. Under the default Advisory policy it emits a dedicated security
+// warning (NRQ4100-NRQ4109) with the exact AI-agent directive and does not
+// fail compilation. Under Enforce (--nve-policy=enforce or [nve] policy) it
+// reports NRQ3060 and fails compilation. Neither mode adds runtime guards or
+// changes explicit `verify`/`reject` clauses.
 //
 // Soundness rules:
 //   * compile-time constants and reviewed trusted-platform results are trusted
@@ -29,6 +34,7 @@
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Frontend/Ast.h"
+#include "nirqoba/NVE/Policy.h"
 
 namespace nirq {
 
@@ -70,10 +76,15 @@ constexpr ContextMask DynamicCode = 1u << 12;
 constexpr ContextMask AuthBoundary = 1u << 13;
 constexpr ContextMask MemoryIndex = 1u << 14;
 constexpr ContextMask NetworkPath = 1u << 15;
-constexpr ContextMask All = (1u << 16) - 1u;
+// Untrusted input controlling a blocking or resource-consuming operation.
+// Currently attached to time.sleep_ms/sleep_us; the model is deliberately
+// limited to modeled standard-library sinks rather than guessed at for
+// arbitrary loops.
+constexpr ContextMask ResourceBudget = 1u << 16;
+constexpr ContextMask All = (1u << 17) - 1u;
 }  // namespace Context
 
-constexpr std::size_t kContextCount = 16;
+constexpr std::size_t kContextCount = 17;
 
 // Closed symbolic trust formula over parameters. "trusted" means the value is
 // not attacker-influenced in any context (a compile-time constant, a reviewed
@@ -209,14 +220,18 @@ class ProvenanceEngine {
   ProvenanceEngine(const ProvenanceEngine&) = delete;
   ProvenanceEngine& operator=(const ProvenanceEngine&) = delete;
 
-  // Analyzes every concrete function in the programs. Reports NRQ3060 for each
-  // confirmed source-to-sensitive-sink flow.
+  // Analyzes every concrete function in the programs. Under Advisory policy
+  // each confirmed source-to-sensitive-sink flow becomes a security warning;
+  // under Enforce it becomes NRQ3060. Explicit verify clauses are untouched.
   void run(std::vector<Program*> programs);
+
+  void set_policy(NvePolicy policy);
 
   std::size_t functions_analyzed() const;
   std::size_t summaries_computed() const;
   std::size_t summary_cache_hits() const;
   std::size_t violations_reported() const;
+  std::size_t advisory_warnings_reported() const;
   std::size_t diagnostics_checked() const;
   std::size_t memory_entries() const;
   double elapsed_milliseconds() const;

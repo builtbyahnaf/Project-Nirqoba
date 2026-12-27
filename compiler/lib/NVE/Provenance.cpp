@@ -51,6 +51,7 @@ std::string context_name(ContextMask ctx) {
   if (ctx == Context::AuthBoundary) return "authentication boundary";
   if (ctx == Context::MemoryIndex) return "memory index";
   if (ctx == Context::NetworkPath) return "network path";
+  if (ctx == Context::ResourceBudget) return "resource budget";
   return "sensitive context";
 }
 
@@ -1217,7 +1218,16 @@ std::unordered_map<std::string, Contract> build_contracts() {
     add_transform(name);
   }
   add("string.at", pass_pointee_contract(0));
-  add_constant("time.sleep_ms");
+  // Blocking work driven by untrusted input can exhaust time or thread
+  // budgets. Only the modeled sleep entry points are sinks; ordinary loops are
+  // not guessed at (resource/concurrency coverage beyond these sinks is an NCA
+  // advisory concern, not a provenance claim).
+  for (const char* name : {"time.sleep_ms", "time.sleep_ms_u32",
+                           "time.sleep_us"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::ResourceBudget);
+    add(name, c);
+  }
   add_constant("time.now_ms");
   add_constant("time.monotonic_ms");
   add_constant("print");
@@ -1295,8 +1305,10 @@ struct ProvenanceEngine::Impl {
   std::size_t summaries_computed = 0;
   std::size_t summary_cache_hits = 0;
   std::size_t violations_reported = 0;
+  std::size_t advisory_warnings_reported = 0;
   std::size_t diagnostics_checked = 0;
   double elapsed_ms = 0.0;
+  NvePolicy policy;
 
   struct Analyzer;
 
@@ -1576,6 +1588,196 @@ std::string ProvenanceEngine::Impl::format_message(
          " sanitizer (missing " + contexts + " sanitizer guarantee)";
 }
 
+namespace {
+
+struct SecurityAdvisoryInfo {
+  const char* code = diag::kSecurityAdvisoryGeneric;
+  const char* operation = "Sensitive operation";
+  const char* risk = "";
+  const char* recommendation = "";
+  const char* suggestion = "";
+  const char* scope_limit = "";
+};
+
+// Chooses the dedicated advisory family from the failing context and origins.
+// A concrete operation context wins over the generic secret-origin tag only
+// when no operation context is present; a secret value crossing any sensitive
+// sink is reported as a secrets/sensitive-flow advisory so the message names
+// the exposure risk rather than diluting it into an injection warning.
+SecurityAdvisoryInfo classify_security_advisory(const SinkObligation& obligation) {
+  const ContextMask ctx = obligation.context;
+  auto has = [&](ContextMask bit) { return (ctx & bit) != 0; };
+  SecurityAdvisoryInfo info;
+  if ((obligation.value_origins & Origin::Secret) != 0) {
+    info.code = diag::kSecurityAdvisorySecrets;
+    info.operation = "Secret/sensitive data flow";
+    info.risk =
+        "Sensitive data reaching a sink can leak through logs, errors, "
+        "network responses or persisted state.";
+    info.recommendation =
+        "Keep secrets out of general data flow: load them only where needed, "
+        "redact them before output, and add an explicit NVE verify/reject "
+        "clause that enforces the trust and egress rule.";
+    info.suggestion =
+        "verify runtime { require secret_is_redacted; }  // or keep the "
+        "secret inside the trusted boundary";
+    info.scope_limit =
+        "Secret detection is name-based for environment lookups (SECRET, "
+        "TOKEN, PASSWORD, PASSWD, CREDENTIAL, PRIVATE); values from other "
+        "sources are not recognized as secrets.";
+  } else if (has(Context::SqlSyntax) || has(Context::SqlIdentifier) ||
+             has(Context::SqlValue)) {
+    info.code = diag::kSecurityAdvisorySql;
+    info.operation = "SQL/database operation";
+    info.risk =
+        "Untrusted text in SQL statement text or an identifier can change the "
+        "query structure (SQL injection).";
+    info.recommendation =
+        "Use constant SQL text with bound parameters (sqlite.Statement_bind_* "
+        "/ prepared statements), validate identifiers, and add an explicit NVE "
+        "verify/reject clause or enable --nve-policy=enforce.";
+    info.suggestion =
+        "verify runtime { require query_is_constant_or_bound; }  // prefer "
+        "sqlite.Statement_bind_* for values";
+    info.scope_limit =
+        "Only calls in the provenance contract table are analyzed; SQL built "
+        "inside unanalyzed library functions or native FFI is not covered.";
+  } else if (has(Context::ShellArgument) || has(Context::ProcessProgram)) {
+    info.code = diag::kSecurityAdvisoryProcess;
+    info.operation = "Shell/process operation";
+    info.risk =
+        "Untrusted input selecting a program or shell context can execute "
+        "attacker-chosen commands.";
+    info.recommendation =
+        "Use a fixed executable and pass data as argv entries "
+        "(process.Command_arg) instead of shell text, and add an explicit NVE "
+        "verify/reject clause or enable --nve-policy=enforce.";
+    info.suggestion =
+        "verify runtime { require program_is_trusted; }  // pass arguments "
+        "as argv, never as shell text";
+    info.scope_limit =
+        "The analysis covers modeled process/shell sinks; child processes "
+        "remain outside this compiler's control and trust boundary.";
+  } else if (has(Context::NetworkDestination) || has(Context::NetworkQuery) ||
+             has(Context::NetworkPath)) {
+    info.code = diag::kSecurityAdvisoryNetwork;
+    info.operation = "Network/protocol operation";
+    info.risk =
+        "Untrusted input controlling a destination, query or path can redirect "
+        "requests, inject protocol data or enable SSRF-style access.";
+    info.recommendation =
+        "Allow-list destinations or encode components with the matching "
+        "sanitizer (url.percent_encode* or sanitize.url_*), and add an "
+        "explicit NVE verify/reject clause or enable --nve-policy=enforce.";
+    info.suggestion =
+        "verify runtime { require destination_is_allowed; }  // validate host "
+        "and encode path/query components";
+    info.scope_limit =
+        "Destination and encoding contracts are modeled for shipped HTTP, "
+        "socket, TLS and URL helpers; custom protocol text is not parsed.";
+  } else if (has(Context::Deserialization)) {
+    info.code = diag::kSecurityAdvisoryDeserialization;
+    info.operation = "Deserialization/untrusted parsing boundary";
+    info.risk =
+        "Untrusted serialized input can trigger malformed structures, resource "
+        "exhaustion or logic that assumes trusted fields.";
+    info.recommendation =
+        "Parse with bounded depth and size limits, validate every field before "
+        "use, and add an explicit NVE verify/reject clause or enable "
+        "--nve-policy=enforce.";
+    info.suggestion =
+        "verify runtime { require parsed_value_is_valid; }  // bound depth and "
+        "input size before parsing";
+    info.scope_limit =
+        "Parsing results are tainted by contract; the analysis does not prove "
+        "that schema validation inside application code is complete.";
+  } else if (has(Context::FilesystemPath)) {
+    info.code = diag::kSecurityAdvisoryFilesystem;
+    info.operation = "Filesystem path operation";
+    info.risk =
+        "Untrusted input in a path can escape the intended directory or touch "
+        "files the program is not meant to access.";
+    info.recommendation =
+        "Normalize and confine paths to a trusted root, validate every segment "
+        "(sanitize.path_segment), and add an explicit NVE verify/reject clause "
+        "or enable --nve-policy=enforce.";
+    info.suggestion =
+        "verify runtime { require path_stays_within_root; }  // join only "
+        "validated path segments";
+    info.scope_limit =
+        "Path contracts cover shipped filesystem, archive and file helpers; "
+        "symlink and operating-system policy effects remain your responsibility.";
+  } else if (has(Context::AuthBoundary)) {
+    info.code = diag::kSecurityAdvisoryAuth;
+    info.operation = "Authentication/authorization boundary";
+    info.risk =
+        "Untrusted input crossing an auth boundary can bypass identity or "
+        "permission checks if it is trusted without verification.";
+    info.recommendation =
+        "Validate credentials and decisions at the boundary, fail closed, and "
+        "add an explicit NVE verify/reject clause that names the required "
+        "check.";
+    info.suggestion =
+        "verify runtime { require identity_is_verified; }  // fail closed on "
+        "missing or invalid credentials";
+    info.scope_limit =
+        "No shipped standard-library authentication API is modeled yet; this "
+        "advisory only fires for flows explicitly reaching an AuthBoundary "
+        "contract.";
+  } else if (has(Context::ResourceBudget)) {
+    info.code = diag::kSecurityAdvisoryResource;
+    info.operation = "Resource exhaustion/concurrency operation";
+    info.risk =
+        "Untrusted input controlling blocking or resource-consuming work can "
+        "stall the program or exhaust time/worker budgets.";
+    info.recommendation =
+        "Clamp untrusted durations or counts to a trusted bound, prefer "
+        "deadlines/timeouts, and add an explicit NVE verify/reject clause or "
+        "enable --nve-policy=enforce.";
+    info.suggestion =
+        "verify runtime { require duration_within_budget; }  // clamp sleep or "
+        "work counts to a fixed maximum";
+    info.scope_limit =
+        "Provenance models only the listed sleep entry points here; arbitrary "
+        "loops, allocations and concurrency remain NCA advisory concerns and "
+        "are not claimed covered.";
+  } else if (has(Context::MemoryIndex) ||
+             (obligation.value_origins & Origin::Ffi) != 0) {
+    info.code = diag::kSecurityAdvisoryFfiUnsafe;
+    info.operation = "FFI/unsafe memory operation";
+    info.risk =
+        "Untrusted values used as memory indexes or derived from FFI can cause "
+        "out-of-bounds access or corrupt state.";
+    info.recommendation =
+        "Bounds-check indexes, validate FFI results at the boundary, and add "
+        "an explicit NVE verify/reject clause or enable --nve-policy=enforce.";
+    info.suggestion =
+        "verify runtime { require index < length; }  // validate FFI results "
+        "before use";
+    info.scope_limit =
+        "Memory-index obligations are checked only where provenance models the "
+        "indexed access; native code inside FFI is outside NVE's guarantees.";
+  } else {
+    info.code = diag::kSecurityAdvisoryGeneric;
+    info.operation = "Sensitive operation";
+    info.risk =
+        "Untrusted input reaches a sensitive sink without a matching "
+        "sanitizer or explicit NVE guarantee.";
+    info.recommendation =
+        "Validate or sanitize the value for this sink, then add an explicit "
+        "NVE verify/reject clause or enable --nve-policy=enforce.";
+    info.suggestion =
+        "verify runtime { require input_is_validated; }  // or apply the "
+        "sink-specific sanitizer";
+    info.scope_limit =
+        "This generic advisory covers modeled sensitive sinks without a more "
+        "specific operation family.";
+  }
+  return info;
+}
+
+}  // namespace
+
 void ProvenanceEngine::Impl::report_violation(
     const SinkObligation& obligation, const SourceLocation& location,
     bool muted) {
@@ -1589,8 +1791,27 @@ void ProvenanceEngine::Impl::report_violation(
   if (!reported.insert(key).second) return;
   ++diagnostics_checked;
   ++violations_reported;
-  diagnostics.error(diag::kProvenanceViolation, loc, format_message(obligation));
-  (void)loc;
+  if (policy.mode == NvePolicyMode::Enforce) {
+    diagnostics.error(diag::kProvenanceViolation, loc,
+                      format_message(obligation));
+    return;
+  }
+  // Advisory policy: compile-time warning only. No runtime guard, metadata
+  // or verification-table entry is produced for this finding.
+  const SecurityAdvisoryInfo info = classify_security_advisory(obligation);
+  std::string detail = format_message(obligation);
+  const std::string prefix = "provenance violation: ";
+  if (detail.rfind(prefix, 0) == 0) detail.erase(0, prefix.size());
+  std::string message = std::string(diag::kSecurityBaselineMessage) + ": " +
+                        info.operation + ": " + detail + " " + info.risk;
+  std::string limits = std::string(diag::kSecurityLimitsDisclosure) + " " +
+                       info.scope_limit +
+                       " This advisory is compile-time only: it adds no "
+                       "runtime guard and does not change program semantics.";
+  diagnostics.security_warning(info.code, loc, std::move(message),
+                               info.recommendation, info.suggestion,
+                               std::move(limits));
+  ++advisory_warnings_reported;
 }
 
 void ProvenanceEngine::Impl::record_edge(const FunctionDecl* caller,
@@ -4136,6 +4357,14 @@ ProvenanceEngine::ProvenanceEngine(
     : impl_(std::make_unique<Impl>(diagnostics,
                                    std::move(symbol_declarations),
                                    std::move(declaration_symbols))) {}
+
+void ProvenanceEngine::set_policy(NvePolicy policy) {
+  if (impl_) impl_->policy = policy;
+}
+
+std::size_t ProvenanceEngine::advisory_warnings_reported() const {
+  return impl_ ? impl_->advisory_warnings_reported : 0;
+}
 
 ProvenanceEngine::~ProvenanceEngine() = default;
 

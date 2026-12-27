@@ -4046,6 +4046,7 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
     nve::ProvenanceEngine provenance(
         diagnostics_, std::move(provenance_symbols),
         std::move(provenance_declarations));
+    provenance.set_policy(nve_policy_);
     provenance.run(std::move(provenance_programs));
     if (const char* stats = std::getenv("NIRQOBA_PROVENANCE_STATS");
         stats != nullptr && stats[0] != '\0') {
