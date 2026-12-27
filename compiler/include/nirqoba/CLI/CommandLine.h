@@ -80,6 +80,10 @@ struct CommandLineOptions {
   // every catalog warning; `Auto` prompts only when stdin is a terminal.
   WarningFilter warning_filter;
   WarningConfirmation warning_confirmation = WarningConfirmation::Auto;
+  // `--ignore-warnings` hides Warning-severity presentation on the human
+  // console for this invocation only. It does not change `warning_filter`, so
+  // diagnostics remain recorded and JSON output stays complete.
+  bool ignore_warnings = false;
   // Compiler-only NVE reporting policy. Default is Advisory; `--nve-policy`
   // overrides a project manifest's `[nve] policy`. It never changes explicit
   // source verification clauses or adds runtime guards.
