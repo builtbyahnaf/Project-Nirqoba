@@ -12,6 +12,21 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.195-beta
+
+### Summary of Changes (since `1.193-beta`)
+
+Release label `1.193-beta` -> `1.195-beta`. This is **Per-Invocation Advisory Warning Suppression**. It adds the exact `--ignore-warnings` option accepted by `build`, `run`, `check` and `test` to hide Warning-severity presentation on human stderr for one invocation only. The flag consumes no argument, is deterministic when repeated and rejects value forms such as `--ignore-warnings=1` as usage errors (exit `2`, `NRQ5002`). It is presentation-only: it does not modify `WarningFilter`, does not disable NVE provenance analysis or runtime enforcement, does not change source or project configuration, and is not persisted. Diagnostics remain recorded in `DiagnosticEngine`; `--message-format=json` output is unchanged and still includes every warning record, including `NRQ4100`-`NRQ4109` with `category`, `ai_agent_directive` and `limits`. `--verbose` and explicit policy summaries still report `security_warnings=<n>`, proving analysis ran; the default policy summary triggered only by security warnings is omitted so a clean default advisory build stays quiet. High-warning confirmation is skipped when human warnings are hidden. Errors, fatal diagnostics, `NRQ3060` under CLI or manifest `enforce`, contradicted/unsupported explicit verification, `NRQ3061` runtime guards, the fixed `NRQ_NVE: Operation rejected.` runtime rejection message and build-system failures are never suppressed. The numeric project version remains `0.431.0`; only `NIRQOBA_VERSION_LABEL` in the root `CMakeLists.txt` changed. Windows x64 validation is recorded in `reports/nve-1.195-beta.md`.
+
+### Changes in the release
+
+- **CLI and pipeline options (`compiler/include/nirqoba/CLI/CommandLine.h`, `compiler/include/nirqoba/Driver/CompilationPipeline.h`, `compiler/lib/CLI/Driver.cpp`):** add per-invocation `ignore_warnings` state, exact `--ignore-warnings` parsing near the existing warning options, forwarding into `PipelineOptions`, and accurate help text in general and command/warning help. No alias or manifest key is added.
+- **Presentation-only rendering (`compiler/include/nirqoba/Diagnostics/DiagnosticRenderer.h`, `compiler/lib/Diagnostics/DiagnosticRenderer.cpp`, `compiler/lib/Driver/CompilationPipeline.cpp`):** add `DiagnosticRenderOptions::suppress_warnings`, honored only by human rendering so Warning-severity diagnostics are skipped without removing engine records; JSON output remains complete. The pipeline sets suppression only in human mode, skips the interactive High-warning prompt when warnings are hidden, and omits the security-warning-triggered default policy summary while keeping explicit policy/verbose reporting.
+- **Tests and fixtures (`tests/unit/{cli,nve_security_warning}_test.cpp`, `tests/integration/{positive,negative,projects,cli}/*ignore_warnings*`):** add CLI parsing/malformed/duplicate/composition/scope unit tests, renderer formatting record test, and 22 integration fixtures covering default advisories, suppression, verbose analysis proof, JSON preservation, build/check/run/test/project modes, compiler errors, CLI and manifest enforce, contradicted and unsupported verification, runtime guard failure, fixed runtime rejection message, ordinary warning suppression/confirmation skip, `--no-warnings` composition, duplicate flag and help output.
+- **Documentation:** added `docs/nve/WARNING_SUPPRESSION.md`; updated `docs/compiler/cli.md`, `docs/nve/OPT_IN_POLICY.md`, `docs/nve/IMPLEMENTATION_STATUS.md`, `docs/nve/VERIFICATION_MATRIX.md`, `docs/stdlib/warnings.md` and `reports/nve-1.195-beta.md`. Pre-existing uncommitted user edits in dirty documentation files are preserved unstaged.
+
+---
+
 ## Version 1.193-beta
 
 ### Summary of Changes (since `1.189-beta`)
