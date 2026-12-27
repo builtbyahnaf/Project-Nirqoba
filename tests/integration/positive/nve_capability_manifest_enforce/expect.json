@@ -1,0 +1,16 @@
+{
+  "mode": "project_build",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3063",
+  "expect_stderr_contains": [
+    "error[NRQ3063]",
+    "capability violation",
+    "function 'read_home' performs 'env.exists'",
+    "function 'read_home' performs 'env.exists' requiring capability 'env.read' but does not declare '@requires(\"env.read\")'"
+  ],
+  "expect_stderr_not_contains": [
+    "warning[NRQ4111]",
+    "source=command-line",
+    "nve-policy: mode="
+  ]
+}
