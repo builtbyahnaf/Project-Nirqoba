@@ -187,21 +187,27 @@ iterations or 200,000 allocation iterations):
    calls; the saved record's `zeroization_survives_ir` field checks this for
    both optimization modes.
 
-The RelWithDebInfo development run on Windows AMD64 (before the final version
-label bump; see the JSON for exact per-workload values) recorded median
-compile times of about 161/162 ms ordinary, 166/170 ms advisory secret-sensitive
-and 183/182 ms explicit compile-time analysis (`-O2` / `-O2
---ipo=aggressive`). Advisory secret-sensitive compilation added roughly
-4-8 ms on this host for 15 functions; executable sizes differ by about 8 KiB
-because the workload uses the `secret` module and string/print support, not
-because secret runtime instrumentation is emitted (0 guards, 0 secret runtime
-metadata bytes). The reject workload fails in about 37 ms without producing a
-binary. Runtime medians were about 132/130 ns per iteration for ordinary
-allocation/release, 428/386 ns for sensitive allocation/release and 401/376 ns
-for sensitive allocation with an additional explicit zeroization pass. The
-extra explicit pass measured within noise relative to automatic release
-zeroization on this single host; optimized IR verification—not the noisy
-timing delta—is the evidence that the zeroization calls are retained. These
+The final `1.197-beta` RelWithDebInfo run on Windows AMD64 (compiler reports
+`Nirqoba version 1.197-beta`; see the JSON for exact per-workload values and
+ranges) recorded median compile times of 156.7/158.4 ms ordinary, 156.1/154.6 ms
+advisory secret-sensitive and 167.5/173.5 ms explicit compile-time analysis
+(`-O2` / `-O2 --ipo=aggressive`). Advisory secret-sensitive compilation emitted
+15 `NRQ4110` warnings with 0 errors, 0 guards and 0 secret runtime metadata
+bytes; its executable is 145,408 bytes versus 137,216 bytes ordinary because
+the workload uses the `secret` module and string/print support, not because
+secret runtime instrumentation is emitted. The reject workload fails closed in
+38.5/37.9 ms with `NRQ3060`, no `NRQ4110` fallback and no executable. Runtime
+medians were 85.9/88.1 ns per iteration for ordinary allocation/release,
+234.2/251.5 ns for sensitive allocation/release (automatic zeroization) and
+277.2/242.4 ns for sensitive allocation with an additional explicit zeroization
+pass; the extra pass delta was noisy (+43.0/-9.2 ns) on this single host.
+Optimized IR verification—not the noisy timing delta—is the evidence that the
+zeroization calls are retained (`zeroization_survives_ir` true, with
+`nrq_memory_secure_allocate`/`nrq_memory_secure_zero`/`nrq_memory_secure_release`
+calls present as expected). The separate statically proven and runtime-enforced
+guard controls recorded 100.3/100.5 ns and 25.3/25.5 ns per iteration
+respectively; they use different payloads (the statically proven workload also
+performs classified string work) and are not a direct overhead ratio. These
 figures do not imply zero cost or universal zeroization: copies, aliases,
 registers, stack spills, allocator caches, temporary buffers, unmodeled
 external libraries, the OS and hardware remain outside any erasure claim.
