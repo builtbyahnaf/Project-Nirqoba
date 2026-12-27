@@ -1,0 +1,12 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "env": {
+    "NIRQOBA_NVE_PROVENANCE": "session.user,external.reviewed"
+  },
+  "expect_stdout": "provenance_ok\n",
+  "expect_stderr_not_contains": [
+    "error[NRQ305",
+    "warning[NRQ4001]"
+  ]
+}
