@@ -1,0 +1,16 @@
+// A statically sized allocation with constant indices is fully proven by NVE
+// memory analysis; no runtime guard is inserted for the allocation or access.
+int function fill_and_read() {
+    verify { assert 1 == 1; }
+    var ptr int p = memory.allocate<int>(32);
+    p[0] = 11;
+    p[3] = 42;
+    int v = p[0] + p[3];
+    memory.deallocate(p);
+    return v;
+}
+
+int function main() {
+    print(fill_and_read());
+    return 0;
+}

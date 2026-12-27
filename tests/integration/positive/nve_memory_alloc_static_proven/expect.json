@@ -1,0 +1,21 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "-O2"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "53\n",
+  "expect_ir_contains": [
+    "|memory_bounds|proven|",
+    "|memory_deallocation|proven|"
+  ],
+  "expect_ir_not_contains": [
+    "nrq_nve_guard"
+  ],
+  "expect_optimized_ir_not_contains": [
+    "nrq_nve_guard"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ305"
+  ]
+}
