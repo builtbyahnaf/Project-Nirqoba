@@ -1,0 +1,21 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "-O2",
+    "--ipo=aggressive"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "30\n",
+  "expect_ir_contains": [
+    "|memory_bounds|runtime_enforced|",
+    "nrq_nve_guard",
+    "NVE-MANIFEST-V5"
+  ],
+  "expect_optimized_ir_contains": [
+    "nrq_nve_guard"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ305",
+    "NVE runtime violation"
+  ]
+}
