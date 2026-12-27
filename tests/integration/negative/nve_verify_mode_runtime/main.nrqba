@@ -1,7 +1,5 @@
 int function main() {
     int x = 5;
-    verify runtime {
-        assert x == 5;
-    }
+    verify runtime { ensure x == 5; }
     return 0;
 }

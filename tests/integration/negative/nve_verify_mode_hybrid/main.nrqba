@@ -1,7 +1,5 @@
 int function main() {
     int x = 5;
-    verify hybrid {
-        assert x == 5;
-    }
+    verify hybrid { invariant x == 5; }
     return 0;
 }

@@ -3,7 +3,7 @@
   "expect_exit": 1,
   "expect_error_code": "NRQ2022",
   "expect_stderr_contains": [
-    "'verify runtime' is not available in NVE 1.171-beta"
+    "only supported in static NVE mode"
   ],
   "expect_stderr_not_contains": [
     "error[NRQ2002]",
