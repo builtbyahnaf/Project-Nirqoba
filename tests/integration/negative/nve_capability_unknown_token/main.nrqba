@@ -1,0 +1,17 @@
+@capability("db.access")
+module main;
+
+import capability;
+
+@requires("db.access")
+int function run(string name) {
+    var Capability tok = acquire(name);
+    if (use(tok, "db.access")) {
+        return 1;
+    }
+    return 0;
+}
+
+int function main() {
+    return run("db.access");
+}
