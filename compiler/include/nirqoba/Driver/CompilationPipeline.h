@@ -83,6 +83,9 @@ struct PipelineOptions {
   // Warnings are filtered when they are reported during semantic analysis.
   WarningFilter warning_filter;
   WarningConfirmation warning_confirmation = WarningConfirmation::Auto;
+  // `--ignore-warnings` suppresses human warning presentation only. Analysis,
+  // recorded diagnostics, JSON output and all errors are unchanged.
+  bool ignore_warnings = false;
   // Compiler-only NVE policy for provenance findings. Advisory (default) emits
   // security warnings; Enforce emits NRQ3060 errors. Explicit source verify and
   // reject clauses are enforced independently of this setting.
