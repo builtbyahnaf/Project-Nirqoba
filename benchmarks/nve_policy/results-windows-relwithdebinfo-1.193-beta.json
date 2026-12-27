@@ -1,0 +1,440 @@
+{
+  "milestone": "NVE opt-in policy, advisories and fixed rejection (1.193-beta)",
+  "configuration_label": "RelWithDebInfo compiler, -O2",
+  "methodology": {
+    "iterations_per_program": 1000000,
+    "timed_runs_after_one_warmup": 7,
+    "compiler": "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe",
+    "compiler_sha256": "d496b6c9b1064c11b3372236e87af2db61b3c9872d87ab419c22352f2001cd11",
+    "compiler_bytes": 86080000,
+    "check_args": [
+      "check",
+      "-O2"
+    ],
+    "build_args": [
+      "build",
+      "<source>",
+      "--out-dir",
+      "<tmp>",
+      "-O2"
+    ],
+    "ir_args": [
+      "build",
+      "<source>",
+      "--emit=llvm",
+      "-O2"
+    ],
+    "clock": "time.perf_counter around subprocess run for check, build and execution",
+    "peak_working_set": "Windows GetProcessMemoryInfo PeakWorkingSetSize sampled after process exit on a retained handle",
+    "guard_count": "optimized --emit=llvm IR call/declaration counts",
+    "metadata": "optimized --emit=llvm IR NVE-MANIFEST markers/version and !nirqoba.nve metadata nodes",
+    "optimization_quality": "optimized IR bytes, measured executable runtime and peak working set; no universal overhead claim",
+    "baseline": "ordinary_unverified within the same compiler configuration",
+    "notes": "Single-host measurement. Wall times are medians of timed runs for relative comparison, not portable performance guarantees. ordinary_advisory imports fs and compile_time_analysis imports fs/sanitize, so their compile-time delta also includes standard-module parsing compared with the import-free ordinary_unverified baseline; statically_proven/runtime_enforced/hybrid are import-free and isolate NVE clause analysis and lowering."
+  },
+  "platform": "Windows AMD64 (Windows-11-10.0.26300-SP0)",
+  "matrix": {
+    "ordinary_unverified": "measured",
+    "ordinary_advisory": "measured",
+    "compile_time_analysis": "measured",
+    "statically_proven": "measured",
+    "runtime_enforced": "measured",
+    "hybrid": "measured",
+    "nca_overhead": "unmeasured",
+    "release_lto": "measured in configuration 'RelWithDebInfo compiler, -O2' (backend is whole-program LTO; --ipo=aggressive is the aggressive IPO configuration)"
+  },
+  "unmeasured_rows": [
+    {
+      "row": "nca_overhead",
+      "reason": "NCA is a separate repository; only the advisory integration contract (docs/nca/INTEGRATION.md) exists here, so no NCA binary is available to measure."
+    }
+  ],
+  "scenarios": {
+    "ordinary_unverified": {
+      "source_sha256": "6978733bf17d9807e1e5d14d3ffb7f42af2984b4920e338b3246aad4332dab71",
+      "source_lines": 14,
+      "executable_bytes": 137216,
+      "check": {
+        "median_ms": 45.330400000239024,
+        "min_ms": 42.747399999825575,
+        "max_ms": 46.492399999806366,
+        "runs": 7,
+        "peak_working_set_bytes_median": 20955136,
+        "peak_working_set_bytes_max": 20959232
+      },
+      "build": {
+        "median_ms": 177.37419999957638,
+        "min_ms": 170.3309000004083,
+        "max_ms": 213.12810000017635,
+        "runs": 7,
+        "peak_working_set_bytes_median": 37232640,
+        "peak_working_set_bytes_max": 37277696
+      },
+      "optimized_ir": {
+        "nrq_nve_guard_call_sites": 0,
+        "nrq_nve_guard_declarations": 0,
+        "nrq_nve_reject_guard_call_sites": 0,
+        "nve_manifest_markers": 1,
+        "nve_manifest_versions": [
+          5
+        ],
+        "nve_manifest_record_counts": [
+          0
+        ],
+        "nve_module_metadata_nodes": 1,
+        "optimized_ir_bytes": 1501
+      },
+      "runtime": {
+        "median_ms": 29.781700000057754,
+        "min_ms": 29.02040000026318,
+        "max_ms": 80.22039999923436,
+        "runs": 7,
+        "throughput_iterations_per_second": 33577666.82217807
+      },
+      "runtime_peak_working_set_bytes": 10444800,
+      "verified_stdout": "2000000",
+      "check_stderr": {
+        "security_warning_lines": 0,
+        "has_nrq4105": false,
+        "has_nrq3060_error": false,
+        "policy_summary": null
+      },
+      "build_stderr": {
+        "security_warning_lines": 0,
+        "has_nrq4105": false,
+        "has_nrq3060_error": false,
+        "policy_summary": null
+      }
+    },
+    "ordinary_advisory": {
+      "source_sha256": "8544fd3037074cd4ac6d521799819168b0d464f882c8eb6e3f8c675902c2df68",
+      "source_lines": 21,
+      "executable_bytes": 137216,
+      "check": {
+        "median_ms": 135.03299999956653,
+        "min_ms": 129.77670000054786,
+        "max_ms": 141.80269999997108,
+        "runs": 7,
+        "peak_working_set_bytes_median": 35352576,
+        "peak_working_set_bytes_max": 35516416
+      },
+      "build": {
+        "median_ms": 556.5779999997176,
+        "min_ms": 541.9840999993539,
+        "max_ms": 582.0847000004505,
+        "runs": 7,
+        "peak_working_set_bytes_median": 58908672,
+        "peak_working_set_bytes_max": 59006976
+      },
+      "optimized_ir": {
+        "nrq_nve_guard_call_sites": 0,
+        "nrq_nve_guard_declarations": 0,
+        "nrq_nve_reject_guard_call_sites": 0,
+        "nve_manifest_markers": 1,
+        "nve_manifest_versions": [
+          5
+        ],
+        "nve_manifest_record_counts": [
+          0
+        ],
+        "nve_module_metadata_nodes": 1,
+        "optimized_ir_bytes": 1501
+      },
+      "runtime": {
+        "median_ms": 31.59689999938564,
+        "min_ms": 28.535200000078476,
+        "max_ms": 73.46229999984644,
+        "runs": 7,
+        "throughput_iterations_per_second": 31648674.39588832
+      },
+      "runtime_peak_working_set_bytes": 10440704,
+      "verified_stdout": "2000000",
+      "check_stderr": {
+        "security_warning_lines": 1,
+        "has_nrq4105": true,
+        "has_nrq3060_error": false,
+        "policy_summary": "nve-policy: mode=advisory source=default security_warnings=1 verified_functions=0 runtime_enforced=0"
+      },
+      "build_stderr": {
+        "security_warning_lines": 1,
+        "has_nrq4105": true,
+        "has_nrq3060_error": false,
+        "policy_summary": "nve-policy: mode=advisory source=default security_warnings=1 verified_functions=0 runtime_enforced=0"
+      },
+      "relative_to_ordinary_unverified": {
+        "build_median_delta_ms": 379.2038000001412,
+        "build_median_ratio": 3.1378746176222183,
+        "check_median_delta_ms": 89.7025999993275,
+        "check_median_ratio": 2.978861867507335,
+        "runtime_median_ratio": 1.0609501807930497,
+        "runtime_median_delta_ms": 1.8151999993278878,
+        "executable_bytes_delta": 0,
+        "optimized_ir_bytes_delta": 0
+      }
+    },
+    "compile_time_analysis": {
+      "source_sha256": "86bfd801a38d8ff4c72d7813495335dd93a639479961b629cc9bf101967d7aa0",
+      "source_lines": 24,
+      "executable_bytes": 137216,
+      "check": {
+        "median_ms": 187.18859999989945,
+        "min_ms": 180.0186999998914,
+        "max_ms": 197.93350000054488,
+        "runs": 7,
+        "peak_working_set_bytes_median": 42450944,
+        "peak_working_set_bytes_max": 42602496
+      },
+      "build": {
+        "median_ms": 802.8610000001208,
+        "min_ms": 765.9413999999742,
+        "max_ms": 810.2520000002187,
+        "runs": 7,
+        "peak_working_set_bytes_median": 70590464,
+        "peak_working_set_bytes_max": 70807552
+      },
+      "optimized_ir": {
+        "nrq_nve_guard_call_sites": 0,
+        "nrq_nve_guard_declarations": 0,
+        "nrq_nve_reject_guard_call_sites": 0,
+        "nve_manifest_markers": 1,
+        "nve_manifest_versions": [
+          5
+        ],
+        "nve_manifest_record_counts": [
+          0
+        ],
+        "nve_module_metadata_nodes": 1,
+        "optimized_ir_bytes": 1501
+      },
+      "runtime": {
+        "median_ms": 27.424300000348012,
+        "min_ms": 23.76520000052551,
+        "max_ms": 72.06870000027266,
+        "runs": 7,
+        "throughput_iterations_per_second": 36464011.84304832
+      },
+      "runtime_peak_working_set_bytes": 10440704,
+      "verified_stdout": "2000000",
+      "check_stderr": {
+        "security_warning_lines": 0,
+        "has_nrq4105": false,
+        "has_nrq3060_error": false,
+        "policy_summary": null
+      },
+      "build_stderr": {
+        "security_warning_lines": 0,
+        "has_nrq4105": false,
+        "has_nrq3060_error": false,
+        "policy_summary": null
+      },
+      "relative_to_ordinary_unverified": {
+        "build_median_delta_ms": 625.4868000005445,
+        "build_median_ratio": 4.526368547410155,
+        "check_median_delta_ms": 141.85819999966043,
+        "check_median_ratio": 4.129427492343161,
+        "runtime_median_ratio": 0.9208440082431436,
+        "runtime_median_delta_ms": -2.3573999997097417,
+        "executable_bytes_delta": 0,
+        "optimized_ir_bytes_delta": 0
+      }
+    },
+    "statically_proven": {
+      "source_sha256": "c3a59754c8db02c8bab79ade7c49c2d08dcc4e05f8bbab048c27d7b51933ef68",
+      "source_lines": 16,
+      "executable_bytes": 137216,
+      "check": {
+        "median_ms": 42.586499999742955,
+        "min_ms": 38.08699999990495,
+        "max_ms": 47.95210000065708,
+        "runs": 7,
+        "peak_working_set_bytes_median": 21090304,
+        "peak_working_set_bytes_max": 21123072
+      },
+      "build": {
+        "median_ms": 166.6083999998591,
+        "min_ms": 163.34329999972397,
+        "max_ms": 169.2139999995561,
+        "runs": 7,
+        "peak_working_set_bytes_median": 37396480,
+        "peak_working_set_bytes_max": 37515264
+      },
+      "optimized_ir": {
+        "nrq_nve_guard_call_sites": 0,
+        "nrq_nve_guard_declarations": 0,
+        "nrq_nve_reject_guard_call_sites": 0,
+        "nve_manifest_markers": 1,
+        "nve_manifest_versions": [
+          5
+        ],
+        "nve_manifest_record_counts": [
+          1
+        ],
+        "nve_module_metadata_nodes": 1,
+        "optimized_ir_bytes": 1890
+      },
+      "runtime": {
+        "median_ms": 29.567700000370678,
+        "min_ms": 27.36209999966377,
+        "max_ms": 77.67320000039035,
+        "runs": 7,
+        "throughput_iterations_per_second": 33820689.46815151
+      },
+      "runtime_peak_working_set_bytes": 10452992,
+      "verified_stdout": "2000000",
+      "check_stderr": {
+        "security_warning_lines": 0,
+        "has_nrq4105": false,
+        "has_nrq3060_error": false,
+        "policy_summary": null
+      },
+      "build_stderr": {
+        "security_warning_lines": 0,
+        "has_nrq4105": false,
+        "has_nrq3060_error": false,
+        "policy_summary": null
+      },
+      "relative_to_ordinary_unverified": {
+        "build_median_delta_ms": -10.765799999717274,
+        "build_median_ratio": 0.9393045888311661,
+        "check_median_delta_ms": -2.743900000496069,
+        "check_median_ratio": 0.9394688773873251,
+        "runtime_median_ratio": 0.9928143793105612,
+        "runtime_median_delta_ms": -0.21399999968707561,
+        "executable_bytes_delta": 0,
+        "optimized_ir_bytes_delta": 389
+      }
+    },
+    "runtime_enforced": {
+      "source_sha256": "fc2a8765e5c9b8fac97d6a845b43096b768b46b43e6e08c00f1ab63d456c57bc",
+      "source_lines": 15,
+      "executable_bytes": 144384,
+      "check": {
+        "median_ms": 38.73400000065885,
+        "min_ms": 37.123000000065076,
+        "max_ms": 49.15609999989101,
+        "runs": 7,
+        "peak_working_set_bytes_median": 21061632,
+        "peak_working_set_bytes_max": 21094400
+      },
+      "build": {
+        "median_ms": 170.0691000005463,
+        "min_ms": 164.91210000003775,
+        "max_ms": 185.7692000003226,
+        "runs": 7,
+        "peak_working_set_bytes_median": 39579648,
+        "peak_working_set_bytes_max": 39645184
+      },
+      "optimized_ir": {
+        "nrq_nve_guard_call_sites": 1,
+        "nrq_nve_guard_declarations": 1,
+        "nrq_nve_reject_guard_call_sites": 0,
+        "nve_manifest_markers": 1,
+        "nve_manifest_versions": [
+          5
+        ],
+        "nve_manifest_record_counts": [
+          1
+        ],
+        "nve_module_metadata_nodes": 1,
+        "optimized_ir_bytes": 3375
+      },
+      "runtime": {
+        "median_ms": 40.996800000357325,
+        "min_ms": 39.147200000115845,
+        "max_ms": 87.67820000048232,
+        "runs": 7,
+        "throughput_iterations_per_second": 24392147.67960631
+      },
+      "runtime_peak_working_set_bytes": 10481664,
+      "verified_stdout": "2000000",
+      "check_stderr": {
+        "security_warning_lines": 0,
+        "has_nrq4105": false,
+        "has_nrq3060_error": false,
+        "policy_summary": null
+      },
+      "build_stderr": {
+        "security_warning_lines": 0,
+        "has_nrq4105": false,
+        "has_nrq3060_error": false,
+        "policy_summary": null
+      },
+      "relative_to_ordinary_unverified": {
+        "build_median_delta_ms": -7.3050999990300625,
+        "build_median_ratio": 0.9588153181294263,
+        "check_median_delta_ms": -6.596399999580171,
+        "check_median_ratio": 0.8544817605945373,
+        "runtime_median_ratio": 1.3765768911874683,
+        "runtime_median_delta_ms": 11.215100000299572,
+        "executable_bytes_delta": 7168,
+        "optimized_ir_bytes_delta": 1874
+      }
+    },
+    "hybrid": {
+      "source_sha256": "b2ffc15b70d5aa418ccd2099a92e4a41a2236f44a5406553a5cc9e2a4d2e4950",
+      "source_lines": 19,
+      "executable_bytes": 144384,
+      "check": {
+        "median_ms": 39.163099999314,
+        "min_ms": 36.526900000353635,
+        "max_ms": 41.386599999896134,
+        "runs": 7,
+        "peak_working_set_bytes_median": 21094400,
+        "peak_working_set_bytes_max": 21118976
+      },
+      "build": {
+        "median_ms": 170.023300000139,
+        "min_ms": 159.3789000007746,
+        "max_ms": 181.2960999995994,
+        "runs": 7,
+        "peak_working_set_bytes_median": 39579648,
+        "peak_working_set_bytes_max": 39645184
+      },
+      "optimized_ir": {
+        "nrq_nve_guard_call_sites": 1,
+        "nrq_nve_guard_declarations": 1,
+        "nrq_nve_reject_guard_call_sites": 0,
+        "nve_manifest_markers": 1,
+        "nve_manifest_versions": [
+          5
+        ],
+        "nve_manifest_record_counts": [
+          2
+        ],
+        "nve_module_metadata_nodes": 1,
+        "optimized_ir_bytes": 3706
+      },
+      "runtime": {
+        "median_ms": 38.650200000120094,
+        "min_ms": 36.958799999410985,
+        "max_ms": 85.91139999953157,
+        "runs": 7,
+        "throughput_iterations_per_second": 25873087.331938587
+      },
+      "runtime_peak_working_set_bytes": 10502144,
+      "verified_stdout": "2000000",
+      "check_stderr": {
+        "security_warning_lines": 0,
+        "has_nrq4105": false,
+        "has_nrq3060_error": false,
+        "policy_summary": null
+      },
+      "build_stderr": {
+        "security_warning_lines": 0,
+        "has_nrq4105": false,
+        "has_nrq3060_error": false,
+        "policy_summary": null
+      },
+      "relative_to_ordinary_unverified": {
+        "build_median_delta_ms": -7.350899999437388,
+        "build_median_ratio": 0.9585571069554932,
+        "check_median_delta_ms": -6.1673000009250245,
+        "check_median_ratio": 0.8639478142506463,
+        "runtime_median_ratio": 1.2977835382145795,
+        "runtime_median_delta_ms": 8.86850000006234,
+        "executable_bytes_delta": 7168,
+        "optimized_ir_bytes_delta": 2205
+      }
+    }
+  }
+}
