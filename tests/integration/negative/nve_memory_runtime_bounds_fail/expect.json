@@ -1,0 +1,19 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 70,
+  "expect_stdout_contains": [
+    "before"
+  ],
+  "expect_stdout_not_contains": [
+    "after"
+  ],
+  "expect_stderr_contains": [
+    "NVE runtime violation: code=NRQ3061",
+    "kind=memory_bounds",
+    "category=out_of_bounds",
+    "obligation=nve-",
+    "function=pick",
+    "location=",
+    "main.nrqba:"
+  ]
+}
