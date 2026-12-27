@@ -1,0 +1,29 @@
+@capability("db.access", "net.connect")
+module main;
+
+import capability;
+
+struct Holder {
+    Capability tok;
+}
+
+@requires("db.access", "net.connect")
+int function run() {
+    var Capability a = acquire("db.access");
+    var Capability n = acquire("net.connect");
+    var Holder h = Holder { tok: a };
+    h.tok = n;
+    if (use(h.tok, "db.access")) {
+        return 1;
+    }
+    var arr = [a];
+    arr[0] = n;
+    if (use(arr[0], "db.access")) {
+        return 2;
+    }
+    return 0;
+}
+
+int function main() {
+    return run();
+}
