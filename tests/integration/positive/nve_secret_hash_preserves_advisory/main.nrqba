@@ -1,0 +1,10 @@
+import secret;
+import hash;
+
+int function main() {
+    var string_owned token = classify("hash-secret" + "-value");
+    let hash.HashDigest digest = sha256_string(token);
+    let string_owned hex = digest_hex(&digest);
+    print(hex);
+    return 0;
+}
