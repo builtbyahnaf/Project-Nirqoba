@@ -1,4 +1,4 @@
-# NVE Semantics (`1.185-beta`)
+# NVE Semantics (`1.189-beta`)
 
 This document defines the syntax, typing, proof states, trust classification,
 abstract evaluation rules and diagnostic contract of NVE verification with
@@ -841,9 +841,87 @@ snapshot is read once.
   replace Phase 6 compile-time provenance. Runtime guards do not add provenance
   metadata to values.
 - Runtime/hybrid `ensure`/`invariant`, `assume`, conditional/operation-form
-  rejection, runtime taint tracking, proof certificates and Phase 8 memory,
-  secret, capability-effect or `budget`/`deadline`/`tmr<T>` integration remain
-  absent. Section 9 and the threat model document durability and fail-closed
-  limits; no universal memory-safety, erasure, termination or liveness claim is
-  made.
+  rejection, runtime taint tracking, proof certificates and Phase 8 secret,
+  capability-effect or `budget`/`deadline`/`tmr<T>` integration remain
+  absent; Phase 8.1 adds only the memory-safety integration described in
+  section 13. Section 9 and the threat model document durability and
+  fail-closed limits; no universal memory-safety, erasure, termination or
+  liveness claim is made.
+
+## 13. Memory safety semantics (Phase 8.1, `1.189-beta`)
+
+Phase 8.1 extends the verification pipeline with an intraprocedural,
+flow-sensitive memory-safety analysis over functions that already carry an NVE
+verification record. It reuses HMMM/CDMM ownership families and Sema's
+borrow/lifetime facts; it does not add a competing ownership model. The full
+rule tables, abstract state and integration points are in
+`docs/nve/MEMORY_SAFETY_INTEGRATION.md`.
+
+### 13.1 Obligations
+
+| Kind | Proven when | Contradicted when | Unproven when | Unsupported when |
+|---|---|---|---|---|
+| `MemoryNullability` | pointer is non-null on this path | pointer is definitely null | pointer may be null; runtime-eligible in runtime/hybrid mode | not applicable |
+| `MemoryBounds` | constant index within known bound | constant index outside known bound | unknown index or unknown capacity; runtime-eligible only with known `static_bound >= 0` | not applicable |
+| `MemoryLifetime` | target object is live at the access; returned pointer outlives frame or is promoted | target is dead/out of scope; escaping borrow/raw pointer | no tracked origin or unknown liveness | pointer-capturing closure |
+| `MemoryOwnership` | move/borrow transfer is valid | use after move or invalid ownership transfer | unverified ownership source | pointer argument to external/unverified or indirect call; unsupported memory statement |
+| `MemoryAliasing` | new address has no other live pointer alias | another live non-moved pointer aliases the same place | unknown aliasing from havoced external calls stays unproven/rejected | not applicable |
+| `MemoryInitialization` | tracked field is initialized before read | tracked field read while uninitialized | not tracked -> no claim | not applicable |
+| `MemoryDeallocation` | release matches family and live object | double release, family mismatch, release of borrow/stack local | unknown pointer origin/family | not applicable |
+| `MemoryPermission` | write goes to mutable storage | write to read-only borrow or immutable binding | write permission unknown | not applicable |
+
+Memory obligations have `contract_scope = "memory"`, `trust = Verified`, stable
+`contract_id` `nve-<fnv1a64>`, and optional `static_bound` (`-1` = unknown).
+Failure categories are `null_dereference`, `out_of_bounds`,
+`use_after_free`, `lifetime_unknown`, `unverified_call`,
+`aliasing_violation`, `uninitialized_read`, `double_free`,
+`release_family_mismatch`, `release_of_borrow`, `release_of_stack_local`,
+`write_to_readonly` and `permission_unknown` (plus related ownership
+categories). Diagnostics are `NRQ3051` (contradicted), `NRQ3050` (unproven)
+and `NRQ3052` (unsupported).
+
+### 13.2 Proof-state and runtime rule
+
+Unknown aliasing, unknown lifetime, unknown bounds and unknown permissions are
+never treated as safe. `Unsupported` is a rejection. Only two cases become
+`RuntimeEnforced`, and only when the function has a `verify runtime` or
+`verify hybrid` block (or a non-static `VerifyStmt`): unproven
+`MemoryNullability`, and unproven `MemoryBounds` with `static_bound >= 0`.
+All other unproven/contradicted/unsupported memory obligations fail
+compilation. A runtime-enforced obligation carries rule `runtime_guard` and
+failure category `null_dereference` or `out_of_bounds`; it is not a proof.
+
+At each protected dereference, index or pointer-member operation, TIR lowering
+emits the obligation markers and, for `RuntimeEnforced`, a
+`nve.runtime_guard` call bound to the same lowered operands:
+`pointer != null` for nullability, or `index >= 0 && index < static_bound` for
+bounds. The condition is evaluated once with the operation's own values; no
+side-effecting expression is evaluated twice. Failure uses the Phase 7
+`nrq_nve_guard` ABI, deterministic `NRQ3061` diagnostic, exit code 70 and no
+cleanup. A function is never silently compiled with an unbound runtime-enforced
+memory obligation. Static `verify` mode rejects even these cases with
+`NRQ3050`.
+
+### 13.3 Scope and interaction with earlier checks
+
+- Sema's tracked-binding, borrow-flow and lifetime checks run before NVE and
+  reject simple nullable dereference, use-after-move, use-after-free, double
+  free, uninitialized field reads, local-address returns and constant
+  fixed-array out-of-range indices. The memory verifier is an additional
+  obligation layer for the NVE-enabled subset; when Sema reports an error the
+  memory verifier does not run, so diagnostics are never masked.
+- External or unverified calls with pointer-like arguments are `Unsupported`
+  (`unverified_call`); verified-call return-borrow summaries propagate origin,
+  alias, capacity and nullability. Unknown indirect calls with pointer
+  arguments are `Unsupported`.
+- Unsupported constructs for memory analysis (destructuring, `switch`,
+  `match`, `goto`, `fallback`, `resolve`, `task_scope`, stream loops,
+  `timeout`, pointer-capturing closures) are rejected as `Unsupported` when
+  they carry memory operations; they are never approximated as safe.
+- `NIRQOBA_MEMORY_STATS=1` prints `NVE-MEMORY-STATS functions=... obligations=...
+  runtime_enforced=... elapsed_ms=...` to stderr for diagnostics and
+  benchmarks.
+- No claim is made for concurrency races, type punning, DMA/device memory,
+  inline assembly, universal erasure, termination or liveness. Secrets,
+  capabilities and full resource lifetimes remain outside Phase 8.1.
 
