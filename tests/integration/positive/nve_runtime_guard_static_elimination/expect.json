@@ -9,7 +9,7 @@
     "nrq_nve_guard"
   ],
   "expect_optimized_ir_contains": [
-    "NVE-MANIFEST-V4"
+    "NVE-MANIFEST-V5"
   ],
   "expect_optimized_ir_not_contains": [
     "nrq_nve_guard"

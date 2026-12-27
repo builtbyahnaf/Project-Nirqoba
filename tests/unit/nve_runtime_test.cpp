@@ -309,7 +309,7 @@ TEST(NveRuntimeMode, ManifestV4RoundTripsRuntimeEnforcedState) {
   obligation.location.offset = 10;
   verification.obligations.push_back(obligation);
   const std::string manifest = nve::encode_manifest({verification});
-  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V4|", 0) == 0);
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V5|", 0) == 0);
   ASSERT_TRUE(manifest.find("|runtime_enforced|capability|runtime_guard|") !=
               std::string::npos);
   std::vector<nve::Obligation> decoded;
@@ -322,7 +322,7 @@ TEST(NveRuntimeMode, ManifestV4RoundTripsRuntimeEnforcedState) {
   ASSERT_EQ(summary.runtime_enforced, 1u);
   ASSERT_EQ(summary.proven, 0u);
   std::string stale = manifest;
-  const std::size_t version = stale.find("NVE-MANIFEST-V4");
+  const std::size_t version = stale.find("NVE-MANIFEST-V5");
   ASSERT_TRUE(version != std::string::npos);
   stale.replace(version, 15, "NVE-MANIFEST-V3");
   ASSERT_FALSE(nve::decode_manifest(stale, decoded));

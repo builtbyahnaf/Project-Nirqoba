@@ -8,11 +8,11 @@
   "expect_stdout": "3\n",
   "expect_ir_contains": [
     "nrq_nve_guard",
-    "NVE-MANIFEST-V4"
+    "NVE-MANIFEST-V5"
   ],
   "expect_optimized_ir_contains": [
     "nrq_nve_guard",
-    "NVE-MANIFEST-V4"
+    "NVE-MANIFEST-V5"
   ],
   "expect_stderr_not_contains": [
     "error[NRQ305"

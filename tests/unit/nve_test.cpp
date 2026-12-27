@@ -501,7 +501,7 @@ TEST(NveVerificationIR, ManifestRoundTripPreservesEveryField) {
   verification.obligations = {first, second};
 
   const std::string manifest = encode_manifest({verification});
-  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V4|", 0) == 0);
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V5|", 0) == 0);
   ASSERT_TRUE(manifest.find('\n') == std::string::npos);
 
   std::vector<Obligation> decoded;
@@ -2158,7 +2158,7 @@ TEST(NveVerificationIR, RejectKindRoundTripsAndManifestsUseV4) {
   verification.obligations.push_back(obligation);
 
   const std::string manifest = encode_manifest({verification});
-  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V4|", 0) == 0);
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V5|", 0) == 0);
   ASSERT_TRUE(manifest.find("|main|main|1|reject|proven|") !=
               std::string::npos);
   std::vector<Obligation> decoded;
@@ -2615,7 +2615,7 @@ TEST(NveRejection, TirMarkersManifestAndTamperingForReject) {
   ASSERT_FALSE(diag.has_errors());
 
   const std::string manifest = encode_manifest(program->verifications());
-  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V4|", 0) == 0);
+  ASSERT_TRUE(manifest.rfind("NVE-MANIFEST-V5|", 0) == 0);
   ASSERT_TRUE(manifest.find("|main|main|1|reject|proven|") !=
               std::string::npos);
 

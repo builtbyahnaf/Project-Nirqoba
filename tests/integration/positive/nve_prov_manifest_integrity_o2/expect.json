@@ -4,11 +4,11 @@
   "expect_exit": 0,
   "expect_ir_contains": [
     "!nirqoba.nve",
-    "NVE-MANIFEST-V4",
+    "NVE-MANIFEST-V5",
     "|main|main|1|assert|proven|"
   ],
   "expect_ir_counts": {
-    "NVE-MANIFEST-V4": 1,
+    "NVE-MANIFEST-V5": 1,
     "|main|main|1|assert|proven|": 1
   },
   "expect_stderr_not_contains": [

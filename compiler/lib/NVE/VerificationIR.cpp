@@ -11,7 +11,8 @@ namespace nve {
 
 namespace {
 
-constexpr const char* kManifestVersion = "NVE-MANIFEST-V4";
+// V5 appends the Phase 8.1 memory obligation kinds and the static_bound field.
+constexpr const char* kManifestVersion = "NVE-MANIFEST-V5";
 
 bool is_unreserved(unsigned char c) {
   return std::isalnum(c) != 0 || c == '_' || c == '.' || c == '-';
@@ -125,6 +126,14 @@ std::string obligation_kind_name(ObligationKind kind) {
     case ObligationKind::Ensure: return "ensure";
     case ObligationKind::Invariant: return "invariant";
     case ObligationKind::Reject: return "reject";
+    case ObligationKind::MemoryNullability: return "memory_nullability";
+    case ObligationKind::MemoryBounds: return "memory_bounds";
+    case ObligationKind::MemoryLifetime: return "memory_lifetime";
+    case ObligationKind::MemoryOwnership: return "memory_ownership";
+    case ObligationKind::MemoryAliasing: return "memory_aliasing";
+    case ObligationKind::MemoryInitialization: return "memory_initialization";
+    case ObligationKind::MemoryDeallocation: return "memory_deallocation";
+    case ObligationKind::MemoryPermission: return "memory_permission";
   }
   return "assert";
 }
@@ -153,6 +162,14 @@ bool parse_obligation_kind(const std::string& text, ObligationKind& kind) {
   if (text == "ensure") { kind = ObligationKind::Ensure; return true; }
   if (text == "invariant") { kind = ObligationKind::Invariant; return true; }
   if (text == "reject") { kind = ObligationKind::Reject; return true; }
+  if (text == "memory_nullability") { kind = ObligationKind::MemoryNullability; return true; }
+  if (text == "memory_bounds") { kind = ObligationKind::MemoryBounds; return true; }
+  if (text == "memory_lifetime") { kind = ObligationKind::MemoryLifetime; return true; }
+  if (text == "memory_ownership") { kind = ObligationKind::MemoryOwnership; return true; }
+  if (text == "memory_aliasing") { kind = ObligationKind::MemoryAliasing; return true; }
+  if (text == "memory_initialization") { kind = ObligationKind::MemoryInitialization; return true; }
+  if (text == "memory_deallocation") { kind = ObligationKind::MemoryDeallocation; return true; }
+  if (text == "memory_permission") { kind = ObligationKind::MemoryPermission; return true; }
   return false;
 }
 
@@ -232,7 +249,8 @@ std::string encode_obligation_record(const Obligation& obligation) {
       << "|" << (obligation.reachable ? "1" : "0")
       << "|" << percent_encode(obligation.contract_id)
       << "|" << percent_encode(obligation.contract_scope)
-      << "|" << trust_classification_name(obligation.trust);
+      << "|" << trust_classification_name(obligation.trust)
+      << "|" << obligation.static_bound;
   return out.str();
 }
 
@@ -308,9 +326,11 @@ bool decode_manifest(const std::string& manifest,
     const std::string record = records.substr(
         start, semicolon == std::string::npos ? std::string::npos : semicolon - start);
     const std::vector<std::string> fields = split_fields(record);
-    // O + 23 fields = 24 entries (V2 added contract identity, scope and trust;
-    // V3 adds the reject obligation kind without changing the field layout).
-    if (fields.size() != 24 || fields[0] != "O") return false;
+    // O + 24 fields = 25 entries (V2 added contract identity, scope and trust;
+    // V3 added the reject obligation kind without changing the field layout;
+    // V4 added the RuntimeEnforced state; V5 adds the memory obligation kinds
+    // and the static_bound field at the end).
+    if (fields.size() != 25 || fields[0] != "O") return false;
     Obligation obligation;
     obligation.function_symbol = percent_decode(fields[1]);
     obligation.function_name = percent_decode(fields[2]);
@@ -340,6 +360,11 @@ bool decode_manifest(const std::string& manifest,
     obligation.contract_id = percent_decode(fields[21]);
     obligation.contract_scope = percent_decode(fields[22]);
     if (!parse_trust_classification(fields[23], obligation.trust)) return false;
+    try {
+      obligation.static_bound = std::stoll(fields[24]);
+    } catch (...) {
+      return false;
+    }
     obligations.push_back(obligation);
     ++decoded_count;
     if (semicolon == std::string::npos) break;
