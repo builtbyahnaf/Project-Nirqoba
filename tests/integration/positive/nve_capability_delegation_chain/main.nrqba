@@ -1,0 +1,27 @@
+@capability("db.access", "net.connect")
+module main;
+
+import capability;
+
+@requires("db.access")
+bool function check_db(Capability tok) {
+    return use(tok, "db.access");
+}
+
+@requires("db.access", "net.connect")
+int function run() {
+    var Capability a = acquire("db.access");
+    var Capability n = acquire("net.connect");
+    var Capability narrowed = attenuate(a, "db.access");
+    var Capability revoked = revoke(n);
+    var bool ok = check_db(a) && check_db(narrowed);
+    if (ok) {
+        print("chain_ok");
+        return 0;
+    }
+    return 1;
+}
+
+int function main() {
+    return run();
+}

@@ -1,0 +1,14 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "chain_ok\n",
+  "expect_stderr_not_contains": [
+    "error[",
+    "NRQ3063",
+    "NRQ4111",
+    "NVE runtime violation"
+  ]
+}
