@@ -1,0 +1,15 @@
+{
+  "mode": "build_and_run",
+  "args": ["-O2"],
+  "expect_exit": 0,
+  "expect_stdout": "0\n0\n7\n",
+  "expect_stderr": "NRQ_NVE: Operation rejected.\n",
+  "expect_stderr_not_contains": [
+    "NRQ3061",
+    "NVE runtime violation",
+    "runtime-secret-token",
+    "main.nrqba",
+    "value < 0",
+    "-5"
+  ]
+}

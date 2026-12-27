@@ -1,0 +1,17 @@
+import secret;
+
+int function check(int value) {
+    reject runtime { forbid value < 0; }
+    return value;
+}
+
+int function main() {
+    var string_owned token = classify("runtime-secret-token" + "");
+    let int length = token.length;
+    if (length > 0) {
+        print(0);
+    }
+    print(check(-5));
+    print(check(7));
+    return 0;
+}
