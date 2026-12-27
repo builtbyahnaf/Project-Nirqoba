@@ -1,4 +1,4 @@
-# NVE Architecture (`1.193-beta`)
+# NVE Architecture (`1.197-beta`)
 
 This document describes how Nirqoba Verified Execution (NVE) is integrated
 into the compiler. It covers NVE Phase 5 (`1.171-beta`), the `1.175-beta`
@@ -291,11 +291,13 @@ The public model exposes:
   `FilesystemInput`, `DatabaseResult`, `Environment`, `ExternalLibrary`,
   `Ffi`, `Secret`, `SerializedData`, `ProcessOutput`, `Unknown` and
   `All`.
-- **Sink/render contexts** (`ContextMask`, 16): `SqlSyntax`, `SqlIdentifier`,
+- **Sink/render contexts** (`ContextMask`, 18): `SqlSyntax`, `SqlIdentifier`,
   `SqlValue`, `HtmlText`, `HtmlAttribute`, `JavaScript`,
   `ShellArgument`, `ProcessProgram`, `FilesystemPath`,
-  `NetworkDestination`, `NetworkQuery`, `NetworkPath`, `Deserialization`,
-  `DynamicCode`, `AuthBoundary` and `MemoryIndex`.
+  `NetworkDestination`, `NetworkQuery`, `Deserialization`,
+  `DynamicCode`, `AuthBoundary`, `MemoryIndex`, `NetworkPath`,
+  `ResourceBudget` (modeled sleep/resource sinks) and `SecretDisclosure`
+  (`1.197-beta`; explicit classified-secret exposure).
 - **Symbolic trust/requirements**: `TrustFormula` (`Always`,
   `Impossible`, `Params`), and a per-context `Requirement`
   (unconditional, unsatisfiable, or an AND/OR combination of parameter
@@ -576,6 +578,48 @@ obligations, metadata, or diagnostics.
   `docs/nve/MEMORY_SAFETY_INTEGRATION.md` for full semantics, threat model,
   and Phase 8 boundary.
 
+### Secret handling (Phase 8.2, `1.197-beta`)
+
+Phase 8.2 extends the existing provenance engine and standard library rather
+than adding a language feature. `lib/std/secret.nrqba` provides
+`secret.classify<T>`, `secret.declassify<T>`, `secret.require_public<T>`
+and `secret.redact`. Their runtime bodies are identity or constant
+`"[REDACTED]"`; the compiler catalog attaches special contracts:
+
+- `classify` sets `Origin::Secret`, marks the value sensitive and installs an
+  unsatisfiable `Context::SecretDisclosure` requirement recursively over
+  nested aggregate fields; `is_secret_value` checks origin, requirement and
+  fields. `declassify` clears only the secret origin/requirement (retaining
+  independent untrusted origins), `redact` is a constant, and
+  `require_public` reports `NRQ3062` when the value is still classified.
+- `Context::SecretDisclosure` is bit 17 of the 18-entry context mask.
+  Catalog sinks for console/log output, filesystem/file writes, HTTP/TLS/
+  network output, process program/argv/environment/stdin, terminal output and
+  FFI calls check it. Reviewed pointer/aggregate mutations (including HTTP
+  `set_header`/`add_header`/`add_query` and `headers.set`/`add`) propagate
+  secret provenance into receivers so later sends remain checked.
+  `env.get` is a secret source when the variable name contains `SECRET`,
+  `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `PRIVATE`.
+- Propagation uses the existing algebra (joins, function summaries, cross-module
+  declarations, closures, branches/loops, containers, aliases, FFI).
+  Context-specific sanitizers preserve `SecretDisclosure`; transforms such as
+  hashing, concatenation and serialization do not declassify. Under the default
+  policy a confirmed disclosure is `NRQ4110`; under `enforce` it is
+  `NRQ3060` with an explicit-disclosure hint. `--ignore-warnings` hides only
+  human Warning output; analysis, JSON records, errors and `NRQ3062` remain
+  unchanged. No runtime metadata, guard or allocation is emitted by secret
+  analysis.
+- Sensitive storage reuses `memory.secure_allocate<T>`,
+  `memory.secure_zero` and `memory.secure_release` (Sema/HMMM ownership and
+  cleanup unchanged). Windows uses `SecureZeroMemory`; the Linux runtime uses
+  a volatile byte loop followed by a `seq_cst` fence. `secure_release`
+  zeroes the allocator-tracked byte range before deallocation. Optimized-IR
+  fixtures verify that explicit zeroize/release calls survive `-O2` and
+  `-O2 --ipo=aggressive`, including dead-store probes; no universal erasure
+  claim is made because copies, registers, stack spills, allocator caches,
+  temporaries, unmodeled libraries, the OS and hardware remain outside the
+  model. See `docs/nve/SECRET_HANDLING_DESIGN.md`.
+
 ### Verification IR (`compiler/include/nirqoba/NVE/VerificationIR.h`, `lib/NVE/VerificationIR.cpp`)
 
 Stage-independent records and a canonical manifest:
@@ -742,6 +786,13 @@ Stage-independent records and a canonical manifest:
   dependencies, invalidated when those change, and marked unusable when a
   contract or invariant is not proven on every return; no stale summary is
   trusted across a change.
+- **Secret classification is not erasure or whole-program security.**
+  `secret.classify` is an opt-in compile-time provenance fact. It carries no
+  runtime metadata or secret-specific guard, does not encrypt or constant-time
+  protect data, and does not move ordinary strings/values into secure storage.
+  Explicit secure allocation/zeroization clears the tracked allocation only;
+  copies, aliases, registers, stack spills, allocator caches, temporaries and
+  unmodeled external code remain outside the guarantee.
 - **Compile-time provenance soundness.** A value is safe in a context only
   when every reaching path either originates from a trusted/constant value or
   carries the reviewed sanitizer guarantee for that exact context. Unknown,
@@ -758,7 +809,7 @@ Stage-independent records and a canonical manifest:
   compiler/runtime architecture and the Windows x64 target are unchanged. No
   external-language workaround is used.
 
-## Not present in `1.193-beta`
+## Not present in `1.197-beta`
 
 `verify runtime` and `verify hybrid` exist for `require`, `assert` and
 `reject` only; runtime/hybrid `ensure` and `invariant`, `assume`,
@@ -784,18 +835,24 @@ JSON/TOML/archive/compression/SPIR-V decoders and dynamic code is checked at
 real GPU shader compilation. TLS custom-CA configuration is not modeled as an
 authentication decision.
 
-**Phase 8 boundary (`1.189-beta`).** Phase 8.1 (`1.189-beta`) now implements
+**Phase 8 boundary (`1.197-beta`).** Phase 8.1 (`1.189-beta`) implements
 memory-safety verification integrated with HMMM/CDMM ownership, borrowing,
 lifetimes, bounds, aliasing, initialization, deallocation, and permission
-checks for the verified subset. This memory-safety verification is bounded;
-it does not claim universal memory safety, erasure, termination, or liveness.
-The secret and resource lifetime subsystems, capability/effect integration, and
-first-class `budget`, `deadline`, and `tmr<T>` constructs remain unimplemented
-and documented only (their required integration points are recorded in
-`docs/nve/MEMORY_SAFETY_INTEGRATION.md`). `1.193-beta` adds the compiler
-policy, advisories and fixed rejection event without changing manifest V5 or
-the fatal guard ABI. Native Linux validation for `1.189-beta` and
-`1.193-beta` is deferred in `TODO_FOR_LINUX.md`; Windows x64 is the only
-validated target (`RelWithDebInfo` and `Release`; `1.189-beta` regression in
-`reports/nve-1.189-beta.md`, `1.193-beta` in `reports/nve-1.193-beta.md`),
-and macOS remains out of scope.
+checks for the verified subset. Phase 8.2 (`1.197-beta`) adds opt-in secret
+classification, compile-time secret-flow disclosure analysis, the
+`secret.require_public` guarantee and explicit documentation/tests for the
+existing secure allocation/zeroization API. These mechanisms are bounded and
+do not claim universal memory safety, universal secret erasure, constant-time
+execution, complete leakage prevention, termination, or liveness. The resource
+lifetime subsystem, capability/effect integration and first-class `budget`,
+`deadline` and `tmr<T>` constructs remain unimplemented and documented only
+(their required integration points are recorded in
+`docs/nve/MEMORY_SAFETY_INTEGRATION.md`). `1.193-beta` added the compiler
+policy, advisories and fixed rejection event; `1.195-beta` added
+`--ignore-warnings`; `1.197-beta` adds secret handling without changing
+manifest V5 or the runtime guard ABI. Native Linux validation for
+`1.189-beta` through `1.197-beta` is deferred in `TODO_FOR_LINUX.md`;
+Windows x64 is the only validated target (`RelWithDebInfo` and `Release`;
+reports `reports/nve-1.189-beta.md`, `reports/nve-1.193-beta.md`,
+`reports/nve-1.195-beta.md` and `reports/nve-1.197-beta.md`), and macOS
+remains out of scope.
