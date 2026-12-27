@@ -737,6 +737,7 @@ StmtPtr clone_statement(const Stmt& source, const Substitution& substitution) {
         VerifyClause copy;
         copy.kind = clause.kind;
         copy.scope = clause.scope;
+        copy.mode = clause.mode;
         copy.location = clause.location;
         copy.condition_location = clause.condition_location;
         copy.source_text = clause.source_text;
@@ -745,6 +746,7 @@ StmtPtr clone_statement(const Stmt& source, const Substitution& substitution) {
       }
       auto cloned = std::make_unique<VerifyStmt>(location, std::move(clauses));
       cloned->set_standalone_reject(verify.is_standalone_reject());
+      cloned->set_mode(verify.mode());
       return cloned;
     }
     case Stmt::Kind::Expression:

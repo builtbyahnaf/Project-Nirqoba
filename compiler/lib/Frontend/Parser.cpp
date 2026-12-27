@@ -4757,6 +4757,17 @@ unique_ptr<BlockStmt> Parser::parse_block() {
 
 StmtPtr Parser::parse_verify() {
   const Token keyword = advance();  // `verify`
+  VerifyMode mode = VerifyMode::Static;
+  if (check(TokenKind::Identifier) &&
+      (peek().text == "runtime" || peek().text == "hybrid")) {
+    mode = peek().text == "runtime" ? VerifyMode::Runtime : VerifyMode::Hybrid;
+    advance();
+  }
+  if (!check(TokenKind::LBrace)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected '{' after '" + keyword.text + "'");
+    return make_unique<VerifyStmt>(keyword.location, std::vector<VerifyClause>{});
+  }
   const Token open = advance();     // `{`
   std::vector<VerifyClause> clauses;
   bool saw_error = false;
@@ -4866,6 +4877,7 @@ StmtPtr Parser::parse_verify() {
 
       VerifyClause clause;
       clause.kind = clause_kind;
+      clause.mode = mode;
       clause.location = clause_keyword.location;
       clause.condition_location = start_token.location;
       const std::size_t start_offset = start_token.location.offset;
@@ -4923,11 +4935,28 @@ StmtPtr Parser::parse_verify() {
              "a verify block must contain at least one clause ('require', "
              "'assert', 'ensure', 'invariant', or 'reject')");
   }
-  return make_unique<VerifyStmt>(keyword.location, move(clauses));
+  auto statement = make_unique<VerifyStmt>(keyword.location, move(clauses));
+  statement->set_mode(mode);
+  return statement;
 }
 
 StmtPtr Parser::parse_reject() {
   const Token keyword = advance();  // `reject`
+  VerifyMode mode = VerifyMode::Static;
+  if (check(TokenKind::Identifier) &&
+      (peek().text == "runtime" || peek().text == "hybrid")) {
+    mode = peek().text == "runtime" ? VerifyMode::Runtime : VerifyMode::Hybrid;
+    advance();
+  }
+  if (!check(TokenKind::LBrace)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected '{' after '" + keyword.text + "'");
+    auto empty = make_unique<VerifyStmt>(keyword.location,
+                                         std::vector<VerifyClause>{});
+    empty->set_standalone_reject(true);
+    empty->set_mode(mode);
+    return empty;
+  }
   const Token open = advance();     // `{`
   std::vector<VerifyClause> clauses;
   bool saw_error = false;
@@ -5018,6 +5047,7 @@ StmtPtr Parser::parse_reject() {
 
     VerifyClause clause;
     clause.kind = VerifyClauseKind::Reject;
+    clause.mode = mode;
     clause.location = clause_keyword.location;
     clause.condition_location = start_token.location;
     const std::size_t start_offset = start_token.location.offset;
@@ -5053,6 +5083,7 @@ StmtPtr Parser::parse_reject() {
   }
   auto statement = make_unique<VerifyStmt>(keyword.location, move(clauses));
   statement->set_standalone_reject(true);
+  statement->set_mode(mode);
   return statement;
 }
 
@@ -5067,49 +5098,26 @@ StmtPtr Parser::parse_statement() {
   // A copy: a nested generic in the statement can split `>>` and grow tokens_.
   const Token token = peek();
 
-  // `verify { ... }` is a strict static verification scope. `verify` stays a
-  // contextual keyword: any other use of the identifier is parsed as before.
+  // `verify { ... }` is a verification scope. `verify runtime|hybrid { ... }`
+  // opt into dynamic enforcement for unresolved clauses; `verify` stays a
+  // contextual keyword for ordinary identifiers.
   if (check(TokenKind::Identifier) && token.text == "verify") {
     const Token& next = peek(1);
     if (next.kind == TokenKind::LBrace) return parse_verify();
     if (next.kind == TokenKind::Identifier &&
-        (next.text == "runtime" || next.text == "hybrid")) {
-      const Token keyword = advance();
-      const Token mode = advance();
-      error_at(mode, diag::kUnsupportedVerifyMode,
-               "'verify " + mode.text +
-                   "' is not available in NVE 1.171-beta; strict static "
-                   "'verify { ... }' is the only verification scope");
-      if (check(TokenKind::LBrace)) {
-        // Skip the unsupported block without parsing its clauses: a runtime or
-        // hybrid block has a grammar of its own, so parsing it as statements
-        // would only bury the single NRQ2022 diagnostic under syntax errors.
-        int depth = 0;
-        do {
-          if (check(TokenKind::LBrace)) {
-            ++depth;
-          } else if (check(TokenKind::RBrace)) {
-            --depth;
-          }
-          advance();
-        } while (depth > 0 && !check(TokenKind::EndOfFile));
-      } else {
-        synchronize();
-      }
-      (void)keyword;
-      return nullptr;
-    }
+        (next.text == "runtime" || next.text == "hybrid"))
+      return parse_verify();
   }
-  // `reject { forbid P; ... }` is a standalone static rejection block.
-  // `reject runtime|hybrid { ... }` and conditional `reject <expr> if ...`
-  // forms are rejected explicitly with NRQ2022; `reject` stays contextual for
-  // ordinary identifiers that are not followed by a rejection form.
+  // `reject { forbid P; ... }` and `reject runtime|hybrid { ... }` are
+  // standalone rejection blocks. Conditional and operation-form rejection
+  // remain unsupported with one explicit NRQ2022.
   if (check(TokenKind::Identifier) && token.text == "reject") {
     const Token& next = peek(1);
     if (next.kind == TokenKind::LBrace) return parse_reject();
     const bool mode_form =
         next.kind == TokenKind::Identifier &&
         (next.text == "runtime" || next.text == "hybrid");
+    if (mode_form && peek(2).kind == TokenKind::LBrace) return parse_reject();
     const bool other_form = next.kind == TokenKind::Identifier && !mode_form;
     if (mode_form || other_form) {
       const Token keyword = advance();
@@ -5117,13 +5125,13 @@ StmtPtr Parser::parse_statement() {
       if (mode_form) {
         error_at(form, diag::kUnsupportedVerifyMode,
                  "'reject " + form.text +
-                     "' is not available in NVE 1.171-beta; rejection is "
-                     "strictly static: use 'reject { forbid P; }' or "
-                     "'verify { reject P; }' inside ordinary control flow");
+                     "' requires a block: use 'reject " + form.text +
+                     " { forbid P; ... }' for runtime rejection; conditional "
+                     "or operation-form rejection is not available");
       } else {
         error_at(keyword, diag::kUnsupportedVerifyMode,
                  "standalone rejection accepts only 'reject { forbid P; ... }' "
-                 "in NVE 1.171-beta; conditional or operation-form rejection is "
+                 "in NVE 1.185-beta; conditional or operation-form rejection is "
                  "not available, use 'verify { reject P; }' inside an ordinary "
                  "'if' statement");
       }
@@ -7546,6 +7554,15 @@ string_view binary_op_spelling(BinaryOp op) {
     case BinaryOp::LogicalOr: return "||";
   }
   return "?";
+}
+
+const char* verify_mode_spelling(VerifyMode mode) {
+  switch (mode) {
+    case VerifyMode::Static: return "static";
+    case VerifyMode::Runtime: return "runtime";
+    case VerifyMode::Hybrid: return "hybrid";
+  }
+  return "static";
 }
 
 string_view binding_kind_spelling(BindingKind kind) {

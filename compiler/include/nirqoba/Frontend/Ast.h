@@ -945,6 +945,13 @@ using StmtPtr = std::unique_ptr<Stmt>;
 // never evaluates it at runtime, it only carries the obligation for integrity.
 enum class VerifyClauseKind { Require, Assert, Ensure, Invariant, Reject };
 
+// Enforcement mode of a verification block. Static is the original NVE
+// semantics: every clause must be proven at compile time. Runtime and hybrid
+// lower unresolved clauses to deterministic runtime guards; hybrid still
+// eliminates guards whenever static analysis proves the clause.
+enum class VerifyMode { Static, Runtime, Hybrid };
+const char* verify_mode_spelling(VerifyMode mode);
+
 // The contract context Sema assigns to a clause. `Ensure` is always
 // `FunctionScope`; `Invariant` becomes `ScopedBlock` in a nested block,
 // `Loop` when written directly in a loop body, and `ObjectState` at the top
@@ -960,6 +967,7 @@ enum class VerifyClauseScope {
 struct VerifyClause {
   VerifyClauseKind kind = VerifyClauseKind::Assert;
   VerifyClauseScope scope = VerifyClauseScope::FunctionScope;
+  VerifyMode mode = VerifyMode::Static;
   ExprPtr condition;
   SourceLocation location;
   SourceLocation condition_location;
@@ -979,9 +987,13 @@ class VerifyStmt : public Stmt {
   bool is_standalone_reject() const { return standalone_reject_; }
   void set_standalone_reject(bool value) { standalone_reject_ = value; }
 
+  VerifyMode mode() const { return mode_; }
+  void set_mode(VerifyMode mode) { mode_ = mode; }
+
  private:
   std::vector<VerifyClause> clauses_;
   bool standalone_reject_ = false;
+  VerifyMode mode_ = VerifyMode::Static;
 };
 
 class BlockStmt : public Stmt {

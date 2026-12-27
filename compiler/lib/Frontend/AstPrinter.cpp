@@ -542,7 +542,10 @@ class Printer {
         const auto& verify = static_cast<const VerifyStmt&>(statement);
         const bool standalone_reject = verify.is_standalone_reject();
         indent();
-        out_ << (standalone_reject ? "reject\n" : "verify\n");
+        out_ << (standalone_reject ? "reject" : "verify");
+        if (verify.mode() != VerifyMode::Static)
+          out_ << " " << verify_mode_spelling(verify.mode());
+        out_ << "\n";
         ++depth_;
         for (const VerifyClause& clause : verify.clauses()) {
           indent();
