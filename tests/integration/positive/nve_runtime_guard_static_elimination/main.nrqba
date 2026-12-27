@@ -1,0 +1,7 @@
+int function main() {
+    int x = 5;
+    verify runtime { assert x == 5; }
+    verify hybrid { require x > 0; }
+    print(x);
+    return 0;
+}
