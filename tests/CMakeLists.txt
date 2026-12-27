@@ -20,6 +20,7 @@ add_executable(nirqoba_unit_tests
   unit/comptime_tir_test.cpp
   unit/diagnostics_test.cpp
   unit/nve_test.cpp
+  unit/nve_runtime_test.cpp
   unit/gc_test.cpp
   unit/gc_representation_test.cpp
   unit/gc_representation_reuse_test.cpp
