@@ -5,6 +5,6 @@
   ],
   "expect_ir_contains": [
     "!nirqoba.nve",
-    "NVE-MANIFEST-V3"
+    "NVE-MANIFEST-V4"
   ]
 }

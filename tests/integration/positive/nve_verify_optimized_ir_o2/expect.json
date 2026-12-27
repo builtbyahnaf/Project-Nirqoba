@@ -5,9 +5,9 @@
   ],
   "expect_optimized_ir_contains": [
     "!nirqoba.nve",
-    "NVE-MANIFEST-V3"
+    "NVE-MANIFEST-V4"
   ],
   "expect_optimized_ir_counts": {
-    "NVE-MANIFEST-V3": 1
+    "NVE-MANIFEST-V4": 1
   }
 }
