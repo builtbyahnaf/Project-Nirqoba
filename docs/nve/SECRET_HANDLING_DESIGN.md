@@ -34,8 +34,7 @@ The design follows the NVE principles:
 ## 2. Classification and declassification API
 
 The opt-in surface is the standard-library module `lib/std/secret.nrqba`,
-imported with `import secret;` or `import secret;` in the usual module
-style. Four generic functions are recognized by the provenance catalog:
+imported with `import secret;` in the usual module style. Four generic functions are recognized by the provenance catalog:
 
 | Function | Runtime body | Compile-time meaning |
 |---|---|---|

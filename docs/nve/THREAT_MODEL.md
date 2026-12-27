@@ -1,4 +1,4 @@
-# NVE Threat Model (`1.193-beta`)
+# NVE Threat Model (`1.197-beta`)
 
 This document states what NVE `1.193-beta` protects, what it explicitly does
 not protect, and the assumptions behind the static verification, contract,
@@ -250,7 +250,9 @@ diagnostics.
 
 - Phase 8.1 is a safety-checking layer, not a sandbox. It does not claim
   universal memory safety, universal erasure, termination or liveness.
-- Not implemented in `1.193-beta`: secrets/zeroization, capability/effect
+- Not implemented in `1.193-beta` (and still absent after `1.197-beta`
+  Phase 8.2, which adds only compile-time secret classification/propagation and
+  tests the existing secure allocation/zeroization API): capability/effect
   systems, resource/`budget`/`deadline`/`tmr<T>` integration, NCA/Altair tool
   implementations, source-level unchecked/opt-out scopes and per-module policy
   overrides.
@@ -273,6 +275,36 @@ diagnostics.
   `benchmarks/nve/results-memory-1.189-beta.json`): `statically_proven` emits
   0 guard calls (0-byte delta vs unverified, `runtime_enforced=0`);
   `runtime_guarded` emits 1 guard call (+7168 bytes, run ratio 1.3264).
+
+## Secret-handling threats and limits (Phase 8.2, `1.197-beta`)
+
+Phase 8.2 adds explicit compile-time secret classification through
+`lib/std/secret.nrqba`, propagates it through the Phase 6 provenance algebra
+and checks reviewed disclosure boundaries using `Context::SecretDisclosure`.
+Sensitive memory reuses the existing `memory.secure_allocate`,
+`memory.secure_zero` and `memory.secure_release` API. Full design rules are
+in `docs/nve/SECRET_HANDLING_DESIGN.md`; qualification numbers and exact
+commands are in `reports/nve-1.197-beta.md`.
+
+| # | Threat / adversarial case | Mitigation / expected outcome | Evidence |
+|---|---|---|---|
+| S1 | A classified secret is printed, written to a file, sent over HTTP/TLS/network, exposed in process arguments/environment/stdin or passed to FFI without a reviewed decision | Reviewed catalog sinks carry `Context::SecretDisclosure`; `advisory` emits `NRQ4110` with risk/recommendation/limits/AI-agent directive and no runtime change; `enforce` fails with `NRQ3060` and an explicit-disclosure hint | `nve_secret_*_advisory`, `negative/nve_secret_enforce_rejects`, `Provenance.cpp` |
+| S2 | A secret is moved through functions, copies, struct/nested aggregate fields, array elements, lists/containers, pointer aliases, struct returns, closures, branches/loops, `string_builder`, JSON documents, hashing/digest rendering, encoding or serialization to bypass classification | Classification is deep-marked and travels through the existing provenance joins, field-sensitive state, pointer target slots, captures and summaries; transforms preserve the disclosure requirement | `nve_secret_prop_function_advisory`, `nve_secret_aggregate_container_advisory`, `nve_secret_nested_aggregate_advisory`, `nve_secret_alias_advisory`, `nve_secret_closure_advisory`, `nve_secret_branch_loop_advisory`, `nve_secret_serialization_advisory`, `nve_secret_hash_preserves_advisory` |
+| S3 | A context-specific sanitizer or transform is mistaken for declassification | `sanitize_value` preserves `SecretDisclosure`; only `secret.declassify` clears secret classification (retaining independent untrusted origins), and `secret.redact` replaces the value with a constant | `nve_secret_sanitize_preserves_advisory`, `nve_secret_declassify_redact_safe` |
+| S4 | A caller asserts a value is public without actually declassifying it, or nests it inside an aggregate | `secret.require_public` reports `NRQ3062` independently of policy, warning filters and `--ignore-warnings`; `is_secret_value` checks origin, requirement and nested fields | `negative/nve_secret_require_public_failure`, `negative/nve_secret_nested_require_public_failure`, `negative/nve_secret_require_public_ignore_warnings` |
+| S5 | Request/document mutation hides secret provenance before a later sink | Reviewed mutation contracts propagate argument provenance into receiver/field storage (HTTP `Request_set_header`, `Request_add_header`, `Request_add_query`, `Headers_set`, `Headers_add` and headers field mutation); sink checks join pointee and target-storage state | `nve_secret_http_mutation_advisory`, `nve_secret_http_headers_field_advisory` |
+| S6 | Unmodeled environment/network/process boundaries bypass classification | `env.get` is modeled as a secret source for names containing `SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `PRIVATE`; TLS write, process stdin timeout and terminal output APIs are modeled disclosure boundaries. This remains name-based/catalog-based, not value inspection | `nve_secret_env_get_advisory`, `nve_secret_tls_write_advisory`, `nve_secret_process_stdin_timeout_advisory`, `Provenance.cpp` |
+| S7 | `--ignore-warnings`, policy settings, JSON output or the fixed rejection event hide or leak secret risk/values | `--ignore-warnings` hides human Warning output only; analysis, JSON records, `NRQ3060`, `NRQ3062` and runtime events stay active. Secret analysis adds no runtime metadata; existing runtime diagnostics/rejection `NRQ_NVE: Operation rejected.` contain no operands or secrets | `nve_secret_ignore_warnings_check`, `nve_secret_ignore_warnings_json`, `negative/nve_secret_ignore_warnings_enforce`, `negative/nve_secret_require_public_ignore_warnings`, `nve_secret_runtime_reject_exact` |
+| S8 | Optimization/LTO removes explicit zeroization or secure release | Runtime zeroization uses `SecureZeroMemory` on Windows (Linux: volatile loop + `seq_cst` fence); `secure_release` zeroes allocator-tracked bytes before deallocation; optimized-IR fixtures require `call void @nrq_memory_secure_zero` and `call void @nrq_memory_secure_release` to survive `-O2 --ipo=aggressive`, even when the buffer is not read | `nve_secret_lifecycle_zeroize`, `nve_secret_early_return_cleanup`, `nve_secret_zeroize_dce`, `benchmarks/nve/results-secret-1.197-beta.json` |
+| S9 | Secret handling is over-claimed as universal erasure, complete leakage prevention, constant-time protection or runtime taint | Documentation explicitly limits guarantees: copies, aliases, registers, stack spills, allocator caches, temporaries, unmodeled libraries, OS and hardware are outside the erasure claim; no encryption/constant-time/enclave guarantee; classification does not change ownership or automatically zero ordinary values; unknown/native code is not inspected | `docs/nve/SECRET_HANDLING_DESIGN.md`, `docs/nve/IMPLEMENTATION_STATUS.md`, `docs/nve/VERIFICATION_MATRIX.md` |
+
+Platform status for Phase 8.2: Windows x64 (`RelWithDebInfo` and
+`Release`) is the only validated target. Native Linux validation is deferred
+in `TODO_FOR_LINUX.md`; the Linux secure-zero implementation exists in
+`runtime/src/allocator_linux.cpp` but is not claimed as tested. Debug is
+unsupported by design (pinned Release-CRT MLIR SDK). NCA and Altair remain
+integration-contract documentation only; their implementations are separate
+repository work.
 
 ## Explicit non-goals and limits
 
@@ -306,7 +338,7 @@ diagnostics.
   wrappers around sinks are only checked through their bodies or conservative
   unknown behavior; the analysis does not claim a complete security policy
   language.
-- **No memory-safety proof in `1.185-beta`; Phase 8.1 adds bounded integration in `1.189-beta`.**
+- **No memory-safety proof in `1.185-beta`; bounded Phase 8.1 and 8.2 integration in `1.189-beta` and `1.197-beta`.**
   Pointer dereferences, dynamic indexing, mutable reference field access,
   object ownership, borrowing, allocation lifetimes and aggregate contents not
   represented as tracked state paths remain unsupported in Phase 5-7 clause
@@ -316,11 +348,17 @@ diagnostics.
   initialization, deallocation or memory-region permissions. In `1.189-beta`,
   Phase 8.1 adds intraprocedural memory-safety verification and TIR-bound
   nullability/static-bounds runtime guards for NVE-enabled functions (see
-  "Memory-safety threats and limits" above). Secret
-  classification/propagation/restricted access/zeroization/lifecycle,
-  least-privilege capabilities/effects, and `budget`/`deadline`/`tmr<T>`
-  resource integration remain absent. No universal memory-safety, erasure,
-  termination or liveness claim is made.
+  "Memory-safety threats and limits" above). In `1.197-beta`, Phase 8.2 adds
+  opt-in compile-time secret classification/disclosure analysis and
+  `secret.require_public` plus qualification of the existing secure
+  allocation/zeroization API (see "Secret-handling threats and limits"
+  above). Secret handling is not universal erasure or complete leakage
+  prevention: ordinary values are not automatically zeroed or protected from
+  copies, registers, spills, allocator caches, temporaries, unmodeled libraries,
+  the OS or hardware, and there is no encryption, constant-time or enclave
+  guarantee. Least-privilege capabilities/effects and
+  `budget`/`deadline`/`tmr<T>` resource integration remain absent. No universal
+  memory-safety, erasure, termination or liveness claim is made.
 - **No deep or arbitrary `old()`.** `old()` is limited to trackable state paths
   at function entry and reads a shallow abstract snapshot; nested `old()`,
   `result` inside `old()`, and copying arbitrary expressions or heap objects are
