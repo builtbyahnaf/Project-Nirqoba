@@ -54,6 +54,7 @@ compiling a source file (see [Platform and Target Report](#platform-and-target-r
 | `--warning-level=<l>` | Minimum displayed warning level: `low` (default), `medium`, `high`. |
 | `--no-warnings` | Disable all warnings. |
 | `--warning-confirm=<m>` | High-severity warning prompt policy: `auto` (default; prompt only on an interactive terminal), `always` (prompt even with redirected/closed stdin), `never` (never prompt). Also accepted as two arguments. |
+| `--nve-policy=<mode>` | NVE provenance reporting policy: `advisory` (default; emit `NRQ4100`–`NRQ4109` security warnings) or `enforce` (fail compilation with `NRQ3060`). Also accepted as `--nve-policy <mode>`. Overrides root manifest `[nve] policy`; does not weaken explicit `verify`/`reject` clauses. |
 | `--verbose` | Print compilation stages and active optimization policies. |
 
 Warning options are accepted by `build`, `run`, `check` and `test`; use
@@ -61,6 +62,44 @@ Warning options are accepted by `build`, `run`, `check` and `test`; use
 codes are validated against the warning catalog and unknown codes are rejected
 as usage errors. Warnings are non-fatal and separate from errors (see
 [warnings.md](../warnings.md)).
+
+### NVE Policy (`--nve-policy`)
+
+Nirqoba Verified Execution (NVE) is opt-in: ordinary code needs no NVE
+annotations, and there is no source-level `unchecked` scope. The compiler-only
+policy applies only to compile-time provenance findings for modeled
+source-to-sensitive-sink flows:
+
+| Mode | Behavior |
+|---|---|
+| `advisory` (default) | Confirmed modeled flows are reported as `NRQ4100`–`NRQ4109` security warnings (category `security`, with risk/recommendation, limits and the AI-agent directive). Compilation continues unless a real error exists; no runtime guard, metadata or verification entry is added. |
+| `enforce` | Confirmed modeled flows are `error[NRQ3060]` and compilation fails closed. No runtime guard is added by the policy. |
+
+Precedence for the provenance reporting policy is: command-line
+`--nve-policy=<mode>` (accepted by `build`, `run`, `check` and `test`) > root
+project manifest `[nve] policy = "advisory" | "enforce"` > built-in default
+`advisory`. Mode names are ASCII case-insensitive. Invalid values are usage
+errors (exit `2`, `NRQ5002`): `invalid NVE policy '<x>'; expected advisory or
+enforce`; a bare `--nve-policy` reports `missing mode after '--nve-policy'`.
+An invalid manifest value fails with `NRQ5011` and the same invalid-policy
+wording.
+
+Policy and warning flags never weaken explicit source guarantees: explicit
+`verify`/`reject` clauses remain enforced in all modes, `--no-warnings` never
+suppresses `NRQ3060` under `enforce` and never converts a warning into an
+error. Security warnings are excluded from interactive High-warning
+confirmation. On a successful human build, stderr prints the policy summary
+when the policy is non-default, `--verbose` is active, or security warnings
+were emitted:
+
+```text
+nve-policy: mode=<advisory|enforce> source=<default|manifest|command-line> security_warnings=<n> verified_functions=<n> runtime_enforced=<n>
+```
+
+The summary is omitted from JSON output and on enforce failures; clean default
+builds stay quiet. A clean advisory build is not a verification claim. See
+`docs/nve/OPT_IN_POLICY.md` for the full contract, warning catalog and coverage
+limits.
 
 ### PGO Runtime Discovery
 
@@ -190,7 +229,7 @@ Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and ar
 | `NRQ1xxx` | Lexer errors (empty source, invalid escapes, unterminated literals, integer overflow) |
 | `NRQ2xxx` | Parser errors (unexpected/missing tokens, unknown types, syntax errors) |
 | `NRQ3xxx` | Semantic, type, generic, trait, visibility, ownership, and borrow-checker errors |
-| `NRQ4xxx` | User-facing warnings (`NRQ4001`–`NRQ4003`, see [warnings.md](../warnings.md)) and TIR verification / MLIR lowering internal/contract errors (error severity, `NRQ4001`–`NRQ4008`) |
+| `NRQ4xxx` | User-facing warnings (`NRQ4001`–`NRQ4003`, security advisories `NRQ4100`–`NRQ4109`, see [warnings.md](../warnings.md)) and TIR verification / MLIR lowering internal/contract errors (error severity, `NRQ4001`–`NRQ4008`) |
 | `NRQ5xxx` | Backend, optimization, PGO, target, object emission, linker, and artifact publication errors |
 
 Warning codes (`warning[NRQ4001]`, `warning[NRQ4002]`, `warning[NRQ4003]`) are
