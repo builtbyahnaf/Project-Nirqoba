@@ -1,0 +1,11 @@
+{
+  "mode": "raw",
+  "args": ["help", "warnings"],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "--ignore-warnings",
+    "Hide warning output for this invocation only",
+    "analysis, errors, JSON and enforcement stay"
+  ],
+  "expect_stderr_not_contains": ["error["]
+}
