@@ -1,0 +1,13 @@
+int function capture_ptr() {
+    verify { assert 1 == 1; }
+    int x = 7;
+    var ptr int p = &x;
+    let read = fn () -> int {
+        return *p;
+    };
+    return read();
+}
+
+int function main() {
+    return capture_ptr();
+}

@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3052",
+  "expect_stderr_contains": [
+    "memory_lifetime obligation 'fn(...) capture 'p'' is unsupported",
+    "failure category: unsupported_expression",
+    "rule: closure_pointer_capture",
+    "capture=p"
+  ]
+}
