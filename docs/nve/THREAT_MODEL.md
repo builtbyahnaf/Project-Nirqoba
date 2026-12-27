@@ -1,16 +1,18 @@
-# NVE Threat Model (`1.197-beta`)
+# NVE Threat Model (`1.202-beta`)
 
 This document states what NVE `1.193-beta` protects, what it explicitly does
 not protect, and the assumptions behind the static verification, contract,
 rejection-policy, provenance/taint, Phase 7 runtime-enforcement, Phase 8.1
-memory-safety and `1.193-beta` opt-in policy/advisory pipeline. The protection
-scope is the NVE Phase 5 milestone (`1.171-beta`), the `1.175-beta`
-compiler-correctness maintenance update, NVE Phase 6 (provenance and taint
-engine) introduced in `1.178-beta`, NVE Phase 6.1 (standard-library sink
-coverage closure) in `1.181-beta`, NVE Phase 7 (runtime enforcement engine) in
-`1.185-beta`, NVE Phase 8.1 (memory-safety integration) in `1.189-beta`, and
-the compiler-only opt-in policy, security advisory catalog and fixed runtime
-rejection event in `1.193-beta`.
+memory-safety, Phase 8.2 secret handling and Phase 8.3 capability security
+pipeline. The protection scope is the NVE Phase 5 milestone (`1.171-beta`),
+the `1.175-beta` compiler-correctness maintenance update, NVE Phase 6
+(provenance and taint engine) introduced in `1.178-beta`, NVE Phase 6.1
+(standard-library sink coverage closure) in `1.181-beta`, NVE Phase 7
+(runtime enforcement engine) in `1.185-beta`, NVE Phase 8.1 (memory-safety
+integration) in `1.189-beta`, the compiler-only opt-in policy, security
+advisory catalog and fixed runtime rejection event in `1.193-beta`, Phase
+8.2 secret handling in `1.197-beta`, and Phase 8.3 capability security in
+`1.202-beta`.
 
 ## Scope
 
@@ -62,7 +64,9 @@ an NVE verification record (verify clauses). It appends eight `memory_*`
 obligation kinds and the `static_bound` field in `NVE-MANIFEST-V5` (25 fields
 total, appending after the V4 24-field record) and binds eligible
 runtime-enforced nullability and static-bounds guards directly to the
-protected TIR operations. Secret/erasure, capability/effect and
+protected TIR operations. Secret/erasure was added in Phase 8.2
+(`1.197-beta`) and capability authority checking in Phase 8.3
+(`1.202-beta`); broader effect inference and
 resource/`budget`/`deadline`/`tmr<T>` integration remain absent.
 
 ## Assets
@@ -120,6 +124,16 @@ resource/`budget`/`deadline`/`tmr<T>` integration remain absent.
     `enforce` must not be presented as whole-program security. Only explicit
     supported NVE obligations provide the specific guarantees they state;
     compilation success alone certifies nothing.
+11. **Soundness of capability authorization.** In a capability-active
+    compilation, no non-entry function may perform or delegate a modeled
+    capability-requiring operation outside its module ceiling or declared
+    `@requires`, and no token use may succeed beyond the token's statically
+    guaranteed authority (including attenuated, revoked, unknown, non-token,
+    smuggled, returned, captured or joined values). Unknown external authority
+    must remain conservative (`ffi.call` / `call.unknown`). Capability checks
+    must never add runtime metadata, guards or weaken existing provenance,
+    secret, memory or explicit `verify` behavior, and ordinary unannotated
+    code must remain unaffected.
 
 ## Trust boundaries and adversaries
 
@@ -135,6 +149,7 @@ resource/`budget`/`deadline`/`tmr<T>` integration remain absent.
 | Runtime configuration | Environment variables `NIRQOBA_NVE_CAPABILITIES`, `NIRQOBA_NVE_POLICIES`, `NIRQOBA_NVE_TRUST_BOUNDARIES`, `NIRQOBA_NVE_PROVENANCE`, `NIRQOBA_NVE_MAX_GUARDS`, `NIRQOBA_NVE_DEADLINE_MS` | Deployment configuration can omit lists, be malformed, be changed after startup, name a different label, or set tight/exhausted limits; an attacker may try to make an unconfigured check pass or reset the policy snapshot |
 | Runtime guard and helper ABI | Optimized IR/LLVM, `nrq_nve_guard`, `nrq_nve_reject_guard`, `lib/std/nve.nrqba` helpers, concurrent threads | A compiler optimization/LTO defect could remove or weaken a guard; a program could call a similarly named user function, misuse helper return values, race guard counters or bypass the budget/deadline; a guard is only a clause-point predicate and cannot prevent check-use races on mutable shared memory. The reject guard has no metadata parameters and branches through the compiler-generated safe return path |
 | Runtime diagnostics | Violating guard metadata and process exit | A failure message could leak operand values/secrets, omit the category/obligation/location, run user cleanup unpredictably or produce a non-deterministic exit path |
+| Capability declarations and tokens | `@capability`/`@requires` annotations, `Capability` tokens, catalog operation names, closures/thunks, indirect targets and FFI boundaries | Can attempt to exceed the module ceiling, omit `@requires`, escalate through a declaration, call a requiring callee from an unannotated caller, attenuate upward, use a revoked/empty/unknown/non-token value, smuggle authority through struct fields, containers, returns, captures, alias overwrites, branches or conditional joins, use a computed capability name, call unresolved indirect targets or FFI without the conservative capability, or exploit unmodeled standard-library functions |
 
 Out of scope as adversaries: a malicious compiler binary, tampered toolchain,
 malicious OS/hardware, or a programmer who edits generated IR by hand. The
@@ -306,6 +321,32 @@ unsupported by design (pinned Release-CRT MLIR SDK). NCA and Altair remain
 integration-contract documentation only; their implementations are separate
 repository work.
 
+## Capability security threats and limits (Phase 8.3, `1.202-beta`)
+
+Phase 8.3 adds opt-in least-privilege capability ceilings (`@capability`),
+function requirements (`@requires`), a reviewed operation catalog and
+compile-time `Capability` tokens (`acquire`, `use`, `attenuate`,
+`revoke`) as a second dimension of the Phase 6 provenance engine. Full design
+rules are in `docs/nve/CAPABILITY_SECURITY_DESIGN.md`; qualification
+numbers and exact commands are in `reports/nve-1.202-beta.md`.
+
+| # | Threat / adversarial case | Mitigation / expected outcome | Evidence |
+|---|---|---|---|
+| C1 | A module uses a catalog operation without declaring it in its `@capability` ceiling | Operation authorization reports `NRQ4111` (advisory) or `NRQ3063` (enforce) at the operation site naming operation, capability and ceiling; an unannotated module has an empty ceiling | `negative/nve_capability_missing_ceiling`, `negative/nve_capability_no_ceiling` |
+| C2 | A function performs an operation or calls a requiring callee without `@requires` | Rule 2 checks `c ∈ R(f)` for non-entry functions and names the function, operation/callee and missing `@requires`; transitive chains must declare on every intermediate function | `negative/nve_capability_missing_requires`, `negative/nve_capability_transitive_missing`, `negative/nve_capability_unannotated_caller` |
+| C3 | A declaration claims authority above the module ceiling | Declaration-within-ceiling check reports the declared requirement and ceiling | `negative/nve_capability_requires_outside_ceiling` |
+| C4 | A token is used beyond its guaranteed authority, is revoked/empty/unknown/non-token, or carries a computed capability name | Token authority algebra intersects on joins, narrows on attenuation/revocation, resolves parameter dependencies from actuals and marks non-token/unknown actuals unknown; `use` requires a string literal and inclusion in known authority | `negative/nve_capability_{attenuation_escalation,revoked_use,unknown_token,non_token_use,computed_name,conditional_join}` |
+| C5 | Token authority is smuggled through struct fields, containers, returns, closure captures, overwrites or function parameters | Aggregate/field/container/capture provenance tracks token authority with intersection; smuggling with insufficient authority is reported at the use/call site | `negative/nve_capability_{smuggle_struct,smuggle_container,smuggle_return,smuggle_capture,smuggle_overwrite}` |
+| C6 | Approval is bypassed via unresolved indirect calls, FFI, closures with requiring bodies or `secret.declassify` | Unresolved indirect calls require `call.unknown`, external C ABI calls require `ffi.call`, resolved closures are analyzed through their summaries/requirements, and `secret.declassify` requires its catalog capability; valid delegation through parameters/returns/generics/cross-module calls is supported | `negative/nve_capability_{indirect_unresolved,ffi_missing,closure_requiring_body,declassify_denied}`, `nve_capability_{delegation_chain,cross_module,generic_propagation,token_flow}` |
+| C7 | `main` exemption or policy/warning presentation hides a violation | Only `main` and generated closures/thunks under an exempt entry are exempt; CLI > manifest > default precedence is preserved; `NRQ4111`/advisory vs `NRQ3063`/enforce, `--ignore-warnings` under enforce, and computed-name/diagnostic wording are tested | `nve_capability_main_exemption`, `nve_capability_manifest_cli_{advisory,enforce}`, `negative/nve_capability_{advisory,ignore_warnings_enforce,manifest_cli_enforce}` |
+| C8 | Compile-time-only capability analysis inserts runtime cost, or optimization/LTO removes an explicit capability guard | Capability analysis emits no IR, metadata or guard (zero `nrq_nve` counts); explicit `verify runtime { assert capability(...); }` guards survive `-O2 --ipo=aggressive` and allow/deny via the fail-closed `NIRQOBA_NVE_CAPABILITIES` allow-list; ordinary code has zero capability diagnostics and zero IR/metadata delta | `nve_capability_{no_runtime_guard,ordinary_zero_tax,runtime_allow}`, `negative/nve_capability_runtime_deny_optimized` |
+| C9 | Capability handling is over-claimed as a sandbox, runtime taint tracking or universal security | Documentation states the compile-time declaration/data-flow model, trivial token representation, catalog trust assumption, conservative FFI/indirect rules and explicit limits; no OS isolation, hardware enforcement, unforgeable tokens or complete attack prevention is claimed | `docs/nve/CAPABILITY_SECURITY_DESIGN.md`, `docs/nve/SEMANTICS.md` section 16, `docs/nve/IMPLEMENTATION_STATUS.md`, `docs/nve/VERIFICATION_MATRIX.md` |
+
+Platform status for Phase 8.3: Windows x64 (`RelWithDebInfo` and
+`Release`) is the only validated target. Native Linux validation is deferred
+in `TODO_FOR_LINUX.md`; Debug is unsupported by design (pinned Release-CRT
+MLIR SDK). NCA and Altair remain integration-contract documentation only.
+
 ## Explicit non-goals and limits
 
 - **Static mode never inserts checks; runtime mode checks clause points only.**
@@ -356,9 +397,13 @@ repository work.
   prevention: ordinary values are not automatically zeroed or protected from
   copies, registers, spills, allocator caches, temporaries, unmodeled libraries,
   the OS or hardware, and there is no encryption, constant-time or enclave
-  guarantee. Least-privilege capabilities/effects and
-  `budget`/`deadline`/`tmr<T>` resource integration remain absent. No universal
-  memory-safety, erasure, termination or liveness claim is made.
+  guarantee. In `1.202-beta`, Phase 8.3 adds opt-in compile-time
+  least-privilege capability ceilings, requirements and tokens (see
+  "Capability security threats and limits" above); it is not an OS sandbox,
+  runtime taint tracker or unforgeable-token system, and broader effect
+  inference plus `budget`/`deadline`/`tmr<T>` resource integration remain
+  absent. No universal memory-safety, security, erasure, termination or
+  liveness claim is made.
 - **No deep or arbitrary `old()`.** `old()` is limited to trackable state paths
   at function entry and reads a shallow abstract snapshot; nested `old()`,
   `result` inside `old()`, and copying arbitrary expressions or heap objects are
@@ -406,6 +451,14 @@ repository work.
   on Windows x64 Release, `nve_*` passes 269/269. The `1.193-beta`
   platform/validation rows and measured benchmark results are recorded in
   `reports/nve-1.193-beta.md`; unmeasured configurations are not claimed.
+  For `1.197-beta`, Windows x64 RelWithDebInfo passes 1284/1284 unit tests,
+  full integration 1883 of 1885 discovered with 0 failures and 2 pre-existing
+  PGO skips, 167/167 `memory_model/`, and 340/340 targeted post-bump; Release
+  passes 1284/1284 unit and 340/340 targeted pre- and post-bump. For
+  `1.202-beta`, Windows x64 RelWithDebInfo passes 1290/1290 unit tests, full
+  integration 1920/1922 with 0 failures and 2 pre-existing PGO skips, 167/167
+  `memory_model/`, and 353/353 `nve_*`; Release qualification is recorded in
+  `reports/nve-1.202-beta.md`.
 - **Advisory-only findings are not enforcement.** Under the default
   `advisory` policy, a confirmed modeled provenance flow does not block
   compilation and does not insert runtime protection. The warning and its
