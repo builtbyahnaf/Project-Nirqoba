@@ -1,6 +1,7 @@
 # NCA and Compiler Security Advisory Integration
 
-**Status:** Integration contract for Nirqoba `1.193-beta`; the NCA implementation
+**Status:** Integration contract for Nirqoba `1.197-beta` (introduced in
+`1.193-beta`, extended with `NRQ4110` in `1.197-beta`); the NCA implementation
 itself is out of scope and is not part of this repository.
 
 This document defines how the Nirqoba NCA (Nirqoba Code Analysis) consumes the
@@ -15,14 +16,16 @@ input, not as permissions to edit source code or silently enable enforcement.
 |---|---|---|
 | Language correctness | Ordinary type, ownership, parse and compiler-correctness diagnostics | No; always enforced |
 | Explicit NVE guarantees | Source `verify`/`reject` clauses and, where requested, compiler policy `enforce` | No; enforced as written |
-| Compiler security advisories (`NRQ4100`-`NRQ4109`) | Compile-time report of a modeled untrusted source-to-sensitive-sink flow under the default `advisory` policy | No; warning only, no guards or metadata |
+| Compiler security advisories (`NRQ4100`-`NRQ4110`) | Compile-time report of a modeled untrusted source-to-sensitive-sink flow under the default `advisory` policy | No; warning only, no guards or metadata |
 | NCA findings | Broader static review of risks, sensitive operations, untrusted flows and missing NVE coverage | No; advisory unless an explicit project/compiler policy is configured |
 
 Compiling successfully does **not** mean a program was verified by NVE. A
 successful ordinary build with no diagnostics means only that the compiler
 accepted the program and found no modeled advisory flow under its supported
 analysis. NCA must never label such a program "verified", "safe" or "NVE
-protected".
+protected". `NRQ4110` (added in `1.197-beta`) is an advisory for explicitly
+classified-secret disclosure and follows the same advisory path; it does not
+claim universal secret erasure or complete leakage prevention.
 
 ## 2. Compiler inputs NCA can consume
 
@@ -30,7 +33,7 @@ Invoke the compiler with `--message-format=json` and read newline-delimited
 JSON from stderr. Security advisories have:
 
 - `severity`: `"warning"` (never `"error"` under the advisory policy).
-- `code`: a stable `NRQ4100`-`NRQ4109` identifier from the catalog below.
+- `code`: a stable `NRQ4100`-`NRQ4110` identifier from the catalog below.
 - `category`: `"security"`.
 - `message`: starts with `Security warning: NVE protection recommended:`,
   followed by the operation family, the modeled flow and the risk.
@@ -63,6 +66,7 @@ input.
 | `NRQ4107` | Secret/sensitive data flow |
 | `NRQ4108` | Authentication/authorization boundary |
 | `NRQ4109` | Resource exhaustion/concurrency operation |
+| `NRQ4110` | Explicit classified-secret disclosure (added in `1.197-beta`) |
 
 The catalog lives in `compiler/include/nirqoba/Diagnostics/Diagnostic.h` and
 `compiler/lib/Diagnostics/DiagnosticEngine.cpp`. Warning suppression

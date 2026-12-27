@@ -9,8 +9,10 @@ errors: they never change compilation semantics, never increment the error
 count, and never cause a normal compilation failure.
 
 Since `1.193-beta`, the catalog also includes the dedicated **security**
-warning category (`NRQ4100`–`NRQ4109`) for NVE protection recommendations. See
-[NVE Security Warnings](#nve-security-warnings-nrq4100nrq4109) below and
+warning category (`NRQ4100`–`NRQ4110`) for NVE protection recommendations.
+The `NRQ4110` explicit classified-secret disclosure advisory was added in
+`1.197-beta`; see `docs/nve/SECRET_HANDLING_DESIGN.md`. See
+[NVE Security Warnings](#nve-security-warnings-nrq4100nrq4110) below and
 `docs/nve/OPT_IN_POLICY.md` for the full opt-in NVE policy contract.
 
 ## Warning Catalog
@@ -88,7 +90,7 @@ Writing `import mathlib.add;` twice in the same module reports `NRQ4003` at the
 repeated import location. The duplicate is harmless and the warning is Low
 severity.
 
-## NVE Security Warnings (NRQ4100–NRQ4109)
+## NVE Security Warnings (NRQ4100–NRQ4110)
 
 Security warnings are a dedicated warning category (`category: "security"`)
 emitted by the compile-time NVE provenance analysis when an untrusted value can
@@ -111,6 +113,7 @@ same confirmed modeled flows fail compilation as `NRQ3060` errors instead; see
 | `NRQ4107` | Secret/sensitive data flow |
 | `NRQ4108` | Authentication/authorization boundary |
 | `NRQ4109` | Resource exhaustion/concurrency operation |
+| `NRQ4110` | Explicit classified-secret disclosure (`1.197-beta`) |
 
 Each warning has a stable code, category `security`, source location, the
 baseline message `Security warning: NVE protection recommended`, an
@@ -163,7 +166,7 @@ stays quiet.
 The flag is presentation-only and differs from `--no-warnings`:
 
 - `--message-format=json` output is unchanged. Every warning record remains,
-  including `NRQ4100`-`NRQ4109` with `category`, `ai_agent_directive` and
+  including `NRQ4100`-`NRQ4110` with `category`, `ai_agent_directive` and
   `limits`; `--ignore-warnings` never erases machine-readable diagnostics.
 - Compiler errors, fatal diagnostics, `NRQ3060` under `enforce`, explicit
   `verify`/`reject` failures, contradicted/unsupported verification,
@@ -206,6 +209,10 @@ The flag is presentation-only and differs from `--no-warnings`:
 - `NRQ4107` secret-origin detection is name-based for modeled environment
   lookups (for example names containing SECRET, TOKEN, PASSWORD, PASSWD,
   CREDENTIAL, PRIVATE); arbitrary secret-bearing values are not recognized.
+- `NRQ4110` (added in `1.197-beta`) covers explicit classified-secret disclosure
+  (`secret.classify<T>` or the secret-name `env.get` source) reaching reviewed
+  disclosure boundaries. Ordinary untrusted flows keep their operation-specific
+  codes, and the advisory makes no universal erasure or leakage-prevention claim.
 - Analysis is compile-time and catalog-based. Unmodeled library/native FFI code,
   arbitrary loops/allocations/concurrency and dynamic taint are not covered.
   Unknown/unsupported flows must not be treated as safe. Tests for the category
@@ -220,7 +227,7 @@ The flag is presentation-only and differs from `--no-warnings`:
 | Medium | Likely redundant syntax. | Never prompts. |
 | High | Deprecated or redundant form with a canonical replacement. | Prompts when interactive, subject to the confirmation policy. |
 
-Security warnings (`NRQ4100`–`NRQ4109`) are High-level warnings but are
+Security warnings (`NRQ4100`–`NRQ4110`) are High-level warnings but are
 excluded from the interactive confirmation prompt; they never block a build.
 
 The default minimum level is Low (all catalog warnings are shown). Increasing

@@ -29,7 +29,7 @@ engine**. It classifies data origins, propagates provenance through the typed
 AST with a flow-sensitive, path- and alias-aware analysis, enforces
 context-specific reviewed sanitizer contracts, and reports confirmed
 source-to-sensitive-sink flows. Since `1.193-beta`, the compiler-only opt-in
-policy reports those flows as `NRQ4100`-`NRQ4109` advisory security warnings by
+policy reports those flows as `NRQ4100`-`NRQ4110` advisory security warnings by
 default (`--nve-policy=advisory`); `--nve-policy=enforce` or manifest
 `[nve] policy = "enforce"` restores `NRQ3060` errors. The analysis runs after
 static verification, attaches no runtime provenance metadata to values, adds
@@ -60,7 +60,7 @@ Sema / TypeChecker -> check_verify
   |                 static: Proven/Contradicted/Unproven/Unsupported
   |                 runtime/hybrid: Proven/Contradicted or RuntimeEnforced
   |               then nve::ProvenanceEngine (Phase 6, fully typed AST)
-  |               policy advisory (default): NRQ4100-NRQ4109 security warnings
+  |               policy advisory (default): NRQ4100-NRQ4110 security warnings
   |               policy enforce: NRQ3060 provenance violations (source, trace, sink, missing guarantee)
   |               no runtime provenance metadata, no TIR obligations, no manifest entries
 Program::verifications() -> durable nve::FunctionVerification / Obligation
@@ -274,7 +274,7 @@ run_static_verification` constructs and runs it after `nve::StaticVerifier`
 on the fully typed AST for every concrete program, so the analysis sees
 resolved symbols, types, modules and closures. Confirmed modeled violations
 are reported operation-aware through `DiagnosticEngine`: under the default
-`advisory` policy they become `NRQ4100`-`NRQ4109` security warnings in the
+`advisory` policy they become `NRQ4100`-`NRQ4110` security warnings in the
 `security` category (with risk, recommendation, suggestion, limits and the
 exact AI-agent directive), while under `enforce` they remain `NRQ3060`
 (`diag::kProvenanceViolation`, NVE diagnostic formatting in
@@ -804,7 +804,7 @@ Stage-independent records and a canonical manifest:
   and never erase earlier origins. Transforms invalidate sanitizer guarantees
   they do not preserve. Under `enforce`, confirmed modeled flows fail
   compilation with `NRQ3060`; under the default `advisory` policy they emit
-  `NRQ4100`-`NRQ4109` security warnings and compilation continues. Merely
+  `NRQ4100`-`NRQ4110` security warnings and compilation continues. Merely
   compiling successfully never labels a function verified. No runtime
   provenance metadata, taint propagation, checks or allocations are inserted by
   the analysis. The Phase 7 `provenance(label)` helper is only a deployment

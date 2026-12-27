@@ -33,14 +33,14 @@ nirqoba test  [options...] --ignore-warnings [-- args...]
 ## Exact behavior
 
 Without `--ignore-warnings`, warning presentation, High-warning confirmation
-and NVE policy reporting are unchanged, including `NRQ4100`-`NRQ4109` security
+and NVE policy reporting are unchanged, including `NRQ4100`-`NRQ4110` security
 advisories with the recommended protections and AI-agent directive.
 
 With `--ignore-warnings` in human diagnostic mode:
 
 * Every diagnostic with `Severity::Warning` is omitted from stderr
   presentation, including ordinary `NRQ4001`-`NRQ4003` warnings and NVE
-  security advisories `NRQ4100`-`NRQ4109`.
+  security advisories `NRQ4100`-`NRQ4110`.
 * Compilation still runs normally: lexing, parsing, semantic analysis, NVE
   provenance analysis, verification, lowering and linking are unchanged. The
   warning filter is **not** modified, so warning diagnostics are still recorded
@@ -72,7 +72,7 @@ Never suppressed by `--ignore-warnings`:
 `--ignore-warnings` is human console presentation suppression only.
 
 * `--message-format=json` output is unchanged: every warning diagnostic,
-  including `NRQ4100`-`NRQ4109` with `category`, `ai_agent_directive` and
+  including `NRQ4100`-`NRQ4110` with `category`, `ai_agent_directive` and
   `limits`, is still emitted as a newline-delimited JSON record even when
   `--ignore-warnings` is also present.
 * `DiagnosticRenderOptions::suppress_warnings` is honored only when the render

@@ -1,6 +1,7 @@
 # Altair Integration Contract: NVE Advisories and Enforcement
 
-**Status:** Integration contract for Nirqoba `1.193-beta`. Altair itself is a
+**Status:** Integration contract for Nirqoba `1.197-beta` (introduced in
+`1.193-beta`, extended with `NRQ4110` in `1.197-beta`). Altair itself is a
 separate repository and is not modified by this milestone; a copy of this
 document belongs in Altair's `docs/` directory. This contract states the
 required behavior; it does not claim that Altair already implements it.
@@ -16,13 +17,15 @@ outcomes strictly distinct:
 2. **Explicit NVE verification failures** (source `verify`/`reject` clauses
    and, when configured, `--nve-policy=enforce` `NRQ3060` errors). These also
    fail the build/test; they are never downgraded to warnings.
-3. **Advisory NVE recommendations** (compiler `NRQ4100`-`NRQ4109` security
+3. **Advisory NVE recommendations** (compiler `NRQ4100`-`NRQ4110` security
    warnings and NCA findings under the advisory policy). These are displayed
    and preserved in reports, but must not fail a test solely because they are
    unresolved.
 
 A successful compile is not proof that NVE verified the program. Reports must
-never label ordinary compiled code "NVE verified" or "safe".
+never label ordinary compiled code "NVE verified" or "safe". `NRQ4110` (added
+in `1.197-beta`) is an advisory for explicitly classified-secret disclosure and
+is handled by the same advisory path as the other `NRQ41xx` warnings.
 
 ## 2. Compiler interface Altair consumes
 
@@ -60,7 +63,7 @@ never label ordinary compiled code "NVE verified" or "safe".
   - `explicit_nve_failure`: an explicitly requested NVE clause or enforce
     policy failed (`NRQ30xx` NVE diagnostics / `--nve-policy=enforce`
     `NRQ3060`, or the runtime failure policy configured by the program).
-  - `advisory_nve_recommendation`: an unresolved compiler `NRQ4100`-`NRQ4109`
+  - `advisory_nve_recommendation`: an unresolved compiler `NRQ4100`-`NRQ4110`
     warning or NCA finding. This alone does not change a passing test to failed.
   - `passed_with_advisories` / `passed`: a passing outcome must not be reported
     as verified NVE coverage.
