@@ -24,6 +24,7 @@ add_executable(nirqoba_unit_tests
   unit/nve_security_warning_test.cpp
   unit/nve_runtime_test.cpp
   unit/nve_memory_test.cpp
+  unit/nve_capability_test.cpp
   unit/gc_test.cpp
   unit/gc_representation_test.cpp
   unit/gc_representation_reuse_test.cpp
