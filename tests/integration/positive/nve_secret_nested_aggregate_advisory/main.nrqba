@@ -1,0 +1,47 @@
+import secret;
+
+struct Inner {
+    string_owned v;
+}
+
+struct Outer {
+    Inner inner;
+    string_owned other;
+}
+
+struct Holder {
+    string_owned token;
+    int n;
+}
+
+struct Box {
+    string_owned v;
+}
+
+Box function make_box(string_owned raw) {
+    var Box b = Box { v: classify(raw) };
+    return b;
+}
+
+int function main() {
+    var string_owned s = classify("field" + "-secret");
+    var Holder h = Holder { token: "safe" + "", n: 1 };
+    h.token = s;
+    print(h.token);
+
+    var Inner in = Inner { v: classify("nested" + "-secret") };
+    var Outer out = Outer { inner: in, other: "ok" + "" };
+    print(out.inner.v);
+
+    var string_owned[2] arr = ["a" + "", "b" + ""];
+    arr[0] = classify("array" + "-secret");
+    print(arr[0]);
+
+    var string_owned alias_source = classify("alias" + "-secret");
+    var ptr string_owned p = &alias_source;
+    print((*p));
+
+    var Box b = make_box("returned" + "-secret");
+    print(b.v);
+    return 0;
+}

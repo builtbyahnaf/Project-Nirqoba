@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "warning[NRQ4110]",
+    "Explicit secret disclosure boundary",
+    "sink 'print'"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "NRQ3060"
+  ]
+}
