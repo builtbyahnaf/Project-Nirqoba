@@ -1,0 +1,10 @@
+import secret;
+import env;
+import process;
+
+int function main() {
+    var string_owned token = classify("process-secret" + "-value");
+    let result.Result<bool, int> set = env.set("API_TOKEN", token);
+    let result.Result<process.Command, int> made = process.Command.new(token);
+    return 0;
+}
