@@ -25,6 +25,7 @@ extern "C" __stdcall int32 function AllocConsole();
 extern "C" __stdcall ptr void function CreateFileW(ptr uint16 path, uint32 access, uint32 share, ptr void security, uint32 disposition, uint32 flags, ptr void template_file);
 extern "C" __stdcall int32 function CloseHandle(ptr void handle);
 extern "C" __stdcall int32 function GetConsoleMode(ptr void handle, ptr uint32 mode);
+extern "C" __stdcall int32 function FlushConsoleInputBuffer(ptr void input);
 extern "C" __stdcall int32 function WriteConsoleInputW(ptr void input, ptr ConsoleRecord records, uint32 count, ptr uint32 written);
 
 ConsoleRecord function key_record(int32 down, uint16 repeat, uint16 vk, uint16 scan, uint16 ch, uint32 ctrl_state) {
@@ -128,6 +129,11 @@ int function main() {
         focus_record(1 as int32),
         size_record(80 as int32, 24 as int32)
     ];
+    // A freshly allocated console can already hold a WINDOW_BUFFER_SIZE_EVENT
+    // emitted while the console host initializes its window. Discard pending
+    // records so the event queue contains only the injected test records.
+    FlushConsoleInputBuffer(conin);
+
     var uint32 written = 0 as uint32;
     let int32 wrote = WriteConsoleInputW(conin, &records[0], 5 as uint32, &written);
     print(wrote);
