@@ -1,0 +1,8 @@
+async int function worker(int value) {
+    verify runtime { assert value > 0; }
+    return value;
+}
+
+int function main() {
+    return 0;
+}
