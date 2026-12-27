@@ -1,0 +1,17 @@
+int function check_positive(int value) {
+    verify runtime { assert value > 0; }
+    return value;
+}
+
+int function check_nonzero(int value) {
+    verify runtime { require value != 0; }
+    return value;
+}
+
+int function main() {
+    print("before");
+    print(check_positive(2));
+    print(check_nonzero(2));
+    print("after");
+    return 0;
+}
