@@ -1,0 +1,12 @@
+import secret;
+import json;
+
+int function main() {
+    var string_owned token = classify("json-secret" + "-value");
+    var json.JsonDocument document = json.JsonDocument.create();
+    let int32 node = document.make_string(token);
+    document.set_root(node);
+    let string_owned rendered = json.stringify(&document);
+    print(rendered);
+    return 0;
+}
