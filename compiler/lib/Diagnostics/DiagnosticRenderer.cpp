@@ -2,13 +2,28 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <sstream>
 #include <string>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace nirq {
 using namespace std;
 
 namespace {
+
+constexpr const char* kAnsiOrange = "\x1b[38;5;208m";
+constexpr const char* kAnsiBoldRed = "\x1b[1;31m";
+constexpr const char* kAnsiReset = "\x1b[0m";
+
+bool is_security_diagnostic(const Diagnostic& diag) {
+  return diag.category == "security" || !diag.ai_agent_directive.empty();
+}
 
 // Snippets are capped so one very long generated line cannot make every
 // diagnostic huge. The window stays centered near the reported column and the
@@ -95,7 +110,23 @@ void derive_debug_fix(const Diagnostic& diag, string& help, string& suggestion) 
   }
 }
 
-string format_release(const Diagnostic& diag, const SourceFile* source) {
+void append_security_details(ostringstream& out, const Diagnostic& diag,
+                             const string& prefix, bool options_color) {
+  if (!is_security_diagnostic(diag)) return;
+  if (!diag.limits.empty()) {
+    out << prefix << "limits: " << diag.limits << "\n";
+  }
+  if (!diag.ai_agent_directive.empty()) {
+    out << prefix << "ai-agent: ";
+    if (options_color) out << kAnsiBoldRed;
+    out << diag.ai_agent_directive;
+    if (options_color) out << kAnsiReset;
+    out << "\n";
+  }
+}
+
+string format_release(const Diagnostic& diag, const SourceFile* source,
+                      bool options_color) {
   ostringstream out;
   const bool is_note = (diag.severity == Severity::Note);
   const bool is_nve_diagnostic =
@@ -117,6 +148,8 @@ string format_release(const Diagnostic& diag, const SourceFile* source) {
 
   if (is_note) {
     out << "  " << header << "\n";
+  } else if (is_security_diagnostic(diag) && options_color) {
+    out << kAnsiOrange << header << kAnsiReset << "\n";
   } else {
     out << header << "\n";
   }
@@ -138,22 +171,29 @@ string format_release(const Diagnostic& diag, const SourceFile* source) {
   // compact release path; error output keeps its historical shape except for
   // NVE diagnostics, which always include proof status, explanation and fix
   // guidance in both human and structured output.
-  if (diag.severity == Severity::Warning || is_nve_diagnostic) {
+  if (diag.severity == Severity::Warning || is_nve_diagnostic ||
+      is_security_diagnostic(diag)) {
     if (!diag.help.empty()) out << "  = help: " << diag.help << "\n";
     if (!diag.suggestion.empty())
       out << "  = suggestion: " << diag.suggestion << "\n";
   }
+  append_security_details(out, diag, "  = ", options_color);
   return out.str();
 }
 
 string format_debug_rust_style(const Diagnostic& diag, const SourceFile* source,
                                const DiagnosticRenderOptions& options) {
   ostringstream out;
+  const bool styled_security =
+      is_security_diagnostic(diag) && options.color;
+  if (styled_security) out << kAnsiOrange;
   out << severity_name(diag.severity);
   if (!diag.code.empty()) {
     out << "[" << diag.code << "]";
   }
-  out << ": " << diag.message << "\n";
+  out << ": " << diag.message;
+  if (styled_security) out << kAnsiReset;
+  out << "\n";
 
   const string line_num = diag.location.is_valid() && diag.location.line > 0
                               ? to_string(diag.location.line)
@@ -193,6 +233,10 @@ string format_debug_rust_style(const Diagnostic& diag, const SourceFile* source,
     if (!suggestion.empty()) {
       out << pad << " = fix: " << suggestion << "\n";
     }
+  }
+  if (is_security_diagnostic(diag)) {
+    if (!help.empty() || !suggestion.empty()) out << pad << " |\n";
+    append_security_details(out, diag, pad + " = ", options.color);
   }
   return out.str();
 }
@@ -237,7 +281,10 @@ string format_diagnostic_json(const Diagnostic& diag) {
       << (diag.location.is_valid() ? diag.location.column : 0)
       << ",\"message\":\"" << json_escape(diag.message) << "\",\"help\":\""
       << json_escape(diag.help) << "\",\"suggestion\":\""
-      << json_escape(diag.suggestion) << "\"}\n";
+      << json_escape(diag.suggestion) << "\",\"category\":\""
+      << json_escape(diag.category) << "\",\"ai_agent_directive\":\""
+      << json_escape(diag.ai_agent_directive) << "\",\"limits\":\""
+      << json_escape(diag.limits) << "\"}\n";
   return out.str();
 }
 
@@ -264,7 +311,7 @@ string format_diagnostic(const Diagnostic& diag, const SourceFile* source,
   if (options.debug_style) {
     return format_debug_rust_style(diag, source, options);
   }
-  return format_release(diag, source);
+  return format_release(diag, source, options.color);
 }
 
 void render_diagnostics(const DiagnosticEngine& engine, const SourceFile* source,
@@ -286,6 +333,16 @@ void render_diagnostics(const DiagnosticEngine& engine, const SourceFile* source
         format_suppressed_notice(engine.suppressed_error_count(), options);
     fwrite(tail.data(), 1, tail.size(), stderr);
   }
+}
+
+bool diagnostic_color_enabled() {
+  const char* no_color = std::getenv("NO_COLOR");
+  if (no_color != nullptr && no_color[0] != '\0') return false;
+#ifdef _WIN32
+  return _isatty(_fileno(stderr)) != 0;
+#else
+  return isatty(fileno(stderr)) != 0;
+#endif
 }
 
 void render_diagnostics(const DiagnosticEngine& engine,

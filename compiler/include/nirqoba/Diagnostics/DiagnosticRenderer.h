@@ -32,7 +32,15 @@ struct DiagnosticRenderOptions {
   bool debug_style = false;
   DiagnosticFormat format = DiagnosticFormat::Human;
   std::string base_dir;
+  // When true, human output may use ANSI styling: security warning headers are
+  // orange and the AI-agent directive is bold red. JSON output is never
+  // styled. Callers enable this only when stderr is an interactive terminal
+  // and NO_COLOR is unset; tests capture plain text and leave it false.
+  bool color = false;
 };
+
+// True when stderr is an interactive terminal and NO_COLOR is not set.
+bool diagnostic_color_enabled();
 
 // Formats a single diagnostic to a string without performing I/O.
 std::string format_diagnostic(const Diagnostic& diag, const SourceFile* source,
