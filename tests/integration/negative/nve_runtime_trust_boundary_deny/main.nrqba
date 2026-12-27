@@ -1,0 +1,7 @@
+import nve;
+
+int function main() {
+    verify runtime { assert trust_boundary("network.ingress"); }
+    print("after");
+    return 0;
+}

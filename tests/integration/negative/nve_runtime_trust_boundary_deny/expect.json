@@ -1,0 +1,16 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 70,
+  "env": {
+    "NIRQOBA_NVE_TRUST_BOUNDARIES": null
+  },
+  "expect_stdout_not_contains": [
+    "after"
+  ],
+  "expect_stderr_contains": [
+    "NVE runtime violation: code=NRQ3061",
+    "category=trust_boundary",
+    "obligation=nve-",
+    "condition=\"trust_boundary('network.ingress')\""
+  ]
+}
