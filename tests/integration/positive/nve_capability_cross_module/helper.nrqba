@@ -1,0 +1,14 @@
+@capability("env.read")
+module helper;
+
+import capability;
+import env;
+
+@requires("env.read")
+public int function read_with(Capability tok) {
+    let r = exists("HOME");
+    if (use(tok, "env.read")) {
+        return 1;
+    }
+    return 0;
+}

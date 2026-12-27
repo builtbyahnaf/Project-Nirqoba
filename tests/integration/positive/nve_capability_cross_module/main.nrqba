@@ -1,0 +1,19 @@
+@capability("env.read")
+module main;
+
+import capability;
+import helper;
+
+@requires("env.read")
+int function run() {
+    var Capability tok = acquire("env.read");
+    var int value = read_with(tok);
+    if (use(tok, "env.read") && value == 1) {
+        return 0;
+    }
+    return 1;
+}
+
+int function main() {
+    return run();
+}
