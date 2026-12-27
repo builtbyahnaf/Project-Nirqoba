@@ -1,10 +1,11 @@
-# NVE Opt-In Policy, Precedence and Advisory Contract (`1.193-beta`)
+# NVE Opt-In Policy, Precedence and Advisory Contract (`1.197-beta`)
 
 This document is the normative description of the compiler-only NVE policy
-introduced in `1.193-beta`. It covers defaults, flags, manifest settings,
-precedence, security warning output, the runtime rejection event and explicit
-guarantee boundaries. It does not expand NVE into a mandatory system for
-ordinary code.
+introduced in `1.193-beta` and maintained through `1.197-beta`. It covers
+defaults, flags, manifest settings, precedence, security warning output, the
+runtime rejection event, presentation-only warning suppression and explicit
+guarantee boundaries, including Phase 8.2 secret handling. It does not expand
+NVE into a mandatory system for ordinary code.
 
 **Core principle:** Performance by default. Correctness on demand. Security
 always visible.
@@ -18,9 +19,11 @@ always visible.
   clauses (including `runtime`/`hybrid` forms). Those guarantees are always
   enforced as written.
 - Compile-time provenance analysis runs by default, but under the default
-  policy its findings are **advisory** security warnings (`NRQ4100`-`NRQ4109`)
+  policy its findings are **advisory** security warnings (`NRQ4100`-`NRQ4110`)
   and never fail compilation. They add no runtime guards, metadata or
-  verification-table entries and do not alter semantics.
+  verification-table entries and do not alter semantics. Explicit
+  `secret.require_public` guarantees (`NRQ3062`, `1.197-beta`) are source
+  guarantees, not advisories, and fail independently of this policy.
 - `--nve-policy=enforce` (or `[nve] policy = "enforce"`) selects the
   fail-closed behavior for confirmed modeled provenance flows
   (`error[NRQ3060]`). This policy is a compiler reporting/enforcement choice
@@ -35,7 +38,7 @@ always visible.
 
 | Mode | Effect on modeled provenance findings | Compilation | Runtime effect |
 |---|---|---|---|
-| `advisory` (default) | Emit a dedicated `NRQ4100`-`NRQ4109` security warning with explanation, recommendation, limits and AI-agent directive | Continues (exit 0 unless a genuine error exists) | None: no guard, metadata or instrumentation |
+| `advisory` (default) | Emit a dedicated `NRQ4100`-`NRQ4110` security warning with explanation, recommendation, limits and AI-agent directive | Continues (exit 0 unless a genuine error exists) | None: no guard, metadata or instrumentation |
 | `enforce` | Emit `error[NRQ3060]` for confirmed modeled flows; fail closed | Fails with exit 1 | None added by the policy itself |
 
 The policy applies only to the compiler's compile-time provenance analysis.
@@ -88,7 +91,8 @@ Warning-severity diagnostics on human stderr for that invocation only while
 leaving analysis, warning recording, errors, explicit NVE guarantees and
 enforcement unchanged. Unlike `--no-warnings`, it does not alter the warning
 filter: `--message-format=json` still emits every warning record, including
-`NRQ4100`-`NRQ4109` with `category`, `ai_agent_directive` and `limits`.
+`NRQ4100`-`NRQ4110` with `category`, `ai_agent_directive` and `limits`.
+`NRQ3062` remains a compile error and is never suppressed.
 
 ## 4. Precedence
 
@@ -108,7 +112,10 @@ Rules and non-interference:
   clauses in static, runtime or hybrid blocks are checked and enforced
   regardless of `--nve-policy`, warning suppression or manifest policy. A
   contradicted obligation remains a compile-time error (`NRQ3051` etc.);
-  an explicitly requested runtime guard remains in lowered code.
+  an explicitly requested runtime guard remains in lowered code. Likewise
+  `secret.require_public` is an explicit source guarantee: a still-secret value
+  fails with `NRQ3062` under both `advisory` and `enforce`, with or without
+  `--ignore-warnings` or warning filters.
 - **Nested verification blocks** follow their own explicit clauses and
   documented NVE semantics; there is no block-level or source-level annotation
   that disables NVE or overrides the compiler policy.
@@ -141,7 +148,7 @@ nve-policy: mode=<advisory|enforce> source=<default|manifest|command-line> secur
 ```
 
 - `security_warnings` is the number of reported security-category warnings
-  after warning filtering.
+  after warning filtering (including `NRQ4110` secret-disclosure advisories).
 - `verified_functions` is the number of functions carrying NVE verification
   records in the compiled program.
 - `runtime_enforced` is the number of obligations in the `RuntimeEnforced`
@@ -179,11 +186,13 @@ sensitive operation or every string.
 | `NRQ4107` | Secret/sensitive data flow |
 | `NRQ4108` | Authentication/authorization boundary |
 | `NRQ4109` | Resource exhaustion/concurrency operation |
+| `NRQ4110` | Explicit classified-secret disclosure (`1.197-beta`) |
 
-Classification order in `Provenance.cpp` is: secret-origin flow, SQL, process/
-shell, network, deserialization, filesystem, auth boundary, resource, unsafe
-memory index/FFI, then generic. Secret origin takes precedence so exposure is
-reported as a secret flow rather than diluted into an injection family.
+Classification order in `Provenance.cpp` is: explicit secret disclosure
+(`NRQ4110`), secret-origin flow (`NRQ4107`), SQL, process/shell, network,
+deserialization, filesystem, auth boundary, resource, unsafe memory index/FFI,
+then generic. Explicit disclosure and secret origin take precedence so exposure
+is reported as a secret flow rather than diluted into an injection family.
 
 Human example (abridged rendering; plain output when stderr is not styled):
 
@@ -236,9 +245,18 @@ Presentation rules:
   OS policy effects remain the author's responsibility.
 - `NRQ4106` covers modeled unsafe memory-index flows; native code inside FFI
   is outside NVE's guarantees.
-- `NRQ4107` secret-origin detection is name-based for modeled environment
-  lookups (for example names containing SECRET, TOKEN, PASSWORD, PASSWD,
-  CREDENTIAL, PRIVATE); arbitrary secret-bearing values are not recognized.
+- `NRQ4107` covers environment lookups whose variable name contains a
+  secret-like marker (SECRET, TOKEN, PASSWORD, PASSWD, CREDENTIAL, PRIVATE,
+  case-insensitive). This is name-based, not inspection of runtime values;
+  arbitrary secret-bearing values are not recognized automatically.
+- `NRQ4110` covers values explicitly marked with `secret.classify<T>` that
+  reach reviewed disclosure boundaries (console/log output, filesystem writes,
+  HTTP/TLS/network output, process program/argv/environment/stdin, terminal
+  output and FFI/external calls). It is compile-time provenance only: copies,
+  registers, stack spills, allocator caches, temporaries, unmodeled libraries,
+  the OS and hardware are outside the model. `secret.redact` replaces a string
+  with a constant and `secret.declassify` is an explicit reviewed disclosure
+  decision; neither is a universal erasure or leakage-prevention guarantee.
 - `NRQ4108` is cataloged with a generic advisory path, but no shipped
   standard-library authentication API has an `AuthBoundary` contract yet, so
   this code is not exercised by any shipped sink and is an honest coverage gap.
@@ -269,6 +287,15 @@ Presentation rules:
   silently downgraded to advisory-only. The policy only selects how modeled
   provenance findings are reported/enforced; it is not a way to request an
   unsupported verification guarantee.
+- Explicit secret guarantees (`1.197-beta`): `secret.require_public<T>(value)`
+  fails with `NRQ3062` if the value is still secret-classified (including when
+  the classification is nested in an aggregate or freshly wrapped by
+  `secret.classify`). The failure is policy-independent, survives
+  `--ignore-warnings`, and is not cleared by any context-specific sanitizer;
+  only a genuine `secret.declassify` (with independent untrusted-input
+  obligations still in force) or `secret.redact` constant satisfies it.
+  `secret.require_public` is a source guarantee like explicit NVE clauses, not
+  a runtime guard and not a policy override.
 
 ### Runtime rejection event contract
 
@@ -323,16 +350,22 @@ unresolved forbidden predicate:
   liveness or secret erasure. Successful compilation, even with explicit NVE
   obligations, covers only the requested supported obligations under the
   documented assumptions and trust boundaries.
-- Not implemented in `1.193-beta`: source-level unchecked scopes, per-module
-  policy overrides, NCA/Altair implementations, proof certificates, secret
-  classification/zeroization, capability/effect enforcement,
-  `budget`/`deadline`/`tmr<T>` integration and runtime taint tracking.
-  `NRQ4108` has no shipped sink; `NRQ4109` covers only modeled sleep sinks.
+- Not implemented in `1.197-beta`: source-level unchecked scopes, per-module
+  policy overrides, NCA/Altair implementations, proof certificates,
+  capability/effect enforcement, `budget`/`deadline`/`tmr<T>` integration,
+  runtime taint tracking, runtime secret metadata/guards, encryption or
+  constant-time execution, and universal secret erasure. Phase 8.2 provides
+  compile-time secret classification, disclosure advisories/enforcement and
+  `secret.require_public`, and documents/tests the existing
+  `memory.secure_allocate`/`secure_zero`/`secure_release` API; copies,
+  aliases, registers, stack spills, allocator caches, temporaries, unmodeled
+  libraries, OS and hardware remain outside the erasure claim. `NRQ4108` has
+  no shipped sink; `NRQ4109` covers only modeled sleep sinks.
 - Policy enforcement applies to compiler-modeled provenance findings only.
   Do not present `advisory` as "safe" or `enforce` as proof of whole-program
   security.
 
-## 9. Validation for `1.193-beta`
+## 9. Validation for `1.193-beta` (historical baseline)
 
 Windows x64 (`x86_64-pc-windows-msvc`) is the only validated target. On MSVC
 RelWithDebInfo the unit suite passes 1279/1279, `nve_*` 269/269, `warning_*`
@@ -350,7 +383,43 @@ and exact commands are recorded in `reports/nve-1.193-beta.md`.
 It takes no value, consumes no argument and is not persistent configuration.
 It hides Warning-severity output on human stderr only; NVE provenance analysis,
 warning recording, JSON records, errors (`NRQ3060` under enforce,
-`NRQ3051`/`NRQ3052`/`NRQ2022` explicit verification failures), runtime guards
-and the fixed runtime rejection message are unchanged. See
-`docs/nve/WARNING_SUPPRESSION.md` for the exact contract and
-`reports/nve-1.195-beta.md` for qualification evidence.
+`NRQ3051`/`NRQ3052`/`NRQ2022` explicit verification failures, and `NRQ3062`
+`secret.require_public` guarantee failures), runtime guards and the fixed
+runtime rejection message are unchanged. See `docs/nve/WARNING_SUPPRESSION.md`
+for the exact contract, `reports/nve-1.195-beta.md` for its qualification and
+`reports/nve-1.197-beta.md` for Phase 8.2 evidence.
+
+## 11. Phase 8.2 secret-handling policy (`1.197-beta`)
+
+Secret handling extends the same advisory/enforce model; it does not create a
+third policy or a per-module override.
+
+- `lib/std/secret.nrqba` provides `secret.classify<T>`, `secret.declassify<T>`,
+  `secret.require_public<T>` and `secret.redact`. There is no keyword or
+  unchecked scope. Runtime bodies are identity/constant replacement and no
+  secret metadata, guard, manifest entry or allocation is emitted.
+- Under the default `advisory` policy, a classified value reaching a reviewed
+  disclosure sink emits `warning[NRQ4110]` (category `security`, exact
+  AI-agent directive, limits and recommendation) and compilation continues.
+  Under `enforce`, the same modeled disclosure emits `error[NRQ3060]` with an
+  explicit-secret hint and compilation fails closed. CLI > root manifest >
+  default precedence is unchanged.
+- `secret.require_public` is an explicit guarantee and fails with `NRQ3062`
+  regardless of policy, warning filters or `--ignore-warnings`.
+- `--ignore-warnings` hides only human Warning-severity stderr text. Analysis,
+  warning counts, JSON records, `NRQ3060`, `NRQ3062`, runtime guards and the
+  exact fixed rejection event `NRQ_NVE: Operation rejected.` are unchanged.
+- The fixed runtime rejection event remains byte-for-byte
+  `NRQ_NVE: Operation rejected.` followed by its newline, with no operation,
+  location, diagnostic, operand, secret or attacker-controlled text; secret
+  analysis adds no runtime path that could change it.
+- Sensitive storage uses the existing `memory.secure_allocate<T>`,
+  `memory.secure_zero` and `memory.secure_release`; release zeroes the tracked
+  allocation before deallocation. Windows uses `SecureZeroMemory` and the Linux
+  runtime uses a volatile loop plus a `seq_cst` fence (Linux execution is not
+  qualified here). Zeroization is not universally guaranteed: copies, aliases,
+  registers, stack spills, allocator caches, temporary buffers, unmodeled
+  external libraries, OS behavior and hardware remain outside the claim.
+
+See `docs/nve/SECRET_HANDLING_DESIGN.md` for the full contract and
+`reports/nve-1.197-beta.md` for tests, benchmarks and limitations.
