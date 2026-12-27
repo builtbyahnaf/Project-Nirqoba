@@ -53,6 +53,7 @@ compiling a source file (see [Platform and Target Report](#platform-and-target-r
 | `--warnings=<spec>` | Warning selection: comma-separated baseline keywords (`all`, `none`, `low`, `medium`, `high`) and codes (`NRQ4001`, `+NRQ4001`, `-NRQ4001`). A positive-code-only spec selects exactly those codes. Also accepted as two arguments (`--warnings high`). |
 | `--warning-level=<l>` | Minimum displayed warning level: `low` (default), `medium`, `high`. |
 | `--no-warnings` | Disable all warnings. |
+| `--ignore-warnings` | Hide Warning-severity presentation on human stderr for this invocation only; analysis, recorded diagnostics, JSON output, errors and NVE enforcement stay active. |
 | `--warning-confirm=<m>` | High-severity warning prompt policy: `auto` (default; prompt only on an interactive terminal), `always` (prompt even with redirected/closed stdin), `never` (never prompt). Also accepted as two arguments. |
 | `--nve-policy=<mode>` | NVE provenance reporting policy: `advisory` (default; emit `NRQ4100`–`NRQ4109` security warnings) or `enforce` (fail compilation with `NRQ3060`). Also accepted as `--nve-policy <mode>`. Overrides root manifest `[nve] policy`; does not weaken explicit `verify`/`reject` clauses. |
 | `--verbose` | Print compilation stages and active optimization policies. |
@@ -62,6 +63,24 @@ Warning options are accepted by `build`, `run`, `check` and `test`; use
 codes are validated against the warning catalog and unknown codes are rejected
 as usage errors. Warnings are non-fatal and separate from errors (see
 [warnings.md](../warnings.md)).
+
+### Per-Invocation Warning Suppression (`--ignore-warnings`)
+
+`--ignore-warnings` is accepted by `build`, `run`, `check` and `test` and takes
+no value. The exact token hides Warning-severity diagnostics on human stderr
+for that invocation only; it never consumes the next argument, duplicate uses
+are idempotent, and `--ignore-warnings=<x>` is rejected as an unknown option
+exit `2` (`NRQ5002`). It is not persisted and adds no manifest key or alias.
+
+The option is presentation-only. NVE provenance analysis, warning recording and
+exit codes are unchanged; `--message-format=json` output remains complete with
+`NRQ4100`-`NRQ4109` `category`, `ai_agent_directive` and `limits` fields.
+Errors, `NRQ3060` under enforce, explicit `verify`/`reject` failures, runtime
+`NRQ3061` guards, the fixed `NRQ_NVE: Operation rejected.` message and build
+failures are never hidden. Human High-warning confirmation is skipped because
+no warning text is shown. The default policy summary triggered only by security
+warnings is omitted; `--verbose` and explicit policy settings still report
+`security_warnings=<n>`. See `docs/nve/WARNING_SUPPRESSION.md`.
 
 ### NVE Policy (`--nve-policy`)
 
