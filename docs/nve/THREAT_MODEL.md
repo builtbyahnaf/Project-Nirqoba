@@ -360,7 +360,12 @@ diagnostics.
   toolchain skips). Debug is unsupported by design (the pinned MLIR SDK is a
   Release build with the dynamic Release CRT; `scripts/build.ps1` accepts
   only `Release` and `RelWithDebInfo`). No native Linux run has been
-  performed for `1.185-beta`, `1.189-beta` or `1.193-beta`. The `1.193-beta`
+  performed for `1.185-beta`, `1.189-beta` or `1.193-beta`. For `1.193-beta`
+  on Windows x64 RelWithDebInfo, the unit suite passes 1279/1279, `nve_*`
+  269/269, `warning_*` 16/16, `help_warnings` 1/1, `memory_model/` 167/167,
+  and the full integration regression (`--skip-memory-model`) passes 1829 of
+  1831 discovered cases with 0 failures and 2 pre-existing PGO toolchain skips;
+  on Windows x64 Release, `nve_*` passes 269/269. The `1.193-beta`
   platform/validation rows and measured benchmark results are recorded in
   `reports/nve-1.193-beta.md`; unmeasured configurations are not claimed.
 - **Advisory-only findings are not enforcement.** Under the default

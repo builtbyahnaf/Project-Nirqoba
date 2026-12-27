@@ -598,6 +598,15 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   The 45 negative `nve_prov_*` fixtures are run with `--nve-policy=enforce`;
   all 61 `nve_prov_*` fixtures pass, and the 9 operation-family advisories
   cover `NRQ4100`-`NRQ4107` and `NRQ4109` (no shipped `NRQ4108` sink).
+- Opt-in policy qualification (`1.193-beta`, Windows x64; Debug unsupported by
+  design): on MSVC RelWithDebInfo, 1279/1279 unit tests pass (including
+  `NvePolicy` 6, `NveSecurityWarning` 6 and `ParseNvePolicyFlag` 1),
+  `nve_*` 269/269, `warning_*` 16/16, `help_warnings` 1/1 and
+  `memory_model/` 167/167; the full integration regression
+  (`--skip-memory-model`) discovers 1831 cases with 1829 passed, 0 failed and
+  2 pre-existing PGO toolchain skips. On MSVC Release, `nve_*` passes 269/269
+  and `nirqoba --version` reports `Nirqoba version 1.193-beta`. Native Linux
+  validation is deferred in `TODO_FOR_LINUX.md`; no Linux result is claimed.
 
 ### Benchmarks and documentation
 
@@ -640,6 +649,21 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   run 26.2635 ms (+7.2433 ms, 1.3808x), peak working set 10,637,312 bytes
   (+12,288). Guard counts are actual optimized-IR `call void @nrq_nve_guard(`
   sites, not declaration/text occurrences.
+- Opt-in policy benchmark (`benchmarks/nve_policy/run_benchmark.py`,
+  `results-windows-relwithdebinfo-1.193-beta.json`,
+  `results-windows-release-1.193-beta.json`,
+  `results-windows-release-ipo-aggressive-1.193-beta.json`, Windows AMD64,
+  `-O2`, 1,000,000 iterations, median of 7 timed runs after warmup): the
+  RelWithDebInfo run recorded ordinary unverified 0 guard sites / 0 manifest
+  records / 137,216-byte executable / build median 177.4 ms / run 29.78 ms;
+  ordinary advisory 1 `NRQ4105` warning / 0 guard sites / same executable size
+  (compile delta also includes `fs` module parsing); statically proven 0 guard
+  sites / 1 manifest record / same executable size / run 29.57 ms;
+  runtime-enforced 1 guard site / 1 manifest record / 144,384 bytes (+7,168) /
+  run 41.00 ms (1.377x); hybrid 1 guard site / 2 manifest records / 144,384
+  bytes (+7,168) / run 38.65 ms (1.298x). Release and `--ipo=aggressive`
+  result files record their own timings and the same guard/manifest pattern.
+  These are single-host measurements, not universal overhead claims.
 - Phase 8.1 memory benchmark
   (`benchmarks/nve/results-memory-1.189-beta.json`, Windows AMD64
   `Windows-11-10.0.26300-SP0`, `-O2`, 1,000,000 iterations, median of 7

@@ -313,3 +313,15 @@ unresolved forbidden predicate:
 - Policy enforcement applies to compiler-modeled provenance findings only.
   Do not present `advisory` as "safe" or `enforce` as proof of whole-program
   security.
+
+## 9. Validation for `1.193-beta`
+
+Windows x64 (`x86_64-pc-windows-msvc`) is the only validated target. On MSVC
+RelWithDebInfo the unit suite passes 1279/1279, `nve_*` 269/269, `warning_*`
+16/16, `help_warnings` 1/1, `memory_model/` 167/167, and the full integration
+regression (`--skip-memory-model`) discovers 1831 cases with 1829 passed,
+0 failed and 2 skipped (pre-existing PGO toolchain skips). On MSVC Release the
+`nve_*` filter passes 269/269 and `nirqoba --version` reports
+`Nirqoba version 1.193-beta`. Debug is unsupported by design (Release-CRT MLIR
+SDK); native Linux validation is deferred in `TODO_FOR_LINUX.md`. Measurements
+and exact commands are recorded in `reports/nve-1.193-beta.md`.
