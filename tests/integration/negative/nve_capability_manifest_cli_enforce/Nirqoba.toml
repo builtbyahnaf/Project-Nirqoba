@@ -1,0 +1,10 @@
+[package]
+name = "nve_capability_manifest_cli_enforce"
+version = "0.1.0"
+
+[bin]
+name = "nve_capability_manifest_cli_enforce"
+path = "src/main.nrqba"
+
+[nve]
+policy = "advisory"
