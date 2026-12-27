@@ -1,0 +1,11 @@
+// Without a statically known element count the bounds obligation is
+// unproven even in runtime mode: an unknown bound is never treated as safe.
+int function read_raw(borrow ptr int data, int index) {
+    verify runtime { assert 1 == 1; }
+    return data[index];
+}
+
+int function main() {
+    int x = 3;
+    return read_raw(&x, 0);
+}

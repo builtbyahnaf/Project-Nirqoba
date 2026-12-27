@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3050",
+  "expect_stderr_contains": [
+    "memory_bounds obligation 'data[index]' is unproven",
+    "failure category: out_of_bounds",
+    "rule: bounds_unknown",
+    "bound=unknown",
+    "the number of elements in the pointer's storage is not statically known"
+  ]
+}
