@@ -946,6 +946,9 @@ class TypeChecker {
   // Verification-contract placement context.
   std::vector<VerifyBlockRole> verify_block_roles_;
   bool current_function_has_self_ = false;
+  // The declaration whose body is currently being checked; generated closures
+  // and thunks inherit its capability requirements and exemption.
+  const FunctionDecl* current_function_decl_ = nullptr;
   bool allow_old_in_condition_ = false;
   bool allow_result_in_condition_ = false;
   // Labels of the function currently being checked. Collected from the whole body
@@ -1389,6 +1392,7 @@ class TypeChecker {
     std::string current_module;
     bool checking_comptime_function = false;
     bool checking_async_function = false;
+    const FunctionDecl* current_function_decl = nullptr;
     const std::unordered_map<std::string, Type>* active_associated_bindings =
         nullptr;
   };

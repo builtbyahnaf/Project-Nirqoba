@@ -4083,6 +4083,10 @@ void TypeChecker::check_function(FunctionDecl& function) {
   // its instance and checks it before the call itself is typed. The caller's
   // function-level state is saved here and restored on the way out.
   FunctionStateGuard guard(*this);
+  current_function_decl_ = &function;
+  // NVE Phase 8.3: `main` is a capability entry point. Closures and thunks
+  // generated inside it inherit the exemption from the enclosing function.
+  if (function.name() == "main") function.set_capability_exempt();
   // A method body cloned from an `impl` block keeps that block's associated-type
   // bindings, so `Self::Item` resolves to the concrete binding in locals too.
   if (const auto associated = associated_bindings_by_function_.find(&function);
@@ -17007,6 +17011,7 @@ TypeChecker::FunctionStateSnapshot TypeChecker::capture_function_state() const {
   state.current_module = current_module_;
   state.checking_comptime_function = checking_comptime_function_;
   state.checking_async_function = checking_async_function_;
+  state.current_function_decl = current_function_decl_;
   state.active_associated_bindings = active_associated_bindings_;
   return state;
 }
@@ -17018,6 +17023,7 @@ void TypeChecker::restore_function_state(FunctionStateSnapshot& state) {
   switch_depth_ = state.switch_depth;
   verify_block_roles_ = std::move(state.verify_block_roles);
   current_function_has_self_ = state.function_has_self;
+  current_function_decl_ = state.current_function_decl;
   allow_old_in_condition_ = state.allow_old_in_condition;
   allow_result_in_condition_ = state.allow_result_in_condition;
   loop_break_states_ = std::move(state.loop_break_states);
@@ -23245,6 +23251,13 @@ Type TypeChecker::check_call(CallExpr& call) {
   // Record the link-time symbol so TIR lowering does not have to repeat the
   // module-aware name resolution.
   call.set_resolved_symbol(sig.symbol);
+  // NVE Phase 8.3: calling the capability token API opts the compilation into
+  // capability checking; merely importing the module does not.
+  if (current_program_ != nullptr && sig.module_name == "capability" &&
+      (sig.name == "acquire" || sig.name == "use" ||
+       sig.name == "attenuate" || sig.name == "revoke")) {
+    current_program_->set_uses_capability_token_api();
+  }
   // A variadic declaration fixes only its prefix, so arguments past it are
   // expected rather than surplus: the callee reads them with its own types.
   const bool variadic_tail_supplied = sig.is_variadic &&
@@ -24898,6 +24911,12 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     // Generated symbols already carry their module prefix, so lowering must
     // emit the exact name instead of qualifying it a second time.
     c_decl->set_link_symbol(c_symbol);
+    if (current_function_decl_ != nullptr) {
+      c_decl->copy_requires_from(*current_function_decl_);
+      if (current_function_decl_->capability_exempt()) {
+        c_decl->set_capability_exempt();
+      }
+    }
     pending_closure_functions_.push_back(
         PendingClosureFunction{current_program_, move(c_decl)});
 
@@ -24922,6 +24941,12 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
         final_return, fn_symbol, move(thunk_params), move(thunk_body),
         closure.location(), Visibility::Private);
     thunk_decl->set_link_symbol(fn_symbol);
+    if (current_function_decl_ != nullptr) {
+      thunk_decl->copy_requires_from(*current_function_decl_);
+      if (current_function_decl_->capability_exempt()) {
+        thunk_decl->set_capability_exempt();
+      }
+    }
     pending_closure_functions_.push_back(
         PendingClosureFunction{current_program_, move(thunk_decl)});
   } else {
@@ -24971,6 +24996,12 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
         final_return, fn_symbol, move(impl_params), closure.take_body(),
         closure.location(), Visibility::Private);
     impl_decl->set_link_symbol(fn_symbol);
+    if (current_function_decl_ != nullptr) {
+      impl_decl->copy_requires_from(*current_function_decl_);
+      if (current_function_decl_->capability_exempt()) {
+        impl_decl->set_capability_exempt();
+      }
+    }
     pending_closure_functions_.push_back(
         PendingClosureFunction{current_program_, move(impl_decl)});
     closure.set_captures(move(captures));
@@ -25031,6 +25062,10 @@ std::string TypeChecker::ensure_function_ref_thunk(const FunctionSignature& sig,
       sig.return_type, thunk_sym, move(params), move(body), location,
       Visibility::Private);
   thunk->set_link_symbol(thunk_sym);
+  if (sig.declaration != nullptr) {
+    thunk->copy_requires_from(*sig.declaration);
+    if (sig.declaration->capability_exempt()) thunk->set_capability_exempt();
+  }
   pending_closure_functions_.push_back(
       PendingClosureFunction{current_program_, move(thunk)});
   return thunk_sym;

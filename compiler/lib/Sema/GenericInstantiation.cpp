@@ -775,6 +775,8 @@ std::unique_ptr<FunctionDecl> instantiate_generic_function(
   // bounds, so every later stage treats it as a function somebody wrote by hand.
   instance->set_async(source.is_async());
   instance->set_comptime(source.is_comptime());
+  instance->copy_requires_from(source);
+  if (source.capability_exempt()) instance->set_capability_exempt();
   return instance;
 }
 
