@@ -1,4 +1,4 @@
-# NVE Verification Matrix (`1.193-beta`)
+# NVE Verification Matrix (`1.195-beta`)
 
 Status legend: **Implemented** = present and tested; **Rejected** = explicitly
 rejected with a stable diagnostic; **Partial** = implemented for a documented
@@ -9,7 +9,8 @@ otherwise fails closed; **Unsupported** = no corresponding API exists, so no
 sink is claimed. Phase 5 rows remain historical/maintained; Phase 6 rows are
 marked `1.178-beta`, Phase 6.1 rows `1.181-beta`, Phase 7 rows
 `1.185-beta`, Phase 8.1 memory-safety rows `1.189-beta`, and opt-in policy,
-security advisory and runtime rejection rows `1.193-beta`.
+security advisory and runtime rejection rows `1.193-beta`, and per-invocation
+advisory warning suppression rows `1.195-beta`.
 
 ## Requirements traceability
 
@@ -200,6 +201,18 @@ security advisory and runtime rejection rows `1.193-beta`.
 | Benchmark: policy matrix (`1.193-beta`) | Separate compile-time and runtime measurements for ordinary unverified, ordinary advisory, compile-time analysis, statically proven, runtime-enforced and hybrid scenarios; Windows RelWithDebInfo, Release and `--ipo=aggressive` | Measured Windows x64; NCA overhead unmeasured (external tool) | `benchmarks/nve_policy/run_benchmark.py`, three `results-windows-*-1.193-beta.json` files, `reports/nve-1.193-beta.md` |
 | Qualification (`1.193-beta`) | Windows x64 RelWithDebInfo: unit 1279/1279, `nve_*` 269/269, `warning_*` 16/16, `help_warnings` 1/1, `memory_model/` 167/167, full integration (`--skip-memory-model`) 1831 discovered / 1829 passed / 0 failed / 2 skipped. Windows x64 Release: `nve_*` 269/269 and `--version` reports `Nirqoba version 1.193-beta`. Linux deferred; Debug unsupported by design | Implemented (Windows x64) | `reports/nve-1.193-beta.md` |
 
+### Per-invocation warning suppression rows (`1.195-beta`)
+
+| Area | Requirement | Status | Evidence |
+|---|---|---|---|
+| Suppression: CLI syntax and parsing | Exact flag `--ignore-warnings`, no value/argument consumed, repeatable/idempotent, accepted by `build`/`run`/`check`/`test`, malformed value rejected exit 2 (`NRQ5002`) | Implemented | `ParsesIgnoreWarningsFlag`, `RejectsMalformedIgnoreWarningsValue`, `IgnoreWarningsComposesWithExistingFlags`, `IgnoreWarningsDoesNotPersistBetweenInvocations` |
+| Suppression: default behavior preserved | Without the flag warnings, directives, limits and policy summary are unchanged | Implemented | `nve_ignore_warnings_default_still_warns` |
+| Suppression: human output and analysis | Human Warning-severity presentation is hidden for one invocation; warning recording, analysis and counts stay active; default security-warning-triggered policy summary is omitted while verbose/explicit policy reports remain | Implemented | `nve_ignore_warnings_check`, `nve_ignore_warnings_verbose_analysis`, `NveSecurityWarning.SuppressionPreservesExplicitDiagnosticFormatting` |
+| Suppression: JSON records | `--message-format=json` keeps all warning records with `category`, `ai_agent_directive`, `limits`; human renderer skips warnings only for Human format | Implemented | `nve_ignore_warnings_json_preserves_records`, `warning_ignore_warnings_json_preserves_ordinary`, `DiagnosticRenderer.cpp` |
+| Suppression: errors and explicit enforcement | Compiler errors, CLI/manifest `NRQ3060`, contradicted/unsupported verification, runtime guards and `NRQ_NVE: Operation rejected.` remain visible; confirmation prompt is skipped only when human warnings are hidden | Implemented | `nve_ignore_warnings_{error_still_visible,enforce_still_errors,manifest_enforce,contradicted_verification,unsupported_verification,runtime_guard_still_fails,runtime_reject_message}`, `warning_ignore_warnings_skips_confirmation`, `warning_ignore_warnings_no_warnings_together` |
+| Suppression: build modes and invocation scope | Accepted by build, check, run and test/project modes; per-invocation state not persisted; duplicate flag deterministic | Implemented | `nve_ignore_warnings_{build_mode,project_build,project_run,project_test}`, `warning_ignore_warnings_{suppresses_ordinary,duplicate}`, `IgnoreWarningsDoesNotPersistBetweenInvocations` |
+| Suppression: help | General, warning and command help list `--ignore-warnings` with presentation-only wording | Implemented | `cli/help_warnings`, `cli/help_ignore_warnings`, `cli/build_help_ignore_warnings` |
+
 ## Platform and build validation
 
 | Platform/config | Status |
@@ -210,6 +223,8 @@ security advisory and runtime rejection rows `1.193-beta`.
 | Windows x64 MSVC Release (`1.189-beta`) | Release compiler reports `Nirqoba version 1.189-beta`; 111/111 `Nve` unit tests pass; 17/17 `nve_memory_*` fixtures pass with the Release compiler. |
 | Windows x64 MSVC RelWithDebInfo (`1.193-beta`) | 1279/1279 unit tests, 269/269 `nve_*`, 16/16 `warning_*`, 1/1 `help_warnings`, 167/167 `memory_model/`; full integration (`--skip-memory-model`) 1831 discovered / 1829 passed / 0 failed / 2 skipped (pre-existing PGO toolchain skips); policy benchmark JSONs. |
 | Windows x64 MSVC Release (`1.193-beta`) | Release compiler reports `Nirqoba version 1.193-beta`; 269/269 `nve_*` integration fixtures pass; policy benchmark JSONs. |
+| Windows x64 MSVC RelWithDebInfo (`1.195-beta`) | 1284/1284 unit tests; 22/22 `ignore_warnings` fixtures plus `help_warnings`; targeted `nve_*` and `warning_*` rechecks recorded in `reports/nve-1.195-beta.md`. |
+| Windows x64 MSVC Release (`1.195-beta`) | Release compiler reports `Nirqoba version 1.195-beta`; targeted `ignore_warnings`, `nve_*` and `warning_*` filters pass; see `reports/nve-1.195-beta.md`. |
 | Debug configuration (`1.189-beta`) | Not supported by design: the pinned MLIR SDK is a Release build with the dynamic Release CRT, so a debug-CRT compiler would fail to link; `scripts/build.ps1` accepts only `Release` and `RelWithDebInfo`. Recorded in `reports/nve-1.189-beta.md`. |
 | Linux x86_64 | Not validated in `1.185-beta` or `1.189-beta`; native validation is deferred in `TODO_FOR_LINUX.md` (no Linux host or WSL distribution available). |
 | macOS | Out of scope / not validated |
