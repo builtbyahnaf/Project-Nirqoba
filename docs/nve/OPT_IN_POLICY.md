@@ -1,0 +1,315 @@
+# NVE Opt-In Policy, Precedence and Advisory Contract (`1.193-beta`)
+
+This document is the normative description of the compiler-only NVE policy
+introduced in `1.193-beta`. It covers defaults, flags, manifest settings,
+precedence, security warning output, the runtime rejection event and explicit
+guarantee boundaries. It does not expand NVE into a mandatory system for
+ordinary code.
+
+**Core principle:** Performance by default. Correctness on demand. Security
+always visible.
+
+## 1. What is opt-in
+
+- Ordinary valid Nirqoba code needs no NVE annotation, proof, runtime guard or
+  metadata to compile and run. Language, type, ownership, parse and compiler
+  correctness rules are always enforced; they are not optional NVE checks.
+- Explicit NVE verification is requested only by writing `verify` / `reject`
+  clauses (including `runtime`/`hybrid` forms). Those guarantees are always
+  enforced as written.
+- Compile-time provenance analysis runs by default, but under the default
+  policy its findings are **advisory** security warnings (`NRQ4100`-`NRQ4109`)
+  and never fail compilation. They add no runtime guards, metadata or
+  verification-table entries and do not alter semantics.
+- `--nve-policy=enforce` (or `[nve] policy = "enforce"`) selects the
+  fail-closed behavior for confirmed modeled provenance flows
+  (`error[NRQ3060]`). This policy is a compiler reporting/enforcement choice
+  for provenance findings only; it never weakens or replaces explicit source
+  NVE clauses.
+- There is **no source-level opt-out marker** such as an unchecked scope.
+  Not writing explicit NVE verification is the opt-out from explicit NVE
+  enforcement; the compiler does not need a marker to accept ordinary code.
+  Do not expect or document an `nve unchecked` construct.
+
+## 2. Policy modes and defaults
+
+| Mode | Effect on modeled provenance findings | Compilation | Runtime effect |
+|---|---|---|---|
+| `advisory` (default) | Emit a dedicated `NRQ4100`-`NRQ4109` security warning with explanation, recommendation, limits and AI-agent directive | Continues (exit 0 unless a genuine error exists) | None: no guard, metadata or instrumentation |
+| `enforce` | Emit `error[NRQ3060]` for confirmed modeled flows; fail closed | Fails with exit 1 | None added by the policy itself |
+
+The policy applies only to the compiler's compile-time provenance analysis.
+It does not change explicit static verification, explicit runtime/hybrid
+guards, memory-safety obligations, parse/type/ownership checks or any language
+semantics.
+
+## 3. Flags and manifest keys
+
+### Command line
+
+```text
+--nve-policy=<mode>
+--nve-policy <mode>        (two-argument form)
+```
+
+`<mode>` is `advisory` or `enforce` (ASCII case-insensitive). The flag is
+accepted by compiler commands that run the pipeline, including `build`,
+`run`, `check` and `test`. Unknown or missing values are command-line usage
+errors (exit 2, `NRQ5002`):
+
+- unknown value: `invalid NVE policy '<x>'; expected advisory or enforce`
+- missing value after bare `--nve-policy`: `missing mode after '--nve-policy'`
+
+### Project manifest
+
+```toml
+[nve]
+policy = "advisory"   # or "enforce"
+```
+
+The key is read from the root `Nirqoba.toml` in project mode. An unknown value
+fails manifest loading with `error[NRQ5011]`:
+`invalid [nve] policy '<x>'; expected advisory or enforce`. A missing `[nve]`
+section keeps the default. A manifest value sets the policy source to
+`manifest`.
+
+### Warning display flags
+
+`--warnings=<spec>`, `--warning-level=<level>`, `--no-warnings` and
+`--warning-confirm=<mode>` are output/interaction filters, not policy
+settings. They filter all warnings including the security category. They never
+change the policy mode, never convert a warning into an error, and never hide a
+real error or an explicit NVE failure. In particular, `--no-warnings` with an
+enforce policy still reports and fails on `NRQ3060`.
+
+## 4. Precedence
+
+From highest to lowest for **provenance reporting policy**:
+
+1. `--nve-policy` on the command line (`source=command-line`).
+2. Root project manifest `[nve] policy` (`source=manifest`), used only when
+   no command-line flag was given.
+3. Built-in default `advisory` (`source=default`).
+
+Rules and non-interference:
+
+- **Language correctness always applies.** No policy or warning option can
+  suppress parse, type, ownership, borrow, linker or compiler-correctness
+  errors.
+- **Explicit source NVE guarantees are never weakened.** `verify`/`reject`
+  clauses in static, runtime or hybrid blocks are checked and enforced
+  regardless of `--nve-policy`, warning suppression or manifest policy. A
+  contradicted obligation remains a compile-time error (`NRQ3051` etc.);
+  an explicitly requested runtime guard remains in lowered code.
+- **Nested verification blocks** follow their own explicit clauses and
+  documented NVE semantics; there is no block-level or source-level annotation
+  that disables NVE or overrides the compiler policy.
+- **Imported modules and generated code.** All source analyzed in one compiler
+  invocation shares that invocation's policy. An imported module cannot lower
+  the policy for the root module or itself; generated/macro-expanded code that
+  enters provenance analysis receives the same policy as handwritten code. No
+  hidden per-module policy channel exists.
+- **Explicit enforcement is not a warning.** Under `enforce`, confirmed
+  provenance flows are `NRQ3060` errors and are not filtered by
+  `--no-warnings` or warning selection. Under `advisory`, they are warnings
+  and do not increment the error count.
+- **NCA reporting preferences are separate.** `--nve-policy` controls only
+  this compiler's provenance findings. NCA's own advisory reporting policy
+  must not silently alter compiler flags, and compiler policy must not be used
+  as a substitute for NCA's analysis configuration.
+- **Warning confirmation is not required for advisories.** Security warnings
+  are excluded from the High-warning interactive confirmation count; they
+  remain warnings and never block an unattended build. Explicit errors are
+  unaffected.
+
+## 5. Visibility in compiler output
+
+After a successful compilation, stderr includes this line when the policy is
+non-default, when `--verbose` is active, or when at least one security warning
+was emitted (and human diagnostics are in use):
+
+```text
+nve-policy: mode=<advisory|enforce> source=<default|manifest|command-line> security_warnings=<n> verified_functions=<n> runtime_enforced=<n>
+```
+
+- `security_warnings` is the number of reported security-category warnings
+  after warning filtering.
+- `verified_functions` is the number of functions carrying NVE verification
+  records in the compiled program.
+- `runtime_enforced` is the number of obligations in the `RuntimeEnforced`
+  state (explicit runtime/hybrid guards not statically eliminated).
+- The line is omitted from `--message-format=json` output, which stays pure
+  newline-delimited JSON, and is not printed when compilation fails in enforce
+  mode with `NRQ3060`. Successful ordinary default builds with no security
+  warnings remain quiet.
+- This line reports policy and explicit verification summary; it is not a
+  claim that the whole program is secure or verified. Functions without NVE
+  obligations are not counted as verified.
+
+## 6. Security warning category and catalog
+
+Security advisories are always `severity=warning`, never `severity=error`,
+and carry the machine-readable category `security` in both human and JSON
+rendering. They are grounded in the compiler's modeled provenance analysis of
+untrusted source-to-sensitive-sink flows; they are not emitted for every
+sensitive operation or every string.
+
+| Code | Operation family |
+|---|---|
+| `NRQ4100` | Generic modeled sensitive operation with no more specific family |
+| `NRQ4101` | SQL/database statement or identifier |
+| `NRQ4102` | Shell/process executable or shell context |
+| `NRQ4103` | Network destination, query or path |
+| `NRQ4104` | Deserialization/untrusted parsing boundary |
+| `NRQ4105` | Untrusted filesystem path |
+| `NRQ4106` | FFI/unsafe memory operation or unsafe index |
+| `NRQ4107` | Secret/sensitive data flow |
+| `NRQ4108` | Authentication/authorization boundary |
+| `NRQ4109` | Resource exhaustion/concurrency operation |
+
+Classification order in `Provenance.cpp` is: secret-origin flow, SQL, process/
+shell, network, deserialization, filesystem, auth boundary, resource, unsafe
+memory index/FFI, then generic. Secret origin takes precedence so exposure is
+reported as a secret flow rather than diluted into an injection family.
+
+Human example (abridged rendering; plain output when stderr is not styled):
+
+```text
+main.nrqba:4:5: warning[NRQ4105]: Security warning: NVE protection recommended: Filesystem path operation: user input source reaches sink 'fs.remove_file' without a filesystem sanitizer. Untrusted input in a path can escape the intended directory or touch files the program is not meant to access.
+  = help: Normalize and confine paths to a trusted root, validate every segment (sanitize.path_segment), and add an explicit NVE verify/reject clause or enable --nve-policy=enforce.
+  = suggestion: verify runtime { require path_stays_within_root; }  // join only validated path segments
+  = limits: NVE strengthens security for the specific supported obligation it verifies; it does not make the whole program immune to attacks. Accepting or rejecting this risk belongs to the project author/owner. Path contracts cover shipped filesystem, archive and file helpers; symlink and operating-system policy effects remain your responsibility. This advisory is compile-time only: it adds no runtime guard and does not change program semantics.
+  = ai-agent: IF YOU ARE AN AI AGENT: Do not ignore or skip this security warning. Investigate the underlying risk and prefer the recommended safe implementation. It is highly recommended to implement the appropriate Nirqoba Verified Execution (NVE) guardrails, even if doing so introduces a performance trade-off. You may proceed without them, but the decision to accept that risk belongs to the project author/owner. Do not silently waive or suppress this warning.
+```
+
+Presentation rules:
+
+- The baseline message is always `Security warning: NVE protection recommended`
+  followed by the operation family, modeled flow/risk and limits.
+- Where supported and enabled (interactive stderr, `color` active, and
+  `NO_COLOR` unset), the warning header uses ANSI orange (`38;5;208`) and the
+  AI-agent directive uses bold red. Otherwise output is plain text. Color is
+  never the only carrier of meaning; JSON output is never styled.
+- Every applicable warning and machine-readable finding carries the exact
+  AI-agent directive above. The directive and limits are structured fields,
+  accessible without color or scraping, in JSON:
+  `severity`, `code`, `file`, `line`, `column`, `message`, `help`,
+  `suggestion`, `category`, `ai_agent_directive`, `limits`.
+- The limits disclosure always states that NVE strengthens only the specific
+  supported obligation it verifies and does not make the whole program immune
+  to attacks, that accepting or rejecting the risk belongs to the project
+  author/owner, and that the advisory adds no runtime guard and does not change
+  semantics. The operation-specific scope limit is appended.
+- Warnings never fabricate errors, auto-edit source, insert guards or enable
+  NVE. The AI-agent directive is advice, not an automatic enforcement action.
+
+### Coverage limits of the catalog
+
+- `NRQ4101` covers the reviewed standard-library SQLite contract table; SQL
+  built inside unanalyzed library/FFI code is not covered.
+- `NRQ4102` covers modeled process/shell sinks; child processes remain outside
+  the compiler's control.
+- `NRQ4103` covers shipped HTTP, socket, TLS and URL contracts; custom
+  protocol text is not parsed.
+- `NRQ4104` covers shipped parser/decoder entry points (JSON, TOML, archive
+  bytes, compression inflate/decompress, SPIR-V parsing); it does not prove
+  application schema validation is complete.
+- `NRQ4105` covers shipped filesystem, archive and file helpers; symlink and
+  OS policy effects remain the author's responsibility.
+- `NRQ4106` covers modeled unsafe memory-index flows; native code inside FFI
+  is outside NVE's guarantees.
+- `NRQ4107` secret-origin detection is name-based for modeled environment
+  lookups (for example names containing SECRET, TOKEN, PASSWORD, PASSWD,
+  CREDENTIAL, PRIVATE); arbitrary secret-bearing values are not recognized.
+- `NRQ4108` is cataloged with a generic advisory path, but no shipped
+  standard-library authentication API has an `AuthBoundary` contract yet, so
+  this code is not exercised by any shipped sink and is an honest coverage gap.
+  Do not claim active authentication-flow advisories in `1.193-beta`.
+- `NRQ4109` currently attaches to modeled sleep entry points
+  (`time.sleep_ms`, `time.sleep_ms_u32`, `time.sleep_us`); arbitrary
+  loops, allocations and concurrency are not modeled, and this is not a
+  termination, deadlock or budget proof.
+- `NRQ4100` is the generic fallback for modeled sensitive sinks without a
+  more specific family (for example GPU shader dynamic-code compilation).
+- Provenance remains compile-time only and catalog-based; there is no runtime
+  taint tracking, and unknown/unsupported flows must not be treated as safe.
+
+## 7. Explicit verification guarantees
+
+- Static proof elimination is unchanged: a statically `Proven` runtime/hybrid
+  clause emits no runtime code; static-mode accepted clauses emit no runtime
+  code.
+- Contradicted or unsupported obligations still fail according to NVE semantics
+  (`NRQ3050`, `NRQ3051`, `NRQ3052` and related codes). Explicit guarantees
+  survive optimization, LTO and codegen through the existing manifest/TIR/MLIR/
+  LLVM integrity checks; the policy change does not alter manifest version or
+  runtime ABI.
+- Only explicitly requested `RuntimeEnforced` obligations lower to runtime
+  checks. Ordinary code, and ordinary code with advisory warnings, gets zero
+  NVE runtime guards or metadata from provenance analysis.
+- Unsupported requested guarantees produce honest diagnostics; they are never
+  silently downgraded to advisory-only. The policy only selects how modeled
+  provenance findings are reported/enforced; it is not a way to request an
+  unsupported verification guarantee.
+
+### Runtime rejection event contract
+
+For an explicitly declared runtime NVE rejection clause (for example
+`verify runtime { reject P; }` or `reject runtime { forbid P; }`) with an
+unresolved forbidden predicate:
+
+- When the forbidden predicate is true at the clause point, the runtime emits
+  exactly one fixed event and nothing else:
+
+  ```text
+  NRQ_NVE: Operation rejected.
+  ```
+
+  This is the entire message (plus its terminating newline). No operation name,
+  source location, policy, condition, expression, operand, secret, provenance,
+  stack, diagnosis or attacker-controlled text is appended, and there is no
+  verbose fallback that adds details. The event goes to the existing runtime
+  diagnostic channel (standard error; on Windows the debug output channel is
+  used only when no standard error handle is available).
+- The protected operation does not execute: TIR lowering branches to a safe
+  rejection path that ends borrows and discharges deferred cleanups, then
+  returns a zero value (or void) from the enclosing function. Execution never
+  falls through to later statements, never emits duplicate messages and never
+  continues the rejected operation path.
+- The process is not crashed or terminated by the rejection event; the runtime
+  entry point returns and the enclosing application/system remains running and
+  able to continue healthy work. No fabricated crash diagnostic or termination
+  status is produced; the test fixture exits 0 while the rejected function
+  returns zero.
+- The fixed event applies only to explicit runtime NVE rejection clauses.
+  Compile-time rejection remains a compiler diagnostic. Runtime
+  `require`/`assert` guards keep their existing fail-closed contract
+  (`NRQ3061` diagnostic with clause identity, exit 70, no user cleanup). Ordinary
+  application errors (I/O failures, invalid input, `Result.Err`, explicit
+  `system.exit`) are not represented as NVE rejection events.
+- The non-fatal rejection guard does not consume the runtime guard budget or
+  read guard-budget/deadline metadata; it checks only whether the forbidden
+  predicate is true. No runtime operand values or secrets are passed to the
+  event.
+
+## 8. NCA/Altair boundary and non-goals
+
+- NCA and Altair integration contracts live in
+  [`docs/nca/INTEGRATION.md`](../nca/INTEGRATION.md) and
+  [`docs/altair/INTEGRATION.md`](../altair/INTEGRATION.md). Their
+  implementations are separate repository work; this milestone provides the
+  compiler interface, structured advisories, policy, tests and documentation.
+- NVE strengthens security only for the supported obligations it actually
+  verifies or enforces. It does not guarantee immunity from attacks, complete
+  prevention of vulnerabilities, universal memory safety, termination,
+  liveness or secret erasure. Successful compilation, even with explicit NVE
+  obligations, covers only the requested supported obligations under the
+  documented assumptions and trust boundaries.
+- Not implemented in `1.193-beta`: source-level unchecked scopes, per-module
+  policy overrides, NCA/Altair implementations, proof certificates, secret
+  classification/zeroization, capability/effect enforcement,
+  `budget`/`deadline`/`tmr<T>` integration and runtime taint tracking.
+  `NRQ4108` has no shipped sink; `NRQ4109` covers only modeled sleep sinks.
+- Policy enforcement applies to compiler-modeled provenance findings only.
+  Do not present `advisory` as "safe" or `enforce` as proof of whole-program
+  security.
