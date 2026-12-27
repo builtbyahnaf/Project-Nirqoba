@@ -1,15 +1,17 @@
-# NVE Implementation Status (`1.189-beta`)
+# NVE Implementation Status (`1.193-beta`)
 
-Milestone: **NVE Milestone 1.189-beta** (Phases 0-7, Phase 8.1; Phase 8.1
-memory-safety integration), with static verification, contracts, static
-rejection, Phase 6/6.1 compile-time provenance and Phase 7 runtime enforcement
-maintained.
+Milestone: **NVE Milestone 1.193-beta** (Phases 0-7, Phase 8.1, and the
+compiler-only opt-in policy, security advisory catalog and fixed runtime
+rejection event), with static verification, contracts, static rejection,
+Phase 6/6.1 compile-time provenance, Phase 7 runtime enforcement and Phase 8.1
+memory-safety integration maintained.
 Branch: `main`. Target: Windows x64 (`x86_64-pc-windows-msvc`).
 Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 4)
 -> `1.171-beta` (Phase 5) -> `1.175-beta` (maintenance) -> `1.178-beta`
 (Phase 6 provenance and taint engine) -> `1.181-beta` (Phase 6.1 standard-library
 sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
--> `1.189-beta` (Phase 8.1 memory-safety integration).
+-> `1.189-beta` (Phase 8.1 memory-safety integration) -> `1.193-beta`
+(opt-in compiler policy, security advisories and runtime rejection event).
 
 ## Phase summary
 
@@ -22,10 +24,11 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
 | 4 | Contracts, `old()`, scoped/loop/object-state invariants, mutation-aware postconditions, call-site precondition discharge, compositional summaries | Complete for the supported static subset; unsupported forms fail closed |
 | 5 | Rejection engine: `verify { reject P; }`, standalone `reject { forbid P; }`, fail-closed negative proofs, `forbidden_state` diagnostics, trust/summary/refinement integration | Complete for the strict static subset; conditional and operation-form rejection remain rejected with `NRQ2022`; runtime/hybrid rejection blocks are added by Phase 7; unsupported forms fail closed |
 | Maintenance | `1.175-beta` compiler-correctness fixes: keep `VerifyObligation` markers for verify clauses after terminators; preserve generated link symbols for closures in non-root modules | Complete; TIR no longer drops vacuous obligations or double-qualifies closure symbols, covered by `nve_verify_unreachable_clauses`/`_o2` and closure fixtures |
-| 6 | Provenance and taint engine: origins, contexts, propagation, context-specific sanitizers, sensitive sinks, interprocedural summaries, FFI/external handling, SQL protection | Implemented for the reviewed catalog and standard-library APIs; `NRQ3060`; compile-time only and manifest/TIR-integrity preserving |
+| 6 | Provenance and taint engine: origins, contexts, propagation, context-specific sanitizers, sensitive sinks, interprocedural summaries, FFI/external handling, SQL protection | Implemented for the reviewed catalog and standard-library APIs; compile-time only and manifest/TIR-integrity preserving. Since `1.193-beta`, modeled flows are advisory security warnings by default (`NRQ4100`-`NRQ4109`) and `NRQ3060` errors only under `--nve-policy=enforce` or manifest `[nve] policy = "enforce"` |
 | 6.1 | Standard-library sink coverage closure: URL destination/path/query components, HTTP/TLS/socket destinations, JSON/TOML/archive/compression deserialization sources, process argv versus program, filesystem stream reads, GPU shader dynamic code, URL sanitizers, pointer/borrow sink mutation | Implemented for real APIs in `1.181-beta`. Contexts with no standard-library API (HTML/JS rendering, executable-object deserialization, authentication/credentials) are explicitly documented as unsupported rather than given fake sinks; runtime taint tracking remains not implemented |
-| 7 | Runtime enforcement engine: `verify runtime`/`verify hybrid` and `reject runtime`/`reject hybrid` clause-point guards; static elimination; manifest V4; runtime policy/trust/capability/provenance allow-lists, guard budget/deadline, deterministic `NRQ3061` fail-closed enforcement; `lib/std/nve.nrqba` helpers | Implemented for `require`, `assert` and `reject`/`forbid` only. Runtime/hybrid `ensure`/`invariant`, `assume`, conditional/operation-form rejection and runtime taint tracking remain rejected/absent; guards are clause-point predicates, not atomic transactions |
+| 7 | Runtime enforcement engine: `verify runtime`/`verify hybrid` and `reject runtime`/`reject hybrid` clause-point guards; static elimination; manifest V4; runtime policy/trust/capability/provenance allow-lists, guard budget/deadline; `lib/std/nve.nrqba` helpers | Implemented for `require`, `assert` and `reject`/`forbid` only. In `1.193-beta`, explicit runtime rejection clauses emit only the fixed non-fatal `NRQ_NVE: Operation rejected.` event and return safely; runtime `require`/`assert` guards keep deterministic `NRQ3061` fatal enforcement (exit 70). Runtime/hybrid `ensure`/`invariant`, `assume`, conditional/operation-form rejection and runtime taint tracking remain rejected/absent; guards are clause-point predicates, not atomic transactions |
 | 8.1 | Memory-safety integration with HMMM/CDMM ownership: `nve::MemorySafetyVerifier`, eight memory obligation kinds, manifest V5, TIR-bound nullability/static-bounds runtime guards | Implemented for the NVE-enabled subset (NVE unit suite 111 tests; 17 `nve_memory_*` fixtures; Windows x64 RelWithDebInfo and Release-qualified). Contradicted/unproven/unsupported memory obligations fail compilation except runtime-eligible unproven nullability and bounded index in runtime/hybrid mode; no universal memory-safety/erasure/termination/liveness claim |
+| 1.193 | Compiler-only opt-in policy (`advisory` default / `enforce`), `--nve-policy` and root manifest `[nve] policy`, dedicated security warning catalog `NRQ4100`-`NRQ4109` with exact AI-agent directive and limits, structured JSON fields, fixed non-fatal runtime rejection event, deserialization sink-context completion, NCA/Altair integration contracts | Implemented and documented in `docs/nve/OPT_IN_POLICY.md`, `docs/nca/INTEGRATION.md`, `docs/altair/INTEGRATION.md` and `reports/nve-1.193-beta.md`. No source-level unchecked scope exists; NCA and Altair implementations themselves remain separate repository work |
 | Later | Phase 8.2+ compatibility integration (secrets/zeroization, capabilities/effects, resources/`budget`/`deadline`/`tmr<T>`), proof certificates | Not implemented; deliberately absent; exact prerequisites and integration points documented in `docs/nve/MEMORY_SAFETY_INTEGRATION.md` and `docs/nve/ARCHITECTURE.md` |
 
 ## What is implemented
@@ -236,13 +239,17 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   `Database_prepare` are `SqlSyntax | SqlIdentifier` sinks;
   `Statement_bind_*` is constant/safe so legitimate bound values pass;
   `Statement_col_*` produces `DatabaseResult`; `sanitize.sql_identifier`
-  satisfies only identifier context; concatenated/query-text SQL fails with
-  `NRQ3060`. No new database driver or runtime was added.
-- **Diagnostics** (`Diagnostic.h`, `DiagnosticRenderer.cpp`, `NRQ3060`
-  `kProvenanceViolation`): confirmed violations fail compilation with
-  source, transformation trace, sink and missing context sanitizer guarantee,
-  deduplicated by location/sink/context. `NIRQOBA_PROVENANCE_STATS=1` emits
-  one compile-time stderr stats line.
+  satisfies only identifier context; concatenated/query-text SQL fails.
+  No new database driver or runtime was added.
+- **Diagnostics** (`Diagnostic.h`, `DiagnosticRenderer.cpp`): under the default
+  advisory policy (`1.193-beta`), confirmed modeled violations are
+  `NRQ4100`-`NRQ4109` security warnings with operation-specific explanation,
+  recommendation, limits and AI-agent directive, deduplicated by
+  location/sink/context; under `--nve-policy=enforce` or manifest
+  `[nve] policy = "enforce"`, they remain `NRQ3060` `kProvenanceViolation`
+  compile errors with source, transformation trace, sink and missing context
+  sanitizer guarantee. `NIRQOBA_PROVENANCE_STATS=1` emits one compile-time
+  stderr stats line.
 - **Integration** (`TypeChecker.cpp`, `compiler/CMakeLists.txt`): runs
   after `nve::StaticVerifier` inside `run_static_verification`; adds no
   traits, TIR obligations, manifest entries or runtime passes. Then-existing
@@ -261,16 +268,22 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   clause refines later static checks so subsequent clauses can be proven and
   eliminated. Runtime `require` is not an assumed entry precondition and does
   not create call-site contracts.
-- **Guard lowering:** for a `RuntimeEnforced` clause, `compiler/lib/TIR/Builder.cpp`
-  evaluates the condition exactly once, negates it for `reject`/`forbid`, and
-  emits `call nrq_nve_guard(passed, metadata, obligation_id, predicate_category)`
-  at the clause point. Metadata carries static `kind`, original `condition`
-  text, `location`, `function` and control-flow `context`; obligation id is the
+- **Guard lowering:** for a `RuntimeEnforced` `require`/`assert` clause,
+  `compiler/lib/TIR/Builder.cpp` evaluates the condition exactly once and emits
+  `call nrq_nve_guard(passed, metadata, obligation_id, predicate_category)` at
+  the clause point. Metadata carries static `kind`, original `condition` text,
+  `location`, `function` and control-flow `context`; obligation id is the
   stable `nve-...` identity. No runtime operand values or secrets are passed.
   `compiler/include/nirqoba/Lowering/RuntimeAttributes.h` marks the guard
   side-effecting (`OtherReadWriteArgRead`), `nounwind`, non-`willreturn`, with
   `nocapture` on metadata/id/category arguments, so optimization and LTO keep
-  the call even when the predicate folds.
+  the call even when the predicate folds. For a `RuntimeEnforced` `reject`
+  clause (including `reject runtime`/`reject hybrid { forbid ...; }`),
+  `1.193-beta` emits `call nve.reject_guard(negated_condition)`, branches to a
+  safe return path that ends borrows, discharges deferred cleanups and returns
+  zero/void, and lowers to the side-effecting `nrq_nve_reject_guard(i32)` ABI.
+  It never passes metadata, never calls the fatal `nrq_nve_guard`, and lets
+  the allowed path continue after a labelled join.
 - **Runtime policy snapshot:** `runtime/include/nirqoba/runtime/nve.h` and
   `runtime/src/nve_runtime.cpp` read configuration once on the first NVE call
   under `std::call_once` and keep it immutable. Named allow-lists
@@ -287,11 +300,15 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   first NVE call, then checks the predicate. Configuration/resource failures
   override predicate category while preserving clause metadata and obligation
   identity (`resource_limit` for budget/deadline, `enforcement_error` for
-  invalid configuration). A failing guard prints one deterministic
-  `NVE runtime violation: code=NRQ3061 ...` line and terminates through
-  `nrq_runtime_fatal` with exit code 70; no user cleanup/`Drop` runs. The
-  budget counts every guard call including failing calls, not statically
-  eliminated clauses or helper calls.
+  invalid configuration). A failing `require`/`assert` guard prints one
+  deterministic `NVE runtime violation: code=NRQ3061 ...` line and terminates
+  through `nrq_runtime_fatal` with exit code 70; no user cleanup/`Drop` runs.
+  The budget counts every `nrq_nve_guard` call including failing calls, not
+  statically eliminated clauses, helper calls or explicit non-fatal
+  `nrq_nve_reject_guard` checks. The budget/deadline checks do not apply to
+  reject events: a false forbidden predicate emits only the fixed
+  `NRQ_NVE: Operation rejected.` line, returns zero to the caller's safe
+  rejection path, and does not terminate or consume a guard.
 - **Standard-library helpers:** `lib/std/nve.nrqba` exposes `capability(name)`,
   `policy(name)`, `trust_boundary(name)`, `provenance(name)`,
   `deadline_ok()`, `guard_budget_ok()`, `remaining_guards()` and
@@ -379,6 +396,95 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   runtime-guarded paths on Windows x64 `-O2` (1,000,000 iterations, median of
   7): proven 0 guard calls / 0-byte executable delta / run ratio 0.8823;
   runtime-guarded 1 guard call / +7,168 bytes / run ratio 1.3264.
+
+### Opt-in NVE policy and security advisories (1.193-beta)
+
+- **Compiler-only policy** (`compiler/include/nirqoba/NVE/Policy.h`,
+  `compiler/lib/NVE/Policy.cpp`): `NvePolicyMode` (`Advisory`, `Enforce`) and
+  `NvePolicySource` (`Default`, `Manifest`, `CommandLine`), default
+  `advisory`, with strict ASCII case-insensitive mode parsing for
+  `advisory`/`enforce`. The policy applies only to modeled provenance
+  findings; it adds no source annotation, runtime guard or manifest version
+  change and never weakens explicit `verify`/`reject` clauses.
+- **Flags and manifest precedence** (`compiler/include/nirqoba/CLI/CommandLine.h`,
+  `compiler/lib/CLI/Driver.cpp`, `compiler/lib/Project/Manifest.cpp`):
+  `--nve-policy=<mode>` and `--nve-policy <mode>` override the root project
+  manifest `[nve] policy = "advisory"|"enforce"`, which overrides the default.
+  Invalid CLI values exit 2 (`NRQ5002`: `invalid NVE policy '<x>'; expected
+  advisory or enforce`); a missing value reports `missing mode after
+  '--nve-policy'`; invalid manifest values fail with `NRQ5011`. Warning
+  filters (`--no-warnings`, `--warnings`) remain output-only and never
+  suppress enforced errors or explicit NVE failures.
+- **Policy report line** (`compiler/lib/Driver/CompilationPipeline.cpp`): after
+  a successful compilation, stderr prints
+  `nve-policy: mode=<advisory|enforce> source=<default|manifest|command-line>
+  security_warnings=<n> verified_functions=<n> runtime_enforced=<n>` when the
+  policy is non-default, `--verbose` is set, or a security warning was
+  emitted. It is omitted from JSON diagnostics and not printed when enforce
+  compilation fails. Clean default builds stay quiet.
+- **Security warning catalog** (`compiler/include/nirqoba/Diagnostics/Diagnostic.h`,
+  `compiler/lib/Diagnostics/DiagnosticEngine.cpp`): `NRQ4100` generic,
+  `NRQ4101` SQL/database, `NRQ4102` shell/process, `NRQ4103`
+  network/protocol, `NRQ4104` deserialization/untrusted parsing, `NRQ4105`
+  filesystem path, `NRQ4106` FFI/unsafe memory, `NRQ4107`
+  secrets/sensitive flows, `NRQ4108` auth boundary, `NRQ4109` resource
+  exhaustion/concurrency. All are High-level warnings in category
+  `security`, excluded from the interactive High-warning confirmation count
+  but filterable by warning flags; they are never errors.
+- **Advisory content and classification** (`compiler/lib/NVE/Provenance.cpp`):
+  `classify_security_advisory` maps a modeled flow to one operation family in
+  the order secret-origin, SQL, process/shell, network, deserialization,
+  filesystem, auth boundary, resource, unsafe memory index/FFI, generic. Each
+  warning starts with `Security warning: NVE protection recommended`, names
+  the operation and modeled flow, explains the risk, and includes a
+  recommendation, a concrete suggestion where practical, the operation-specific
+  coverage limit, the limits disclosure and the exact AI-agent directive.
+  Advisory text states that the warning is compile-time only and adds no
+  runtime guard or semantic change. No source is edited automatically.
+- **Structured rendering** (`compiler/lib/Diagnostics/DiagnosticRenderer.cpp`):
+  `Diagnostic` gains `category`, `ai_agent_directive` and `limits`; human
+  output appends `= limits:` and `= ai-agent:` lines (debug style too), JSON
+  always emits `severity`, `code`, `file`, `line`, `column`, `message`,
+  `help`, `suggestion`, `category`, `ai_agent_directive`, `limits` in that
+  order. ANSI styling is opt-in for interactive stderr only (orange header
+  `38;5;208`, bold-red directive); plain capture, JSON and `NO_COLOR` stay
+  unstyled.
+- **Deserialization sink-context completion:** shipped parser/decoder entry
+  points now attach `Context::Deserialization` to their untrusted input
+  argument: `json.parse`, `json.parse_with_depth`, `tomlsupport.parse`,
+  `tomlsupport.parse_with_depth`, `archive.open_archive_bytes`,
+  `archive.list_archive_bytes`, `archive.ArchiveReader_from_bytes`,
+  `archive.ArchiveReader_create`, `compression.inflate`,
+  `compression.inflate_with_limit`, `compression.gzip_decompress`,
+  `compression.gzip_decompress_with_limit`,
+  `gpu_shader.parse_spirv_words` and `gpu_shader.parse_spirv_bytes`.
+  Untrusted bytes reaching these APIs now produce `NRQ4104` advisories (or
+  `NRQ3060` under enforce) before downstream sinks.
+- **Fixed runtime rejection event** (`runtime/include/nirqoba/runtime/nve.h`,
+  `runtime/src/nve_runtime.cpp`,
+  `compiler/include/nirqoba/Lowering/RuntimeAttributes.h`,
+  `compiler/lib/Lowering/TirToMlir.cpp`): explicit runtime-enforced
+  `reject`/`forbid` clauses call `nrq_nve_reject_guard(allowed)`. When the
+  forbidden predicate is true it emits exactly `NRQ_NVE: Operation rejected.\n`
+  (stderr write loop on POSIX; on Windows stderr via `WriteFile`+`Flush`
+  with `OutputDebugStringA` only when no stderr handle exists), returns 0 and
+  does not terminate. TIR lowering branches to a safe return that ends borrows,
+  runs deferred cleanup and returns zero/void; later statements never execute
+  and no metadata is emitted. The entry point is marked side-effecting,
+  `nounwind` and `willreturn` (safe-return contract) and does not consume
+  guard budget. `require`/`assert` keep fatal `nrq_nve_guard`/`NRQ3061`
+  exit 70. Compile-time rejection remains a compiler diagnostic.
+- **Coverage gaps documented, not hidden:** `NRQ4108` has no shipped
+  authentication sink (cataloged and unit-tested, no active fixture flow);
+  `NRQ4109` attaches only to modeled sleep APIs; secret detection is
+  name-based for environment lookups; arbitrary loops/allocations/concurrency,
+  native FFI internals, dynamic taint tracking, secret zeroization,
+  capabilities/effects and proof certificates remain unimplemented.
+- **NCA/Altair foundation:** integration contracts are recorded in
+  `docs/nca/INTEGRATION.md` and `docs/altair/INTEGRATION.md`. Both tools are
+  external repositories; this milestone does not claim their implementations
+  are complete. There is no source-level `unchecked` scope; ordinary code is
+  accepted without NVE annotations and does not receive runtime instrumentation.
 
 ### Tests
 
@@ -473,6 +579,25 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   Release build with the dynamic Release CRT; `scripts/build.ps1` accepts only
   `Release` and `RelWithDebInfo`). Details are recorded in
   `reports/nve-1.189-beta.md`.
+- Opt-in policy and advisories (`1.193-beta`): `tests/unit/nve_policy_test.cpp`
+  adds 6 `NvePolicy` tests (defaults/names, strict case-insensitive parsing,
+  command-line source/exact error, manifest advisory/enforce, absent section,
+  invalid manifest `NRQ5011`); `tests/unit/nve_security_warning_test.cpp` adds
+  6 `NveSecurityWarning` tests (catalog completeness, structured fields and
+  non-error status, human/debug rendering, JSON fields, warning suppression
+  independence from errors, opt-in color); `tests/unit/cli_test.cpp` adds
+  `ParseNvePolicyFlag`; `tests/unit/nve_runtime_test.cpp` adds
+  `RejectGuardUsesFixedEventAndSafeReturn` and updates the existing reject
+  guard test to the `nve.reject_guard` TIR contract (1 reject guard, 0 fatal
+  guards, two labels, safe return). Integration adds 13 positive
+  `nve_advisory_*`/`nve_policy_*` fixtures, `nve_runtime_reject_event_exact`,
+  3 negative fixtures (`nve_enforce_no_warnings_still_errors`,
+  `nve_policy_invalid_cli_value`,
+  `nve_no_warnings_explicit_guard_still_fails`) and 4 project fixtures
+  (`nve_policy_manifest_{advisory,enforce,enforce_cli_advisory,invalid}`).
+  The 45 negative `nve_prov_*` fixtures are run with `--nve-policy=enforce`;
+  all 61 `nve_prov_*` fixtures pass, and the 9 operation-family advisories
+  cover `NRQ4100`-`NRQ4107` and `NRQ4109` (no shipped `NRQ4108` sink).
 
 ### Benchmarks and documentation
 
@@ -649,9 +774,14 @@ trust assumptions:
   call. Budget counts every guard call including failing calls, not statically
   eliminated clauses or helper calls. Missing named lists deny; absent limits
   mean no limit; malformed/empty limits latch `enforcement_error`.
-- **Deterministic fatal failure, no cleanup.** A failing guard terminates via
-  `nrq_runtime_fatal` with exit code 70 and performs no user cleanup/Drop.
-  This is deterministic termination, not unwinding or resource reclamation.
+- **Deterministic fatal failure, no cleanup for `require`/`assert`.** A
+  failing `require`/`assert` runtime guard terminates via `nrq_runtime_fatal`
+  with exit code 70 and performs no user cleanup/Drop. This is deterministic
+  termination, not unwinding or resource reclamation. Explicit runtime
+  `reject`/`forbid` clauses instead emit only the fixed
+  `NRQ_NVE: Operation rejected.` event, end borrows/run deferred cleanup on the
+  safe rejection path, return zero/void and leave the process running; they
+  are not fatal `NRQ3061` guards and do not consume the guard budget.
 - **No universal safety claim.** Runtime enforcement does not prove memory
   safety, termination, liveness, erasure or absence of all check-use races, and
   Phase 8 integration points are documented only as a compatibility boundary.
@@ -692,8 +822,35 @@ trust assumptions:
   contract, and makes no universal memory-safety, erasure, termination or
   liveness claim.
 - **Platform validation.** Windows x64 is the only qualified platform. Native
-  Linux validation for `1.189-beta` is deferred because no Linux host or WSL
-  distribution is available (`TODO_FOR_LINUX.md`); macOS is out of scope.
+  Linux validation for `1.189-beta` and `1.193-beta` is deferred because no
+  Linux host or WSL distribution is available (`TODO_FOR_LINUX.md`); macOS is
+  out of scope.
+
+### Opt-in policy and advisory limitations (`1.193-beta`)
+
+- **Advisory is not verification.** A successful default build with no
+  warnings means only that the compiler accepted the program and its modeled
+  chain found no reported flow. It does not label any function or program as
+  NVE-verified; only explicit supported obligations can be verified.
+- **Policy scope.** `--nve-policy` and `[nve] policy` select only advisory vs
+  enforce reporting for compiler-modeled provenance findings. They do not
+  control explicit source NVE guarantees, memory verification, runtime guards,
+  NCA reporting preferences or NCA's own findings.
+- **No source-level opt-out.** There is no `unchecked` scope, annotation or
+  per-module bypass; absence of explicit NVE clauses is the ordinary-code path.
+  Generated/macro-expanded code that enters provenance analysis shares the
+  invocation policy.
+- **Catalog coverage gaps.** `NRQ4108` has a cataloged descriptor and generic
+  classification branch but no shipped standard-library authentication sink,
+  so no active fixture exercises an authentication flow yet. `NRQ4109`
+  attaches only to modeled sleep entry points. Secret detection is name-based
+  for modeled environment lookups. Unknown/unanalyzed library or native FFI
+  internals, arbitrary loops, allocations and concurrency are not covered.
+- **Compatibility.** The policy does not change `NVE-MANIFEST-V5` or the
+  runtime guard ABI; the fixed rejection event uses the existing runtime
+  diagnostic channel and adds no per-value metadata or dynamic taint tracking.
+- **NCA/Altair are integration contracts only here.** Their repositories must
+  implement and qualify the documented test/report behavior separately.
 
 ## Explicitly absent (future NVE phases)
 
@@ -702,7 +859,9 @@ operation-form rejection policies, runtime taint tracking, a least-privilege
 capability/effect system, machine-checkable proof certificates, verified
 lowering, advanced concurrency/termination/liveness reasoning, SMT/theorem
 proving, general SMT taint solving, cross-module summary persistence beyond
-link-symbol/declaration maps, and native Linux validation are absent.
+link-symbol/declaration maps, native Linux validation, any source-level
+unchecked/opt-out scope, and the NCA/Altair tool implementations themselves are
+absent.
 
 **Phase 8 boundary (`1.189-beta`).** Phase 8.1 (`1.189-beta`) implements
 memory-safety verification integrated with HMMM/CDMM ownership, borrowing,
@@ -714,6 +873,8 @@ lifetime accounting and first-class `budget`, `deadline` and `tmr<T>`
 constructs. Their exact prerequisites and integration points are documented in
 `docs/nve/MEMORY_SAFETY_INTEGRATION.md`. Phase 7 supplies the clause-point
 guards, named allow-list helpers, process-wide guard-call budget and deadline
-clock that memory runtime guards reuse. Native Linux validation for
-`1.185-beta` and `1.189-beta` is deferred in `TODO_FOR_LINUX.md`; macOS
-remains out of scope, and Windows x64 is the only validated target.
+clock that memory runtime guards reuse. `1.193-beta` adds the compiler-only
+opt-in policy, security advisories and non-fatal runtime rejection event
+without changing manifest V5 or that ABI. Native Linux validation for
+`1.185-beta`, `1.189-beta` and `1.193-beta` is deferred in `TODO_FOR_LINUX.md`;
+macOS remains out of scope, and Windows x64 is the only validated target.
