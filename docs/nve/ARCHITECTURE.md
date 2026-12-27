@@ -1,17 +1,18 @@
-# NVE Architecture (`1.197-beta`)
+# NVE Architecture (`1.202-beta`)
 
 This document describes how Nirqoba Verified Execution (NVE) is integrated
 into the compiler. It covers NVE Phase 5 (`1.171-beta`), the `1.175-beta`
 compiler-correctness maintenance update, the **Phase 6 provenance and taint
 engine** (`1.178-beta`), **Phase 6.1 standard-library sink coverage closure**
 (`1.181-beta`), the **Phase 7 runtime enforcement engine** (`1.185-beta`),
-Phase 8.1 memory-safety integration (`1.189-beta`) and the `1.193-beta`
+Phase 8.1 memory-safety integration (`1.189-beta`), the `1.193-beta`
 compiler-only opt-in policy, advisory security warning catalog and fixed
-runtime rejection event, including the static engine, contracts and
-invariants, the rejection engine, the runtime policy and guard layer, the
-verification IR, the lowering pipeline, the provenance analysis layer and the
-integrity checks that keep verification obligations visible from source to
-LLVM IR.
+runtime rejection event, Phase 8.2 secret handling (`1.197-beta`) and Phase
+8.3 capability security (`1.202-beta`), including the static engine,
+contracts and invariants, the rejection engine, the runtime policy and guard
+layer, the verification IR, the lowering pipeline, the provenance analysis
+layer and the integrity checks that keep verification obligations visible
+from source to LLVM IR.
 
 NVE Phase 5 (introduced in `1.171-beta` and maintained in `1.175-beta` and
 `1.178-beta`) implements **strict static verification** including function
@@ -624,6 +625,50 @@ and `secret.redact`. Their runtime bodies are identity or constant
   temporaries, unmodeled libraries, the OS and hardware remain outside the
   model. See `docs/nve/SECRET_HANDLING_DESIGN.md`.
 
+### Capability security (Phase 8.3, `1.202-beta`)
+
+Phase 8.3 adds an opt-in least-privilege capability dimension to the existing
+provenance engine. It adds no keyword, runtime taint tracking or
+capability-specific runtime metadata. `lib/std/capability.nrqba` exposes an
+opaque `Capability` struct (`int tag`) with `acquire`, `use`,
+`attenuate` and `revoke`; the runtime bodies are identity/constant-true
+stubs and the checked meaning is static.
+
+- `@capability("c", ...)` before `module`/imports/first declaration records
+  the source-file authority ceiling on `Program`
+  (`capability_ceiling()`, `has_capability_annotation()`);
+  `@requires("c", ...)` before top-level functions and class/impl/interface/
+  trait methods records the callers' obligation on `FunctionDecl`
+  (`requires_capabilities()`, `has_requires_annotation()`). Names are string
+  literals, deduplicated; malformed annotations or misplaced `@requires` are
+  parse errors. Generated closures/thunks inherit the enclosing function's
+  requirements and exemption status (`capability_exempt`), and
+  `uses_capability_token_api` marks token-api programs as opt-in.
+- Activation is opt-in: unless a non-library program annotates or calls the
+  token API, capability checking is skipped entirely. When active, every
+  non-library function in every program is checked; unannotated modules have
+  an empty ceiling and no requirements. `main` and generated closures/thunks
+  whose enclosing function is exempt are entries.
+- `Provenance` gains token/unknown/parameter-dependency state and a
+  guaranteed capability set. Token authority flows through assignments,
+  parameters, returns, closures/captures, fields, containers and aliases;
+  joins intersect token authority, instantiation resolves parameter
+  dependencies from actuals, aggregate joins intersect token parts only, and
+  `attenuate`/`revoke` only narrow or clear. The analyzer checks declaration
+  ceilings, catalog operations (including `acquire`), callee requirements,
+  string-literal `use` authority, FFI (`ffi.call`) and unresolved indirect
+  calls (`call.unknown`), with a fixed catalog table in `Provenance.cpp`.
+- Confirmed findings are `NRQ4111` advisory by default and `NRQ3063` under
+  `enforce`; existing codes and the command line > manifest > default policy
+  precedence are unchanged, and `--ignore-warnings` stays presentation-only.
+  Output names operations/functions in readable form and never leaks runtime
+  values or secrets.
+- The capability analysis emits no IR, global, metadata, guard or runtime
+  allocation. Explicit `verify runtime { assert capability(...); }` clauses
+  continue to lower through the unchanged `nrq_nve_guard` ABI and fail-closed
+  `NIRQOBA_NVE_CAPABILITIES` allow-list; optimized/LTO builds preserve those
+  guards and add nothing for compile-time-only capability programs.
+
 ### Verification IR (`compiler/include/nirqoba/NVE/VerificationIR.h`, `lib/NVE/VerificationIR.cpp`)
 
 Stage-independent records and a canonical manifest:
@@ -809,11 +854,23 @@ Stage-independent records and a canonical manifest:
   provenance metadata, taint propagation, checks or allocations are inserted by
   the analysis. The Phase 7 `provenance(label)` helper is only a deployment
   allow-list predicate, not runtime taint tracking.
+- **Capability authority is a compile-time declaration/data-flow model,
+  not a runtime sandbox.** `@capability` ceilings, `@requires` obligations
+  and token authority are checked statically against the reviewed catalog and
+  explicit annotations; tokens have a trivial runtime representation and are
+  not unforgeable, protected in memory or enforced by hardware. Standard-library
+  functions outside the catalog are assumed pure by trust in the reviewed
+  standard library; custom FFI is covered only as `ffi.call`, and unresolved
+  indirect calls require `call.unknown`. Ceilings and requirements are
+  declaration-level; runtime enforcement remains limited to explicit
+  `verify` clauses and the existing fail-closed environment allow-list. No
+  universal security, OS-isolation or complete attack-prevention claim is
+  made.
 - **Preserved architecture.** HMMM + CDMM, deterministic ownership, the existing
   compiler/runtime architecture and the Windows x64 target are unchanged. No
   external-language workaround is used.
 
-## Not present in `1.197-beta`
+## Not present in `1.202-beta`
 
 `verify runtime` and `verify hybrid` exist for `require`, `assert` and
 `reject` only; runtime/hybrid `ensure` and `invariant`, `assume`,
@@ -839,24 +896,28 @@ JSON/TOML/archive/compression/SPIR-V decoders and dynamic code is checked at
 real GPU shader compilation. TLS custom-CA configuration is not modeled as an
 authentication decision.
 
-**Phase 8 boundary (`1.197-beta`).** Phase 8.1 (`1.189-beta`) implements
+**Phase 8 boundary (`1.202-beta`).** Phase 8.1 (`1.189-beta`) implements
 memory-safety verification integrated with HMMM/CDMM ownership, borrowing,
 lifetimes, bounds, aliasing, initialization, deallocation, and permission
 checks for the verified subset. Phase 8.2 (`1.197-beta`) adds opt-in secret
 classification, compile-time secret-flow disclosure analysis, the
 `secret.require_public` guarantee and explicit documentation/tests for the
-existing secure allocation/zeroization API. These mechanisms are bounded and
-do not claim universal memory safety, universal secret erasure, constant-time
-execution, complete leakage prevention, termination, or liveness. The resource
-lifetime subsystem, capability/effect integration and first-class `budget`,
-`deadline` and `tmr<T>` constructs remain unimplemented and documented only
-(their required integration points are recorded in
-`docs/nve/MEMORY_SAFETY_INTEGRATION.md`). `1.193-beta` added the compiler
-policy, advisories and fixed rejection event; `1.195-beta` added
-`--ignore-warnings`; `1.197-beta` adds secret handling without changing
-manifest V5 or the runtime guard ABI. Native Linux validation for
-`1.189-beta` through `1.197-beta` is deferred in `TODO_FOR_LINUX.md`;
-Windows x64 is the only validated target (`RelWithDebInfo` and `Release`;
-reports `reports/nve-1.189-beta.md`, `reports/nve-1.193-beta.md`,
-`reports/nve-1.195-beta.md` and `reports/nve-1.197-beta.md`), and macOS
-remains out of scope.
+existing secure allocation/zeroization API. Phase 8.3 (`1.202-beta`) adds
+opt-in least-privilege capability ceilings, function requirements,
+catalog-operation authorization and compile-time capability tokens with
+advisory `NRQ4111` / enforced `NRQ3063` findings. These mechanisms are
+bounded and do not claim universal memory safety, universal secret erasure,
+constant-time execution, complete leakage prevention, capability sandboxing,
+universal security, termination, or liveness. The resource lifetime
+subsystem and first-class `budget`, `deadline` and `tmr<T>` constructs
+remain unimplemented and documented only (their required integration points
+are recorded in `docs/nve/MEMORY_SAFETY_INTEGRATION.md`). `1.193-beta`
+added the compiler policy, advisories and fixed rejection event;
+`1.195-beta` added `--ignore-warnings`; `1.197-beta` added secret
+handling; `1.202-beta` adds capability security without changing manifest
+V5 or the runtime guard ABI. Native Linux validation for `1.189-beta`
+through `1.202-beta` is deferred in `TODO_FOR_LINUX.md`; Windows x64 is
+the only validated target (`RelWithDebInfo` and `Release`; reports
+`reports/nve-1.189-beta.md`, `reports/nve-1.193-beta.md`,
+`reports/nve-1.195-beta.md`, `reports/nve-1.197-beta.md` and
+`reports/nve-1.202-beta.md`), and macOS remains out of scope.
