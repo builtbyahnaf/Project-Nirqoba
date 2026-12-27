@@ -1,0 +1,14 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3063",
+  "expect_stderr_contains": [
+    "error[NRQ3063]",
+    "checked use of capability 'db.access'",
+    "whose authority is net.connect",
+    "whose authority is none"
+  ]
+}

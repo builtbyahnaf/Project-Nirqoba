@@ -1,0 +1,22 @@
+@capability("db.access", "net.connect")
+module main;
+
+import capability;
+
+@requires("db.access", "net.connect")
+int function run(int index) {
+    var Capability a = acquire("db.access");
+    var Capability n = acquire("net.connect");
+    let arr = [a, n];
+    if (use(arr[1], "db.access")) {
+        return 1;
+    }
+    if (use(arr[index], "db.access")) {
+        return 2;
+    }
+    return 0;
+}
+
+int function main() {
+    return run(1);
+}
