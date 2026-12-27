@@ -535,6 +535,7 @@ static DiagnosticRenderOptions cli_render_options(bool json) {
   DiagnosticRenderOptions render_opts;
   render_opts.format =
       json ? DiagnosticFormat::Json : DiagnosticFormat::Human;
+  render_opts.color = diagnostic_color_enabled();
   return render_opts;
 }
 

@@ -306,6 +306,7 @@ DiagnosticRenderOptions render_options_for(const PipelineOptions& options) {
   render_opts.format = options.json_diagnostics
                            ? DiagnosticFormat::Json
                            : DiagnosticFormat::Human;
+  render_opts.color = diagnostic_color_enabled();
   return render_opts;
 }
 
