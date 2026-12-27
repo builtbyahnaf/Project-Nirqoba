@@ -50,3 +50,43 @@ Manual storage in aggregates is rejected by the existing aggregate-field rule
 (an `owned`/`shared`/`borrow` field accepts only the matching ownership form).
 Arbitrary manual alignment, manual reallocation, manual weak/shared conversions,
 cross-function manual pointers and FFI transfer are not implemented.
+
+## NVE memory-safety verification (1.189-beta)
+
+`nve::MemorySafetyVerifier` (`compiler/include/nirqoba/NVE/MemorySafety.h`,
+`compiler/lib/NVE/MemorySafety.cpp`) integrates NVE verification directly with
+the existing HMMM/CDMM ownership, borrow, lifetime and allocation-family state.
+It does not add a competing ownership model, a new allocator or per-object
+runtime metadata.
+
+- **Opt-in scope.** Invoked from `TypeChecker::run_static_verification` after
+  `StaticVerifier` and `ProvenanceEngine`, only for functions that already have
+  an NVE verification record (`verify` clauses) and only when no earlier
+  diagnostics failed. Programs without `verify` blocks are not analysed and
+  receive no new obligations or metadata.
+- **Obligations (`NVE-MANIFEST-V5`).** Emits `memory_nullability`,
+  `memory_bounds`, `memory_lifetime`, `memory_ownership`, `memory_aliasing`,
+  `memory_initialization`, `memory_deallocation` and `memory_permission` with
+  `contract_scope="memory"`, `trust=Verified` and `static_bound` (`-1` when
+  unknown).
+- **Proof states.** `Proven` requires no runtime check. `Contradicted` emits
+  compile error `NRQ3051`; `Unproven` emits `NRQ3050`; `Unsupported` emits
+  `NRQ3052`. `RuntimeEnforced` is allowed only in `verify runtime` / `hybrid`
+  mode and only for unproven `memory_nullability`, or unproven `memory_bounds`
+  with a known `static_bound >= 0`. Unknown aliasing, lifetime, permissions or
+  bounds are never treated as safe, and unsupported constructs are rejected.
+- **Guard binding.** Runtime guards bind to the exact protected dereference,
+  index or member access (read or write) in TIR Builder and reuse the already
+  evaluated pointer/index value (no duplicate evaluation), calling
+  `@nve.runtime_guard` -> `nrq_nve_guard(i32,ptr,ptr,ptr)` (deterministic
+  `NRQ3061`, fatal exit `70`, no cleanup).
+- **Out of scope.** Reusing the evaluated value prevents a check-use race on the
+  guarded operation itself, but is not an atomic transaction across later uses.
+  Concurrency races, union punning, FFI contracts violated by external code, and
+  the secrecy/capability/resource subsystems are out of scope; there is no
+  universal memory-safety, erasure, termination or liveness claim. Validation is
+  Windows x64 only (Linux deferred, no Linux/WSL host).
+- **Verification.** Covered by 9 `NveMemory*` unit tests (full `Nve` unit suite:
+  111 tests) and 17 `nve_memory_*` integration fixtures (`nve_*` integration:
+  248 fixtures). Set `NIRQOBA_MEMORY_STATS=1` to print
+  `NVE-MEMORY-STATS functions=... obligations=... runtime_enforced=... elapsed_ms=...`.
