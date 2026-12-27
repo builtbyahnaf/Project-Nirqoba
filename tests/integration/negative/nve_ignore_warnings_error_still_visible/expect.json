@@ -1,0 +1,15 @@
+{
+  "mode": "check",
+  "args": ["--ignore-warnings"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3011",
+  "expect_stderr_contains": [
+    "error[NRQ3011]",
+    "use of undeclared variable 'missing_name'"
+  ],
+  "expect_stderr_not_contains": [
+    "warning[NRQ4105]",
+    "warning[NRQ4001]",
+    "Security warning: NVE protection recommended"
+  ]
+}

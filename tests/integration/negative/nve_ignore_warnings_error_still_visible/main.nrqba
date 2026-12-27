@@ -1,0 +1,6 @@
+import fs;
+
+int function main() {
+    fs.remove_file(input());
+    return missing_name;
+}
