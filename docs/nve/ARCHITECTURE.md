@@ -67,7 +67,7 @@ TIR Builder -> VerifyObligation bookkeeping + Function::verification()
   |             TIR Verifier cross-checks markers against the table (NRQ3053)
 TIR -> MLIR (TirToMlir)
   |             per-function `nirqoba.nve_obligations`
-  |             module `nirqoba.nve_manifest` (NVE-MANIFEST-V4)
+  |             module `nirqoba.nve_manifest` (NVE-MANIFEST-V5; V4 in 1.185-beta)
   |             VerifyObligation emits no runtime code; guard call is preserved
 MLIR passes -> manifest attribute checked after translation, optimization, lowering
 LLVM IR (LLVMEmitter)
@@ -268,7 +268,7 @@ through `DiagnosticEngine` using `NRQ3060` (`diag::
 kProvenanceViolation`, NVE diagnostic formatting in `DiagnosticRenderer`);
 compilation fails with the same status as an NVE rejection. Because it adds
 no traits, TIR operations, function verification entries or manifest fields,
-TIR/MLIR/LLVM lowering and current `NVE-MANIFEST-V4` integrity checks remain intact.
+TIR/MLIR/LLVM lowering and the Phase 6/7 `NVE-MANIFEST-V4` integrity checks remained intact.
 
 The public model exposes:
 
@@ -441,24 +441,65 @@ exposes the policy snapshot to programs as described below).
 ### Memory safety verifier (Phase 8.1, `1.189-beta`)
 
 `compiler/include/nirqoba/NVE/MemorySafety.h` and
-`compiler/lib/NVE/MemorySafety.cpp` add `nve::MemorySafetyVerifier`, invoked
-from `TypeChecker::run_static_verification` after the static and provenance
-passes and only when no earlier diagnostic failed. It analyses only functions
-that already have a `FunctionVerification` record and appends memory
-obligations (`MemoryNullability`, `MemoryBounds`, `MemoryLifetime`,
-`MemoryOwnership`, `MemoryAliasing`, `MemoryInitialization`,
-`MemoryDeallocation`, `MemoryPermission`) with `contract_scope="memory"`
-to that same table. The flow-sensitive intraprocedural abstract state reuses
-HMMM/CDMM ownership families and borrow/lifetime facts from the typed AST;
-it does not introduce a second ownership model. Unproven memory obligations
-are compile-time errors except unproven nullability and bounds with a known
-`static_bound`, which become `RuntimeEnforced` only in runtime/hybrid mode.
-TIR lowering binds each runtime-enforced obligation to its protected dereference,
-index or member operation and emits the existing `nve.runtime_guard` call with
-the same lowered operands; an unbound runtime-enforced memory obligation is an
-internal compilation error. Statically proven paths emit no guard call. See
-`docs/nve/MEMORY_SAFETY_INTEGRATION.md` for the full semantics, threat model
-and Phase 8 boundary.
+`compiler/lib/NVE/MemorySafety.cpp` implement `nve::MemorySafetyVerifier`. It
+is invoked from `TypeChecker::run_static_verification` after
+`nve::StaticVerifier` and `nve::ProvenanceEngine`, and only when no earlier
+diagnostics failed. This Sema-before-NVE ordering ensures earlier ownership,
+borrow-flow, nullability, and bounds errors are never masked by NVE memory
+obligations. The verifier analyses only functions that already have an
+existing `FunctionVerification` record (functions with at least one `verify`
+or `reject` clause); ordinary programs without NVE clauses receive no new
+obligations, metadata, or diagnostics.
+
+- **Obligation kinds and identity.** Appends eight obligation kinds to the
+  existing `FunctionVerification` table: `memory_nullability`, `memory_bounds`,
+  `memory_lifetime`, `memory_ownership`, `memory_aliasing`,
+  `memory_initialization`, `memory_deallocation`, and `memory_permission`
+  (enum values `MemoryNullability`, `MemoryBounds`, `MemoryLifetime`,
+  `MemoryOwnership`, `MemoryAliasing`, `MemoryInitialization`,
+  `MemoryDeallocation`, `MemoryPermission`). Each obligation carries
+  `contract_scope="memory"`, `trust=Verified`, a stable `contract_id` of the
+  form `nve-<fnv1a64>` (derived from function identity, kind, source location,
+  and source text), and `static_bound` (the known element count for bounds
+  obligations, or `-1` when unknown). Duplicate emissions at the same kind,
+  location, and source are merged with the worst proof state and maximum known
+  bound.
+- **Abstract domain.** Uses a flow-sensitive, intraprocedural abstract state
+  over the typed AST reusing HMMM/CDMM ownership families and borrow/lifetime
+  facts (no competing ownership model): `Tri` (`No`, `Maybe`, `Yes`) facts,
+  a stack of lexical scopes and bindings, tracked objects keyed `local:<name>`,
+  `alloc:<N>`, or `borrow:<name>`, and a `terminated` flag so unreachable
+  post-terminator statements are not analysed as live. Branch merges join
+  states conservatively; loops are analysed conservatively; nested block depth
+  is capped at 48 (deeper blocks become `Unsupported`); and calls to external
+  or unverified functions receiving pointer-like arguments havoc pointer state.
+- **Runtime eligibility and guard binding.** Only unproven
+  `memory_nullability` (`pointer != null`, category `null_dereference`) and
+  unproven `memory_bounds` with a known `static_bound >= 0` (`index >= 0 &&
+  index < static_bound`, category `out_of_bounds`) are eligible for
+  `RuntimeEnforced` in `verify runtime` / `verify hybrid` mode. Unknown
+  aliasing, unknown lifetime, unknown bounds (`static_bound < 0`), and unknown
+  permission are never treated as safe and remain compile-time errors
+  (`NRQ3050`/`NRQ3051`/`NRQ3052`). Guards bind to the exact dereference, index,
+  or pointer-base member access (read or write) using the same lowered value
+  (single evaluation), combine bounds/conjunctions with
+  `tir.binary.bitwise_and`, and call `@nve.runtime_guard` lowering to the
+  existing `nrq_nve_guard(i32, ptr, ptr, ptr)` ABI (`NRQ3061`, exit 70, no user
+  cleanup). An unbound `RuntimeEnforced` memory obligation is an internal
+  compile error. Statically proven paths emit no guard call.
+- **Diagnostics stats.** Setting `NIRQOBA_MEMORY_STATS=1` emits one
+  deterministic stderr line:
+  `NVE-MEMORY-STATS functions=<n> obligations=<n> runtime_enforced=<n> elapsed_ms=<ms>`.
+- **Validation snapshot (`1.189-beta`, Windows x64).** 9 `NveMemory*` unit
+  tests and 17 `nve_memory_*` integration fixtures (6 positive, 11 negative).
+  RelWithDebInfo: `Nve` unit 111/111, `nve_*` 248/248, `memory_model` 167/167.
+  Windows x64 `-O2` benchmark (1,000,000 iterations, median of 7,
+  `benchmarks/nve/results-memory-1.189-beta.json`): `statically_proven`
+  0 guard calls / executable delta 0 bytes / run ratio `0.8823`;
+  `runtime_guarded` 1 guard call / `+7168` bytes / run ratio `1.3264`.
+  Release and full regression runs are pending; native Linux validation is
+  deferred in `TODO_FOR_LINUX.md`. See `docs/nve/MEMORY_SAFETY_INTEGRATION.md`
+  for full semantics, threat model, and Phase 8 boundary.
 
 ### Verification IR (`compiler/include/nirqoba/NVE/VerificationIR.h`, `lib/NVE/VerificationIR.cpp`)
 
@@ -466,17 +507,23 @@ Stage-independent records and a canonical manifest:
 
 - Proof states: `Proven`, `Contradicted`, `Unproven`, `Unsupported`,
   `RuntimeEnforced`. Clause obligation kinds: `Require`, `Assert`, `Ensure`,
-  `Invariant`, `Reject`; Phase 8.1 memory kinds: `MemoryNullability`,
-  `MemoryBounds`, `MemoryLifetime`, `MemoryOwnership`, `MemoryAliasing`,
-  `MemoryInitialization`, `MemoryDeallocation`, `MemoryPermission`. Trust:
+  `Invariant`, `Reject`. Phase 8.1 (`1.189-beta`) appends eight memory
+  obligation kinds: `memory_nullability` (`MemoryNullability`), `memory_bounds`
+  (`MemoryBounds`), `memory_lifetime` (`MemoryLifetime`), `memory_ownership`
+  (`MemoryOwnership`), `memory_aliasing` (`MemoryAliasing`),
+  `memory_initialization` (`MemoryInitialization`), `memory_deallocation`
+  (`MemoryDeallocation`), and `memory_permission` (`MemoryPermission`). Trust:
   `Verified`, `Assumed`, `External`.
-- Manifest header `NVE-MANIFEST-V5|<fnv1a64 digest>|<record count>`. V4 added
-  the `RuntimeEnforced` proof state; V5 appends the eight memory kinds and
-  the `static_bound` field at the end of the record. Summary counting includes
-  `runtime_enforced`.
+- Manifest versioning: `1.185-beta` (Phase 7) used `NVE-MANIFEST-V4` with
+  24 `;`-separated fields and added the `RuntimeEnforced` proof state.
+  `1.189-beta` (Phase 8.1) uses header
+  `NVE-MANIFEST-V5|<fnv1a64 digest>|<record count>`, which appends the eight
+  memory obligation kinds and `static_bound` after the V4 24-field record
+  (25 fields total), preserving all earlier field positions. Summary counting
+  includes `runtime_enforced`.
 - Records are sorted canonically by obligation `function_symbol` then `id`.
-- Each record has 25 `;`-separated fields (the V4 fields including location,
-  proof state, dependencies, explanation/guidance, reachable flag,
+- Each V5 record has 25 `;`-separated fields (the 24 V4 fields including
+  location, proof state, dependencies, explanation/guidance, reachable flag,
   `contract_id`, `contract_scope` and trust, followed by `static_bound`);
   every field byte outside `[A-Za-z0-9_.-]` is percent-encoded so separators
   and newlines cannot appear inside a field.
@@ -522,6 +569,21 @@ Stage-independent records and a canonical manifest:
   TIR table/marker pairing and `NVE-MANIFEST-V4` checks still cover runtime
   obligations. Static-proven clauses emit no call; unreachable clauses stay
   metadata-only.
+- **Memory-obligation markers and runtime guard binding (`1.189-beta`):**
+  lowering emits one `VerifyObligation` marker per memory obligation so the
+  existing one-to-one `tir::Verifier` pairing (`NRQ3053`) and `NVE-MANIFEST-V5`
+  pipeline checks carry memory obligations unchanged. For each
+  `RuntimeEnforced` memory obligation, TIR builder hooks match the exact source
+  location at dereference read/write, index read/write, and pointer-base member
+  read/write, reuse the same lowered pointer or index value (no second
+  evaluation), combine checks with `tir.binary.bitwise_and`, and emit
+  `@nve.runtime_guard` lowering to `nrq_nve_guard(i32, ptr, ptr, ptr)` with
+  category `null_dereference` or `out_of_bounds`. Non-runtime memory
+  obligations without a dedicated hook emit their metadata-only marker
+  immediately before the function terminator. If any `RuntimeEnforced` memory
+  obligation is never bound to a hooked operation, lowering reports an internal
+  compile error instead of silently dropping the guard. Statically proven
+  paths emit no guard call.
 
 ### MLIR and LLVM integration
 
@@ -584,11 +646,12 @@ Stage-independent records and a canonical manifest:
   predicate category. The policy snapshot is immutable after first NVE call,
   the guard counter is atomic, and concurrent guard calls do not lose budget
   increments.
-- **Mandatory obligations cannot disappear.** Canonical `NVE-MANIFEST-V4`
-  comparison at every stage and TIR table/marker pairing make dropping or
-  changing an obligation an internal integrity error (`NRQ3053`); contract
-  identity, scope, trust and the `RuntimeEnforced` state survive TIR -> MLIR ->
-  LLVM unchanged. Runtime guard calls are preserved in optimized IR.
+- **Mandatory obligations cannot disappear.** Canonical `NVE-MANIFEST-V5`
+  comparison at every stage (upgraded from `NVE-MANIFEST-V4` in `1.185-beta`)
+  and TIR table/marker pairing make dropping or changing an obligation an
+  internal integrity error (`NRQ3053`); contract identity, scope, trust,
+  `static_bound`, and the `RuntimeEnforced` state survive TIR -> MLIR -> LLVM
+  unchanged. Runtime guard calls are preserved in optimized IR.
 - **Every return path.** Static postconditions are deferred and checked on every
   applicable successful return path; early returns, merged branches and
   mutations are part of the checked state. `old()` uses a shallow abstract
@@ -637,16 +700,15 @@ JSON/TOML/archive/compression/SPIR-V decoders and dynamic code is checked at
 real GPU shader compilation. TLS custom-CA configuration is not modeled as an
 authentication decision.
 
-**Phase 8 boundary (`1.189-beta`).** Phase 8.1 integrates NVE with
-HMMM/CDMM ownership, borrowing, lifetimes, bounds, aliasing, initialization,
-deallocation and permission checks for the verified subset; it makes no
-universal memory-safety, erasure, termination or liveness claim. Secret
-classification, propagation, restricted access, zeroization and lifecycle;
-least-privilege capabilities and effects; full resource lifetime accounting;
-and first-class `budget`, `deadline` and `tmr<T>` constructs remain future
-Phase 8 work. Their required integration points (Sema ownership/type
-extensions, verified-call contracts, new obligation kinds, manifest version
-extension and runtime ABI work) are documented in
-`docs/nve/MEMORY_SAFETY_INTEGRATION.md`. Native Linux validation for
-`1.185-beta` and `1.189-beta` is deferred in `TODO_FOR_LINUX.md`; macOS
-remains out of scope, and Windows x64 is the only validated target.
+**Phase 8 boundary (`1.189-beta`).** Phase 8.1 (`1.189-beta`) now implements
+memory-safety verification integrated with HMMM/CDMM ownership, borrowing,
+lifetimes, bounds, aliasing, initialization, deallocation, and permission
+checks for the verified subset. This memory-safety verification is bounded;
+it does not claim universal memory safety, erasure, termination, or liveness.
+The secret and resource lifetime subsystems, capability/effect integration, and
+first-class `budget`, `deadline`, and `tmr<T>` constructs remain unimplemented
+and documented only (their required integration points are recorded in
+`docs/nve/MEMORY_SAFETY_INTEGRATION.md`). Native Linux validation for
+`1.189-beta` is deferred in `TODO_FOR_LINUX.md`; Windows x64 is the only
+validated target (Release/full regression runs pending), and macOS remains out
+of scope.
