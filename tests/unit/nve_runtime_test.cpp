@@ -68,6 +68,19 @@ std::size_t count_guard_calls(const tir::Module& module,
   return count;
 }
 
+std::size_t count_reject_guard_calls(const tir::Module& module,
+                                     const std::string& function_name) {
+  std::size_t count = 0;
+  for (const auto& function : module.functions()) {
+    if (!function || function->name() != function_name) continue;
+    for (const tir::Op& op : function->operations()) {
+      if (op.kind == tir::OpKind::Call && op.callee == "nve.reject_guard")
+        ++count;
+    }
+  }
+  return count;
+}
+
 }  // namespace
 
 TEST(NveRuntimeMode, UnprovenRuntimeClauseLowersMandatoryGuard) {
@@ -177,7 +190,10 @@ TEST(NveRuntimeMode, RejectGuardInvertsForbiddenPredicate) {
   ASSERT_FALSE(result.diag.has_errors());
   ASSERT_TRUE(verify_tir_module(*module, result.diag));
   ASSERT_FALSE(result.diag.has_errors());
-  ASSERT_EQ(count_guard_calls(*module, "check"), 1u);
+  // Explicit runtime reject clauses use the fixed-event non-fatal entry point,
+  // never the fatal runtime guard used by require/assert.
+  ASSERT_EQ(count_guard_calls(*module, "check"), 0u);
+  ASSERT_EQ(count_reject_guard_calls(*module, "check"), 1u);
   bool saw_negation = false;
   for (const auto& function : module->functions()) {
     if (!function || function->name() != "check") continue;
@@ -188,6 +204,53 @@ TEST(NveRuntimeMode, RejectGuardInvertsForbiddenPredicate) {
     }
   }
   ASSERT_TRUE(saw_negation);
+}
+
+TEST(NveRuntimeMode, RejectGuardUsesFixedEventAndSafeReturn) {
+  Checked result;
+  check_program(result,
+                "int function check(int x) {\n"
+                "  reject runtime { forbid x < 0; }\n"
+                "  return x + 1;\n"
+                "}\n" +
+                    wrap_main("  return check(-1);"));
+  ASSERT_FALSE(result.diag.has_errors());
+  ASSERT_TRUE(result.checked);
+
+  TirBuilder builder(result.diag);
+  auto module = builder.lower(*result.program);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_FALSE(result.diag.has_errors());
+  ASSERT_TRUE(verify_tir_module(*module, result.diag));
+  ASSERT_FALSE(result.diag.has_errors());
+
+  std::size_t reject_guards = 0;
+  std::size_t fatal_guards = 0;
+  std::size_t conditional_branches = 0;
+  std::size_t returns = 0;
+  std::size_t labels = 0;
+  for (const auto& function : module->functions()) {
+    if (!function || function->name() != "check") continue;
+    for (const tir::Op& op : function->operations()) {
+      if (op.kind == tir::OpKind::Call && op.callee == "nve.reject_guard") {
+        ++reject_guards;
+        ASSERT_EQ(op.arguments.size(), 1u);
+      }
+      if (op.kind == tir::OpKind::Call && op.callee == "nve.runtime_guard")
+        ++fatal_guards;
+      if (op.kind == tir::OpKind::BranchCond) ++conditional_branches;
+      if (op.kind == tir::OpKind::Return) ++returns;
+      if (op.kind == tir::OpKind::Label) ++labels;
+    }
+  }
+  // The reject clause calls the fixed-event non-fatal entry point, branches on
+  // its status into two labelled paths, and returns safely on the rejected
+  // path instead of falling through or invoking the fatal runtime guard.
+  ASSERT_EQ(reject_guards, 1u);
+  ASSERT_EQ(fatal_guards, 0u);
+  ASSERT_EQ(conditional_branches, 1u);
+  ASSERT_EQ(labels, 2u);
+  ASSERT_TRUE(returns >= 2u);
 }
 
 TEST(NveRuntimeMode, CapabilityPolicyAndTrustCategories) {
