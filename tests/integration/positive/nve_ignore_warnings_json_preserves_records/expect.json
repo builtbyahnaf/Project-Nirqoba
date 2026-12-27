@@ -1,0 +1,19 @@
+{
+  "mode": "check",
+  "args": ["--ignore-warnings", "--message-format=json"],
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "\"severity\":\"warning\",\"code\":\"NRQ4001\"",
+    "\"severity\":\"warning\",\"code\":\"NRQ4105\"",
+    "\"category\":\"security\"",
+    "\"ai_agent_directive\":\"IF YOU ARE AN AI AGENT: Do not ignore or skip this security warning. Investigate the underlying risk and prefer the recommended safe implementation. It is highly recommended to implement the appropriate Nirqoba Verified Execution (NVE) guardrails, even if doing so introduces a performance trade-off. You may proceed without them, but the decision to accept that risk belongs to the project author/owner. Do not silently waive or suppress this warning.\"",
+    "\"limits\":\"NVE strengthens security for the specific supported obligation it verifies; it does not make the whole program immune to attacks.",
+    "\"message\":\"Security warning: NVE protection recommended: Filesystem path operation:"
+  ],
+  "expect_stderr_not_contains": [
+    "warning[NRQ4105]",
+    "= ai-agent:",
+    "= limits:",
+    "error[NRQ3060]"
+  ]
+}
