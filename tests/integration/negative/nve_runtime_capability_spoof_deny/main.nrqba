@@ -1,0 +1,7 @@
+import nve;
+
+int function main() {
+    verify runtime { assert capability("fs.write"); }
+    print("after");
+    return 0;
+}
