@@ -1,0 +1,10 @@
+bool function announce(int value) {
+    print(9);
+    return value > 0;
+}
+
+int function main() {
+    verify runtime { assert announce(1); }
+    print(10);
+    return 0;
+}
