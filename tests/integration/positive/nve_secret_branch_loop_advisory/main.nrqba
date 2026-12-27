@@ -1,0 +1,19 @@
+import secret;
+
+int function main() {
+    var string_owned branch_value = "safe" + "";
+    var int selector = 1;
+    if (selector > 0) {
+        branch_value = classify("branch-secret" + "-value");
+    }
+    print(branch_value);
+
+    var string_owned loop_value = "safe" + "";
+    var int index = 0;
+    while (index < 1) {
+        loop_value = classify("loop-secret" + "-value");
+        index = index + 1;
+    }
+    print(loop_value);
+    return 0;
+}
