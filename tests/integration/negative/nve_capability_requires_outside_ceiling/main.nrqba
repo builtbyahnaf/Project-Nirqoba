@@ -1,0 +1,13 @@
+@capability("db.access")
+module main;
+
+import capability;
+
+@requires("net.connect")
+int function try_net() {
+    return 0;
+}
+
+int function main() {
+    return try_net();
+}
