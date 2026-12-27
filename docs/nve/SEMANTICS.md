@@ -1,4 +1,4 @@
-# NVE Semantics (`1.193-beta`)
+# NVE Semantics (`1.197-beta`)
 
 This document defines the syntax, typing, proof states, trust classification,
 abstract evaluation rules and diagnostic contract of NVE verification with
@@ -13,8 +13,11 @@ connects additional real standard-library APIs without changing the algebra,
 static-mode rules, `1.189-beta` adds Phase 8.1 intraprocedural
 memory-safety verification over NVE-enabled functions (section 13), and
 `1.193-beta` adds compiler-only opt-in policy, security advisories and the
-fixed non-fatal runtime rejection event (section 14) without changing prior
-static, provenance or clause-guard rules.
+fixed non-fatal runtime rejection event (section 14), `1.195-beta` adds
+presentation-only `--ignore-warnings` suppression, and `1.197-beta` adds
+Phase 8.2 compile-time secret classification, disclosure checking and
+`secret.require_public` guarantees (section 15) without changing prior static,
+provenance or clause-guard rules.
 
 NVE static mode remains a **strict static verification** system. Static
 contracts, invariants and rejection policies are checked at compile time and
@@ -27,10 +30,12 @@ code; contradicted clauses still fail compilation; unresolved `require`/
 `reject`/`forbid` clauses call the non-fatal `nrq_nve_reject_guard`, emit only
 the fixed `NRQ_NVE: Operation rejected.` event and return safely (section 14).
 Provenance analysis is likewise compile-time only: under the default
-`advisory` policy a confirmed modeled flow is a `NRQ4100`-`NRQ4109` security
+`advisory` policy a confirmed modeled flow is a `NRQ4100`-`NRQ4110` security
 warning and compilation continues; under `--nve-policy=enforce` it is a
 compile error (`NRQ3060`), never runtime taint metadata or a runtime taint
-check. The runtime `provenance("label")` helper is a deployment allow-list
+check. An explicit `secret.require_public` guarantee fails with `NRQ3062` when
+the value remains secret-classified, independently of policy and warning
+display filters. The runtime `provenance("label")` helper is a deployment allow-list
 predicate, not dynamic taint tracking.
 
 ## 1. Surface syntax and placement
@@ -587,16 +592,18 @@ Origins are a bitmask (not mutually exclusive; joins union them):
 | `Environment` | `env.args`, `env.entries`, `env.var` |
 | `ExternalLibrary` | Reserved/diagnostic origin for unmodeled external-library influence |
 | `Ffi` | Returns, out-parameters and pointer writes of extern/FFI calls |
-| `Secret` | Environment variable names recognized as secret-like (`*secret*`, `*token*`, `*password*`, `*key*`, etc.) |
+| `Secret` | Explicit `secret.classify<T>` values (deep-marked over nested fields) and modeled `env.get` variable names containing a secret-like marker (`SECRET`, `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `PRIVATE`, case-insensitive) |
 | `SerializedData` | `json.parse`, `json.parse_with_depth`, `json.parse_file`, TOML parse/load, archive readers/listings, compression inflate/gzip decompress, SPIR-V/shader-file parsing |
 | `ProcessOutput` | `process.Command_run`, process output/stream read results and GPU shader compilation results |
 | `Unknown` | Unknown/unmodeled indirect or external influence, missing summaries or unanalyzable values |
 
-Contexts are also a bitmask (16 contexts). Each context has an independent
+Contexts are also a bitmask (18 contexts). Each context has an independent
 sanitization requirement: `SqlSyntax`, `SqlIdentifier`, `SqlValue`,
 `HtmlText`, `HtmlAttribute`, `JavaScript`, `ShellArgument`, `ProcessProgram`,
 `FilesystemPath`, `NetworkDestination`, `NetworkQuery`, `NetworkPath`,
-`Deserialization`, `DynamicCode`, `AuthBoundary` and `MemoryIndex`.
+`Deserialization`, `DynamicCode`, `AuthBoundary`, `MemoryIndex`,
+`ResourceBudget` (modeled sleep/resource sinks) and `SecretDisclosure`
+(explicit classified-secret exposure, `1.197-beta`).
 `NetworkDestination` covers a complete URL, host, scheme or port;
 `NetworkPath` covers one path component; `NetworkQuery` covers one query
 name/value. Safety is never shared between contexts: escaping for HTML text
@@ -710,8 +717,14 @@ that merely returns its argument is a pass-through transform and preserves
 the input's untrusted requirements, never its caller's expectation of safety.
 Sanitization requirements are context-specific: using an HTML sanitizer
 before a filesystem sink is rejected as missing the filesystem-path guarantee.
-Residual risk remains if a sink's API semantics differ from the reviewed
-contract; the contracts are explicit and fixture-tested.
+Sanitization never clears an explicit secret classification: the generic
+`sanitize_value` path preserves `Context::SecretDisclosure` and the secret
+origin, so `sanitize.*` cannot satisfy `secret.require_public` and does not
+make a classified value safe to disclose. Only `secret.declassify` clears the
+secret classification (retaining independent untrusted-input requirements) and
+`secret.redact` replaces a string with a constant. Residual risk remains if a
+sink's API semantics differ from the reviewed contract; the contracts are
+explicit and fixture-tested.
 
 ### 11.5 Sink checking and SQL protection
 
@@ -721,8 +734,11 @@ alternatives:
 
 - An **unsatisfiable** requirement (concrete untrusted value) is reported
   immediately at the sink location: as an operation-specific `NRQ4100`-
-  `NRQ4109` security warning under the default `advisory` policy (compilation
+  `NRQ4110` security warning under the default `advisory` policy (compilation
   continues), or as `NRQ3060` and a compilation failure under `enforce`.
+  A confirmed `SecretDisclosure` flow takes precedence and reports
+  `NRQ4110` under `advisory` (or `NRQ3060` with an explicit-disclosure hint
+  under `enforce`).
 - A **formal** (parameter-dependent) requirement is recorded as a
   `SinkObligation` in the current function summary; at call sites it is
   instantiated with actual arguments, reported when it becomes concrete and
@@ -791,12 +807,13 @@ provenance violation: <sources> source reaches sink '<sink>' through <trace> wit
 ```
 
 Under the default `advisory` policy, the same modeled flow becomes one
-`NRQ4100`-`NRQ4109` security warning naming the operation family, source,
+`NRQ4100`-`NRQ4110` security warning naming the operation family, source,
 trace, sink and risk, with recommendation, suggestion, limits and the exact
 AI-agent directive (section 14). Code `NRQ4108` is cataloged but has no shipped
-authentication sink; `NRQ4109` attaches only to modeled sleep APIs; secret
-origin detection is name-based for modeled environment lookups. These coverage
-gaps are unchanged by choosing `enforce`.
+authentication sink; `NRQ4109` attaches only to modeled sleep APIs;
+`NRQ4110` is the explicit-secret disclosure warning added in `1.197-beta`;
+secret-origin detection for modeled environment lookups is name-based. These
+coverage gaps are unchanged by choosing `enforce`.
 
 `<sources>` names the origin(s); `<trace>` is the transformation chain from
 source to sink (for example `input + sanitize.path_segment + call 'string.replace'`);
@@ -911,11 +928,12 @@ policy snapshot state.
   replace Phase 6 compile-time provenance. Runtime guards do not add provenance
   metadata to values.
 - Runtime/hybrid `ensure`/`invariant`, `assume`, conditional/operation-form
-  rejection, runtime taint tracking, proof certificates and Phase 8 secret,
-  capability-effect or `budget`/`deadline`/`tmr<T>` integration remain
-  absent; Phase 8.1 adds only the memory-safety integration described in
-  section 13. The `1.193-beta` compiler policy and advisories (section 14) do
-  not weaken any explicit runtime guarantee. Section 9 and the threat model
+  rejection, runtime taint tracking, proof certificates and Phase 8 capability-effect or
+  `budget`/`deadline`/`tmr<T>` integration remain absent; Phase 8.1 adds the
+  memory-safety integration described in section 13 and Phase 8.2 adds the
+  compile-time secret handling described in section 15. The `1.193-beta`
+  compiler policy and advisories (section 14) and `1.197-beta` secret handling
+  do not weaken any explicit runtime guarantee. Section 9 and the threat model
   document durability and fail-closed limits; no universal memory-safety,
   erasure, termination or liveness claim is made.
 
@@ -1183,7 +1201,7 @@ remain mandatory. There is no source-level unchecked scope or per-module policy
 bypass: not writing explicit verification is the ordinary path.
 
 - `advisory` (default, source `default`): confirmed modeled provenance flows
-  are reported as `NRQ4100`-`NRQ4109` security warnings; compilation
+  are reported as `NRQ4100`-`NRQ4110` security warnings; compilation
   continues and no runtime code, metadata, TIR obligation or manifest entry is
   added.
 - `enforce`: confirmed modeled provenance flows are `NRQ3060` compile errors
@@ -1213,13 +1231,14 @@ bypass: not writing explicit verification is the ordinary path.
 
 ### 14.2 Advisory form, classification and limits
 
-A modeled flow is classified once, in priority order: secret-origin flow
-(`NRQ4107`), SQL/database (`NRQ4101`), process/shell (`NRQ4102`),
-network/protocol (`NRQ4103`), deserialization (`NRQ4104`), filesystem path
-(`NRQ4105`), authentication boundary (`NRQ4108`), resource/concurrency
-(`NRQ4109`), FFI/unsafe memory (`NRQ4106`), then generic (`NRQ4100`).
-Secret origin wins so exposure is reported as a secret flow rather than diluted
-into an injection family.
+A modeled flow is classified once, in priority order: explicit secret
+disclosure (`NRQ4110`), secret-origin flow (`NRQ4107`), SQL/database
+(`NRQ4101`), process/shell (`NRQ4102`), network/protocol (`NRQ4103`),
+deserialization (`NRQ4104`), filesystem path (`NRQ4105`), authentication
+boundary (`NRQ4108`), resource/concurrency (`NRQ4109`), FFI/unsafe memory
+(`NRQ4106`), then generic (`NRQ4100`). Explicit disclosure and secret origin
+win so exposure is reported as a secret flow rather than diluted into an
+injection family.
 
 Every security warning:
 
@@ -1292,3 +1311,157 @@ For an explicit runtime/hybrid `reject`/`forbid` clause that becomes
   NVE rejection; ordinary I/O errors, `Result.Err` and `system.exit` are not
   NVE rejection events.
 
+
+## 15. Secret-handling semantics (Phase 8.2, `1.197-beta`)
+
+Phase 8.2 adds opt-in compile-time secret classification, flow propagation and
+modeled disclosure checking on top of the Phase 6 provenance engine, plus an
+explicit public-value guarantee. It reuses the existing secure allocation and
+zeroization API for sensitive memory. It adds no language keyword, storage
+class, runtime metadata, secret-specific guard, TIR obligation or manifest
+field, and it makes no claim of universal secret erasure, complete leakage
+prevention, encryption, constant-time execution or side-channel protection. The
+full design and adversarial boundaries are in
+`docs/nve/SECRET_HANDLING_DESIGN.md` and `docs/nve/THREAT_MODEL.md`.
+
+### 15.1 Classification API and abstract value
+
+The opt-in surface is the standard-library module `lib/std/secret.nrqba`
+(imported as `import secret;`). The catalog recognizes four declarations:
+
+| Declaration | Runtime behavior | Compile-time effect |
+|---|---|---|
+| `secret.classify<T>(value)` | identity | Sets `Origin::Secret`, marks the value sensitive and installs an unsatisfiable `Context::SecretDisclosure` requirement; recursively deep-marks reachable nested fields/elements and removes constant-origin trust |
+| `secret.declassify<T>(value)` | identity | Explicit controlled disclosure decision: clears only the secret origin/requirement; independent untrusted-input origins and their context requirements are preserved |
+| `secret.require_public<T>(value)` | identity | Explicit guarantee that the value is public; if `is_secret_value` is still true the compiler reports `NRQ3062` independently of policy, warning filters and `--ignore-warnings` |
+| `secret.redact(value)` | constructs `"[REDACTED]"` | Constant-origin string with no secret classification; the preferred non-revealing output path |
+
+There is no secret keyword, unchecked scope or capability type. User
+declarations with the same names are ordinary functions analyzed from their own
+bodies; the special contracts apply only to the library declarations. The
+runtime behavior of `classify`, `declassify` and `require_public` is the
+ordinary identity operation; `redact` is an ordinary constant string
+construction. No secret bits travel with a runtime value.
+
+`is_secret_value(value)` checks the `Secret` origin, the unsatisfiable
+`SecretDisclosure` per-context requirement and nested fields. Marking is
+therefore preserved by joins, copies, extraction, aggregate construction and
+nested access; `declassify` is the only operation that clears the secret
+classification on an existing value, and `redact` replaces a string with a
+non-secret constant. `require_public` is a guarantee check, not a sanitizer and
+not a policy override: SQL, filesystem, network, shell or other untrusted-input
+requirements remain independently in force.
+
+### 15.2 Propagation and review boundaries
+
+Secret provenance uses the Phase 6 abstract algebra and flow rules without a
+separate secret engine:
+
+- **Assignments and transforms.** Copies, assignments, string concatenation,
+  formatting, encoding, hashing/digest rendering, serialization and unmodeled
+  library transforms preserve the secret origin and the unsatisfiable
+  `SecretDisclosure` requirement. A transform does not declassify.
+- **Aggregates, containers and aliases.** Struct and nested aggregate fields,
+  array elements, list/container elements, `string_builder` state, JSON
+  document state, pointer/borrow aliases and target slots receive the deep
+  marking. Reading any marked field or element, copying or returning a
+  containing aggregate, or reading through an alias still yields a classified
+  value. Reviewed mutation contracts (including HTTP `Request_set_header`,
+  `Request_add_header`, `Request_add_query`, `Headers_set`, `Headers_add`
+  and headers-field mutation) propagate stored secret provenance into the
+  receiver or container state so a later sink observes it.
+- **Interprocedural and modules.** Function summaries, formal parameter and
+  return flow, write effects, closures and captured state, cross-module and
+  cross-package declarations, branches/merges, loops, `attempt`, `defer` and
+  early returns all use the ordinary provenance joins. FFI returns,
+  out-parameters and pointer writes are conservative; passing a classified
+  value into an unmodeled extern/FFI boundary is checked at the boundary.
+- **Sanitizers.** `sanitize_value` preserves `SecretDisclosure`; all eight
+  reviewed `sanitize.*` functions satisfy only their own context. A sanitized
+  secret remains secret-classified and cannot satisfy `require_public`.
+- **Environment source.** The modeled `env.get` lookup is a secret source when
+  the requested variable name contains `SECRET`, `TOKEN`, `PASSWORD`,
+  `PASSWD`, `CREDENTIAL` or `PRIVATE` (case-insensitive). This is name-based
+  detection at compile time, not inspection of environment values; values from
+  other sources are not automatically classified.
+
+### 15.3 Disclosure boundaries and checking
+
+A disclosure boundary is a reviewed catalog function whose modeled argument
+carries `Context::SecretDisclosure`. Confirmed catalog families include console
+and log output, filesystem/file write APIs, HTTP request body/header/query and
+send paths, TLS writes, network output, process program/argv/environment/stdin
+operations, terminal output and FFI/external calls. Pointer/borrow sink
+arguments join pointee and target-storage provenance, so mutating a request or
+document before a later sink is not a bypass. Unmodeled external or indirect
+calls remain conservative/unknown rather than trusted.
+
+A confirmed disclosure is reported at the sink location under the active
+policy. Under `advisory` it emits the dedicated High-severity security warning
+`NRQ4110` and compilation continues with no runtime change. Under
+`--nve-policy=enforce` (or root manifest `[nve] policy = "enforce"`) it emits
+`NRQ3060` with an explicit-secret disclosure hint and compilation fails. Policy
+precedence remains command line over root manifest over default `advisory`.
+`secret.require_public` failure is `NRQ3062` in either policy; it is an error,
+not an advisory, and cannot be suppressed by `--ignore-warnings`.
+
+### 15.4 Diagnostics, suppression and non-effects
+
+`NRQ4110` follows the `1.193-beta` advisory contract (section 14.2): category
+`security`, baseline message, operation-specific risk/recommendation,
+suggestion, coverage limits and the exact unmodified AI-agent directive. JSON
+output includes `severity`, `code`, `category`, `ai_agent_directive` and
+`limits`. `--ignore-warnings` (section 14.5 / `1.195-beta`) suppresses only
+human Warning-severity stderr presentation; analysis still runs, warnings are
+still recorded, JSON output, `NRQ3060`, `NRQ3062`, runtime guards and the fixed
+`NRQ_NVE: Operation rejected.` runtime event are unchanged.
+
+Secret analysis adds no TIR obligation, manifest entry, runtime metadata,
+allocation, guard call or executable semantic change. Compile-time-only
+diagnostics describe the modeled source, trace and missing clearance and never
+read or print secret values. Runtime reject/fatal events keep their exact
+existing fixed formats and include no operand or secret value.
+
+### 15.5 Sensitive memory, cleanup and zeroization
+
+Secret handling reuses the existing HMMM/CDMM-owned memory API rather than a
+competing secret-storage type:
+
+- `memory.secure_allocate<T>(bytes)` allocates an owned raw allocation and
+  zero-initializes the requested bytes through
+  `nrq_memory_secure_allocate`.
+- `memory.secure_zero(pointer, bytes)` clears the range through
+  `nrq_memory_secure_zero`. On Windows this uses `SecureZeroMemory`; the Linux
+  runtime uses a volatile byte loop followed by a sequential-consistency fence.
+- `memory.secure_release(pointer)` looks up the allocator-tracked byte count,
+  zeroes the entire tracked allocation through the secure-zero primitive and
+  then deallocates it. It remains the release family for secure allocations;
+  ordinary `memory.deallocate` is not silently converted into secure release.
+  Ownership, borrow, double-release, early-return and deferred-cleanup rules are
+  the existing Sema/ownership and memory-safety rules.
+
+Zeroization calls are defined in the runtime library and lowered as calls with
+observable side effects, so `-O2` and `-O2 --ipo=aggressive` retain
+`nrq_memory_secure_zero` and `nrq_memory_secure_release`, including when the
+buffer is not read after clearing. The fixture suite and benchmark harness
+verify this in optimized IR. Classification itself does not move ordinary
+strings/numeric values into secure storage, does not erase copies and does not
+inject cleanup for ordinary values.
+
+### 15.6 Limits and non-claims
+
+Phase 8.2 does not claim universal secret erasure or complete leakage
+prevention. Copies, aliases, registers, stack spills, allocator caches,
+temporary buffers, unmodeled external libraries, OS/syscall behavior and
+hardware may retain or observe secret bytes outside a tracked secure allocation;
+zeroing a tracked buffer does not erase copies elsewhere. There is no
+encryption, constant-time execution, enclave, memory encryption, runtime taint
+tracking or dynamic secret metadata. Analysis is bounded to the modeled catalog
+and provenance rules; arbitrary loops, allocations, concurrency, dynamic
+libraries and native code are not fully modeled, and unknown external calls
+remain conservative. An advisory or clean enforce build is not a whole-program
+security certificate. Least-privilege capabilities/effects,
+`budget`/`deadline`/`tmr<T>` integration and full resource lifetime accounting
+remain unimplemented. Native Linux validation is deferred in
+`TODO_FOR_LINUX.md`; Windows x64 (`RelWithDebInfo`/`Release`) is the only
+validated platform.
