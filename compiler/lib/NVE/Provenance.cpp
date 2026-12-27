@@ -237,6 +237,80 @@ void set_field(Provenance& p, const std::string& key, Provenance value) {
   p.fields.emplace_back(key, std::move(value));
 }
 
+// ------------------------------------------------- capability token algebra (8.3)
+
+std::vector<std::string> capability_intersect(
+    const std::vector<std::string>& a, const std::vector<std::string>& b) {
+  std::vector<std::string> out;
+  for (const std::string& name : a) {
+    if (std::find(b.begin(), b.end(), name) != b.end() &&
+        std::find(out.begin(), out.end(), name) == out.end()) {
+      out.push_back(name);
+    }
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+bool capability_contains(const std::vector<std::string>& set,
+                         const std::string& name) {
+  return std::find(set.begin(), set.end(), name) != set.end();
+}
+
+std::string join_capability_names(const std::vector<std::string>& set) {
+  if (set.empty()) return "none";
+  std::string out;
+  for (const std::string& name : set) {
+    if (!out.empty()) out += ", ";
+    out += name;
+  }
+  return out;
+}
+
+std::string capability_recommendation(const std::string& capability) {
+  return "Supply a capability token acquired for \"" + capability +
+         "\" (capability.acquire(\"" + capability +
+         "\")) or add @requires(\"" + capability +
+         "\") to the function and @capability(\"" + capability +
+         "\") to its module so the authority is explicit.";
+}
+
+std::string capability_suggestion(const std::string& capability) {
+  return "@requires(\"" + capability + "\") ...;  // or use " +
+         "capability.use(capability.acquire(\"" + capability + "\"), \"" +
+         capability + "\")";
+}
+
+// Control-flow join of capability authority: guaranteed names are the
+// intersection of both reaching paths; parameter dependencies are unioned; a
+// token joined with a non-token or unknown value has unknown authority.
+void join_capability(const Provenance& a, const Provenance& b,
+                     Provenance& out) {
+  const std::uint64_t deps =
+      a.capability_param_deps | b.capability_param_deps;
+  if (a.capability_unknown || b.capability_unknown) {
+    out.capability_token = a.capability_token || b.capability_token;
+    out.capability_unknown = out.capability_token;
+    out.capability_param_deps = deps;
+    out.capabilities.clear();
+  } else if (a.capability_token && b.capability_token) {
+    out.capability_token = true;
+    out.capability_unknown = false;
+    out.capability_param_deps = deps;
+    out.capabilities = capability_intersect(a.capabilities, b.capabilities);
+  } else if (a.capability_token || b.capability_token) {
+    out.capability_token = true;
+    out.capability_unknown = true;
+    out.capability_param_deps = deps;
+    out.capabilities.clear();
+  } else {
+    out.capability_token = false;
+    out.capability_unknown = false;
+    out.capability_param_deps = 0;
+    out.capabilities.clear();
+  }
+}
+
 Provenance transform_value(const Provenance& input, const std::string& what) {
   Provenance out = input;
   for (std::size_t i = 0; i < kContextCount; ++i) {
@@ -259,7 +333,27 @@ Provenance concat_values(const std::vector<Provenance>& values,
   out.unknown = false;
   out.sensitive = false;
   std::string trace;
+  // Aggregate/container construction carries authority with the value. The
+  // aggregate-level guaranteed set is the intersection of the authority sets
+  // of the token parts (a capability is guaranteed only if every token part
+  // carries it); field-sensitive extraction still reads the selected field's
+  // exact authority, and control-flow joins use join_capability().
+  bool capability_seen = false;
+  std::uint64_t capability_deps = 0;
+  std::vector<std::string> capability_names;
+  bool capability_unknown = false;
   for (const Provenance& value : values) {
+    if (value.capability_token) {
+      if (!capability_seen) {
+        capability_names = value.capabilities;
+        capability_seen = true;
+      } else {
+        capability_names =
+            capability_intersect(capability_names, value.capabilities);
+      }
+      capability_deps |= value.capability_param_deps;
+      if (value.capability_unknown) capability_unknown = true;
+    }
     out.origins |= value.origins;
     out.origin_deps |= value.origin_deps;
     out.trust = trust_and(out.trust, value.trust);
@@ -280,6 +374,12 @@ Provenance concat_values(const std::vector<Provenance>& values,
     trace = merge_traces(trace, value.trace);
   }
   if ((out.origins & ~Origin::Constant) == 0) out.origins = Origin::Constant;
+  if (capability_seen) {
+    out.capability_token = true;
+    out.capability_unknown = capability_unknown;
+    out.capability_param_deps = capability_deps;
+    out.capabilities = std::move(capability_names);
+  }
   out.trace = append_trace(trace, what);
   return out;
 }
@@ -368,6 +468,12 @@ bool same_provenance(const Provenance& a, const Provenance& b) {
       a.function_symbol != b.function_symbol) {
     return false;
   }
+  if (a.capability_token != b.capability_token ||
+      a.capability_unknown != b.capability_unknown ||
+      a.capability_param_deps != b.capability_param_deps ||
+      a.capabilities != b.capabilities) {
+    return false;
+  }
   if (a.trust.kind != b.trust.kind || a.trust.params != b.trust.params) {
     return false;
   }
@@ -418,6 +524,7 @@ Provenance join_provenance(const Provenance& a, const Provenance& b) {
   out.unknown = a.unknown || b.unknown;
   out.sensitive = a.sensitive || b.sensitive;
   out.trace = merge_traces(a.trace, b.trace);
+  join_capability(a, b, out);
   for (int target : a.targets) out.targets.push_back(target);
   for (int target : b.targets) {
     if (std::find(out.targets.begin(), out.targets.end(), target) ==
@@ -563,11 +670,19 @@ struct Contract {
     SecretClassify,
     SecretDeclassify,
     SecretRequirePublic,
+    // NVE Phase 8.3 capability token API.
+    CapabilityAcquire,
+    CapabilityUse,
+    CapabilityAttenuate,
+    CapabilityRevoke,
   };
   ResultKind result = ResultKind::Constant;
   int pass_arg = 0;
   OriginMask source_origin = 0;
   ContextMask sanitize_ctx = 0;
+  // Capabilities consumed by this catalog operation (rule 2). Empty for pure
+  // operations and for the token API, which is checked by its own contract.
+  std::vector<std::string> capabilities;
   std::vector<SinkSpec> sinks;
   std::vector<MutationSpec> mutations;
 };
@@ -651,6 +766,21 @@ std::string normalize_symbol_suffix(std::string symbol) {
   return symbol;
 }
 
+// Human-readable function name for capability diagnostics: generic instances
+// carry a mangled suffix (e.g. `main.read_env__3_i64`) and closures have
+// generated symbols that should be shown unchanged.
+std::string capability_display_name(const FunctionDecl* decl,
+                                    const std::string& fallback) {
+  std::string name = decl != nullptr && !decl->name().empty()
+                         ? decl->name()
+                         : fallback;
+  if (name.rfind("__nrq_", 0) == 0) return name;
+  name = normalize_symbol_suffix(name);
+  const std::size_t dot = name.rfind('.');
+  if (dot != std::string::npos) name = name.substr(dot + 1);
+  return name;
+}
+
 std::string replace_last_dot(std::string symbol, char ch) {
   const std::size_t dot = symbol.rfind('.');
   if (dot != std::string::npos) symbol[dot] = ch;
@@ -667,6 +797,94 @@ std::string replace_all_dots(std::string symbol, char ch) {
 std::string last_segment(const std::string& symbol) {
   const std::size_t dot = symbol.rfind('.');
   return dot == std::string::npos ? symbol : symbol.substr(dot + 1);
+}
+
+// Fixed capability catalog (NVE Phase 8.3, design section 2). Maps an
+// operation name in the provenance contract catalog to the authority it
+// consumes. Operations not listed here are pure with respect to capabilities
+// (a documented trust assumption about the reviewed standard library).
+std::vector<std::string> capabilities_for_operation(const std::string& name) {
+  std::vector<std::string> caps;
+  auto add = [&](const char* cap) {
+    if (std::find(caps.begin(), caps.end(), cap) == caps.end()) {
+      caps.push_back(cap);
+    }
+  };
+  if (name.rfind("sqlite.", 0) == 0) add("db.access");
+  static const char* const kFsRead[] = {
+      "fs.read_text", "fs.read_bytes", "fs.list_dir", "fs.walk",
+      "fs.read_dir", "fs.File_read_chunk", "fs.open_file", "fs.File_open",
+      "fs.File_open_existing", "fs.exists", "fs.is_file", "fs.is_dir",
+      "fs.link_count", "fs.metadata", "fs.modified_time_ms",
+      "fs.file_type", "fs.same_file", "fs.copy_file", "json.parse_file",
+      "tomlsupport.parse_file", "tomlsupport.load_file",
+      "tomlsupport.load_file_with_depth", "archive.open_archive",
+      "archive.list_archive_file", "archive.ArchiveReader_open",
+      "archive.extract_archive_file", "compression.gzip_decompress_file",
+      "compression.gzip_decompress_file_with_limit", "hash.sha256_file",
+      "hash.sha256_file_with_buffer", "hash.sha512_file",
+      "hash.sha512_file_with_buffer", "gpu_shader.load_shader_module_file",
+      "gpu_shader.read_shader_cache_file"};
+  static const char* const kFsWrite[] = {
+      "fs.write_text", "fs.write_bytes", "fs.write_atomic",
+      "fs.write_text_atomic", "fs.append_text", "fs.append_bytes",
+      "fs.remove_file", "fs.remove_dir", "fs.remove_dir_all",
+      "fs.create_dir", "fs.create_dir_all", "fs.create_temp_file",
+      "fs.create_temp_dir", "fs.set_readonly", "fs.truncate", "fs.rename",
+      "fs.move_file", "fs.copy_file", "fs.File_write_text",
+      "fs.File_write_bytes", "http.download_to_file",
+      "archive.ArchiveReader_extract_to", "archive.recover_extraction",
+      "archive.ArchiveWriter_write_to_file",
+      "archive.ArchiveWriter_write_new_file", "archive.extract_archive_file",
+      "archive.extract_archive_bytes", "compression.gzip_compress_file",
+      "compression.gzip_compress_file_with_buffer",
+      "gpu_shader.write_shader_source", "gpu_shader.write_shader_cache_file"};
+  static const char* const kNetConnect[] = {
+      "net.TcpStream_connect", "net.tcp_connect", "net.tcp_connect_timeout",
+      "net.UdpSocket_send_to", "net.UdpSocket_send_text_to", "net.resolve",
+      "net.resolve_family", "tls.connect", "tls.connect_with_config",
+      "tls.TlsStream_connect", "tls.TlsStream_connect_default", "http.get",
+      "http.post_text", "http.send", "http.Client_send", "http.open",
+      "http.open_with_client", "http.HttpStream_open",
+      "http.download_to_file", "http.upload_file"};
+  static const char* const kNetListen[] = {
+      "net.TcpListener_bind", "net.UdpSocket_bind", "net.TcpListener_accept"};
+  static const char* const kProcessExec[] = {
+      "process.run", "process.Command_new", "process.Command_run",
+      "process.Command_spawn", "process.Process_terminate",
+      "process.Process_terminate_tree"};
+  static const char* const kEnvRead[] = {
+      "env.args", "env.entries", "env.var", "env.get", "env.exists"};
+  static const char* const kEnvWrite[] = {"env.set", "env.remove", "env.exit"};
+  static const char* const kDynamicCode[] = {
+      "gpu_shader.compile_glsl_file", "gpu_shader.compile_glsl_to_module"};
+  for (const char* op : kFsRead) {
+    if (name == op) add("fs.read");
+  }
+  for (const char* op : kFsWrite) {
+    if (name == op) add("fs.write");
+  }
+  for (const char* op : kNetConnect) {
+    if (name == op) add("net.connect");
+  }
+  for (const char* op : kNetListen) {
+    if (name == op) add("net.listen");
+  }
+  for (const char* op : kProcessExec) {
+    if (name == op) add("process.exec");
+  }
+  for (const char* op : kEnvRead) {
+    if (name == op) add("env.read");
+  }
+  for (const char* op : kEnvWrite) {
+    if (name == op) add("env.write");
+  }
+  for (const char* op : kDynamicCode) {
+    if (name == op) add("dynamic.code");
+  }
+  if (name == "secret.declassify") add("secret.declassify");
+  std::sort(caps.begin(), caps.end());
+  return caps;
 }
 
 std::unordered_map<std::string, Contract> build_contracts() {
@@ -1412,6 +1630,33 @@ std::unordered_map<std::string, Contract> build_contracts() {
   add_constant("static_assert");
   add_constant("gc.collect");
   add_constant("process_contract_dummy");
+
+  // Capability token API (NVE Phase 8.3). Recognized like secret.*: the
+  // runtime bodies stay trivial operations while compile-time analysis tracks
+  // token authority.
+  {
+    Contract c;
+    c.result = Contract::ResultKind::CapabilityAcquire;
+    add("capability.acquire", c);
+  }
+  {
+    Contract c;
+    c.result = Contract::ResultKind::CapabilityUse;
+    add("capability.use", c);
+  }
+  {
+    Contract c;
+    c.result = Contract::ResultKind::CapabilityAttenuate;
+    add("capability.attenuate", c);
+  }
+  {
+    Contract c;
+    c.result = Contract::ResultKind::CapabilityRevoke;
+    add("capability.revoke", c);
+  }
+  for (auto& entry : table) {
+    entry.second.capabilities = capabilities_for_operation(entry.first);
+  }
   return table;
 }
 
@@ -1485,6 +1730,10 @@ struct ProvenanceEngine::Impl {
   std::size_t diagnostics_checked = 0;
   double elapsed_ms = 0.0;
   NvePolicy policy;
+  // NVE Phase 8.3: capability checking is skipped entirely for ordinary code.
+  bool capability_active = false;
+  std::unordered_map<const FunctionDecl*, const Program*> decl_programs;
+  std::unordered_map<std::string, const Program*> module_programs;
 
   struct Analyzer;
 
@@ -1514,6 +1763,18 @@ struct ProvenanceEngine::Impl {
   void report_root_obligation(const SinkObligation& obligation,
                               const std::string& function_name);
   bool is_generated_symbol(const std::string& symbol) const;
+  // NVE Phase 8.3 capability authority checks.
+  bool is_capability_entry(const FunctionDecl* decl) const;
+  const Program* program_for(const FunctionDecl* decl) const;
+  void report_capability(const SourceLocation& location,
+                         const std::string& dedup_key,
+                         const std::string& detail,
+                         const std::string& recommendation,
+                         const std::string& suggestion);
+  void check_capability_operation(const FunctionDecl* decl,
+                                  const SourceLocation& location,
+                                  const std::string& operation,
+                                  const std::string& capability);
   void run(std::vector<Program*> programs);
   void fill_obligation_metadata(SinkObligation& obligation,
                                 const Provenance& value,
@@ -1533,6 +1794,18 @@ bool type_is_pointer_like(const Type& type) {
 bool type_needs_pointer_effect(const Parameter& parameter) {
   return type_is_pointer_like(parameter.type) || parameter.borrowed ||
          parameter.mutable_borrow || parameter.shared || parameter.out;
+}
+
+// True when the type is the opaque stdlib capability token `Capability`
+// (possibly module-qualified). This is a compile-time provenance marker only;
+// the runtime representation is an ordinary struct.
+bool type_is_capability(const Type& type) {
+  if (!type.is_valid() || !type.is_struct()) return false;
+  const std::string& name = type.struct_name();
+  if (name == "Capability" || name == "capability.Capability") return true;
+  const std::string suffix = ".Capability";
+  return name.size() > suffix.size() &&
+         name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 std::string variant_name_for_tag(const Type& type, int tag) {
@@ -1737,6 +2010,120 @@ bool ProvenanceEngine::Impl::is_generated_symbol(
   return symbol.rfind("__nrq_closure_", 0) == 0 ||
          symbol.rfind("__nrq_fn_thunk_", 0) == 0 ||
          symbol.rfind("__nrq_async_", 0) == 0;
+}
+
+const Program* ProvenanceEngine::Impl::program_for(
+    const FunctionDecl* decl) const {
+  if (decl == nullptr) return nullptr;
+  auto it = decl_programs.find(decl);
+  if (it != decl_programs.end()) return it->second;
+  // Fallback for cloned or generated declarations not listed directly in a
+  // program: match the symbol's module prefix against program module names.
+  const std::string symbol = symbol_of(decl);
+  std::size_t dot = symbol.rfind('.');
+  while (dot != std::string::npos) {
+    auto found = module_programs.find(symbol.substr(0, dot));
+    if (found != module_programs.end()) return found->second;
+    if (dot == 0) break;
+    dot = symbol.rfind('.', dot - 1);
+  }
+  return nullptr;
+}
+
+bool ProvenanceEngine::Impl::is_capability_entry(
+    const FunctionDecl* decl) const {
+  if (decl == nullptr) return false;
+  // `main` and compiler-generated closures/thunks whose enclosing function is
+  // exempt are entries: they are checked against the module ceiling but do not
+  // need a `@requires` declaration of their own.
+  return decl->capability_exempt() || decl->name() == "main";
+}
+
+void ProvenanceEngine::Impl::report_capability(
+    const SourceLocation& location, const std::string& dedup_key,
+    const std::string& detail, const std::string& recommendation,
+    const std::string& suggestion) {
+  std::string key = "capability:" + location.file + ":" +
+                    std::to_string(location.offset) + ":" +
+                    std::to_string(location.line) + ":" +
+                    std::to_string(location.column) + ":" + dedup_key;
+  if (!reported.insert(key).second) return;
+  ++diagnostics_checked;
+  ++violations_reported;
+  const std::string base = "capability violation: " + detail;
+  if (policy.mode == NvePolicyMode::Enforce) {
+    diagnostics.error(diag::kCapabilityViolation, location, base);
+    return;
+  }
+  const std::string scope_limit =
+      "Capability analysis is compile-time only and covers modeled "
+      "standard-library operations and explicit declarations; it is not an OS "
+      "sandbox or a runtime permission registry and does not cover native code "
+      "or runtime attacks. This finding adds no runtime guard and does not "
+      "change program semantics.";
+  std::string message = std::string(diag::kSecurityBaselineMessage) +
+                        ": Capability authority check: " + detail +
+                        " Under-declared or missing authority can be used "
+                        "beyond the intended least privilege.";
+  std::string limits =
+      std::string(diag::kSecurityLimitsDisclosure) + " " + scope_limit;
+  diagnostics.security_warning(diag::kSecurityAdvisoryCapability, location,
+                               std::move(message), recommendation,
+                               suggestion, std::move(limits));
+  ++advisory_warnings_reported;
+}
+
+void ProvenanceEngine::Impl::check_capability_operation(
+    const FunctionDecl* decl, const SourceLocation& location,
+    const std::string& operation, const std::string& capability) {
+  if (!capability_active || decl == nullptr || !location.is_valid()) return;
+  const Program* program = program_for(decl);
+  static const std::vector<std::string> kEmpty;
+  const std::vector<std::string>& ceiling =
+      program != nullptr ? program->capability_ceiling() : kEmpty;
+  const std::string module_name =
+      program != nullptr && !program->module_name().empty()
+          ? program->module_name()
+          : "<module>";
+  const std::string recommendation =
+      "Declare the minimal authority: add \"" + capability +
+      "\" to the module's @capability(...) ceiling and add @requires(\"" +
+      capability + "\") to each non-entry function that performs the "
+      "operation (or remove the operation).";
+  const std::string suggestion =
+      "@capability(\"" + capability + "\") module ...;\n@requires(\"" +
+      capability + "\") ... function ...";
+  const bool in_ceiling =
+      std::find(ceiling.begin(), ceiling.end(), capability) != ceiling.end();
+  if (program != nullptr && !in_ceiling) {
+    std::string detail = "operation '" + operation + "' requires capability '" +
+                         capability + "' but module '" + module_name + "' ";
+    if (program->has_capability_annotation()) {
+      detail += "declares @capability(" + join_capability_names(ceiling) +
+                ") which does not include it";
+    } else {
+      detail += "declares no @capability(...) ceiling";
+    }
+    report_capability(location,
+                      "ceiling:" + operation + ":" + capability, detail,
+                      recommendation, suggestion);
+  }
+  if (!is_capability_entry(decl)) {
+    const std::vector<std::string>& declared =
+        decl->requires_capabilities();
+    if (std::find(declared.begin(), declared.end(), capability) ==
+        declared.end()) {
+      std::string detail =
+          "function '" + capability_display_name(decl, "") + "' performs '" +
+          operation + "' requiring capability '" +
+                           capability +
+                           "' but does not declare '@requires(\"" +
+                           capability + "\")'";
+      report_capability(location,
+                        "requires:" + operation + ":" + capability, detail,
+                        recommendation, suggestion);
+    }
+  }
 }
 
 void ProvenanceEngine::Impl::fill_obligation_metadata(
@@ -2096,6 +2483,9 @@ struct ProvenanceEngine::Impl::Analyzer {
   bool has_return = false;
   bool return_is_void = false;
   std::vector<SinkObligation> obligations;
+  // NVE Phase 8.3: checked capability uses whose token authority depends on
+  // formal parameters; resolved at each call site (or propagated outward).
+  std::vector<CapabilityDemand> capability_demands;
   std::size_t fixed_violations = 0;
   bool muted = false;
   std::vector<LoopFrame*> loop_frames;
@@ -2183,6 +2573,13 @@ struct ProvenanceEngine::Impl::Analyzer {
   void check_sink(const Provenance& value, ContextMask mask,
                   const std::string& sink_name,
                   const SourceLocation& location);
+  // NVE Phase 8.3: verify that a token's static authority includes
+  // 'capability', recording a parameter-dependent demand when the authority
+  // is supplied by the function's own formal parameters.
+  void check_token_authority(const Provenance& token,
+                             const std::string& capability,
+                             const SourceLocation& location,
+                             const std::string& context);
 
   void bind_pattern(const Pattern* pattern, const Provenance& subject,
                     State& s);
@@ -2218,6 +2615,12 @@ ProvenanceEngine::Impl::Analyzer::Analyzer(Impl& owner_in,
     for (std::size_t i = 0; i < parameter_count; ++i) {
       const Parameter& parameter = decl->parameters()[i];
       Provenance prov = Provenance::parameter(i, parameter.name);
+      if (type_is_capability(parameter.type)) {
+        // A Capability-typed formal parameter is a token whose authority is
+        // supplied by the actual argument through summary instantiation.
+        prov.capability_token = true;
+        prov.capability_param_deps = bit_for(i);
+      }
       int slot = new_slot();
       state.slots[slot] = prov;
       // Allocate one pointee slot per parameter position so that a negative
@@ -2232,6 +2635,8 @@ ProvenanceEngine::Impl::Analyzer::Analyzer(Impl& owner_in,
             const ClosureBinding& capture = shape->captures[fi];
             Provenance capture_param = Provenance::parameter(
                 parameter_count + fi, capture.name);
+            capture_param.capability_token = true;
+            capture_param.capability_param_deps = bit_for(parameter_count + fi);
             Provenance field_value = capture_param;
             if (capture.by_cell) {
               field_value = Provenance::constant("capture cell");
@@ -3154,6 +3559,16 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
   };
   (void)arg_lvalue;
 
+  if (owner.capability_active) {
+    // Report the base operation name (strip generic-instance mangling) so the
+    // diagnostic names e.g. 'secret.declassify' rather than an instance symbol.
+    const std::string capability_operation = normalize_symbol_suffix(display);
+    for (const std::string& capability : contract.capabilities) {
+      owner.check_capability_operation(decl, call.location(),
+                                       capability_operation, capability);
+    }
+  }
+
   for (const SinkSpec& sink : contract.sinks) {
     Provenance checked = arg_prov(sink.arg);
     auto pointee = find_field(checked, "pointee");
@@ -3266,6 +3681,100 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
                                              call.location(), checked.trace);
       }
       result = input;
+      break;
+    }
+    case Contract::ResultKind::CapabilityAcquire: {
+      std::string name;
+      const bool has_name = !call.arguments().empty() &&
+                            literal_string(*call.arguments()[0], name);
+      result = Provenance::constant("capability token");
+      result.capability_token = true;
+      if (!has_name) {
+        result.capability_unknown = true;
+        if (owner.capability_active) {
+          owner.report_capability(
+              call.location(), "acquire-literal",
+              "capability.acquire requires a string literal capability name; "
+              "a computed name cannot be verified statically",
+              "Pass a string literal capability name to capability.acquire.",
+              "capability.acquire(\"db.access\")");
+        }
+      } else {
+        result.capabilities.push_back(name);
+        owner.check_capability_operation(decl, call.location(),
+                                         normalize_symbol_suffix(display),
+                                         name);
+      }
+      break;
+    }
+    case Contract::ResultKind::CapabilityUse: {
+      std::string name;
+      const bool has_name = call.arguments().size() >= 2 &&
+                            literal_string(*call.arguments()[1], name);
+      if (!has_name) {
+        if (owner.capability_active) {
+          owner.report_capability(
+              call.location(), "use-literal",
+              "capability.use requires a string literal capability name; a "
+              "computed name cannot be verified statically",
+              "Pass a string literal capability name to capability.use.",
+              "capability.use(token, \"db.access\")");
+        }
+      } else {
+        Provenance token = arg_prov(0);
+        const std::string context =
+            token.trace.empty() ? std::string("token") : token.trace;
+        check_token_authority(token, name, call.location(), context);
+      }
+      result = Provenance::constant("true");
+      break;
+    }
+    case Contract::ResultKind::CapabilityAttenuate: {
+      std::string name;
+      const bool has_name = call.arguments().size() >= 2 &&
+                            literal_string(*call.arguments()[1], name);
+      result = arg_prov(0);
+      if (!has_name) {
+        result.capability_token = true;
+        result.capability_unknown = true;
+        result.capability_param_deps = 0;
+        result.capabilities.clear();
+        if (owner.capability_active) {
+          owner.report_capability(
+              call.location(), "attenuate-literal",
+              "capability.attenuate requires a string literal capability name; "
+              "a computed name cannot be verified statically",
+              "Pass a string literal capability name to capability.attenuate.",
+              "capability.attenuate(token, \"db.access\")");
+        }
+      } else if (result.capability_token) {
+        const std::vector<std::string> narrowed{name};
+        if (result.capability_param_deps != 0) {
+          std::vector<std::string> filter =
+              result.capabilities.empty()
+                  ? narrowed
+                  : capability_intersect(result.capabilities, narrowed);
+          if (filter.empty()) {
+            // Intersecting with the filter yields no authority on any path.
+            result.capability_param_deps = 0;
+            result.capabilities.clear();
+          } else {
+            result.capabilities = filter;
+          }
+        } else if (!result.capability_unknown) {
+          result.capabilities =
+              capability_intersect(result.capabilities, narrowed);
+        }
+      }
+      break;
+    }
+    case Contract::ResultKind::CapabilityRevoke: {
+      result = arg_prov(0);
+      // Revocation keeps the value a token but removes all authority.
+      result.capability_token = true;
+      result.capability_unknown = false;
+      result.capability_param_deps = 0;
+      result.capabilities.clear();
       break;
     }
   }
@@ -3384,6 +3893,56 @@ Provenance ProvenanceEngine::Impl::Analyzer::instantiate_provenance(
     out.fields.emplace_back(
         field.first,
         instantiate_provenance(field.second, actuals, callee_symbol));
+  }
+  // Resolve parameter-dependent token authority from the actual arguments.
+  if (formal.capability_token) {
+    out.capability_token = true;
+    out.capability_unknown = formal.capability_unknown;
+    out.capability_param_deps = formal.capability_param_deps;
+    out.capabilities = formal.capabilities;
+    if (formal.capability_param_deps != 0) {
+      std::uint64_t resolved_deps = 0;
+      bool unknown = formal.capability_unknown;
+      bool any_actual = false;
+      bool filter_set = !formal.capabilities.empty();
+      std::vector<std::string> filter = formal.capabilities;
+      for (std::size_t i = 0; i < actuals.size() && i < 64; ++i) {
+        if ((formal.capability_param_deps & (1ULL << i)) == 0) continue;
+        any_actual = true;
+        const Provenance& actual = actuals[i];
+        if (!actual.capability_token || actual.capability_unknown) {
+          unknown = true;
+          continue;
+        }
+        if (actual.capability_param_deps != 0) {
+          resolved_deps |= actual.capability_param_deps;
+          if (!actual.capabilities.empty()) {
+            filter = filter_set
+                         ? capability_intersect(filter, actual.capabilities)
+                         : actual.capabilities;
+            filter_set = true;
+          }
+        } else {
+          filter = filter_set
+                       ? capability_intersect(filter, actual.capabilities)
+                       : actual.capabilities;
+          filter_set = true;
+        }
+      }
+      if (!any_actual || unknown) {
+        out.capability_unknown = true;
+        out.capability_param_deps = 0;
+        out.capabilities.clear();
+      } else if (filter_set && filter.empty()) {
+        out.capability_unknown = false;
+        out.capability_param_deps = 0;
+        out.capabilities.clear();
+      } else {
+        out.capability_unknown = false;
+        out.capability_param_deps = resolved_deps;
+        out.capabilities = filter;
+      }
+    }
   }
   if ((out.origins & ~Origin::Constant) == 0 && out.origin_deps == 0) {
     out.origins = Origin::Constant;
@@ -3505,6 +4064,79 @@ Provenance ProvenanceEngine::Impl::Analyzer::call_user(
   (void)call;
   FunctionSummary summary = owner.ensure_summary(callee, callee_symbol);
   owner.record_edge(decl, callee);
+  if (owner.capability_active && callee != nullptr) {
+    const std::string callee_name =
+        capability_display_name(callee, callee_symbol);
+    // Rule 2: calling a function that requires a capability requires that
+    // capability in the caller's own `@requires` set (and module ceiling).
+    for (const std::string& capability : callee->requires_capabilities()) {
+      owner.check_capability_operation(decl, call.location(),
+                                       "call to '" + callee_name + "'",
+                                       capability);
+    }
+    // Resolve token-authority demands recorded in the callee against the
+    // actual arguments, forwarding parameter-dependent authority outward.
+    for (const CapabilityDemand& demand : summary.capability_demands) {
+      bool failed = false;
+      bool has_unknown = false;
+      bool param_dependent = false;
+      std::uint64_t caller_deps = 0;
+      std::string failure_detail;
+      std::string actual_traces;
+      for (std::size_t i = 0; i < 64; ++i) {
+        if ((demand.param_deps & (1ULL << i)) == 0) continue;
+        if (i >= actuals.size()) {
+          has_unknown = true;
+          continue;
+        }
+        const Provenance& actual = actuals[i];
+        actual_traces = merge_traces(actual_traces, actual.trace);
+        if (!actual.capability_token || actual.capability_unknown) {
+          has_unknown = true;
+          continue;
+        }
+        if (actual.capability_param_deps != 0) {
+          if (!actual.capabilities.empty() &&
+              !capability_contains(actual.capabilities,
+                                   demand.capability)) {
+            failed = true;
+            failure_detail = "the token argument's authority is limited to " +
+                             join_capability_names(actual.capabilities);
+          } else {
+            param_dependent = true;
+            caller_deps |= actual.capability_param_deps;
+          }
+          continue;
+        }
+        if (!capability_contains(actual.capabilities, demand.capability)) {
+          failed = true;
+          failure_detail = "the token argument's authority is " +
+                           join_capability_names(actual.capabilities);
+        }
+      }
+      if (failed || has_unknown) {
+        const std::string detail =
+            "call to '" + callee_name + "' checks capability '" +
+            demand.capability +
+            "' on a token supplied by the caller, but " +
+            (failed ? failure_detail
+                    : std::string("the token argument's authority is unknown "
+                                  "at this call site"));
+        owner.report_capability(
+            call.location(),
+            "param-token:" + callee_name + ":" + demand.capability, detail,
+            capability_recommendation(demand.capability),
+            capability_suggestion(demand.capability));
+      } else if (param_dependent) {
+        CapabilityDemand forwarded;
+        forwarded.param_deps = caller_deps;
+        forwarded.capability = demand.capability;
+        forwarded.trace = merge_traces(demand.trace, actual_traces);
+        forwarded.location = call.location();
+        capability_demands.push_back(forwarded);
+      }
+    }
+  }
   Provenance result =
       instantiate_provenance(summary.return_value, actuals, callee_symbol);
   for (const SinkObligation& obligation : summary.obligations) {
@@ -3573,6 +4205,56 @@ void ProvenanceEngine::Impl::Analyzer::check_sink(const Provenance& value,
   } else {
     obligations.push_back(obligation);
   }
+}
+
+void ProvenanceEngine::Impl::Analyzer::check_token_authority(
+    const Provenance& token, const std::string& capability,
+    const SourceLocation& location, const std::string& context) {
+  if (!owner.capability_active || !location.is_valid()) return;
+  const std::string recommendation =
+      capability_recommendation(capability);
+  const std::string suggestion = capability_suggestion(capability);
+  const std::string key = "use:" + capability + ":" + context;
+  if (token.capability_param_deps != 0) {
+    // The token's authority is supplied by this function's own formal
+    // parameters. If a filter is already present and excludes the checked
+    // name, the use is definitely unauthorized; otherwise record a demand for
+    // the call site to resolve against the actual arguments.
+    if (!token.capabilities.empty() &&
+        !capability_contains(token.capabilities, capability)) {
+      owner.report_capability(
+          location, key,
+          "checked use of capability '" + capability + "' on token '" +
+              context + "' whose authority is statically limited to " +
+              join_capability_names(token.capabilities),
+          recommendation, suggestion);
+      return;
+    }
+    CapabilityDemand demand;
+    demand.param_deps = token.capability_param_deps;
+    demand.capability = capability;
+    demand.trace = context;
+    demand.location = location;
+    capability_demands.push_back(demand);
+    return;
+  }
+  if (token.capability_token && !token.capability_unknown &&
+      capability_contains(token.capabilities, capability)) {
+    return;
+  }
+  std::string detail;
+  if (!token.capability_token) {
+    detail = "checked use of capability '" + capability + "' on value '" +
+             context + "' that is not a capability token";
+  } else if (token.capability_unknown) {
+    detail = "checked use of capability '" + capability + "' on token '" +
+             context + "' whose authority is unknown";
+  } else {
+    detail = "checked use of capability '" + capability + "' on token '" +
+             context + "' whose authority is " +
+             join_capability_names(token.capabilities);
+  }
+  owner.report_capability(location, key, detail, recommendation, suggestion);
 }
 
 Provenance ProvenanceEngine::Impl::Analyzer::eval_call(const CallExpr& call,
@@ -3752,6 +4434,36 @@ Provenance ProvenanceEngine::Impl::Analyzer::eval_call(const CallExpr& call,
                        actual_targets, s, closure_captures,
                        closure_lvalue.valid ? &closure_lvalue : nullptr);
     }
+    // NVE Phase 8.3: an indirect call resolved to a native C-ABI function
+    // requires 'ffi.call'; a resolved library contract consumes its catalog
+    // capabilities; any unresolved target requires 'call.unknown'.
+    bool indirect_external = false;
+    bool indirect_resolved = false;
+    if (owner.capability_active && closure_decl != nullptr) {
+      if (closure_decl->is_external()) {
+        indirect_external = true;
+        owner.check_capability_operation(decl, call.location(),
+                                         "indirect FFI call '" + spelling + "'",
+                                         "ffi.call");
+      } else if (Impl::is_library_decl(closure_decl)) {
+        indirect_resolved = true;
+        if (const Contract* indirect_contract =
+                owner.find_contract(closure_symbol, closure_symbol)) {
+          for (const std::string& capability :
+               indirect_contract->capabilities) {
+            owner.check_capability_operation(
+                decl, call.location(),
+                "indirect call '" + closure_symbol + "'", capability);
+          }
+        }
+      }
+    }
+    if (owner.capability_active && !indirect_external && !indirect_resolved) {
+      owner.check_capability_operation(decl, call.location(),
+                                       "unresolved indirect call '" + spelling +
+                                           "'",
+                                       "call.unknown");
+    }
     std::vector<Provenance> values{callee_value};
     for (const Provenance& value : explicit_args) values.push_back(value);
     Provenance unknown = Provenance::unknown_value("indirect call");
@@ -3769,6 +4481,10 @@ Provenance ProvenanceEngine::Impl::Analyzer::eval_call(const CallExpr& call,
   const bool external =
       call.is_external_call() || (target != nullptr && target->is_external());
   if (external) {
+    // NVE Phase 8.3: crossing into native code requires 'ffi.call'.
+    owner.check_capability_operation(decl, call.location(),
+                                     "FFI call '" + spelling + "'",
+                                     "ffi.call");
     for (std::size_t i = 0; i < call.arguments().size(); ++i) {
       // A classified secret passed across the FFI boundary is a disclosure
       // risk even when the native callee copies or transforms the value.
@@ -4430,6 +5146,7 @@ FunctionSummary ProvenanceEngine::Impl::Analyzer::finish() {
   summary.symbol = symbol;
   summary.fixed_violations = fixed_violations;
   summary.obligations = obligations;
+  summary.capability_demands = capability_demands;
   if (has_return) {
     summary.return_value = return_acc;
   } else {
@@ -4613,6 +5330,91 @@ void ProvenanceEngine::Impl::run(std::vector<Program*> programs) {
               return a < b;
             });
 
+  // NVE Phase 8.3: associate every collected declaration with its program and
+  // detect opt-in capability checking. Ordinary code without annotations or
+  // token-API calls skips capability analysis entirely.
+  for (Program* program : programs) {
+    if (program == nullptr) continue;
+    const std::string module_name = program->module_name();
+    if (!module_name.empty() &&
+        module_programs.find(module_name) == module_programs.end()) {
+      module_programs.emplace(module_name, program);
+    }
+    auto map_decl = [&](const FunctionDecl* decl) {
+      if (decl == nullptr) return;
+      decl_programs.emplace(decl, program);
+    };
+    for (const std::unique_ptr<FunctionDecl>& function : program->functions()) {
+      map_decl(function.get());
+    }
+    for (const Program::MethodLink& link : program->methods()) {
+      map_decl(link.declaration);
+    }
+    for (const Program::ImplMethodLink& link : program->impl_methods()) {
+      map_decl(link.declaration);
+    }
+    for (const std::unique_ptr<ClassDecl>& cls : program->classes()) {
+      if (!cls) continue;
+      for (const std::unique_ptr<FunctionDecl>& method : cls->methods()) {
+        map_decl(method.get());
+      }
+    }
+    for (const std::unique_ptr<ImplDecl>& impl : program->impls()) {
+      if (!impl) continue;
+      for (const std::unique_ptr<FunctionDecl>& method : impl->methods()) {
+        map_decl(method.get());
+      }
+    }
+    if (program->has_capability_annotation() ||
+        program->uses_capability_token_api()) {
+      capability_active = true;
+    }
+  }
+  if (!capability_active) {
+    for (const FunctionDecl* decl : decls) {
+      if (decl == nullptr || Impl::is_library_decl(decl)) continue;
+      if (decl->has_requires_annotation()) {
+        capability_active = true;
+        break;
+      }
+    }
+  }
+  if (capability_active) {
+    // Rule 1: every declared requirement must be within the module ceiling.
+    for (const FunctionDecl* decl : decls) {
+      if (decl == nullptr || Impl::is_library_decl(decl)) continue;
+      if (!decl->has_requires_annotation()) continue;
+      const Program* program = program_for(decl);
+      if (program == nullptr) continue;
+      const std::vector<std::string>& ceiling = program->capability_ceiling();
+      const std::string module_name =
+          program->module_name().empty() ? std::string("<module>")
+                                         : program->module_name();
+      for (const std::string& capability : decl->requires_capabilities()) {
+        if (std::find(ceiling.begin(), ceiling.end(), capability) !=
+            ceiling.end()) {
+          continue;
+        }
+        std::string detail =
+            "function '" + capability_display_name(decl, "") +
+            "' declares @requires(\"" + capability +
+                             "\") but module '" + module_name + "' ";
+        if (program->has_capability_annotation()) {
+          detail += "declares @capability(" + join_capability_names(ceiling) +
+                    ") which does not include it";
+        } else {
+          detail += "declares no @capability(...) ceiling";
+        }
+        const SourceLocation location =
+            decl->requires_location().is_valid() ? decl->requires_location()
+                                                 : decl->location();
+        report_capability(location, "declaration:" + capability, detail,
+                          capability_recommendation(capability),
+                          capability_suggestion(capability));
+      }
+    }
+  }
+
   auto analyzable = [&](const FunctionDecl* decl) {
     if (decl == nullptr || !decl->has_body() || decl->is_external()) return false;
     if (Impl::is_library_decl(decl)) return false;
@@ -4627,6 +5429,11 @@ void ProvenanceEngine::Impl::run(std::vector<Program*> programs) {
 
   for (const FunctionDecl* decl : decls) {
     if (!analyzable(decl)) continue;
+    // Generated closures, thunks and async wrappers are analyzed lazily at
+    // resolved call sites, once an enclosing function has recorded their
+    // capture shape. Analyzing them eagerly here would run before any capture
+    // environment is known and would misread captured capability tokens.
+    if (is_generated_symbol(symbol_of(decl))) continue;
     ensure_summary(decl, symbol_of(decl));
   }
 

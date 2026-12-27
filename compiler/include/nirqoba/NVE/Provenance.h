@@ -181,6 +181,18 @@ struct Provenance {
   bool function_reference = false;
   std::string function_symbol;
 
+  // NVE Phase 8.3 capability-token authority. All fields are compile-time
+  // analysis facts; nothing here is emitted as runtime data. A token's
+  // `capabilities` is the exact sorted-unique guaranteed authority set when
+  // `capability_param_deps == 0`. When authority depends on formal parameters
+  // (bits in `capability_param_deps`), the set is a filter applied to the
+  // actual arguments' authority: empty means no filter (inherit the actual's
+  // full authority), non-empty means intersect with these names.
+  bool capability_token = false;
+  bool capability_unknown = false;
+  std::uint64_t capability_param_deps = 0;
+  std::vector<std::string> capabilities;
+
   Provenance();
   static Provenance constant(const std::string& what = "constant");
   static Provenance source(OriginMask origin, const std::string& what);
@@ -206,12 +218,23 @@ struct SinkObligation {
   SourceLocation location;
 };
 
+// A capability checked use inside a function body whose token authority
+// depends on formal parameters. The call site must verify that every actual
+// argument named by `param_deps` is a known token carrying `capability`.
+struct CapabilityDemand {
+  std::uint64_t param_deps = 0;
+  std::string capability;
+  std::string trace;
+  SourceLocation location;
+};
+
 struct FunctionSummary {
   bool analyzed = false;
   Provenance return_value;
   std::vector<Provenance> parameter_effects;
   std::vector<bool> has_parameter_effects;
   std::vector<SinkObligation> obligations;
+  std::vector<CapabilityDemand> capability_demands;
   std::size_t fixed_violations = 0;
   std::string symbol;
 };
