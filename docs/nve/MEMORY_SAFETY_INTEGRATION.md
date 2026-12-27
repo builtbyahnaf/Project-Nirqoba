@@ -1,11 +1,15 @@
-# NVE Memory Safety Integration (Phase 8.1, 1.189-beta; Phase 8.2, 1.197-beta)
+# NVE Memory Safety Integration (Phase 8.1, 1.189-beta; Phase 8.2, 1.197-beta; Phase 8.3, 1.202-beta)
 
 This document records the Phase 8.1 integration between NVE and Nirqoba's
-Hybrid Memory Management Model (HMMM) / CDMM ownership model and the Phase 8.2
-reuse of that ownership model for sensitive allocations and zeroization. The
-Phase 8.1 qualification report is `reports/nve-1.189-beta.md`; Phase 8.2
-secret handling is designed in `docs/nve/SECRET_HANDLING_DESIGN.md` and
-qualified in `reports/nve-1.197-beta.md`.
+Hybrid Memory Management Model (HMMM) / CDMM ownership model, the Phase 8.2
+reuse of that ownership model for sensitive allocations and zeroization, and
+the Phase 8.3 opt-in capability model that leaves the memory-safety model
+untouched. The Phase 8.1 qualification report is `reports/nve-1.189-beta.md`;
+Phase 8.2 secret handling is designed in
+`docs/nve/SECRET_HANDLING_DESIGN.md` and qualified in
+`reports/nve-1.197-beta.md`; Phase 8.3 capabilities are designed in
+`docs/nve/CAPABILITY_SECURITY_DESIGN.md` and qualified in
+`reports/nve-1.202-beta.md`.
 
 ## Baseline audit (starting commit 9f419ccd)
 
@@ -421,18 +425,39 @@ memory verifier keep their single model.
   cleanup semantics; this milestone does not prove every possible allocation
   or copy strategy.
 
+## Phase 8.3 capability integration (`1.202-beta`)
+
+Phase 8.3 does **not** change HMMM/CDMM ownership, allocation families, memory
+obligation kinds, `NVE-MANIFEST-V5` or the runtime guard ABI. Capability
+ceilings (`@capability`), function requirements (`@requires`) and token
+authority are compile-time provenance/declaration facts checked by the
+existing provenance engine; they add no memory obligations, guards,
+allocations or runtime metadata. `Capability` tokens in
+`lib/std/capability.nrqba` are ordinary opaque value structs (a single
+`int tag`) with trivial identity/constant runtime stubs, so Sema
+ownership/move rules continue to apply to the struct values. `memory.
+secure_allocate`/`secure_zero`/`secure_release` and the Phase 8.1
+memory-safety verifier are untouched. `secret.declassify` requires the
+`secret.declassify` capability in a capability-aware compilation, while
+tokens and secret provenance remain independent dimensions: using a token
+never declassifies a secret and a bearer token is not automatically
+secret-classified. Optimized/LTO fixtures confirm explicit
+`verify runtime { assert capability(...); }` guards survive and compile-time
+capability programs emit zero `nrq_nve` IR.
+
 ## Phase 8 boundary and prerequisites for later milestones
 
 Phase 8.1 provides memory-safety verification integrated with HMMM/CDMM
-ownership, and Phase 8.2 adds compile-time secret classification/disclosure
-handling plus the secure allocation/zeroization integration above. The
-following subsystems remain **not** implemented here and are only identified
-by their integration points:
+ownership, Phase 8.2 adds compile-time secret classification/disclosure
+handling plus the secure allocation/zeroization integration above, and Phase
+8.3 adds opt-in compile-time capability ceilings, requirements and tokens
+without changing the memory model. The following subsystems remain **not**
+implemented here and are only identified by their integration points:
 
 | Later Phase 8 area | Required prerequisite and exact integration point |
 |---|---|
 | Secrets / erasure | **Partially implemented in `1.197-beta` (Phase 8.2)**: explicit compile-time `secret.classify`/`declassify`/`require_public`/`redact` provenance, disclosure advisories/enforcement and documentation/qualification of the existing `memory.secure_allocate`/`secure_zero`/`secure_release` lifecycle. Still absent: a dedicated secret storage type or secret ownership category in `Common/Type.h`/Sema, automatic erasure of ordinary values, compiler-proved erasure obligations or memory obligation kinds for erasure, runtime zeroization proof ABI, encryption, constant-time execution and universal erasure. |
-| Capabilities | Capability values with unforgeable origin in Sema's type/ownership system and a verified-call/catalog contract that carries capability provenance across function and FFI boundaries; NVE provenance contexts and failure category `capability` already exist as runtime allow-list predicates, but there is no static capability type, delegation, revocation or attenuation analysis. |
+| Capabilities | **Partially implemented in `1.202-beta` (Phase 8.3)**: opt-in compile-time `@capability` ceilings, `@requires` function requirements, a reviewed operation catalog, compile-time capability tokens (`acquire`/`use`/`attenuate`/`revoke`) with delegation, narrowing and revocation analysis across functions, returns, aggregates, containers, closures, generics, cross-module calls and FFI, plus `NRQ4111`/`NRQ3063` findings. Still absent: unforgeable runtime tokens, capability memory protection or hardware enforcement, Sema-level capability types/ownership categories, a global permission registry, OS sandboxing and broad effect inference beyond the catalog. Runtime enforcement remains explicit `verify` clauses with the existing fail-closed allow-list. |
 | Resources | Resource handles with deterministic close/lease semantics in HMMM/CDMM and Sema's destruction rules; NVE obligations for acquire/release pairing, double close, use-after-close and cleanup on early exit, plus a runtime close-guard contract. Phase 8.1 only checks generic allocation/deallocation families; arena/pool region lifetimes are left to the existing HMMM checks. |
 | Full secrecy / threat guarantees | Constant-time or side-channel guarantees, hardware enclaves, encrypted memory and universal erasure are outside this milestone and are not claimed. |
 
@@ -441,7 +466,7 @@ the `NVE-MANIFEST-V5` encoder (extending it with an explicit new manifest
 version if fields change) and the one-marker-per-obligation TIR invariant. New
 obligation kinds must be added to `ObligationKind`, the manifest encoder and
 parser, and the TIR marker/guard binding without creating a competing memory
-model.
+model. Phase 8.3 adds no manifest fields or obligation kinds.
 
 ## Preserved worktree state
 
@@ -449,5 +474,5 @@ Pre-existing unstaged user changes in `docs/TODO.md` and
 `docs/compiler/cli.md` were preserved untouched throughout Phase 8.1 and are
 not part of any Phase 8.1 commit. The pre-existing `stash@{0}` entry was not
 applied, popped, dropped or modified. The same preservation rule applies to
-all Phase 8.2 (`1.197-beta`) edits and commits, which retain the existing
-user changes and stash untouched.
+all Phase 8.2 (`1.197-beta`) and Phase 8.3 (`1.202-beta`) edits and commits,
+which retain the existing user changes and stash untouched.
