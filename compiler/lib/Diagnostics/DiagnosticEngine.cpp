@@ -159,6 +159,10 @@ const vector<WarningDescriptor>& warning_catalog() {
        true},
       {diag::kSecurityAdvisoryResource, WarningLevel::High,
        "untrusted value controls resource consumption or blocking work", true},
+      {diag::kSecurityAdvisorySecretDisclosure, WarningLevel::High,
+       "explicitly classified secret reaches a disclosure boundary without "
+       "explicit declassification or redaction",
+       true},
   };
   return catalog;
 }
