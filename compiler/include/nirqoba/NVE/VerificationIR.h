@@ -18,14 +18,16 @@ namespace nirq {
 
 namespace nve {
 
-// The four proof states of NVE. There is deliberately no "runtime-enforced"
-// state in this milestone. Trust in a contract assumption is recorded
-// separately in TrustClassification so an assumption never looks like a proof.
+// The five proof states of NVE. RuntimeEnforced means static analysis could not
+// establish the clause, so the compiler emitted a mandatory runtime guard in
+// runtime/hybrid mode. It is not a static proof; trust in an assumed contract
+// precondition is still recorded separately in TrustClassification.
 enum class ProofState {
   Proven,
   Contradicted,
   Unproven,
   Unsupported,
+  RuntimeEnforced,
 };
 
 enum class ObligationKind {
@@ -103,6 +105,7 @@ struct VerificationSummary {
   std::size_t contradicted = 0;
   std::size_t unproven = 0;
   std::size_t unsupported = 0;
+  std::size_t runtime_enforced = 0;
 };
 
 VerificationSummary summarize_verifications(

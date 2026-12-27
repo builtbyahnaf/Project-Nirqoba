@@ -11,7 +11,7 @@ namespace nve {
 
 namespace {
 
-constexpr const char* kManifestVersion = "NVE-MANIFEST-V3";
+constexpr const char* kManifestVersion = "NVE-MANIFEST-V4";
 
 bool is_unreserved(unsigned char c) {
   return std::isalnum(c) != 0 || c == '_' || c == '.' || c == '-';
@@ -100,6 +100,7 @@ VerificationSummary summarize_verifications(
         case ProofState::Contradicted: ++summary.contradicted; break;
         case ProofState::Unproven: ++summary.unproven; break;
         case ProofState::Unsupported: ++summary.unsupported; break;
+        case ProofState::RuntimeEnforced: ++summary.runtime_enforced; break;
       }
     }
   }
@@ -112,6 +113,7 @@ std::string proof_state_name(ProofState state) {
     case ProofState::Contradicted: return "contradicted";
     case ProofState::Unproven: return "unproven";
     case ProofState::Unsupported: return "unsupported";
+    case ProofState::RuntimeEnforced: return "runtime_enforced";
   }
   return "unproven";
 }
@@ -141,6 +143,7 @@ bool parse_proof_state(const std::string& text, ProofState& state) {
   if (text == "contradicted") { state = ProofState::Contradicted; return true; }
   if (text == "unproven") { state = ProofState::Unproven; return true; }
   if (text == "unsupported") { state = ProofState::Unsupported; return true; }
+  if (text == "runtime_enforced") { state = ProofState::RuntimeEnforced; return true; }
   return false;
 }
 
@@ -163,6 +166,9 @@ bool parse_trust_classification(const std::string& text,
 
 bool obligation_failed(const Obligation& obligation) {
   if (obligation.state == ProofState::Proven) return false;
+  // A runtime-enforced obligation is discharged by a compiler-emitted guard,
+  // not by a failed static proof. The guard is mandatory at execution.
+  if (obligation.state == ProofState::RuntimeEnforced) return false;
   // A precondition assumed inside a callee is not a proof, but it is also not
   // reported as a failed obligation at the definition; callers must discharge
   // it. Contradictions and unsupported forms still fail.
