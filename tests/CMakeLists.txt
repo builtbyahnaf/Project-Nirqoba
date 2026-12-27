@@ -21,6 +21,7 @@ add_executable(nirqoba_unit_tests
   unit/diagnostics_test.cpp
   unit/nve_test.cpp
   unit/nve_policy_test.cpp
+  unit/nve_security_warning_test.cpp
   unit/nve_runtime_test.cpp
   unit/nve_memory_test.cpp
   unit/gc_test.cpp
