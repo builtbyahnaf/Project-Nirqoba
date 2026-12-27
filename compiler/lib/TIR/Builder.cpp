@@ -353,10 +353,7 @@ std::string runtime_guard_field(std::string text, std::size_t limit = 240) {
 // predicate category while keeping the clause's condition, source location,
 // function and control-flow context. No runtime operand value is included.
 std::string runtime_guard_message(const nve::Obligation& obligation,
-                                  const VerifyClause& clause) {
-  const SourceLocation& location = obligation.location.is_valid()
-                                       ? obligation.location
-                                       : clause.location;
+                                  const SourceLocation& location) {
   std::string function = obligation.function_symbol.empty()
                              ? obligation.function_name
                              : obligation.function_symbol;
@@ -375,6 +372,13 @@ std::string runtime_guard_message(const nve::Obligation& obligation,
   message += " context=\"" +
              runtime_guard_field(obligation.control_flow_context, 120) + "\"";
   return message;
+}
+
+std::string runtime_guard_message(const nve::Obligation& obligation,
+                                  const VerifyClause& clause) {
+  return runtime_guard_message(
+      obligation, obligation.location.is_valid() ? obligation.location
+                                                 : clause.location);
 }
 
 tir::Value constant_text(tir::Function& function, SourceLocation location,
@@ -769,6 +773,161 @@ void TirBuilder::emit_call_site_verification_markers(
   }
 }
 
+const nve::Obligation* TirBuilder::find_pending_memory_obligation(
+    nve::ObligationKind kind, const SourceLocation& location) const {
+  if (current_verification_ == nullptr) return nullptr;
+  for (const nve::Obligation& obligation : current_verification_->obligations) {
+    if (obligation.id >
+        static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+      continue;
+    if (emitted_verification_ids_.count(static_cast<int>(obligation.id)) != 0)
+      continue;
+    if (obligation.contract_scope != "memory") continue;
+    if (obligation.kind != kind) continue;
+    if (obligation.location.file != location.file ||
+        obligation.location.line != location.line ||
+        obligation.location.column != location.column ||
+        obligation.location.offset != location.offset)
+      continue;
+    return &obligation;
+  }
+  return nullptr;
+}
+
+void TirBuilder::emit_memory_obligation_at(const SourceLocation& location,
+                                           tir::Function& function,
+                                           const tir::Value& pointer,
+                                           const tir::Value& index) {
+  if (current_verification_ == nullptr) return;
+  if (function.verification() == nullptr) return;
+  std::vector<const nve::Obligation*> pending;
+  for (const nve::Obligation& obligation : current_verification_->obligations) {
+    if (obligation.id >
+        static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+      continue;
+    if (emitted_verification_ids_.count(static_cast<int>(obligation.id)) != 0)
+      continue;
+    if (obligation.contract_scope != "memory") continue;
+    if (obligation.location.file != location.file ||
+        obligation.location.line != location.line ||
+        obligation.location.column != location.column ||
+        obligation.location.offset != location.offset)
+      continue;
+    pending.push_back(&obligation);
+  }
+  for (const nve::Obligation* obligation : pending) {
+    const int id = static_cast<int>(obligation->id);
+    if (emitted_verification_ids_.count(id) != 0) continue;
+    emit_verification_marker(function, *obligation, obligation->location);
+    if (obligation->state != nve::ProofState::RuntimeEnforced) continue;
+    tir::Value passed;
+    if (obligation->kind == nve::ObligationKind::MemoryNullability) {
+      if (!pointer.is_valid()) continue;
+      tir::Value null_value = function.allocate_value(pointer.type);
+      tir::Op null_op;
+      null_op.kind = tir::OpKind::ConstantNull;
+      null_op.location = obligation->location;
+      null_op.result = null_value;
+      function.add_operation(std::move(null_op));
+      passed = function.allocate_value(Type::bool_type());
+      tir::Op compare;
+      compare.kind = tir::OpKind::Binary;
+      compare.location = obligation->location;
+      compare.binary_op = tir::BinaryOp::NotEqual;
+      compare.lhs = pointer;
+      compare.rhs = null_value;
+      compare.result = passed;
+      function.add_operation(std::move(compare));
+    } else if (obligation->kind == nve::ObligationKind::MemoryBounds) {
+      if (!index.is_valid() || obligation->static_bound < 0) continue;
+      const Type index_type =
+          index.type.is_valid() ? index.type : Type::u64_type();
+      auto constant_int = [&](long long value) {
+        tir::Value constant = function.allocate_value(index_type);
+        tir::Op op;
+        op.kind = tir::OpKind::ConstantInt;
+        op.location = obligation->location;
+        op.result = constant;
+        op.integer_value = value;
+        function.add_operation(std::move(op));
+        return constant;
+      };
+      auto compare = [&](tir::BinaryOp op_kind, const tir::Value& lhs,
+                         const tir::Value& rhs) {
+        tir::Value result = function.allocate_value(Type::bool_type());
+        tir::Op op;
+        op.kind = tir::OpKind::Binary;
+        op.location = obligation->location;
+        op.binary_op = op_kind;
+        op.lhs = lhs;
+        op.rhs = rhs;
+        op.result = result;
+        function.add_operation(std::move(op));
+        return result;
+      };
+      const tir::Value zero = constant_int(0);
+      const tir::Value bound = constant_int(obligation->static_bound);
+      const tir::Value lower_ok =
+          compare(tir::BinaryOp::GreaterEqual, index, zero);
+      const tir::Value upper_ok = compare(tir::BinaryOp::Less, index, bound);
+      tir::Value both = function.allocate_value(Type::bool_type());
+      tir::Op conjunction;
+      conjunction.kind = tir::OpKind::Binary;
+      conjunction.location = obligation->location;
+      // BitwiseAnd on two boolean operands is the LLVM i1 AndOp; the TIR/MLIR
+      // binary lowering has no separate non-short-circuit boolean conjunction.
+      conjunction.binary_op = tir::BinaryOp::BitwiseAnd;
+      conjunction.lhs = lower_ok;
+      conjunction.rhs = upper_ok;
+      conjunction.result = both;
+      function.add_operation(std::move(conjunction));
+      passed = both;
+    } else {
+      continue;
+    }
+    if (!passed.is_valid()) continue;
+    tir::Value message = constant_text(
+        function, obligation->location,
+        runtime_guard_message(*obligation, obligation->location));
+    tir::Value obligation_id =
+        constant_text(function, obligation->location, obligation->contract_id);
+    tir::Value category = constant_text(
+        function, obligation->location,
+        obligation->failure_category.empty() ? "runtime_guard"
+                                             : obligation->failure_category);
+    tir::Op guard;
+    guard.kind = tir::OpKind::Call;
+    guard.location = obligation->location;
+    guard.callee = "nve.runtime_guard";
+    guard.arguments = {passed, message, obligation_id, category};
+    function.add_operation(std::move(guard));
+  }
+}
+
+void TirBuilder::emit_unbound_memory_markers(tir::Function& function) {
+  if (current_verification_ == nullptr) return;
+  if (function.verification() == nullptr) return;
+  for (const nve::Obligation& obligation : current_verification_->obligations) {
+    if (obligation.id >
+        static_cast<std::uint64_t>(std::numeric_limits<int>::max()))
+      continue;
+    if (obligation.contract_scope != "memory") continue;
+    if (emitted_verification_ids_.count(static_cast<int>(obligation.id)) != 0)
+      continue;
+    if (obligation.state == nve::ProofState::RuntimeEnforced) {
+      diagnostics_.error(
+          diag::kVerifyPipelineIntegrity, obligation.location,
+          "internal: runtime-enforced memory obligation " +
+              std::to_string(obligation.id) + " (" +
+              nve::obligation_kind_name(obligation.kind) +
+              ") in function '" + function.name() +
+              "' was not bound to a guarded operation");
+      continue;
+    }
+    emit_verification_marker(function, obligation, obligation.location, true);
+  }
+}
+
 void TirBuilder::lower_function(const FunctionDecl& function, const string& symbol,
                                 tir::Module& module) {
   auto body = make_unique<tir::Function>(symbol, function.return_type());
@@ -1032,6 +1191,7 @@ void TirBuilder::lower_function(const FunctionDecl& function, const string& symb
     emit_end_borrows(*function_ir);
     emit_deferred_from(0, *function_ir);
   }
+  emit_unbound_memory_markers(*function_ir);
   deferred_expressions_.clear();
   borrow_scopes_.clear();
   current_function_ = nullptr;
@@ -7919,6 +8079,8 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         // element addressing the index path already uses.
         const tir::Value pointer = lower_expression(unary.operand(), function);
         if (!pointer.is_valid()) return tir::Value{};
+        emit_memory_obligation_at(unary.location(), function, pointer,
+                                  tir::Value{});
         const Type elem_type =
             unary.type().is_valid() ? unary.type() : pointer.type.element_type();
         tir::Value zero = function.allocate_value(Type::u64_type());
@@ -9109,6 +9271,8 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
         }
         const tir::Value position =
             lower_expression(idx_expr.index(), function);
+        emit_memory_obligation_at(idx_expr.location(), function,
+                                  tir::Value{}, position);
         tir::Value loaded = function.allocate_value(result_type);
         tir::Op read;
         read.kind = tir::OpKind::PackedArrayLoad;
@@ -9154,6 +9318,9 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       }
 
       const tir::Value index_val = lower_expression(idx_expr.index(), function);
+      emit_memory_obligation_at(
+          idx_expr.location(), function,
+          base_type.is_pointer() ? base_val : tir::Value{}, index_val);
 
       // GEP to the element pointer.
       tir::Value elem_ptr = function.allocate_value(
@@ -9330,6 +9497,8 @@ tir::Value TirBuilder::lower_expression(const Expr& expr, tir::Function& functio
       // not spell, and the reason the read is a GEP rather than an extract.
       if (base_val.is_valid() && base_val.type.is_pointer() &&
           base_val.type.element_type().is_struct()) {
+        emit_memory_obligation_at(mem.location(), function, base_val,
+                                  tir::Value{});
         const Type pointee = base_val.type.element_type();
         const Type field_type = expr.type().is_valid() ? expr.type() : Type::error();
         int member_index = -1;
@@ -10490,6 +10659,9 @@ tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& fun
     }
     if (!base_ptr.is_valid()) return tir::Value{};
     tir::Value idx_val = lower_expression(idx_expr.index(), function);
+    emit_memory_obligation_at(
+        idx_expr.location(), function,
+        idx_expr.base().type().is_pointer() ? base_ptr : tir::Value{}, idx_val);
     if (descriptor_backed) {
       tir::Value length = function.allocate_value(Type::u64_type());
       tir::Op length_extract;
@@ -10525,6 +10697,8 @@ tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& fun
     if (unary.op() == UnaryOp::Dereference) {
       const tir::Value pointer = lower_expression(unary.operand(), function);
       if (!pointer.is_valid()) return tir::Value{};
+      emit_memory_obligation_at(unary.location(), function, pointer,
+                                tir::Value{});
       const Type elem_type =
           unary.type().is_valid() ? unary.type() : pointer.type.element_type();
       tir::Value zero = function.allocate_value(Type::u64_type());
@@ -10585,6 +10759,9 @@ tir::Value TirBuilder::resolve_lvalue_ptr(const Expr& target, tir::Function& fun
             ? lower_expression(mem_expr.base(), function)
             : resolve_lvalue_ptr(mem_expr.base(), function, for_write);
     if (!base_ptr.is_valid()) return tir::Value{};
+    if (mem_expr.base().type().is_pointer())
+      emit_memory_obligation_at(mem_expr.location(), function, base_ptr,
+                                tir::Value{});
     Type field_type = mem_expr.type().is_valid() ? mem_expr.type() : Type::error();
     tir::Value field_ptr = function.allocate_value(
         field_type, ValueOwnership::Trivial, base_ptr.arena_id,

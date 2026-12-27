@@ -106,6 +106,24 @@ class TirBuilder {
       const SourceLocation& location, const std::string& source) const;
   std::vector<const nve::Obligation*> call_site_obligations_at(
       const SourceLocation& location) const;
+  // Memory-safety obligations are bound to the operation they protect: the
+  // dereference, index or pointer field address lowered at `location`. Every
+  // pending obligation at that source location receives its metadata marker;
+  // runtime-enforced nullability/bounds obligations additionally evaluate
+  // their guard on the values already computed for the access, so the guarded
+  // operation is never re-evaluated. Static-proven obligations emit their
+  // marker and no executable code.
+  void emit_memory_obligation_at(const SourceLocation& location,
+                                 tir::Function& function,
+                                 const tir::Value& pointer,
+                                 const tir::Value& index);
+  const nve::Obligation* find_pending_memory_obligation(
+      nve::ObligationKind kind, const SourceLocation& location) const;
+  // Emits markers for memory obligations that were not bound at an access site
+  // (ownership, returns, aliasing, releases, calls, initialization) and fails
+  // lowering when a runtime-enforced obligation was never bound to a guarded
+  // operation.
+  void emit_unbound_memory_markers(tir::Function& function);
   // Recursion bounds for nested statements and expressions. The parser keeps
   // source under its own lower limit, so this is a backstop against generated
   // trees exhausting the builder's stack. Expression lowering has much larger
