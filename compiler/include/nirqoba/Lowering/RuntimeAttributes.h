@@ -88,6 +88,38 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
     policy.memory = MemoryEffectKind::OtherReadWriteArgRead;
     return policy;
   }
+  if (symbol == "nrq_nve_guard") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    // Reads the caller's metadata, obligation-id and category strings, updates
+    // the process guard counter/deadline state, and writes stderr on failure.
+    // It cannot be removed, reordered across observable effects, or reduced to
+    // a pure call: the predicate and every resource decision live inside it.
+    policy.memory = MemoryEffectKind::OtherReadWriteArgRead;
+    policy.nocapture_args_mask = (1u << 1) | (1u << 2) | (1u << 3);
+    return policy;
+  }
+  if (symbol == "nrq_nve_capability" || symbol == "nrq_nve_policy" ||
+      symbol == "nrq_nve_trust_boundary" || symbol == "nrq_nve_provenance") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.willreturn = true;
+    policy.memory = MemoryEffectKind::OtherReadWriteArgRead;
+    policy.nocapture_args_mask = (1u << 0);
+    return policy;
+  }
+  if (symbol == "nrq_nve_deadline_ok" ||
+      symbol == "nrq_nve_guard_budget_ok" ||
+      symbol == "nrq_nve_remaining_guards" ||
+      symbol == "nrq_nve_remaining_ms") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.willreturn = true;
+    // Reads the immutable policy snapshot, monotonic clock and atomic guard
+    // counter; never memory(none), so it cannot be hoisted across guards.
+    policy.memory = MemoryEffectKind::OtherReadWrite;
+    return policy;
+  }
   if (symbol == "nrq_runtime_fatal") {
     RuntimeFunctionPolicy policy;
     policy.nounwind = true;
