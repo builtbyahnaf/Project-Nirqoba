@@ -1476,8 +1476,204 @@ tracking or dynamic secret metadata. Analysis is bounded to the modeled catalog
 and provenance rules; arbitrary loops, allocations, concurrency, dynamic
 libraries and native code are not fully modeled, and unknown external calls
 remain conservative. An advisory or clean enforce build is not a whole-program
-security certificate. Least-privilege capabilities/effects,
-`budget`/`deadline`/`tmr<T>` integration and full resource lifetime accounting
-remain unimplemented. Native Linux validation is deferred in
-`TODO_FOR_LINUX.md`; Windows x64 (`RelWithDebInfo`/`Release`) is the only
-validated platform.
+security certificate. Least-privilege capabilities/effects are added
+separately in Phase 8.3 (`1.202-beta`, section 16); `budget`/`deadline`/
+`tmr<T>` integration and full resource lifetime accounting remain
+unimplemented. Native Linux validation is deferred in `TODO_FOR_LINUX.md`;
+Windows x64 (`RelWithDebInfo`/`Release`) is the only validated platform.
+
+## 16. Capability security semantics (Phase 8.3, `1.202-beta`)
+
+Phase 8.3 adds an opt-in least-privilege capability model as a second
+dimension of the existing Phase 6 provenance engine. It adds no keyword,
+storage class, runtime taint tracking, global permission registry or
+capability-specific runtime metadata. The authoritative design record is
+`docs/nve/CAPABILITY_SECURITY_DESIGN.md`; qualification evidence and exact
+limits are in `reports/nve-1.202-beta.md`.
+
+### 16.1 Opt-in activation and declarations
+
+Capability checking is skipped entirely unless the compilation opts in: a
+non-library program declares `@capability(...)` or `@requires(...)` or calls
+the `capability.*` token API. Ordinary unannotated programs receive no
+capability diagnostic, hint, guard or metadata and retain the pre-8.3
+behavior. Once any non-library program is capability-active, the rules apply
+to every non-library function in every program in the compilation;
+unannotated modules have an empty authority ceiling and no requirements.
+
+- `@capability("c", ...)` before `module`, imports and the first declaration
+  declares the source file's maximum authority (module ceiling). The list is
+  the union of `@capability` annotations in the file; names are
+  case-sensitive non-empty string literals, duplicates are deduplicated, and
+  an empty or non-string argument list is a parse error. The annotation is
+  recorded on the parsed `Program`; it has no runtime or linkage effect.
+- `@requires("c", ...)` before a top-level function or a class/impl/
+  interface/trait method declares the capabilities that function needs from
+  its callers. It is stored on `FunctionDecl`; generic functions copy the
+  requirement to every monomorphized instance, and generated closures/thunks
+  inherit the enclosing function's requirements and exemption status.
+  `@requires` on a non-function declaration (or `@capability` after the first
+  declaration) is a parse error in the same style as `@repr(C)`.
+
+Capability names are extensible strings, not grammar tokens; unknown names
+are legal and extend the model to application- or deployment-defined
+authority. `@cfg(capability("..."))` and its `NRQ3047` target catalog are
+unchanged and unrelated.
+
+### 16.2 Operation catalog
+
+A fixed catalog in `compiler/lib/NVE/Provenance.cpp` maps modeled
+standard-library contract names to the capability they consume:
+
+| Capability | Modeled operations |
+|---|---|
+| `fs.read` | filesystem reads/listings/metadata/existence, file-path JSON/TOML/archive/compression/hash/shader-cache reads |
+| `fs.write` | filesystem write/remove/mkdir/temp/rename/move/copy/truncate/readonly, file writes, downloads, archive extraction/writes, file compression, shader source/cache writes |
+| `net.connect` | TCP/UDP sends, DNS resolution, TLS connect, HTTP client send/open/download/upload |
+| `net.listen` | TCP/UDP bind and accept |
+| `process.exec` | process run/command new-run-spawn and process termination |
+| `env.read` | `env.args`, `env.entries`, `env.var`, `env.get`, `env.exists` |
+| `env.write` | `env.set`, `env.remove`, `env.exit` |
+| `db.access` | all modeled `sqlite.*` database/statement operations |
+| `secret.declassify` | `secret.declassify` |
+| `dynamic.code` | GLSL shader compile operations |
+| `ffi.call` | every external C ABI call, including `extern "C"` declarations, C-ABI function pointers and FFI out-parameter writes |
+
+Value transforms (strings, paths, URLs, JSON/TOML accessors, containers,
+builders, in-memory hashing, time, print and console I/O) carry no capability
+requirement; console output remains a Phase 8.2 secret-disclosure boundary.
+Catalog operation names are normalized to their contract suffixes before
+lookup. Shipped standard-library functions outside the catalog are trusted as
+pure with respect to capabilities; arbitrary external code is reachable only
+through FFI and requires `ffi.call`. Unresolved indirect calls require
+`call.unknown`; a resolved closure or function reference is analyzed using
+that target's summary/requirements.
+
+### 16.3 Checking rules and propagation
+
+Let `C(m)` be module `m`'s ceiling, `R(f)` function `f`'s declared
+requirements, and an *entry* a function named `main` or a generated
+closure/thunk whose enclosing function is an entry.
+
+1. **Declaration within ceiling.** For every function `f` in module `m`,
+   `R(f) ⊆ C(m)`; a requirement outside the ceiling is reported at the
+   declaration.
+2. **Operation authorization.** When `f` performs a catalog operation
+   requiring `c`, or calls a function `g` with `c ∈ R(g)`, then `c ∈ C(m)`
+   and, for non-entry `f`, `c ∈ R(f)`. Findings are reported at the
+   operation/call site and name the operation/callee, capability, enclosing
+   function and module ceiling/declaration as applicable.
+3. **Transitive propagation.** Every call site checks the callee's
+   requirements and every callee body checks its own requirements, so a
+   capability used from `main` through a call chain must be declared on each
+   intermediate non-entry function and present in each module ceiling.
+   Recursion and cross-module calls use the existing summary cache and fixed
+   point and cannot add authority; generics are checked per monomorphized
+   instance; closures/thunks are analyzed lazily at resolved call sites.
+4. **Token operations.** `capability.acquire("c")` is an operation requiring
+   `c`. `capability.use(token, "c")` requires the token's static authority
+   to include `c` and not be unknown; the capability name argument must be a
+   string literal (a computed name cannot be verified statically and is a
+   finding). `attenuate` and `revoke` are not capability-requiring operations
+   themselves and only narrow carried authority.
+5. **FFI and indirect calls.** External C ABI calls require `ffi.call`;
+   unresolved indirect calls require `call.unknown`.
+6. **No silent downgrade.** Capability findings are additive and never clear,
+   weaken or replace existing provenance, secret, memory-safety or explicit
+   `verify`/`reject` behavior.
+
+### 16.4 Token API and provenance
+
+`lib/std/capability.nrqba` defines an opaque `Capability` struct (a single
+`int tag`) and the functions `acquire(string) -> Capability`,
+`use(Capability, string) -> bool`, `attenuate(Capability, string) ->
+Capability` and `revoke(Capability) -> Capability`. Their runtime bodies are
+trivial identity/constant-true stubs; the checked meaning is static and
+recognized by provenance contracts.
+
+The provenance representation tracks whether a value is a capability token,
+whether its authority is unknown, parameter dependencies, and a sorted-unique
+guaranteed capability set. A token with no parameter dependencies carries
+exactly that guaranteed set; parameter-dependent tokens carry a filter
+intersected with actual argument authority at instantiation, with an empty
+filter meaning inherit the actual's full authority. A resolved empty
+intersection is an exactly revoked/empty token. Joining tokens intersects
+their guaranteed authority and unions parameter dependencies; joining a token
+with a non-token or unknown value yields an unknown token. Instantiation from
+a non-token or unknown actual yields unknown authority. `Capability`-typed
+parameters and closure capture parameters are marked as parameter-dependent
+tokens. `attenuate` narrows a literal capability (narrowing a
+parameter-dependent filter); `revoke` clears authority and dependencies while
+keeping the token marker; neither ever adds authority.
+
+Aggregates carry token status if any part is a token; aggregate-level
+guaranteed authority is the intersection across token parts only, with
+parameter dependencies unioned and unknown if any token part is unknown.
+Per-field extraction reads the exact field authority; list/container dynamic
+element access joins element provenance (intersection). Tokens propagate
+through assignments, function summaries, returns, parameters, closures and
+captures, struct fields, containers and aliases. Using a revoked, empty,
+unknown or non-token value is a finding.
+
+### 16.5 Diagnostics and policy
+
+Two diagnostic codes are added: `NRQ4111` advisory under the default
+`advisory` policy and `NRQ3063` compile error under `enforce`
+(`--nve-policy=enforce` or root manifest `[nve] policy = "enforce"`).
+Precedence remains command line > manifest > default; `--ignore-warnings` is
+presentation-only and never hides errors or weakens `enforce`. Existing
+codes (`NRQ3047`, `NRQ3060`, `NRQ3061`, `NRQ3062`,
+`NRQ4100`–`NRQ4110`) are unchanged. `NRQ4111` carries the established
+security-advisory baseline, AI-agent directive, limits disclosure and
+category. Findings are deduplicated per source location, operation and
+capability; messages name the capability, operation/function and reason
+without leaking runtime values or secret contents. Human-readable function
+names are used in diagnostics, while generated closure/thunk symbols are
+reported in their generic caller-supplied-token wording.
+
+### 16.6 Runtime enforcement, guards and optimization
+
+Compile-time capability checking emits no IR, global, metadata, guard or
+executable code, so ordinary and capability-checked programs pay zero
+unrequested runtime cost. When deployment-time authorization is needed, the
+program uses the existing explicit `verify runtime { assert
+capability("name"); }` form and `lib/std/nve.nrqba` predicate; it lowers
+through the unchanged `nrq_nve_guard` ABI and fail-closed
+`NIRQOBA_NVE_CAPABILITIES` allow-list (missing variable or name denies).
+Capability analysis never removes or weakens explicit guards, the manifest
+format is unchanged, and `verify hybrid` capability predicates keep their
+existing conservative treatment. Optimized and LTO builds preserve explicit
+guards (`-O2 --ipo=aggressive` runtime allow/deny fixtures) and add nothing
+for compile-time-only capability programs (zero `nrq_nve` IR counts).
+
+### 16.7 Interaction with secrets and memory safety
+
+Capability tokens and secret provenance are independent dimensions: token
+use does not declassify a secret or bypass `NRQ4110`/`NRQ3060`, and a bearer
+token is not automatically secret-classified. `secret.declassify` requires
+the `secret.declassify` capability in a capability-aware compilation.
+Capability diagnostics never include secret contents. The Phase 8.1
+memory-safety verifier, obligations and allocator are untouched; capabilities
+add no memory obligations, guards or allocations.
+
+### 16.8 Limits and non-claims
+
+Phase 8.3 is a compile-time, whole-compilation declaration and data-flow
+check for modeled standard-library operations and explicit annotations. It is
+not an OS sandbox, a runtime taint tracker, a security proof, or a universal
+security/complete attack-prevention guarantee. Tokens are compile-time
+authority evidence with a trivial runtime representation; copying a token
+copies authority in the model, and there are no unforgeable runtime tokens,
+hardware enforcement or protection against a compromised process/native code.
+Standard-library functions outside the catalog are assumed pure by trust in
+the shipped standard library; custom FFI is covered only as `ffi.call`.
+Ceilings and requirements are declaration-level (no per-call-site narrowing
+beyond attenuation/token use). Runtime enforcement covers only explicit
+`verify` clauses and the existing fail-closed environment allow-list;
+compile-time declarations are not a runtime sandbox. Token lifetimes beyond
+lexical flow, deploy-time revocation registries, cross-process delegation,
+unmodeled operations, native code, hardware, OS, side channels and faults are
+outside the model. NCA/Altair implementations remain separate repository work.
+Windows x64 (`RelWithDebInfo`/`Release`) is the only validated target;
+native Linux validation is deferred in `TODO_FOR_LINUX.md`, Debug is
+unsupported by design, and macOS/other architectures are not validated.
