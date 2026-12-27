@@ -1,0 +1,9 @@
+import secret;
+
+extern "C" __cdecl int32 function consume_secret(ptr byte data);
+
+int function main() {
+    var string_owned secret_value = classify("ffi-secret" + "-value");
+    let int32 status = consume_secret(secret_value);
+    return 0;
+}
