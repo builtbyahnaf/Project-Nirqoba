@@ -1,0 +1,19 @@
+// Both return paths dereference pointers to live locals, so every memory
+// obligation is proven and no runtime guard is emitted in runtime mode.
+int function choose(bool flag) {
+    verify runtime { assert 1 == 1; }
+    int x = 1;
+    int y = 2;
+    var ptr int p = &x;
+    if (flag) {
+        return *p;
+    }
+    var ptr int q = &y;
+    return *q;
+}
+
+int function main() {
+    print(choose(true));
+    print(choose(false));
+    return 0;
+}

@@ -1,0 +1,20 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "-O2"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "1\n2\n",
+  "expect_ir_contains": [
+    "|memory_nullability|proven|",
+    "|memory_lifetime|proven|"
+  ],
+  "expect_ir_not_contains": [
+    "nrq_nve_guard",
+    "runtime_guard"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ305",
+    "NVE runtime violation"
+  ]
+}
