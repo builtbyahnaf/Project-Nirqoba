@@ -599,7 +599,11 @@ and `secret.redact`. Their runtime bodies are identity or constant
   `set_header`/`add_header`/`add_query` and `headers.set`/`add`) propagate
   secret provenance into receivers so later sends remain checked.
   `env.get` is a secret source when the variable name contains `SECRET`,
-  `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `PRIVATE`.
+  `TOKEN`, `PASSWORD`, `PASSWD`, `CREDENTIAL` or `PRIVATE`. Only values whose
+  origin (including nested fields or instantiated function/closure actuals)
+  carries `Origin::Secret` are checked against `SecretDisclosure`; ordinary
+  untrusted values retain their operation-specific contexts, so untrusted
+  input to `process.Command_new` remains a process-program diagnostic.
 - Propagation uses the existing algebra (joins, function summaries, cross-module
   declarations, closures, branches/loops, containers, aliases, FFI).
   Context-specific sanitizers preserve `SecretDisclosure`; transforms such as

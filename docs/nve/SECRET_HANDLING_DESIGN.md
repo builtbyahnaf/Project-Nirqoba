@@ -113,13 +113,23 @@ The existing Phase 6 provenance engine
   `Request_add_query`, `Headers_set`, `Headers_add` and `Headers_set`
   field mutations reach the later `http.Client_send` sink; list/string
   builder appends and JSON document mutation are also tracked.
+- **Explicit-secret scope.** `Context::SecretDisclosure` is considered for a
+  value only when `Origin::Secret` is present on the value, a reachable nested
+  field, or an actual passed to a function/closure parameter (instantiated
+  summaries and closures use the actual's origin). Ordinary untrusted input
+  without `Origin::Secret` keeps its existing operation-specific contexts and
+  diagnostics; it is not relabeled as an explicit secret disclosure merely by
+  reaching a sink.
 
 ## 4. Modeled disclosure boundaries
 
 A disclosure boundary is a reviewed catalog function whose modeled argument
-carries `Context::SecretDisclosure`. Confirming a flow at one of these
-entries reports `NRQ4110` under `advisory` or `NRQ3060` under
-`enforce`. The reviewed families are:
+carries `Context::SecretDisclosure`. Confirming a flow of an explicitly
+secret-origin value at one of these entries reports `NRQ4110` under `advisory`
+or `NRQ3060` under `enforce`. Ordinary untrusted input without `Origin::Secret`
+retains its operation-specific classification; on a mixed sink such as
+`process.Command_new`, it still reports the process-program advisory/error.
+The reviewed families are:
 
 | Boundary family | Examples in the catalog | Notes |
 |---|---|---|

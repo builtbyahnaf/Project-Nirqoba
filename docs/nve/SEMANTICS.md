@@ -1352,6 +1352,16 @@ non-secret constant. `require_public` is a guarantee check, not a sanitizer and
 not a policy override: SQL, filesystem, network, shell or other untrusted-input
 requirements remain independently in force.
 
+Disclosure-boundary checking is scoped to explicit secret provenance: a value
+is reported as an explicit secret disclosure only when its origin, or a
+reachable nested field, carries `Origin::Secret` (set by `secret.classify` or
+the secret-name `env.get` source), including when a function or closure
+parameter is instantiated with such an actual. Ordinary untrusted values that
+only have unsatisfied per-context requirements are not relabeled as secrets;
+their operation-specific contexts and diagnostics remain unchanged (for
+example, untrusted input passed to the process program sink still reports the
+process-program advisory, not `NRQ4110`).
+
 ### 15.2 Propagation and review boundaries
 
 Secret provenance uses the Phase 6 abstract algebra and flow rules without a
@@ -1388,10 +1398,16 @@ separate secret engine:
 ### 15.3 Disclosure boundaries and checking
 
 A disclosure boundary is a reviewed catalog function whose modeled argument
-carries `Context::SecretDisclosure`. Confirmed catalog families include console
-and log output, filesystem/file write APIs, HTTP request body/header/query and
-send paths, TLS writes, network output, process program/argv/environment/stdin
-operations, terminal output and FFI/external calls. Pointer/borrow sink
+carries `Context::SecretDisclosure`. A flow is confirmed as an explicit secret
+disclosure only when the propagated value carries `Origin::Secret` (directly,
+in a reachable field, or through a parameter/closure actual). Confirmed catalog
+families include console and log output, filesystem/file write APIs, HTTP
+request body/header/query and send paths, TLS writes, network output, process
+program/argv/environment/stdin operations, terminal output and FFI/external
+calls. When a mixed sink such as `process.Command_new` also carries an
+operation context, an explicit secret reports `NRQ4110` (or `NRQ3060` with the
+explicit-disclosure hint under `enforce`), while ordinary untrusted input
+continues to report the operation-specific advisory/error. Pointer/borrow sink
 arguments join pointee and target-storage provenance, so mutating a request or
 document before a later sink is not a bypass. Unmodeled external or indirect
 calls remain conservative/unknown rather than trusted.
