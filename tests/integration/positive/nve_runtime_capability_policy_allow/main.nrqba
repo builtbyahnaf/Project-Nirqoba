@@ -1,0 +1,9 @@
+import nve;
+
+int function main() {
+    verify runtime { assert capability("fs.write"); }
+    verify runtime { assert policy("tls.strict"); }
+    verify runtime { assert trust_boundary("network.ingress"); }
+    print("policy_ok");
+    return 0;
+}

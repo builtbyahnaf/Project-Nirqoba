@@ -1,0 +1,14 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "policy_ok\n",
+  "env": {
+    "NIRQOBA_NVE_CAPABILITIES": "fs.write,net.read",
+    "NIRQOBA_NVE_POLICIES": "tls.strict",
+    "NIRQOBA_NVE_TRUST_BOUNDARIES": "network.ingress"
+  },
+  "expect_stderr_not_contains": [
+    "error[NRQ305",
+    "warning[NRQ4001]"
+  ]
+}
