@@ -68,6 +68,8 @@ static void print_warning_help() {
             << "                                    --warnings=NRQ4001,NRQ4002\n"
             << "  --warning-level=<l>     Set the minimum level: low, medium, high\n"
             << "  --no-warnings           Disable every warning\n"
+            << "  --ignore-warnings       Hide warning output for this invocation only\n"
+            << "                          (analysis, errors, JSON and enforcement stay)\n"
             << "  --nve-policy=<mode>     NVE provenance reporting policy:\n"
             << "                          advisory - security warnings, compile succeeds (default)\n"
             << "                          enforce  - security warning becomes NRQ3060 error\n"
@@ -138,6 +140,7 @@ static void print_command_help(string_view cmd) {
               << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
               << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
               << "  --no-warnings        Disable all warnings\n"
+              << "  --ignore-warnings    Hide warning output for this invocation only\n"
               << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
               << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
               << "  --dep-info <path>    Write the source files read to <path>\n"
@@ -182,6 +185,7 @@ static void print_command_help(string_view cmd) {
               << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
               << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
               << "  --no-warnings        Disable all warnings\n"
+              << "  --ignore-warnings    Hide warning output for this invocation only\n"
               << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
               << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
               << "  --dep-info <path>    Write the source files read to <path>\n"
@@ -203,6 +207,7 @@ static void print_command_help(string_view cmd) {
               << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
               << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
               << "  --no-warnings        Disable all warnings\n"
+              << "  --ignore-warnings    Hide warning output for this invocation only\n"
               << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
               << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
               << "  --dep-info <path>    Write the source files read to <path>\n";
@@ -215,6 +220,7 @@ static void print_command_help(string_view cmd) {
               << "  --warnings=<spec>    Warning selection (see 'nirqoba help warnings')\n"
               << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
               << "  --no-warnings        Disable all warnings\n"
+              << "  --ignore-warnings    Hide warning output for this invocation only\n"
               << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n";
   } else if (cmd == "target") {
     cout << "Usage: nirqoba target [options]\n\n"
