@@ -1,0 +1,12 @@
+extern "C" __cdecl int function ext_sum(ptr int data, int count);
+
+int function call_external() {
+    verify { assert 1 == 1; }
+    int x = 7;
+    var ptr int p = &x;
+    return ext_sum(p, 1);
+}
+
+int function main() {
+    return call_external();
+}
