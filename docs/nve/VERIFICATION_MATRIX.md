@@ -1,4 +1,4 @@
-# NVE Verification Matrix (`1.181-beta`)
+# NVE Verification Matrix (`1.185-beta`)
 
 Status legend: **Implemented** = present and tested; **Rejected** = explicitly
 rejected with a stable diagnostic; **Partial** = implemented for a documented
@@ -7,7 +7,8 @@ but not wired/tested in this milestone; **Not implemented** = out of scope for
 this milestone; **Conservative** = supported only in a restricted subset and
 otherwise fails closed; **Unsupported** = no corresponding API exists, so no
 sink is claimed. Phase 5 rows remain historical/maintained; Phase 6 rows are
-marked `1.178-beta` and Phase 6.1 rows `1.181-beta`.
+marked `1.178-beta`, Phase 6.1 rows `1.181-beta`, and Phase 7 rows
+`1.185-beta`.
 
 ## Requirements traceability
 
@@ -16,17 +17,17 @@ marked `1.178-beta` and Phase 6.1 rows `1.181-beta`.
 | Phase 0 | Codebase recon/audit of integer, verification, TIR/MLIR/LLVM strata | Implemented | `reports/nve-1.159-beta.md`, `reports/nve-1.163-beta.md` |
 | Phase 1 | Strict syntax `verify { require e; assert e; ensure e; invariant e; }` | Implemented | `NveContractVerification.*`, `positive/nve_verify_proven_constants`, `positive/nve_contract_*` |
 | Phase 1 | Malformed syntax diagnostics (`NRQ2021`) | Implemented | `nve_verify_syntax_*`, `MalformedVerifyBlocksUseNRQ2021` |
-| Phase 1 | Unsupported modes/clauses (`NRQ2022`) | Rejected | `nve_verify_mode_runtime`, `nve_verify_mode_hybrid`, `nve_reject_mode_*`, `nve_reject_conditional_*`, `nve_reject_forbid_in_verify_*`, `UnsupportedClausesUseSingleNRQ2022`, `NveRejection.UnsupportedForms` |
+| Phase 1 | Unsupported modes/clauses (`NRQ2022`) | Rejected (unsupported combinations); `runtime`/`hybrid` modes added in `1.185-beta` | `nve_runtime_guard_unsupported_construct`, `nve_runtime_async_rejected`, `nve_reject_conditional_*`, `nve_reject_forbid_in_verify_*`, `UnsupportedClausesUseSingleNRQ2022`, `NveRejection.UnsupportedForms`, `NveRuntimeMode.RuntimeClauseRejectsEnsureAndInvariant` |
 | Phase 1 | Condition type/context checks (`NRQ3049`) | Implemented | `nve_verify_non_bool_condition`, `nve_verify_async_*`, `nve_verify_comptime_function`, placement/`old()` fixtures |
 | Phase 1 | `verify` remains contextual keyword | Implemented | `VerifyStaysContextualKeyword`, `positive/nve_verify_identifier_keyword` |
-| Phase 2 | Durable obligation records and canonical manifest | Implemented | `NveVerificationIR.*` unit tests (`NVE-MANIFEST-V3`) |
+| Phase 2 | Durable obligation records and canonical manifest | Implemented | `NveVerificationIR.*` unit tests (`NVE-MANIFEST-V4`) |
 | Phase 2 | TIR table/markers and tamper detection (`NRQ3053`) | Implemented | `NveTirIntegrity.*`, `CallSiteObligationsSurviveLowering` |
 | Phase 2 | MLIR ancestor/per-function attributes and integrity checks | Implemented | `positive/nve_verify_runtime_nonevaluation`, `positive/nve_verify_optimized_ir_o2` |
 | Phase 2 | LLVM named metadata preserved through optimization | Implemented | `positive/nve_verify_optimized_ir_o2`, `positive/nve_verify_debug_ir` |
 | Phase 2 | Programs without obligations carry empty manifest | Implemented | `positive/nve_verify_no_obligations` |
 | Phase 2 (`1.175-beta`) | Verify clauses in unreachable code keep `VerifyObligation` markers before terminators and pass TIR table/marker integrity (`NRQ3053`) | Implemented | `positive/nve_verify_unreachable_clauses`, `positive/nve_verify_unreachable_clauses_o2`, `NveTirIntegrity.*` |
 | Phase 2 (`1.175-beta`) | Non-root-module closure/thunk declarations retain generated module-prefixed link symbols for obligation pairing | Implemented | `positive/nve_verify_closure_nonroot_module`, `positive/nve_verify_closure_nonroot_module_o2` |
-| Phase 3 | Four proof states only, trust recorded separately | Implemented | `ProofStateAndKindNamesRoundTrip`, `FailedObligationDefinition`, all unproven/contradicted/unsupported fixtures |
+| Phase 3 | Proof states (`Proven`, `Contradicted`, `Unproven`, `Unsupported`; `RuntimeEnforced` added in `1.185-beta`), trust recorded separately | Implemented | `ProofStateAndKindNamesRoundTrip`, `FailedObligationDefinition`, all unproven/contradicted/unsupported fixtures, `NveRuntimeMode.ManifestV4RoundTripsRuntimeEnforcedState` |
 | Phase 3 | Any non-proven obligation fails compilation (except recorded entry assumption) | Implemented | `ContradictedObligationReportsNRQ3051`, `UnprovenRequireOnUnknownParameter`, `positive/nve_contract_precondition_assumed` |
 | Phase 3 | Structured diagnostics | Implemented | `nve_verify_contradicted_assert`, `nve_verify_unproven_parameter`, `nve_verify_unsupported_extern_call` |
 | Phase 3 | No runtime evaluation of conditions | Implemented | `nve_verify_runtime_nonevaluation`, runtime fixtures |
@@ -44,8 +45,8 @@ marked `1.178-beta` and Phase 6.1 rows `1.181-beta`.
 | Phase 5 | Negative-proof semantics: false -> `Proven` + refinement + no runtime code; true -> `forbidden_state`/`NRQ3051`; unknown -> `NRQ3050`; unsupported -> `NRQ3052` | Implemented | `NveRejection.ProvenFalseRefinesStateWithoutRuntimeCode`, `NveRejection.ContradictedForbiddenStateUsesNRQ3051`, `nve_reject_clause_proven`, `nve_reject_unproven`, `nve_reject_unsupported_external` |
 | Phase 5 | Reject placement/type/`old()`/`result`/async/comptime checks (`NRQ3049`, `NRQ2021`) | Implemented | `nve_reject_{type_not_bool,old_invalid,result_invalid,async_context,comptime_context,syntax_missing_semicolon,standalone_empty}` |
 | Phase 5 | Rejection integrated with branches, early returns, unreachable paths, loops, mutation/aliasing, contracts/trust, summaries | Implemented/Conservative | `positive/nve_reject_{control_flow,loop_proven,mutation_tracks_state,contracts_trust,o0_build_and_run,optimized_ir_o2,debug_ir}`, `negative/nve_reject_{loop_unproven,mutation_contradicted,alias_pointer_write_unproven,standalone_contradicted}` |
-| Phase 5 | Reject records survive TIR/MLIR/LLVM under `NVE-MANIFEST-V3`; tamper detection | Implemented | `NveRejection.*`, `NveTirIntegrity.*`, `negative/nve_reject_consistency_{debug,release,o0,o2}` |
-| Phase 5 | Runtime/hybrid/conditional/operation-form rejection rejected, never approximated | Rejected | `negative/nve_reject_{mode_runtime,mode_hybrid,conditional_unsupported,forbid_in_verify_unsupported}`, `NveRejection.UnsupportedForms` |
+| Phase 5 | Reject records survive TIR/MLIR/LLVM under current `NVE-MANIFEST-V4`; tamper detection | Implemented | `NveRejection.*`, `NveTirIntegrity.*`, `negative/nve_reject_consistency_{debug,release,o0,o2}` |
+| Phase 5 | Conditional/operation-form rejection remains rejected, never approximated; runtime/hybrid rejection blocks added by Phase 7 | Rejected for conditional/operation-form/forbid-in-verify; runtime guards Implemented in `1.185-beta` | `negative/nve_reject_conditional_unsupported`, `negative/nve_reject_forbid_in_verify_unsupported`, `negative/nve_runtime_reject_fail`, `negative/nve_runtime_reject_standalone_fail`, `positive/nve_runtime_standalone_reject_pass` |
 | Phase 5 | Conditions must be `bool`; `old()`/`result` invalid; top-level never assumed; trust inherited | Implemented | `NveRejection.*`, `positive/nve_reject_contracts_trust`, `negative/nve_reject_{type_not_bool,old_invalid,result_invalid}` |
 | Phase 5 | Unsupported/unknown never inverted into accepted rejection | Implemented | `NveRejection.UnsupportedFailClosed`, `negative/nve_reject_unsupported_external`, `negative/nve_reject_alias_pointer_write_unproven` |
 | Phase 6 (`1.178-beta`) | Compile-time provenance model: 12 origins + `All`, 16 contexts (15 + `NetworkPath` in `1.181-beta`), trust/requirement algebra, joins, traces, sensitive/unknown flags | Implemented | `Provenance.h`, `Provenance.cpp`; direct/indirect/branch/loop/cross-module fixtures |
@@ -64,9 +65,22 @@ marked `1.178-beta` and Phase 6.1 rows `1.181-beta`.
 | Phase 6 (`1.178-beta`) | Compile-time-only execution, no runtime metadata/TIR obligations/manifest entries, NVE proof/rejection and `NRQ3053` integrity preserved | Implemented | `TypeChecker.cpp` placement after `StaticVerifier`; `negative/nve_prov_verify_integrity_o2`, `positive/nve_prov_manifest_integrity_o2` |
 | Phase 6 (`1.178-beta`) | Structured `NRQ3060` diagnostics naming source, trace, sink and missing guarantee; deduplication | Implemented | `Diagnostic.h`, `DiagnosticRenderer.cpp`, negative fixture assertions |
 | Phase 6 (`1.178-beta`) | Compile-time/memory cost measurement | Implemented (stats line + measured reports) | `NIRQOBA_PROVENANCE_STATS=1`, counters in `ProvenanceEngine`, `reports/nve-1.178-beta.md`, `reports/nve-1.181-beta.md` |
-| Constraint | Later-phase features absent | Rejected/absent | No `runtime`/`hybrid`/`assume` accepted; no runtime/hybrid/conditional rejection policy or runtime provenance/taint checks; Phase 6 compile-time analysis only |
+| Phase 7 (`1.185-beta`) | `verify runtime`/`verify hybrid` and `reject runtime`/`reject hybrid` syntax for `require`, `assert`, `reject`/`forbid`; runtime/hybrid `ensure`/`invariant`, `assume`, conditional/operation-form rejection rejected (`NRQ2022`) | Implemented/Rejected | `NveRuntimeMode.*`, `nve_runtime_*` fixtures, `nve_runtime_async_rejected`, `nve_runtime_guard_unsupported_construct` |
+| Phase 7 (`1.185-beta`) | Static elimination: proven runtime/hybrid clauses emit no guard; contradicted clauses fail compile time; unresolved clauses become `RuntimeEnforced` with mandatory guard; guard refines later clauses | Implemented | `NveRuntimeMode.RuntimeGuardRefinesStateAndEliminatesLaterGuard`, `positive/nve_runtime_guard_static_elimination`, `negative/nve_runtime_contradicted_static`, `benchmarks/nve/results-runtime-1.185-beta.json` (0 guard sites for statically proven) |
+| Phase 7 (`1.185-beta`) | Guard lowering: condition evaluated exactly once at clause point; `reject`/`forbid` negated; static metadata kind/condition/location/function/context; stable obligation id; no operand values | Implemented | `compiler/lib/TIR/Builder.cpp`, `positive/nve_runtime_guard_side_effect_once`, negative runtime diagnostic assertions, `NveRuntimeMode.*` |
+| Phase 7 (`1.185-beta`) | Guard ABI durability: side-effecting `OtherReadWriteArgRead`, `nounwind`, non-`willreturn`, `nocapture` args; retained under optimization/LTO even when predicate folds | Implemented | `compiler/include/nirqoba/Lowering/RuntimeAttributes.h`, optimized IR guard count in `benchmarks/nve/results-runtime-1.185-beta.json`, `negative/nve_runtime_guard_unsupported_construct` |
+| Phase 7 (`1.185-beta`) | Runtime configuration snapshot and fail-closed allow-lists: missing/empty named lists deny; exact trimmed whole-name matches; malformed/empty limits latch `enforcement_error`; absent limits mean no limit | Implemented | `runtime/src/nve_runtime.cpp`, `lib/std/nve.nrqba`, `negative/nve_runtime_invalid_config_fail_closed`, `nve_runtime_{capability,policy,trust_boundary,provenance}_deny` |
+| Phase 7 (`1.185-beta`) | Capability/provenance spoofing resistance and separation from Phase 6 taint tracking: similarly named user functions keep own category; `provenance(label)` is allow-list only | Implemented | `NveRuntimeMode.UserFunctionsWithSimilarNamesKeepRuntimeGuardCategory`, `negative/nve_runtime_capability_spoof_deny`, `docs/nve/SEMANTICS.md` section 12 |
+| Phase 7 (`1.185-beta`) | Guard budget and deadline: atomic process-wide counter counting every guard call including failures; monotonic deadline from first NVE call; checked before predicate, override category, preserve metadata; `DEADLINE_MS=0` expires | Implemented | `NveRuntimeMode.ResourceCategoryForPolicyHelpers`, `positive/nve_runtime_guard_budget_exact`, `positive/nve_runtime_guard_concurrent`, `negative/nve_runtime_{guard_budget_exceeded,concurrent_budget,deadline_exceeded}` |
+| Phase 7 (`1.185-beta`) | Deterministic failure diagnostics (`NRQ3061`): kind, condition, location, function, context, category, obligation, optional detail; no secrets/operand values; exit 70; no cleanup; nested/module propagation | Implemented | `negative/nve_runtime_{guard_no_cleanup,nested_fail_propagation,module_boundary_fail,assert_fail}`, `positive/nve_runtime_guard_nested_early_return`, `DiagnosticRenderer.cpp` |
+| Phase 7 (`1.185-beta`) | Reject runtime guards: negated predicate passed to guard; standalone and verify-clause blocks fail closed when forbidden predicate true; proven false eliminated | Implemented | `positive/nve_runtime_standalone_reject_pass`, `negative/nve_runtime_reject_fail`, `negative/nve_runtime_reject_standalone_fail`, `nve_runtime_guard_static_elimination` |
+| Phase 7 (`1.185-beta`) | Guard ABI/Runtime helper API and stdlib module: `capability`, `policy`, `trust_boundary`, `provenance`, `deadline_ok`, `guard_budget_ok`, `remaining_guards`, `remaining_ms`; no-limit vs invalid/exhausted values | Implemented | `runtime/include/nirqoba/runtime/nve.h`, `runtime/src/nve_runtime.cpp`, `lib/std/nve.nrqba`, `NveRuntimeMode.*` |
+| Phase 7 (`1.185-beta`) | Manifest V4 and stage durability: `RuntimeEnforced` round-trips; 24-field layout unchanged; manifest compared at all six pipeline points; TIR marker/integrity preserved | Implemented | `NveRuntimeMode.ManifestV4RoundTripsRuntimeEnforcedState`, `NveVerificationIR.*`, `positive/nve_runtime_*`, `tests/unit/nve_test.cpp` |
+| Phase 7 (`1.185-beta`) | Qualification: 11 runtime unit tests (102 `Nve` total); 27 runtime fixtures (9 positive, 18 negative; 231 `nve_*` total); runtime benchmark unverified/proven/guarded; RelWithDebInfo + Release validation | Implemented (Windows x64) | `tests/unit/nve_runtime_test.cpp`, `tests/integration/{positive,negative}/nve_runtime_*`, `benchmarks/nve/results-runtime-1.185-beta.json`, `reports/nve-1.185-beta.md` |
+| Phase 7 (`1.185-beta`) | Runtime guard limitations: clause-point predicate (not atomic transaction/check-use race protection), no runtime taint tracking, no Phase 8 memory/secret/effect/`budget`/`deadline`/`tmr<T>` integration, no universal erasure/termination/liveness/memory-safety claim | Documented limitation / Phase 8 boundary only | `docs/nve/SEMANTICS.md` section 12.4, `docs/nve/THREAT_MODEL.md`, `docs/nve/ARCHITECTURE.md` Phase 8 boundary, `reports/nve-1.185-beta.md` |
+| Constraint | Later-phase features absent beyond implemented Phase 7 subset | Rejected/absent | `assume`, runtime/hybrid `ensure`/`invariant`, conditional/operation-form rejection, runtime taint tracking, least-privilege effect system, proof certificates, and Phase 8 integration remain absent |
 | Constraint | HMMM+CDMM, ownership, architecture preserved | Implemented | No changes to memory model; pre-existing tests remain available |
-| Constraint | Windows x64 primary; Linux separate; macOS out of scope | Implemented | Windows x64 validation recorded for `1.175-beta`, `1.178-beta` and `1.181-beta`; native Linux validation deferred in `TODO_FOR_LINUX.md`; macOS out of scope |
+| Constraint | Windows x64 primary; Linux separate; macOS out of scope | Implemented | Windows x64 validation recorded for `1.175-beta`, `1.178-beta`, `1.181-beta` and `1.185-beta`; native Linux validation deferred in `TODO_FOR_LINUX.md`; macOS out of scope |
 
 ## Feature coverage matrix
 
@@ -109,12 +123,12 @@ marked `1.178-beta` and Phase 6.1 rows `1.181-beta`.
 | Contract overflow | ? | `nve_contract_overflow_postcondition` | Overflow in a contract expression fails `NRQ3050` category `overflow` |
 | Compositional summaries | `nve_contract_call_site_proven`, `nve_contract_call_site_aggregate`, `nve_contract_call_site_dedup_loop`, `nve_contract_call_site_dead_branch` | `nve_contract_call_site_summary_unusable_pre`, `nve_contract_call_site_summary_unusable_post` | Fingerprint-validated cache, dependent invalidation, unusable summaries rejected as proof sources |
 | Contract build-mode consistency | `nve_contract_consistency_release`, `nve_contract_consistency_debug`, `nve_contract_consistency_o0`, `nve_contract_consistency_o2` | `nve_contract_consistency_release_contradicted`, `nve_contract_consistency_debug_contradicted`, `nve_contract_consistency_o0_contradicted`, `nve_contract_consistency_o2_contradicted` | Same result before lowering; contract metadata preserved in optimized IR |
-| Rejection: proven false / refinement | `nve_reject_clause_proven`, `nve_reject_mutation_tracks_state`, `nve_reject_control_flow`, `nve_reject_loop_proven`, `nve_reject_standalone_*` (positive) | — | Predicate false -> `Proven`, state refined `P=false`, zero runtime code |
+| Rejection: proven false / refinement (static mode) | `nve_reject_clause_proven`, `nve_reject_mutation_tracks_state`, `nve_reject_control_flow`, `nve_reject_loop_proven`, `nve_reject_standalone_*` (positive) | — | Predicate false -> `Proven`, state refined `P=false`, zero runtime code |
 | Rejection: contradiction | — | `nve_reject_standalone_contradicted`, `nve_reject_mutation_contradicted`, `nve_reject_clause_proven` (negative) | Predicate true -> `NRQ3051`, category `forbidden_state` |
 | Rejection: unproven/unsupported | — | `nve_reject_unproven`, `nve_reject_loop_unproven`, `nve_reject_unsupported_external`, `nve_reject_alias_pointer_write_unproven` | `NRQ3050`/`NRQ3052`; fail closed, never assumed |
 | Rejection: contracts/trust/summaries | `nve_reject_contracts_trust` | — | Trust inherited as `Assumed`; summary usable only when all reject clauses proven |
 | Rejection: syntax/type/context/policy forms | — | `nve_reject_syntax_missing_semicolon`, `nve_reject_standalone_empty`, `nve_reject_type_not_bool`, `nve_reject_old_invalid`, `nve_reject_result_invalid`, `nve_reject_{async,comptime}_context`, `nve_reject_{mode_runtime,mode_hybrid,conditional_unsupported,forbid_in_verify_unsupported}` | `NRQ2021`/`NRQ2022`/`NRQ3049` with no approximation |
-| Rejection: build-mode consistency | `nve_reject_o0_build_and_run`, `nve_reject_optimized_ir_o2`, `nve_reject_debug_ir` | `nve_reject_consistency_{debug,release,o0,o2}` | Manifest V3 records preserved through TIR/MLIR/LLVM |
+| Rejection: build-mode consistency | `nve_reject_o0_build_and_run`, `nve_reject_optimized_ir_o2`, `nve_reject_debug_ir` | `nve_reject_consistency_{debug,release,o0,o2}` | Manifest V4 records preserved through TIR/MLIR/LLVM |
 
 | Provenance: direct/indirect flow | `positive/nve_prov_validated_flows` | `negative/nve_prov_direct_source_sink`, `negative/nve_prov_indirect_cross_function` | `NRQ3060`; source-to-sink and cross-function summary propagation |
 | Provenance: branches/loops | `positive/nve_prov_validated_flows` | `negative/nve_prov_branch_join`, `negative/nve_prov_loop_fixed_point` | Joins AND guarantees; loop fixed point reports once |
@@ -125,7 +139,7 @@ marked `1.178-beta` and Phase 6.1 rows `1.181-beta`.
 | Provenance: FFI/external/unknown | `positive/nve_prov_ffi_sanitized` | `negative/nve_prov_ffi_external_flow`, `negative/nve_prov_unknown_indirect` | FFI return/out writes; unknown indirect calls conservatively tainted |
 | Provenance: modules/packages | `positive/nve_prov_cross_module_safe` | `negative/nve_prov_cross_module` | Cross-module pass-through and sanitizer summaries |
 | Provenance: `attempt`/defer/memory index | `positive/nve_prov_attempt_defer_safe` | `negative/nve_prov_attempt_fallback`, `negative/nve_prov_deferred_cleanup`, `negative/nve_prov_memory_index` | Handler/fallback joins, deferred cleanup execution, index context |
-| Provenance: NVE manifest/verification integrity | `positive/nve_prov_manifest_integrity_o2` | `negative/nve_prov_verify_integrity_o2` | `NRQ3060` with `NVE-MANIFEST-V3` intact at `-O2` and no `NRQ305*` errors |
+| Provenance: NVE manifest/verification integrity | `positive/nve_prov_manifest_integrity_o2` | `negative/nve_prov_verify_integrity_o2` | `NRQ3060` with `NVE-MANIFEST-V4` intact at `-O2` and no `NRQ305*` errors |
 | Provenance 6.1: URL destination/path/query | `positive/nve_prov_url_dynamic_safe`, `positive/nve_prov_network_constant_flows` | `negative/nve_prov_url_{host,path,query}_flow`, `negative/nve_prov_url_query_o2` | Components checked separately; dynamic query params safe; `-O2` consistent |
 | Provenance 6.1: URL sanitizers | `positive/nve_prov_url_dynamic_safe`, `positive/nve_prov_url_cross_module_safe` | `negative/nve_prov_url_sanitizer_confusion`, `negative/nve_prov_url_sanitizer_invalidated` | Context-specific; transform invalidates; query sanitizer cannot satisfy path |
 | Provenance 6.1: HTTP/TLS/net | `positive/nve_prov_network_constant_flows`, `positive/nve_prov_process_argv_safe` | `negative/nve_prov_{http_destination_flow,http_request_mutation,http_upload_flow,http_file_path_flow,tls_destination_flow,net_port_flow}` | Pointee mutation, upload URL, file path, TLS/socket host+port |
@@ -133,12 +147,24 @@ marked `1.178-beta` and Phase 6.1 rows `1.181-beta`.
 | Provenance 6.1: dynamic code/process | `positive/nve_prov_{gpu_constant_code,process_argv_safe}` | `negative/nve_prov_{gpu_dynamic_code,process_program_flow}` | GPU compile `DynamicCode`; argv allowed; program rejected |
 | Provenance 6.1: fs/secret/interprocedural | `positive/nve_prov_{secret_env_sanitized,ffi_url_sanitized,url_cross_module_safe}` | `negative/nve_prov_{fs_file_read_flow,secret_env_flow,ffi_url_query_flow,url_cross_module,url_container_flow,url_closure_flow}` | File chunks, secret origins, FFI/container/closure/cross-module URL flows |
 
+| Runtime: modes and static elimination | `nve_runtime_guard_static_elimination`, `nve_runtime_guard_pass`, `nve_runtime_guard_nested_early_return` | `nve_runtime_contradicted_static`, `nve_runtime_guard_unsupported_construct`, `nve_runtime_async_rejected` | `verify runtime`/`hybrid` for `require`/`assert`/`reject`; proven clauses emit 0 guard sites; unresolved clauses emit 1; contradicted fails compile time; unsupported modes rejected |
+| Runtime: side effects and guard durability | `nve_runtime_guard_side_effect_once` | `nve_runtime_guard_no_cleanup`, `nve_runtime_guard_unsupported_construct` | Condition evaluated once; optimized IR retains `call void @nrq_nve_guard(`; no cleanup on failure |
+| Runtime: capability/policy/trust/provenance allow-lists | `nve_runtime_capability_policy_allow`, `nve_runtime_provenance_allow`, `nve_runtime_guard_pass` | `nve_runtime_capability_deny`, `nve_runtime_capability_spoof_deny`, `nve_runtime_policy_deny`, `nve_runtime_trust_boundary_deny`, `nve_runtime_provenance_deny` | Exact whole-name allow-lists; missing names deny; `provenance` is not taint tracking; category reflects helper |
+| Runtime: configuration fail-closed | `nve_runtime_guard_pass` | `nve_runtime_invalid_config_fail_closed`, `nve_runtime_capability_deny` | Malformed/empty resource limits latch `enforcement_error`; missing named lists deny |
+| Runtime: guard budget and deadline | `nve_runtime_guard_budget_exact`, `nve_runtime_guard_concurrent` | `nve_runtime_guard_budget_exceeded`, `nve_runtime_concurrent_budget`, `nve_runtime_deadline_exceeded` | Atomic counter counts every guard call including failing; monotonic deadline from first NVE call; resource failure overrides predicate category |
+| Runtime: rejection guards | `nve_runtime_standalone_reject_pass` | `nve_runtime_reject_fail`, `nve_runtime_reject_standalone_fail` | Negated predicate at clause point; forbidden true fails `NRQ3061`; proven false eliminated |
+| Runtime: failure propagation and module boundaries | `nve_runtime_guard_nested_early_return` | `nve_runtime_nested_fail_propagation`, `nve_runtime_module_boundary_fail`, `nve_runtime_guard_no_cleanup` | Exit 70 propagates through nested/module calls; no cleanup/Drop |
+| Runtime: diagnostics and secret hygiene | `nve_runtime_guard_pass` | `nve_runtime_assert_fail`, `nve_runtime_reject_fail`, `nve_runtime_capability_deny` | `NRQ3061` includes kind, static condition text, location, function, context, category, obligation; no operand values |
+| Runtime: manifest V4 and IR durability | `nve_runtime_guard_static_elimination`, all positive `nve_runtime_*` | `nve_runtime_contradicted_static` | `RuntimeEnforced` round-trips in `NVE-MANIFEST-V4`; guard calls preserved at `-O2` |
+| Runtime: benchmark overhead measurement | Unverified (0/0 guard sites, 137,216 B, run 19.0202 ms); statically proven (0/0, 137,216 B, 18.2983 ms); dynamically guarded (1/1, 144,384 B, 26.2635 ms, 1.3808x) | — | 1,000,000 iterations, median 7 runs, `-O2`, Windows AMD64; see `benchmarks/nve/results-runtime-1.185-beta.json` and `reports/nve-1.185-beta.md` |
+
 ## Platform and build validation
 
 | Platform/config | Status |
 |---|---|
-| Windows x64 MSVC RelWithDebInfo (`check`, `build`, `run`, release/`--debug`, `-O0`, `-O2`) | `1.175-beta`: 91/91 `Nve` unit tests and 143/143 `nve_*` integration fixtures, historical. `1.178-beta`: 26/26 `nve_prov_*`. `1.181-beta`: 61/61 `nve_prov_*` (45 negative, 16 positive), 91/91 `Nve` unit tests, targeted standard-library batch 63/63, full repository suite result recorded in `reports/nve-1.181-beta.md`. |
-| Linux x86_64 | Not validated in `1.181-beta`; native validation is deferred in `TODO_FOR_LINUX.md` |
+| Windows x64 MSVC RelWithDebInfo (`check`, `build`, `run`, release/`--debug`, `-O0`, `-O2`) | `1.175-beta`: 91/91 `Nve` unit tests and 143/143 `nve_*` integration fixtures, historical. `1.178-beta`: 26/26 `nve_prov_*`. `1.181-beta`: 61/61 `nve_prov_*`, 91/91 `Nve` unit tests, targeted standard-library batch 63/63, full repository suite in `reports/nve-1.181-beta.md` (historical). `1.185-beta`: 102/102 `Nve` unit tests (91 historical + 11 `NveRuntimeMode`), 231/231 `nve_*` integration fixtures (`--filter 'nve_' --skip-memory-model`, includes 27 `nve_runtime_*`: 9 positive/18 negative), runtime benchmark JSON `benchmarks/nve/results-runtime-1.185-beta.json`, full repository regression recorded in `reports/nve-1.185-beta.md`. |
+| Windows x64 MSVC Release (`1.185-beta`) | Release compiler reports `Nirqoba version 1.185-beta`; 102/102 `Nve` unit tests pass; 27/27 `nve_runtime_*` fixtures pass with the Release compiler. |
+| Linux x86_64 | Not validated in `1.185-beta`; native validation is deferred in `TODO_FOR_LINUX.md` |
 | macOS | Out of scope / not validated |
 | Other architectures | Not validated |
 
@@ -146,10 +172,12 @@ marked `1.178-beta` and Phase 6.1 rows `1.181-beta`.
 
 | Evaluation result | Proof state | Compilation |
 |---|---|---|
-| Condition true in incoming state | `Proven` | Continues |
-| Condition false in incoming state | `Contradicted` | Fails `NRQ3051` |
-| Condition unknown | `Unproven` | Fails `NRQ3050` |
-| Unsupported expression/call/value | `Unsupported` | Fails `NRQ3052` |
+| Condition true in incoming state | `Proven` | Continues; static clauses and runtime/hybrid clauses emit no guard |
+| Condition false in incoming state | `Contradicted` | Fails `NRQ3051` in static and runtime/hybrid modes |
+| Condition unknown in static mode | `Unproven` | Fails `NRQ3050` |
+| Unsupported expression/call/value in static mode | `Unsupported` | Fails `NRQ3052` |
+| Runtime/hybrid clause unknown or unsupported (not contradicted) | `RuntimeEnforced` | Continues; mandatory `nrq_nve_guard` call; violation fails at runtime with `NRQ3061` exit 70 |
+| Runtime/hybrid `reject`/`forbid` predicate not proven false and not proven true | `RuntimeEnforced` | Continues; guard receives negated predicate; true forbidden predicate fails `NRQ3061` |
 | Unreachable path | `Proven` (vacuous, `reachable=false`) | Continues, record retained |
 | Unproven function-entry `require` | `Unproven`, trust `Assumed`, category `assumed_precondition` | Continues as entry assumption; every call site must discharge it; never counted as a proof |
 | Reject predicate proven false | `Proven` (state refined `P=false`, zero runtime code) | Continues |
