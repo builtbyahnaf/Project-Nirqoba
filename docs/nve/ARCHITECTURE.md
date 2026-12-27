@@ -491,15 +491,20 @@ obligations, metadata, or diagnostics.
   deterministic stderr line:
   `NVE-MEMORY-STATS functions=<n> obligations=<n> runtime_enforced=<n> elapsed_ms=<ms>`.
 - **Validation snapshot (`1.189-beta`, Windows x64).** 9 `NveMemory*` unit
-  tests and 17 `nve_memory_*` integration fixtures (6 positive, 11 negative).
+  tests and 17 `nve_memory_*` integration fixtures (7 positive, 10 negative).
   RelWithDebInfo: `Nve` unit 111/111, `nve_*` 248/248, `memory_model` 167/167.
   Windows x64 `-O2` benchmark (1,000,000 iterations, median of 7,
   `benchmarks/nve/results-memory-1.189-beta.json`): `statically_proven`
   0 guard calls / executable delta 0 bytes / run ratio `0.8823`;
   `runtime_guarded` 1 guard call / `+7168` bytes / run ratio `1.3264`.
-  Release and full regression runs are pending; native Linux validation is
-  deferred in `TODO_FOR_LINUX.md`. See `docs/nve/MEMORY_SAFETY_INTEGRATION.md`
-  for full semantics, threat model, and Phase 8 boundary.
+  Release passes `Nve` unit 111/111 and `nve_*` 248/248; the full repository
+  regression passes 1977 total / 1975 passed / 0 failed / 2 skipped
+  (pre-existing PGO toolchain skips). Debug is not supported by design (the
+  pinned MLIR SDK is a Release build with the dynamic Release CRT;
+  `scripts/build.ps1` accepts only `Release` and `RelWithDebInfo`). Native
+  Linux validation is deferred in `TODO_FOR_LINUX.md`. See
+  `docs/nve/MEMORY_SAFETY_INTEGRATION.md` for full semantics, threat model,
+  and Phase 8 boundary.
 
 ### Verification IR (`compiler/include/nirqoba/NVE/VerificationIR.h`, `lib/NVE/VerificationIR.cpp`)
 
@@ -710,5 +715,6 @@ first-class `budget`, `deadline`, and `tmr<T>` constructs remain unimplemented
 and documented only (their required integration points are recorded in
 `docs/nve/MEMORY_SAFETY_INTEGRATION.md`). Native Linux validation for
 `1.189-beta` is deferred in `TODO_FOR_LINUX.md`; Windows x64 is the only
-validated target (Release/full regression runs pending), and macOS remains out
+validated target (`RelWithDebInfo` and `Release`; full regression recorded in
+`reports/nve-1.189-beta.md`), and macOS remains out
 of scope.

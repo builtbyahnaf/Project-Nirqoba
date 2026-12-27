@@ -1087,10 +1087,13 @@ Control-flow rules:
   `NVE-MEMORY-STATS functions=<n> obligations=<n> runtime_enforced=<n> elapsed_ms=<ms>`.
 - **Validation and scope note:** `1.189-beta` adds 9 unit tests
   (`tests/unit/nve_memory_test.cpp`) and 17 integration fixtures
-  (`tests/integration/{positive,negative}/nve_memory_*`: 6 positive, 11
+  (`tests/integration/{positive,negative}/nve_memory_*`: 7 positive, 10
   negative). Windows x64 RelWithDebInfo passes `Nve` unit 111/111, `nve_*`
-  248/248 (231 prior + 17 new) and `memory_model` 167/167; Release and
-  full-repository regression results are pending and not claimed here. On
+  248/248 (231 prior + 17 new) and `memory_model` 167/167; Release passes
+  `Nve` unit 111/111 and `nve_*` 248/248; the full repository regression
+  passes 1977 total / 1975 passed / 0 failed / 2 skipped (pre-existing PGO
+  toolchain skips). Debug is unsupported by design (pinned Release-CRT MLIR
+  SDK). On
   Windows x64 `-O2` (1,000,000 iterations, median of 7,
   `benchmarks/nve/results-memory-1.189-beta.json`), `statically_proven` emits
   0 guard calls with 0 bytes executable delta vs unverified

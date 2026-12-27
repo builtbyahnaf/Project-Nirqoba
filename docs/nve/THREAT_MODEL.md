@@ -230,9 +230,11 @@ diagnostics.
   platform; Linux validation is deferred with steps in `TODO_FOR_LINUX.md`,
   and macOS is out of scope. RelWithDebInfo on Windows x64 passes `Nve` unit
   111/111 (including 9 new tests in `tests/unit/nve_memory_test.cpp`), `nve_*`
-  248/248 (231 prior + 17 new `nve_memory_*` fixtures: 6 positive, 11
-  negative), and `memory_model` 167/167. Release and full-repository
-  regression results for `1.189-beta` are pending and not claimed here.
+  248/248 (231 prior + 17 new `nve_memory_*` fixtures: 7 positive, 10
+  negative), and `memory_model` 167/167. Release passes `Nve` unit 111/111
+  and `nve_*` 248/248; the full repository regression for `1.189-beta` passes
+  1977 total / 1975 passed / 0 failed / 2 skipped (pre-existing PGO toolchain
+  skips). Debug is unsupported by design (pinned Release-CRT MLIR SDK).
   Windows x64 `-O2` benchmark (1,000,000 iterations, median of 7,
   `benchmarks/nve/results-memory-1.189-beta.json`): `statically_proven` emits
   0 guard calls (0-byte delta vs unverified, `runtime_enforced=0`);
@@ -316,11 +318,15 @@ diagnostics.
   validation passes 102/102 unit tests and 27/27 runtime fixtures; full
   repository regression is recorded in `reports/nve-1.185-beta.md`. Phase 8.1
   `1.189-beta` adds 9 memory unit tests (111 `Nve` unit tests total) and 17
-  `nve_memory_*` integration fixtures (6 positive, 11 negative; 248 `nve_*`
+  `nve_memory_*` integration fixtures (7 positive, 10 negative; 248 `nve_*`
   total). On Windows x64 RelWithDebInfo, `Nve` unit 111/111, `nve_*` 248/248
-  and `memory_model` 167/167 pass; Release and full-repository regression
-  results for `1.189-beta` are pending and not claimed here. No native Linux
-  run has been performed for `1.185-beta` or `1.189-beta`.
+  and `memory_model` 167/167 pass. On Windows x64 Release, `Nve` unit 111/111
+  and `nve_*` 248/248 pass; the full repository regression for `1.189-beta`
+  passes 1977 total / 1975 passed / 0 failed / 2 skipped (pre-existing PGO
+  toolchain skips). Debug is unsupported by design (the pinned MLIR SDK is a
+  Release build with the dynamic Release CRT; `scripts/build.ps1` accepts
+  only `Release` and `RelWithDebInfo`). No native Linux run has been
+  performed for `1.185-beta` or `1.189-beta`.
 - **Residual risk:** a defect in the verifier's modeling of an expression,
   contract scoping/caching, runtime guard lowering/attributes, runtime policy
   snapshot/concurrency primitives or manifest integrity checks is a

@@ -458,7 +458,7 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   plus proven zero guard; alias conflict `NRQ3051`; extern pointer argument
   `Unsupported`; closure pointer capture `Unsupported`), wired into
   `tests/CMakeLists.txt`; total NVE unit tests are now 111 (102 historical
-  + 9 memory). Integration adds 17 `nve_memory_*` fixtures (6 positive, 11
+  + 9 memory). Integration adds 17 `nve_memory_*` fixtures (7 positive, 10
   negative): proven path zero guards, static-proven allocation, stats,
   runtime bounds pass/fail (including lower-bound failure and allocation
   capacity pass/fail), runtime nullability pass/fail, static nullability
@@ -467,8 +467,11 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   return proven. Total `nve_*` integration fixtures are now 248 (231
   historical + 17 memory). On Windows x64 RelWithDebInfo: `Nve` unit 111/111,
   `nve_*` 248/248 and `memory_model` 167/167 pass. On Windows x64 Release:
-  `Nve` unit 111/111 and `nve_memory_*` 17/17 pass. Final full-repository
-  regression results and Debug-configuration status are recorded in
+  `Nve` unit 111/111 and `nve_*` 248/248 pass. The full repository regression
+  passes 1977 total / 1975 passed / 0 failed / 2 skipped (pre-existing PGO
+  toolchain skips). Debug is unsupported by design (the pinned MLIR SDK is a
+  Release build with the dynamic Release CRT; `scripts/build.ps1` accepts only
+  `Release` and `RelWithDebInfo`). Details are recorded in
   `reports/nve-1.189-beta.md`.
 
 ### Benchmarks and documentation
@@ -482,7 +485,8 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
 - Required documentation: `docs/nve/ARCHITECTURE.md`, `THREAT_MODEL.md`,
   `SEMANTICS.md`, `IMPLEMENTATION_STATUS.md`, `VERIFICATION_MATRIX.md`;
   `TODO_FOR_LINUX.md`, `docs/VERSION_LOG_v2.md`, `docs/TODO.md`; phase reports
-  `reports/nve-1.185-beta.md` and historical `reports/nve-1.181-beta.md`,
+  `reports/nve-1.189-beta.md`, `reports/nve-1.185-beta.md` and historical
+  `reports/nve-1.181-beta.md`,
   `reports/nve-1.178-beta.md`, `reports/nve-1.171-beta.md` and
   `reports/dependency-closure-1.175-beta.md`. `docs/TODO.md` and
   `docs/compiler/cli.md` contain pre-existing user changes that are preserved
