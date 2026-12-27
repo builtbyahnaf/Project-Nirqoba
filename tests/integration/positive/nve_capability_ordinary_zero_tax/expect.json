@@ -1,0 +1,24 @@
+{
+  "mode": "build",
+  "args": [
+    "-O2",
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "expect_ir_counts": {
+    "nrq_nve": 0,
+    "nve.runtime_guard": 0,
+    "nve.reject_guard": 0
+  },
+  "expect_ir_not_contains": [
+    "nrq_nve_guard"
+  ],
+  "expect_optimized_ir_not_contains": [
+    "nrq_nve_guard"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "NRQ3063",
+    "NRQ4111"
+  ]
+}
