@@ -1,4 +1,4 @@
-# NVE Verification Matrix (`1.195-beta`)
+# NVE Verification Matrix (`1.197-beta`)
 
 Status legend: **Implemented** = present and tested; **Rejected** = explicitly
 rejected with a stable diagnostic; **Partial** = implemented for a documented
@@ -9,8 +9,9 @@ otherwise fails closed; **Unsupported** = no corresponding API exists, so no
 sink is claimed. Phase 5 rows remain historical/maintained; Phase 6 rows are
 marked `1.178-beta`, Phase 6.1 rows `1.181-beta`, Phase 7 rows
 `1.185-beta`, Phase 8.1 memory-safety rows `1.189-beta`, and opt-in policy,
-security advisory and runtime rejection rows `1.193-beta`, and per-invocation
-advisory warning suppression rows `1.195-beta`.
+security advisory and runtime rejection rows `1.193-beta`, per-invocation
+advisory warning suppression rows `1.195-beta`, and secret-handling rows
+`1.197-beta`.
 
 ## Requirements traceability
 
@@ -91,9 +92,9 @@ advisory warning suppression rows `1.195-beta`.
 | Phase 8.1 (`1.189-beta`) | Deterministic memory-safety stats and zero overhead for proven paths: `NIRQOBA_MEMORY_STATS=1` prints `NVE-MEMORY-STATS`; benchmark compares unverified/statically proven/runtime guarded | Implemented | `NveMemoryAnalyzer.ProvenAllocationPathEmitsNoGuards`, `positive/nve_memory_stats_proven`, `benchmarks/nve/run_memory_benchmark.py`, `benchmarks/nve/results-memory-1.189-beta.json`, `benchmarks/nve/README.md` |
 | Phase 8.1 (`1.189-beta`) | Qualification: 9 memory unit tests (111 `Nve` total); 17 `nve_memory_*` fixtures (7 positive, 10 negative; 248 `nve_*` total) | Implemented (Windows x64 RelWithDebInfo and Release); Debug unsupported by design | `tests/unit/nve_memory_test.cpp`, `tests/integration/{positive,negative}/nve_memory_*`, `reports/nve-1.189-beta.md` |
 | Phase 8.1 (`1.189-beta`) | Explicit Phase 8.1 boundaries and prerequisites for later secrets/capabilities/resources work; no universal erasure/termination/liveness claim | Documented boundary | `docs/nve/MEMORY_SAFETY_INTEGRATION.md` (Phase 8 boundary), `docs/nve/ARCHITECTURE.md`, `docs/nve/THREAT_MODEL.md` |
-| Constraint | Later-phase features absent beyond implemented Phase 8.1 memory subset | Rejected/absent | `assume`, runtime/hybrid `ensure`/`invariant`, conditional/operation-form rejection, runtime taint tracking, least-privilege effect system, proof certificates, secrets/zeroization, capabilities/effects, resources/`budget`/`deadline`/`tmr<T>` remain absent |
+| Constraint | Later-phase features absent beyond implemented Phase 8.1 memory and Phase 8.2 secret subsets | Rejected/absent | `assume`, runtime/hybrid `ensure`/`invariant`, conditional/operation-form rejection, runtime taint tracking, least-privilege effect system, proof certificates, capability/effect enforcement, resources/`budget`/`deadline`/`tmr<T>`, automatic erasure of ordinary values and universal secret erasure remain absent; Phase 8.2 adds only compile-time secret classification/disclosure handling and secure-allocation/zeroization qualification |
 | Constraint | HMMM+CDMM, ownership, architecture preserved | Implemented | Memory-safety verifier reuses the existing ownership/borrow/lifetime/allocation-family model; no competing ownership model, allocator or per-object runtime metadata; pre-existing tests remain available |
-| Constraint | Windows x64 primary; Linux separate; macOS out of scope | Implemented | Windows x64 validation recorded for `1.175-beta`, `1.178-beta`, `1.181-beta`, `1.185-beta` and `1.189-beta`; native Linux validation deferred in `TODO_FOR_LINUX.md`; macOS out of scope |
+| Constraint | Windows x64 primary; Linux separate; macOS out of scope | Implemented | Windows x64 validation recorded for `1.175-beta`, `1.178-beta`, `1.181-beta`, `1.185-beta`, `1.189-beta`, `1.193-beta`, `1.195-beta` and `1.197-beta`; native Linux validation deferred in `TODO_FOR_LINUX.md`; macOS out of scope |
 
 ## Feature coverage matrix
 
@@ -212,6 +213,23 @@ advisory warning suppression rows `1.195-beta`.
 | Suppression: errors and explicit enforcement | Compiler errors, CLI/manifest `NRQ3060`, contradicted/unsupported verification, runtime guards and `NRQ_NVE: Operation rejected.` remain visible; confirmation prompt is skipped only when human warnings are hidden | Implemented | `nve_ignore_warnings_{error_still_visible,enforce_still_errors,manifest_enforce,contradicted_verification,unsupported_verification,runtime_guard_still_fails,runtime_reject_message}`, `warning_ignore_warnings_skips_confirmation`, `warning_ignore_warnings_no_warnings_together` |
 | Suppression: build modes and invocation scope | Accepted by build, check, run and test/project modes; per-invocation state not persisted; duplicate flag deterministic | Implemented | `nve_ignore_warnings_{build_mode,project_build,project_run,project_test}`, `warning_ignore_warnings_{suppresses_ordinary,duplicate}`, `IgnoreWarningsDoesNotPersistBetweenInvocations` |
 | Suppression: help | General, warning and command help list `--ignore-warnings` with presentation-only wording | Implemented | `cli/help_warnings`, `cli/help_ignore_warnings`, `cli/build_help_ignore_warnings` |
+
+
+### Secret-handling rows (`1.197-beta`)
+
+| Area | Requirement | Status | Evidence |
+|---|---|---|---|
+| Secret API and opt-in surface | `lib/std/secret.nrqba` provides `classify<T>`, `declassify<T>`, `require_public<T>` and `redact`; runtime bodies are identity/constant `"[REDACTED]"`; no keyword, unchecked scope, runtime metadata, secret guard or manifest/TIR obligation | Implemented | `lib/std/secret.nrqba`, `Provenance.cpp`, `nve_secret_classify_advisory`, `nve_secret_declassify_redact_safe`, `nve_secret_runtime_reject_exact` |
+| Classification and deep propagation | `classify` sets `Origin::Secret` and unsatisfiable `Context::SecretDisclosure`; deep marking survives copies, function flow, structs/nested aggregates, arrays, lists/containers, aliases, closures, branches/loops, `string_builder`/JSON mutation, serialization and hashing; context sanitizers do not clear secret classification | Implemented | `nve_secret_{classify_advistory,prop_function,aggregate_container,nested_aggregate,alias,branch_loop,closure,serialization,hash_preserves,sanitize_preserves}_advisory`, `nve_secret_declassify_redact_safe` |
+| Interprocedural, module and FFI boundaries | Secret provenance crosses function summaries, cross-module calls and FFI boundaries conservatively; passing a classified value to an unmodeled/extern boundary is checked | Implemented | `nve_secret_cross_module_advisory`, `nve_secret_ffi_advisory`, `nve_secret_prop_function_advisory` |
+| Disclosure boundaries | Reviewed console/log, filesystem write, network/HTTP, TLS write, process program/argv/environment/stdin and FFI sinks carry `Context::SecretDisclosure`; HTTP request/header/query and headers-field mutations propagate stored provenance into receivers; `env.get` is a name-based secret source for secret-like names | Implemented/Conservative | `nve_secret_{classify,file_write,network,http_mutation,http_headers_field,tls_write,process_env,process_stdin_timeout,env_get,ffi}_advisory`, `Provenance.cpp` |
+| Advisory classification and policy | Confirmed explicit disclosure emits High-severity `NRQ4110` under default `advisory` with category `security`, risk/recommendation/suggestion/limits and exact AI-agent directive; under `enforce` emits `NRQ3060` with explicit-disclosure hint and fails closed; CLI > root manifest > default precedence unchanged; no runtime effect | Implemented | `nve_secret_classify_advisory`, `nve_secret_enforce_rejects`, `Provenance.cpp`, `nve_advisory_*_policy` |
+| Explicit `require_public` guarantee | `secret.require_public` fails `NRQ3062` independently of advisory/enforce policy, warning filters and `--ignore-warnings` when a value remains secret-classified, including nested aggregate classification; `declassify`/constant `redact` satisfy it | Implemented | `negative/nve_secret_{require_public_failure,nested_require_public_failure,require_public_ignore_warnings}`, `nve_secret_declassify_redact_safe` |
+| Presentation-only `--ignore-warnings` with secrets | Human `NRQ4110` presentation is hidden for one invocation; analysis/counts, JSON records with `category`/`ai_agent_directive`/`limits`, `NRQ3060` under enforce, `NRQ3062` and the fixed runtime rejection event remain visible/active | Implemented | `nve_secret_ignore_warnings_check`, `nve_secret_ignore_warnings_json`, `negative/nve_secret_ignore_warnings_enforce`, `negative/nve_secret_require_public_ignore_warnings`, `nve_secret_runtime_reject_exact` |
+| Runtime rejection non-leakage | Secret handling adds no runtime secret path; explicit runtime rejection still emits exactly `NRQ_NVE: Operation rejected.` with no secret/address/location/diagnostic/operand disclosure and safe cleanup | Implemented | `nve_secret_runtime_reject_exact`, `nve_runtime_reject_event_exact`, `nve_runtime_reject_fail` |
+| Sensitive lifecycle and zeroization | Existing `memory.secure_allocate`/`secure_zero`/`secure_release` remains the owned secure family; release zeroes tracked bytes before deallocation; early-return cleanup and optimized `-O2`/`-O2 --ipo=aggressive` IR retain secure-zero/release calls including the dead-store probe | Implemented (optimized-IR evidence) | `nve_secret_lifecycle_zeroize`, `nve_secret_early_return_cleanup`, `nve_secret_zeroize_dce`, `runtime/src/allocator_{windows,linux}.cpp` |
+| Compile-time/runtime/zeroization measurement | Benchmark separates ordinary unannotated, advisory secret-sensitive, explicit compile analysis, statically proven and runtime-enforced guard controls, ordinary vs sensitive alloc/cleanup and explicit zeroization under `-O2` and `-O2 --ipo=aggressive`; IR confirms zero secret runtime guards and retained zeroization calls | Implemented (single-host Windows x64) | `benchmarks/nve/run_secret_benchmark.py`, `benchmarks/nve/results-secret-1.197-beta.json`, `benchmarks/nve/README.md`, `reports/nve-1.197-beta.md` |
+| Qualification and limits | 32 `nve_secret_*` fixtures (27 positive, 5 negative); full qualification on Windows x64 RelWithDebInfo/Release recorded in the final report; Linux deferred, Debug unsupported by design; no universal erasure/complete leakage/constant-time claim | Implemented (Windows x64 only) | `tests/integration/{positive,negative}/nve_secret_*`, `reports/nve-1.197-beta.md`, `TODO_FOR_LINUX.md` |
 
 ## Platform and build validation
 
