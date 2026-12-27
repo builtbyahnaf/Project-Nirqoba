@@ -1,0 +1,8 @@
+import nve;
+
+int function main() {
+    print("before");
+    verify runtime { assert provenance("session.user"); }
+    print("after");
+    return 0;
+}

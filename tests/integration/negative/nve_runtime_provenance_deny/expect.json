@@ -1,0 +1,22 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 70,
+  "env": {
+    "NIRQOBA_NVE_PROVENANCE": "session.admin,external.reviewed"
+  },
+  "expect_stdout_contains": [
+    "before"
+  ],
+  "expect_stdout_not_contains": [
+    "after"
+  ],
+  "expect_stderr_contains": [
+    "NVE runtime violation: code=NRQ3061",
+    "kind=assert",
+    "category=provenance",
+    "obligation=nve-",
+    "condition=\"provenance('session.user')\"",
+    "function=main",
+    "context=\"entry\""
+  ]
+}
