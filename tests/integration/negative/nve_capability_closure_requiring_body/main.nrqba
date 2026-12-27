@@ -1,0 +1,17 @@
+@capability("env.read", "db.access")
+module main;
+
+import env;
+
+@requires("db.access")
+int function outer() {
+    let f = fn () -> int {
+        let r = exists("HOME");
+        return 0;
+    };
+    return f();
+}
+
+int function main() {
+    return outer();
+}
