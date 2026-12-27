@@ -1,0 +1,18 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 70,
+  "expect_stdout_contains": [
+    "before"
+  ],
+  "expect_stdout_not_contains": [
+    "after"
+  ],
+  "expect_stderr_contains": [
+    "NVE runtime violation: code=NRQ3061",
+    "condition=\"value > 0\"",
+    "function=leaf",
+    "context=\"entry\"",
+    "nve_runtime_nested_fail_propagation",
+    "main.nrqba:2:29"
+  ]
+}

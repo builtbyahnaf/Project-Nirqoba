@@ -1,0 +1,19 @@
+int function leaf(int value) {
+    verify runtime { assert value > 0; }
+    return value;
+}
+
+int function middle(int value) {
+    if (value < 0) {
+        return 0;
+    }
+    verify runtime { require value >= 0; }
+    return leaf(value);
+}
+
+int function main() {
+    print("before");
+    print(middle(0));
+    print("after");
+    return 0;
+}
