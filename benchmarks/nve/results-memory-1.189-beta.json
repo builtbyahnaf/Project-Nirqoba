@@ -1,0 +1,129 @@
+{
+  "milestone": "NVE Phase 8.1 memory safety integration (1.189-beta)",
+  "methodology": {
+    "iterations_per_program": 1000000,
+    "timed_runs_after_one_warmup": 7,
+    "compiler": "D:\\Actual Project Files\\Project Nirqoba\\build\\msvc-dev\\bin\\nirqoba.exe",
+    "compile_args": [
+      "-O2"
+    ],
+    "clock": "time.perf_counter around subprocess run for compile and execution",
+    "peak_working_set": "Windows GetProcessMemoryInfo AFTER process exit (peak retained on handle)",
+    "memory_stats": "NIRQOBA_MEMORY_STATS=1 on nirqoba check; stderr line NVE-MEMORY-STATS",
+    "source_digests": "sha256 of generated source files",
+    "notes": "Single host run; wall times are medians of timed runs and are intended for relative path comparison, not as absolute guarantees. The unverified and statically_proven programs have identical memory-operation bodies; only the verify clause and NVE memory analysis differ."
+  },
+  "platform": "Windows AMD64 (Windows-11-10.0.26300-SP0)",
+  "programs": {
+    "unverified": {
+      "source_sha256": "bc09e60f9378aa0735e99194540a50e13605a1141202b677e8e88840740242f8",
+      "memory_stats": {
+        "functions_analyzed": 0,
+        "obligations_generated": 0,
+        "runtime_enforced": 0,
+        "reported_elapsed_ms": 0.0
+      },
+      "optimized_ir_nrq_nve_guard_call_sites": 0,
+      "optimized_ir_nrq_nve_guard_declarations": 0,
+      "executable_bytes": 137216,
+      "compile": {
+        "median_ms": 124.53600000026199,
+        "min_ms": 111.66310000044177,
+        "max_ms": 155.52049999951123,
+        "runs": 7
+      },
+      "run": {
+        "median_ms": 25.574300000698713,
+        "min_ms": 20.841200000177196,
+        "max_ms": 66.45949999983713,
+        "runs": 7
+      },
+      "peak_working_set_bytes": 10416128,
+      "verified_stdout": "30000000"
+    },
+    "statically_proven": {
+      "source_sha256": "b90d319b017c50a9175a671f76f29de5ffa7dd2e0a5b2d1339439745717ef60a",
+      "memory_stats": {
+        "functions_analyzed": 1,
+        "obligations_generated": 1,
+        "runtime_enforced": 0,
+        "reported_elapsed_ms": 0.069
+      },
+      "optimized_ir_nrq_nve_guard_call_sites": 0,
+      "optimized_ir_nrq_nve_guard_declarations": 0,
+      "executable_bytes": 137216,
+      "compile": {
+        "median_ms": 120.33289999999397,
+        "min_ms": 113.65590000059456,
+        "max_ms": 130.26429999990796,
+        "runs": 7
+      },
+      "run": {
+        "median_ms": 22.56370000031893,
+        "min_ms": 20.287700000153563,
+        "max_ms": 62.980400000014924,
+        "runs": 7
+      },
+      "peak_working_set_bytes": 10407936,
+      "verified_stdout": "30000000",
+      "relative_to_unverified": {
+        "run_median_ratio": 0.8822802579035387,
+        "run_median_delta_ms": -3.0106000003797817,
+        "compile_median_ratio": 0.9662499196998524,
+        "compile_median_delta_ms": -4.203100000268023,
+        "executable_bytes_delta": 0,
+        "peak_working_set_bytes_delta": -8192
+      }
+    },
+    "runtime_guarded": {
+      "source_sha256": "45fb2a6b876f413fabe36ae75422dcbaf2aecc01f397676ab86d5b62818a20d4",
+      "memory_stats": {
+        "functions_analyzed": 1,
+        "obligations_generated": 1,
+        "runtime_enforced": 1,
+        "reported_elapsed_ms": 0.051
+      },
+      "optimized_ir_nrq_nve_guard_call_sites": 1,
+      "optimized_ir_nrq_nve_guard_declarations": 1,
+      "executable_bytes": 144384,
+      "compile": {
+        "median_ms": 131.23040000027686,
+        "min_ms": 122.74650000017573,
+        "max_ms": 137.47310000053403,
+        "runs": 7
+      },
+      "run": {
+        "median_ms": 33.92269999949349,
+        "min_ms": 27.504299999236537,
+        "max_ms": 70.59010000011767,
+        "runs": 7
+      },
+      "peak_working_set_bytes": 10444800,
+      "verified_stdout": "30000000",
+      "relative_to_unverified": {
+        "run_median_ratio": 1.3264370871760591,
+        "run_median_delta_ms": 8.348399998794775,
+        "compile_median_ratio": 1.0537547375859253,
+        "compile_median_delta_ms": 6.694400000014866,
+        "executable_bytes_delta": 7168,
+        "peak_working_set_bytes_delta": 28672
+      }
+    }
+  },
+  "guard_overhead_vs_unverified": {
+    "run_median_ratio": 1.3264370871760591,
+    "run_median_delta_ms": 8.348399998794775,
+    "compile_median_ratio": 1.0537547375859253,
+    "compile_median_delta_ms": 6.694400000014866,
+    "executable_bytes_delta": 7168,
+    "peak_working_set_bytes_delta": 28672
+  },
+  "static_proven_vs_unverified": {
+    "run_median_ratio": 0.8822802579035387,
+    "run_median_delta_ms": -3.0106000003797817,
+    "compile_median_ratio": 0.9662499196998524,
+    "compile_median_delta_ms": -4.203100000268023,
+    "executable_bytes_delta": 0,
+    "peak_working_set_bytes_delta": -8192
+  }
+}
