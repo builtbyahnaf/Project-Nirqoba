@@ -1,0 +1,16 @@
+{
+  "mode": "project_build",
+  "args": ["--ignore-warnings"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3060",
+  "expect_stderr_contains": [
+    "error[NRQ3060]",
+    "provenance violation",
+    "fs.remove_file"
+  ],
+  "expect_stderr_not_contains": [
+    "warning[NRQ4105]",
+    "warning[NRQ4001]",
+    "Security warning: NVE protection recommended"
+  ]
+}
