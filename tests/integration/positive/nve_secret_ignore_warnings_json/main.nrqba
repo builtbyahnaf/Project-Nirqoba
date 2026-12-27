@@ -1,0 +1,7 @@
+import secret;
+
+int function main() {
+    var string value = classify("top-secret-value");
+    print(value);
+    return 0;
+}
