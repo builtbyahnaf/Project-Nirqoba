@@ -1,0 +1,18 @@
+@capability("env.read")
+module main;
+
+import env;
+
+@requires("env.read")
+int function leaf() {
+    let r = exists("HOME");
+    return 0;
+}
+
+int function top() {
+    return leaf();
+}
+
+int function main() {
+    return top();
+}
