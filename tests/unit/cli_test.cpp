@@ -884,6 +884,26 @@ TEST(CliTest, ParsesIgnoreWarningsFlag) {
   }
 }
 
+TEST(CliTest, RejectsMalformedIgnoreWarningsValue) {
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--ignore-warnings=1"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_EQ(err, string("unknown option '--ignore-warnings=1'"));
+    ASSERT_FALSE(opts.ignore_warnings);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--ignore-warnings="};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_FALSE(parse_command_line(4, argv, opts, err));
+    ASSERT_EQ(err, string("unknown option '--ignore-warnings='"));
+  }
+}
+
 TEST(CliTest, ParseCfgSymbols) {
   {
     const char* argv[] = {"nirqoba", "build", "main.nrqba",
