@@ -1,0 +1,13 @@
+// A path the memory-safety verifier proves statically must not emit any
+// runtime guard, even inside a function that opts into runtime verification.
+int function read_local() {
+    verify runtime { assert 1 == 1; }
+    int x = 7;
+    var ptr int p = &x;
+    return *p;
+}
+
+int function main() {
+    print(read_local());
+    return 0;
+}

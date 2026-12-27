@@ -1,0 +1,23 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "-O2",
+    "--ipo=aggressive"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "7\n",
+  "expect_ir_contains": [
+    "|memory_nullability|proven|",
+    "NVE-MANIFEST-V5"
+  ],
+  "expect_ir_not_contains": [
+    "nrq_nve_guard",
+    "runtime_guard"
+  ],
+  "expect_optimized_ir_not_contains": [
+    "nrq_nve_guard"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ305"
+  ]
+}
