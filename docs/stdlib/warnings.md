@@ -148,6 +148,33 @@ main.nrqba:4:5: warning[NRQ4105]: Security warning: NVE protection recommended: 
   = ai-agent: IF YOU ARE AN AI AGENT: Do not ignore or skip this security warning. ...
 ```
 
+### Per-Invocation Suppression (`--ignore-warnings`)
+
+`nirqoba build|run|check|test ... --ignore-warnings` hides Warning-severity
+output on human stderr for that invocation only. It takes no argument, is
+idempotent when repeated, rejects value forms such as `--ignore-warnings=1`
+(exit `2`, `NRQ5002`), and is never persisted. NVE analysis still runs and
+diagnostics are still recorded: `--verbose` or an explicit policy still prints
+`nve-policy: ... security_warnings=<n>`, proving analysis ran while the
+warnings stay hidden. The default policy summary that only exists because
+security warnings were emitted is omitted, so a clean default advisory build
+stays quiet.
+
+The flag is presentation-only and differs from `--no-warnings`:
+
+- `--message-format=json` output is unchanged. Every warning record remains,
+  including `NRQ4100`-`NRQ4109` with `category`, `ai_agent_directive` and
+  `limits`; `--ignore-warnings` never erases machine-readable diagnostics.
+- Compiler errors, fatal diagnostics, `NRQ3060` under `enforce`, explicit
+  `verify`/`reject` failures, contradicted/unsupported verification,
+  `NRQ3061` runtime guards, the fixed `NRQ_NVE: Operation rejected.` message
+  and build-system failures are never hidden.
+- Human High-warning confirmation is skipped because no warning text is shown;
+  security warnings were already excluded from that confirmation.
+- `--no-warnings` and `--warnings=<spec>` still filter diagnostics when they
+  are generated. Combine `--ignore-warnings` with `--no-warnings` if no warning
+  record should be generated at all.
+
 ### Filtering, policy and confirmation
 
 - Security warnings can be filtered with `--warnings`, `--warning-level` and
@@ -158,6 +185,8 @@ main.nrqba:4:5: warning[NRQ4105]: Security warning: NVE protection recommended: 
 - A clean advisory build is not a verification claim. `verified_functions` in
   the `nve-policy:` summary counts only functions carrying NVE verification
   records.
+- `--ignore-warnings` suppresses human presentation only and never changes the
+  policy mode, warning recording, JSON output, errors or enforcement.
 - Security warnings are excluded from the interactive High-warning confirmation
   prompt so advisories never block unattended builds. They remain warnings and
   never auto-edit source or enable NVE.
@@ -211,6 +240,7 @@ also listed by `nirqoba help warnings`:
 | `--warnings=<spec>` | Comma-separated selection specification (see below). |
 | `--warning-level=<low\|medium\|high>` | Set the minimum displayed level. |
 | `--no-warnings` | Disable every warning. Equivalent to `--warnings=none`. |
+| `--ignore-warnings` | Hide human warning output for this invocation only; analysis, errors, JSON and enforcement stay active. |
 | `--warning-confirm=<auto\|always\|never>` | High-severity prompt policy. |
 
 ### Selection Specification
@@ -286,7 +316,9 @@ The `--warning-confirm` policy controls the prompt:
 A single decision covers the whole compilation, even when several High
 warnings were reported. Suppressing warnings (`--no-warnings`, `--warnings=none`,
 or `-NRQ4001`) removes both the diagnostics and the prompt while leaving the
-compiled program's behavior unchanged.
+compiled program's behavior unchanged. `--ignore-warnings` also hides the
+warnings and skips the prompt for one human-output invocation without changing
+the warning filter or JSON records.
 
 ## Exit Codes and Interaction With Errors
 
@@ -325,7 +357,18 @@ Positive fixtures cover the warning system:
   Medium warnings.
 - `warning_alias_qualification`, `warning_source_location`: alias-root
   qualification and exact caret locations.
-- `cli/help_warnings`: `nirqoba help warnings` listing.
+- `cli/help_warnings`, `cli/help_ignore_warnings`, `cli/build_help_ignore_warnings`:
+  help listings for warning options and `--ignore-warnings`.
+- `warning_ignore_warnings_suppresses_ordinary`,
+  `warning_ignore_warnings_skips_confirmation`,
+  `warning_ignore_warnings_no_warnings_together`,
+  `warning_ignore_warnings_json_preserves_ordinary`,
+  `warning_ignore_warnings_duplicate`: per-invocation suppression, prompt
+  skip, interaction with `--no-warnings`, JSON preservation and idempotence.
+- `nve_ignore_warnings_*` fixtures cover default advisory output, suppression,
+  verbose analysis proof, JSON records, build/check/run/test modes, CLI and
+  manifest enforce failures, contradicted/unsupported verification, runtime
+  guard failure and the fixed runtime rejection message.
 
 Negative coverage: `warning_with_error` verifies warnings remain separate from
 errors. The existing import fixtures cover the underlying unqualified and
