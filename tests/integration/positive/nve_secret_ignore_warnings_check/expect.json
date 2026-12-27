@@ -1,0 +1,7 @@
+{
+  "mode": "check",
+  "args": ["--ignore-warnings"],
+  "expect_exit": 0,
+  "expect_stderr": "",
+  "expect_stdout": ""
+}
