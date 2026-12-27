@@ -1,0 +1,10 @@
+[package]
+name = "nve_ignore_warnings_project_test"
+version = "0.1.0"
+
+[lib]
+name = "nve_ignore_warnings_project_test"
+path = "src/lib.nrqba"
+
+[nve]
+policy = "advisory"

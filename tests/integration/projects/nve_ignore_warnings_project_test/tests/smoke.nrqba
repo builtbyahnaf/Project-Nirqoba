@@ -1,0 +1,9 @@
+import fs;
+
+int function main() {
+    if (1 == 2) {
+        fs.remove_file(input());
+    }
+    print("ok");
+    return 0;
+}

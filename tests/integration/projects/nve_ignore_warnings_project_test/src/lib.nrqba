@@ -1,0 +1,5 @@
+module nve_ignore_warnings_project_test;
+
+public int function answer() {
+    return 42;
+}
