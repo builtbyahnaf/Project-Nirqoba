@@ -1564,3 +1564,36 @@ python3 tests/run_tests.py --compiler build/linux-1185/bin/nirqoba \
 
 A skipped test is not a pass. macOS remains out of scope. Until these checks
 pass on Linux, native Linux validation for `1.185-beta` remains deferred.
+
+## NVE Phase 8.1 memory safety integration (`1.189-beta`) validation - deferred
+
+Native Linux validation for `1.189-beta` was not attempted on a Linux host: at
+the start of Phase 8.1 the machine had no native Linux environment and
+`wsl.exe -l -v` reported "The Windows Subsystem for Linux is not installed".
+No Linux build, unit run, integration run or benchmark was performed or
+claimed for this milestone; all 1.189-beta qualification results in
+`reports/nve-1.189-beta.md` are Windows x64 only.
+
+Outstanding steps to qualify `1.189-beta` on Linux (in addition to the
+1.185-beta steps above, re-run against the 1.189-beta tree):
+
+- Build a fresh Linux tree (`build/linux-1189`, `RelWithDebInfo`, assertions
+  ON) with the pinned LLVM/MLIR toolchain and confirm `nirqoba --version`
+  reports `Nirqoba version 1.189-beta` and the source version label in
+  `CMakeLists.txt` is `1.189-beta`.
+- Run the NVE unit suite including the new memory-safety analysis tests
+  (`build/linux-1189/tests/nirqoba_unit_tests Nve`), the NVE integration
+  selection (`--filter 'nve_'`), and the memory-model fixtures
+  (`tests/memory_model`) without `--skip-memory-model`.
+- Run the memory-safety fixtures (`--filter 'nve_memory_'`) in both
+  `RelWithDebInfo` and `Release`; verify the optimized IR retains
+  `nrq_nve_guard` calls for runtime-enforced memory obligations and emits no
+  guard call sites for statically proven memory operations.
+- Reproduce the memory-safety benchmark (`benchmarks/nve/run_memory_benchmark.py`)
+  with a Linux-compatible peak-RSS sampler and record Linux compile-time,
+  runtime, memory and executable-size numbers separately. Do not reuse Windows
+  numbers as Linux evidence.
+- Run the full repository regression suite and confirm no failures.
+
+A skipped test is not a pass. macOS remains out of scope. Until these checks
+pass on Linux, native Linux validation for `1.189-beta` remains deferred.
