@@ -1,0 +1,8 @@
+import secret;
+import fs;
+
+int function main() {
+    var string_owned content = classify("file-secret" + "-value");
+    let result.Result<bool, int> wrote = fs.write_text("secret-output.txt", content);
+    return 0;
+}
