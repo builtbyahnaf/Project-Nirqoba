@@ -1,0 +1,12 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "4\n",
+  "expect_ir_contains": [
+    "nrq_nve_guard",
+    "runtime_enforced"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ305"
+  ]
+}
