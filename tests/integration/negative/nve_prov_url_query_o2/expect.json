@@ -1,6 +1,6 @@
 {
   "mode": "build",
-  "args": ["-O2"],
+  "args": ["--nve-policy=enforce", "-O2"],
   "expect_exit": 1,
   "expect_error_code": "NRQ3060",
   "expect_stderr_contains": [

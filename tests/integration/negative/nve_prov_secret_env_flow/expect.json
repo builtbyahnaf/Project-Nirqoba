@@ -1,4 +1,5 @@
 {
+  "args": ["--nve-policy=enforce"],
   "mode": "check",
   "expect_exit": 1,
   "expect_error_code": "NRQ3060",
