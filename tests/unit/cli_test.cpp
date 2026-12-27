@@ -815,6 +815,75 @@ TEST(CliTest, ParseDepInfoAndMessageFormat) {
   }
 }
 
+TEST(CliTest, ParsesIgnoreWarningsFlag) {
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(3, argv, opts, err));
+    ASSERT_FALSE(opts.ignore_warnings);
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--ignore-warnings"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(opts.ignore_warnings);
+    // Presentation-only: warning recording stays enabled by default.
+    ASSERT_TRUE(opts.warning_filter.enabled);
+    ASSERT_EQ(opts.warning_filter.minimum_level, WarningLevel::Low);
+  }
+  {
+    // The flag consumes no argument: the following positional is a source.
+    const char* argv[] = {"nirqoba", "build", "--ignore-warnings",
+                          "main.nrqba"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_TRUE(opts.ignore_warnings);
+    ASSERT_EQ(opts.source_paths.size(), 1u);
+    ASSERT_EQ(opts.source_paths[0], string("main.nrqba"));
+  }
+  {
+    // Repeating the flag is deterministic and idempotent.
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--ignore-warnings", "--ignore-warnings"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(5, argv, opts, err));
+    ASSERT_TRUE(opts.ignore_warnings);
+    ASSERT_TRUE(opts.warning_filter.enabled);
+  }
+  {
+    // Accepted by every compiler command that shares warning options.
+    const char* check_argv[] = {"nirqoba", "check", "main.nrqba",
+                                "--ignore-warnings"};
+    CommandLineOptions check_opts;
+    string check_err;
+    ASSERT_TRUE(parse_command_line(4, check_argv, check_opts, check_err));
+    ASSERT_TRUE(check_opts.ignore_warnings);
+
+    const char* run_argv[] = {"nirqoba", "run", "main.nrqba",
+                              "--ignore-warnings", "--", "alpha",
+                              "--beta"};
+    CommandLineOptions run_opts;
+    string run_err;
+    ASSERT_TRUE(parse_command_line(7, run_argv, run_opts, run_err));
+    ASSERT_TRUE(run_opts.ignore_warnings);
+    ASSERT_EQ(run_opts.trailing_args.size(), 2u);
+    ASSERT_EQ(run_opts.trailing_args[0], string("alpha"));
+    ASSERT_EQ(run_opts.trailing_args[1], string("--beta"));
+
+    const char* test_argv[] = {"nirqoba", "test", "--ignore-warnings"};
+    CommandLineOptions test_opts;
+    string test_err;
+    ASSERT_TRUE(parse_command_line(3, test_argv, test_opts, test_err));
+    ASSERT_TRUE(test_opts.ignore_warnings);
+    ASSERT_EQ(test_opts.command, CommandKind::Test);
+  }
+}
+
 TEST(CliTest, ParseCfgSymbols) {
   {
     const char* argv[] = {"nirqoba", "build", "main.nrqba",
