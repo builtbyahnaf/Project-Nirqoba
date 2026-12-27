@@ -1,0 +1,15 @@
+int function read_slot(int index) {
+    verify runtime { assert 1 == 1; }
+    var ptr int p = memory.allocate<int>(32);
+    p[3] = 42;
+    int v = p[index];
+    memory.deallocate(p);
+    return v;
+}
+
+int function main() {
+    print("before");
+    print(read_slot(4));
+    print("after");
+    return 0;
+}
