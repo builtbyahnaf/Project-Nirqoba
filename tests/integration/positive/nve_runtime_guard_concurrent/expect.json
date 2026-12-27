@@ -1,0 +1,11 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "concurrent_ok\n",
+  "env": {
+    "NIRQOBA_NVE_MAX_GUARDS": "64"
+  },
+  "expect_stderr_not_contains": [
+    "error[NRQ305"
+  ]
+}
