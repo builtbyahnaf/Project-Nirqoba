@@ -1,6 +1,7 @@
 // Abstract Syntax Tree for Nirqoba Phase 1, 2, 3 & 4.
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -1814,6 +1815,40 @@ class FunctionDecl {
   bool is_destructor() const { return is_destructor_; }
   void mark_destructor(bool destructor = true) { is_destructor_ = destructor; }
 
+  // NVE Phase 8.3 capability requirements: the capability names this function
+  // declares it needs from its callers. A requirement never grants authority.
+  const std::vector<std::string>& requires_capabilities() const {
+    return requires_capabilities_;
+  }
+  bool has_requires_annotation() const { return has_requires_annotation_; }
+  const SourceLocation& requires_location() const { return requires_location_; }
+  void add_requires_capabilities(const std::vector<std::string>& names,
+                                 const SourceLocation& location) {
+    has_requires_annotation_ = true;
+    if (!requires_location_.is_valid()) requires_location_ = location;
+    for (const std::string& name : names) {
+      if (std::find(requires_capabilities_.begin(), requires_capabilities_.end(),
+                    name) == requires_capabilities_.end()) {
+        requires_capabilities_.push_back(name);
+      }
+    }
+  }
+  void set_requires_capabilities(std::vector<std::string> names,
+                                 const SourceLocation& location) {
+    requires_capabilities_ = std::move(names);
+    requires_location_ = location;
+    has_requires_annotation_ = true;
+  }
+  void copy_requires_from(const FunctionDecl& other) {
+    if (!other.has_requires_annotation_) return;
+    has_requires_annotation_ = true;
+    requires_location_ = other.requires_location_;
+    requires_capabilities_ = other.requires_capabilities_;
+  }
+  // Generated closures/thunks inherit the enclosing function's exemption.
+  bool capability_exempt() const { return capability_exempt_; }
+  void set_capability_exempt(bool exempt = true) { capability_exempt_ = exempt; }
+
  private:
   bool is_static_ = false;
   Type return_type_;
@@ -1839,6 +1874,10 @@ class FunctionDecl {
   std::string generic_base_name_;
   std::vector<Type> instance_type_arguments_;
   std::string link_symbol_;
+  std::vector<std::string> requires_capabilities_;
+  bool has_requires_annotation_ = false;
+  SourceLocation requires_location_;
+  bool capability_exempt_ = false;
 };
 
 // One enumerator of an `enum`: a name and either an explicit integer value
@@ -2226,6 +2265,40 @@ class Program {
   std::vector<AsyncLink> async_links_;
   std::vector<ExcludedDecl> excluded_decls_;
   std::vector<nve::FunctionVerification> verifications_;
+
+ public:
+  // NVE Phase 8.3: the module's declared authority ceiling. Empty when the
+  // module carries no @capability annotation.
+  const std::vector<std::string>& capability_ceiling() const {
+    return capability_ceiling_;
+  }
+  bool has_capability_annotation() const { return has_capability_annotation_; }
+  const SourceLocation& capability_location() const {
+    return capability_location_;
+  }
+  void add_capability_ceiling(const std::vector<std::string>& names,
+                              const SourceLocation& location) {
+    has_capability_annotation_ = true;
+    capability_location_ = location;
+    for (const std::string& name : names) {
+      if (std::find(capability_ceiling_.begin(), capability_ceiling_.end(),
+                    name) == capability_ceiling_.end()) {
+        capability_ceiling_.push_back(name);
+      }
+    }
+  }
+
+  // True when any checked call resolves to the capability token API
+  // (capability.acquire/use/attenuate/revoke). Importing the module alone does
+  // not activate capability checking.
+  bool uses_capability_token_api() const { return uses_capability_token_api_; }
+  void set_uses_capability_token_api() { uses_capability_token_api_ = true; }
+
+ private:
+  std::vector<std::string> capability_ceiling_;
+  bool has_capability_annotation_ = false;
+  SourceLocation capability_location_;
+  bool uses_capability_token_api_ = false;
 };
 
 // An anonymous function written where a value is expected:
