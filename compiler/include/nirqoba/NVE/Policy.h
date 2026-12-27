@@ -34,7 +34,7 @@ bool parse_nve_policy_mode(std::string_view text, NvePolicyMode& mode);
 // Parses `--nve-policy=<mode>`. Returns false and fills `error` for an unknown
 // mode so the CLI reports a command-line error instead of guessing.
 bool parse_nve_policy_flag(std::string_view text, NvePolicy& policy,
-                           std::string_view& error);
+                           std::string& error);
 
 }  // namespace nve
 }  // namespace nirq

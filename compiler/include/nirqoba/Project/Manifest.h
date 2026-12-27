@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
+#include "nirqoba/NVE/Policy.h"
 
 namespace nirq {
 
@@ -46,6 +47,10 @@ struct Manifest {
   // Library search directories, resolved relative to the declaring manifest.
   std::vector<std::string> link_search_paths;
   std::vector<std::string> link_args;
+  // `[nve] policy = "advisory" | "enforce"`. When absent, the compiler default
+  // (advisory) applies; a command-line flag overrides this value.
+  bool has_nve_policy = false;
+  nve::NvePolicyMode nve_policy = nve::NvePolicyMode::Advisory;
 
   std::filesystem::path manifest_path() const {
     return root / "Nirqoba.toml";

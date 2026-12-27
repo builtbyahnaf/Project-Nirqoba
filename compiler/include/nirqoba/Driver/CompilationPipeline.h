@@ -13,6 +13,7 @@
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Driver/RuntimeConfiguration.h"
 #include "nirqoba/Frontend/SourceFile.h"
+#include "nirqoba/NVE/Policy.h"
 
 namespace nirq {
 
@@ -82,6 +83,10 @@ struct PipelineOptions {
   // Warnings are filtered when they are reported during semantic analysis.
   WarningFilter warning_filter;
   WarningConfirmation warning_confirmation = WarningConfirmation::Auto;
+  // Compiler-only NVE policy for provenance findings. Advisory (default) emits
+  // security warnings; Enforce emits NRQ3060 errors. Explicit source verify and
+  // reject clauses are enforced independently of this setting.
+  nve::NvePolicy nve_policy;
   // Emit LLVM debug metadata (DICompileUnit, DISubprogram, !dbg) and
   // preserve TIR/MLIR source locations through lowering when `--debug` is set.
   bool emit_debug_info = false;

@@ -51,6 +51,7 @@ static void print_general_help() {
             << "  --warning-level=<l>  Minimum warning level: low, medium, high\n"
             << "  --no-warnings        Disable all warnings\n"
             << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
+            << "  --nve-policy=<mode>  NVE provenance reporting: advisory (default), enforce\n"
             << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
             << "  --dep-info <path>    Write the source files read to <path>\n";
 }
@@ -67,6 +68,10 @@ static void print_warning_help() {
             << "                                    --warnings=NRQ4001,NRQ4002\n"
             << "  --warning-level=<l>     Set the minimum level: low, medium, high\n"
             << "  --no-warnings           Disable every warning\n"
+            << "  --nve-policy=<mode>     NVE provenance reporting policy:\n"
+            << "                          advisory - security warnings, compile succeeds (default)\n"
+            << "                          enforce  - security warning becomes NRQ3060 error\n"
+            << "                          Explicit verify/reject clauses are always enforced.\n"
             << "  --warning-confirm=<m>   High-severity warning prompt policy:\n"
             << "                          auto   - prompt only on an interactive terminal\n"
             << "                          always - prompt even with redirected stdin\n"
@@ -573,6 +578,7 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   pipe_opts.inspect_cdmm = options.inspect_cdmm;
   pipe_opts.warning_filter = options.warning_filter;
   pipe_opts.warning_confirmation = options.warning_confirmation;
+  pipe_opts.nve_policy = options.nve_policy;
   pipe_opts.emit_debug_info = options.emit_debug_info;
   pipe_opts.link_libs = options.link_libs;
   pipe_opts.link_search_paths = options.link_search_paths;
@@ -1157,6 +1163,25 @@ bool parse_command_line(int argc, const char* const* argv,
       }
       continue;
     }
+    if (arg == "--nve-policy" || arg.rfind("--nve-policy=", 0) == 0) {
+      string policy_text;
+      if (arg == "--nve-policy") {
+        if (idx >= argc) {
+          error_message = "missing mode after '--nve-policy'";
+          return false;
+        }
+        policy_text = argv[idx++];
+      } else {
+        policy_text = arg.substr(13);
+      }
+      string policy_error;
+      if (!nve::parse_nve_policy_flag(policy_text, options.nve_policy,
+                                      policy_error)) {
+        error_message = policy_error;
+        return false;
+      }
+      continue;
+    }
     if (arg == "--remarks") {
       options.emit_remarks = true;
       continue;
@@ -1478,6 +1503,14 @@ int run_driver(int argc, const char* const* argv) {
       return 1;
     }
     project_mode = true;
+    // The root project manifest may select a policy. A command-line flag is
+    // recorded as CommandLine and takes precedence; otherwise the manifest
+    // value becomes effective.
+    if (options.nve_policy.source == nve::NvePolicySource::Default &&
+        project.manifest.has_nve_policy) {
+      options.nve_policy.mode = project.manifest.nve_policy;
+      options.nve_policy.source = nve::NvePolicySource::Manifest;
+    }
     if (options.command != CommandKind::Check &&
         options.command != CommandKind::Test && !project.has_bin) {
       diag.error(diag::kMissingEntryPoint, SourceLocation{},

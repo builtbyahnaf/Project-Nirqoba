@@ -662,6 +662,7 @@ int run_pipeline(const PipelineOptions& options,
   // Step 3: semantic analysis across every module.
   TypeChecker checker(diagnostics);
   checker.set_target_platform(target_platform);
+  checker.set_nve_policy(options.nve_policy);
   if (!checker.check_modules(units) || diagnostics.has_errors()) {
     return fail_with(diagnostics, sources, options);
   }
@@ -684,9 +685,26 @@ int run_pipeline(const PipelineOptions& options,
       collect_nve_verifications(units);
   const std::string expected_nve_manifest =
       nve::encode_manifest(expected_nve_verifications);
+  // The policy line is shown when the user asked for verbose output, selected
+  // a policy explicitly, or advisory security warnings were reported. It is
+  // omitted for plain JSON diagnostics so the stream stays newline-delimited
+  // JSON, and for ordinary default builds so output-sensitive checks stay calm.
+  const std::size_t security_warning_count = diagnostics.security_warning_count();
+  const nve::VerificationSummary policy_summary =
+      nve::summarize_verifications(expected_nve_verifications);
+  if (!options.json_diagnostics &&
+      (options.verbose ||
+       options.nve_policy.source != nve::NvePolicySource::Default ||
+       security_warning_count > 0)) {
+    cerr << "nve-policy: mode="
+         << nve::nve_policy_mode_name(options.nve_policy.mode)
+         << " source=" << nve::nve_policy_source_name(options.nve_policy.source)
+         << " security_warnings=" << security_warning_count
+         << " verified_functions=" << expected_nve_verifications.size()
+         << " runtime_enforced=" << policy_summary.runtime_enforced << "\n";
+  }
   if (options.verbose) {
-    const nve::VerificationSummary nve_summary =
-        nve::summarize_verifications(expected_nve_verifications);
+    const nve::VerificationSummary& nve_summary = policy_summary;
     cerr << "nve: obligations=" << nve_summary.total
          << " proven=" << nve_summary.proven
          << " contradicted=" << nve_summary.contradicted

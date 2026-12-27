@@ -5,6 +5,7 @@
 
 #include "nirqoba/Backend/Optimization.h"
 #include "nirqoba/Driver/CompilationPipeline.h"
+#include "nirqoba/NVE/Policy.h"
 
 namespace nirq {
 
@@ -79,6 +80,10 @@ struct CommandLineOptions {
   // every catalog warning; `Auto` prompts only when stdin is a terminal.
   WarningFilter warning_filter;
   WarningConfirmation warning_confirmation = WarningConfirmation::Auto;
+  // Compiler-only NVE reporting policy. Default is Advisory; `--nve-policy`
+  // overrides a project manifest's `[nve] policy`. It never changes explicit
+  // source verification clauses or adds runtime guards.
+  nve::NvePolicy nve_policy;
   // `--debug` enables LLVM debug metadata translation (DICompileUnit,
   // DISubprogram, and !dbg locations) along with relocatable TIR/MLIR locations
   // and Rust-style diagnostics. Omitting it leaves the production path pristine.

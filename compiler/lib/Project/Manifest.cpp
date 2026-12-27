@@ -152,7 +152,8 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
         return fail(line_number, "expected ']' to close the section header");
       section = trim(line.substr(1, line.size() - 2));
       if (section == "package" || section == "bin" || section == "lib" ||
-          section == "dependencies" || section == "build") {
+          section == "dependencies" || section == "build" ||
+          section == "nve") {
         ignored_section = false;
         if (section == "bin") out.has_bin = true;
         if (section == "lib") out.has_lib = true;
@@ -205,6 +206,19 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
         else out.lib_path = unquote(value);
       } else if (section == "lib") {
         out.lib_name = unquote(value);
+      }
+      continue;
+    }
+
+    if (section == "nve") {
+      if (key == "policy") {
+        if (!is_string_value(value))
+          return fail(line_number, "expected a quoted string for 'policy'");
+        const string mode_text = unquote(value);
+        if (!nve::parse_nve_policy_mode(mode_text, out.nve_policy))
+          return fail(line_number, "invalid [nve] policy '" + mode_text +
+                                       "'; expected advisory or enforce");
+        out.has_nve_policy = true;
       }
       continue;
     }

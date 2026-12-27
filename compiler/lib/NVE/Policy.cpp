@@ -57,7 +57,7 @@ bool parse_nve_policy_mode(std::string_view text, NvePolicyMode& mode) {
 }
 
 bool parse_nve_policy_flag(std::string_view text, NvePolicy& policy,
-                           std::string_view& error) {
+                           std::string& error) {
   NvePolicyMode parsed = NvePolicyMode::Advisory;
   if (!parse_nve_policy_mode(text, parsed)) {
     error = "invalid NVE policy '" + std::string(text) +
