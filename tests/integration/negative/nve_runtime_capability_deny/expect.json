@@ -1,0 +1,19 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 70,
+  "env": {
+    "NIRQOBA_NVE_CAPABILITIES": null
+  },
+  "expect_stdout_contains": [
+    "before"
+  ],
+  "expect_stdout_not_contains": [
+    "after"
+  ],
+  "expect_stderr_contains": [
+    "NVE runtime violation: code=NRQ3061",
+    "category=capability",
+    "obligation=nve-",
+    "condition=\"capability('fs.write')\""
+  ]
+}
