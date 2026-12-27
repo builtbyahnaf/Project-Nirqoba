@@ -348,6 +348,19 @@ bool is_secret_value(const Provenance& value) {
   return false;
 }
 
+// Explicit secret-disclosure checking applies to values carrying the explicit
+// secret classification/source origin, not to ordinary untrusted input that
+// merely has an unsatisfied per-context requirement. Ordinary flows continue
+// to be classified by their operation-specific contexts (SQL, process, path,
+// network, deserialization, etc.).
+bool has_secret_origin_value(const Provenance& value) {
+  if ((value.origins & Origin::Secret) != 0) return true;
+  for (const auto& field : value.fields) {
+    if (has_secret_origin_value(field.second)) return true;
+  }
+  return false;
+}
+
 bool same_provenance(const Provenance& a, const Provenance& b) {
   if (a.origins != b.origins || a.origin_deps != b.origin_deps ||
       a.unknown != b.unknown || a.sensitive != b.sensitive ||
@@ -1733,6 +1746,7 @@ void ProvenanceEngine::Impl::fill_obligation_metadata(
   obligation.value_trace = build_trace(value);
   obligation.value_origins = value.origins;
   obligation.value_param_deps = value.origin_deps;
+  obligation.explicit_secret = has_secret_origin_value(value);
   obligation.location = location;
 }
 
@@ -1974,9 +1988,15 @@ SecurityAdvisoryInfo classify_security_advisory(const SinkObligation& obligation
 }  // namespace
 
 void ProvenanceEngine::Impl::report_violation(
-    const SinkObligation& obligation, const SourceLocation& location,
+    const SinkObligation& obligation_in, const SourceLocation& location,
     bool muted) {
   if (muted) return;
+  SinkObligation obligation = obligation_in;
+  if ((obligation.context & Context::SecretDisclosure) != 0 &&
+      !obligation.explicit_secret) {
+    obligation.context &= ~static_cast<ContextMask>(Context::SecretDisclosure);
+    if (obligation.context == 0) return;
+  }
   const SourceLocation& loc =
       location.is_valid() ? location : obligation.location;
   std::string key = loc.file + ":" + std::to_string(loc.offset) + ":" +
@@ -3387,22 +3407,30 @@ SinkObligation ProvenanceEngine::Impl::Analyzer::instantiate_obligation(
     out.reqs[i] = req;
     involved |= req.safe_reqs | req.trusted_reqs;
   }
-  if (out.context == 0) {
-    satisfied = true;
-    return out;
-  }
-  satisfied = false;
   OriginMask origins = 0;
   std::uint64_t deps = 0;
   std::string trace;
   bool any = false;
+  bool any_secret = formal.explicit_secret ||
+                    (formal.value_origins & Origin::Secret) != 0;
   for (std::size_t i = 0; i < actuals.size() && i < 64; ++i) {
     if ((involved & (1ULL << i)) == 0) continue;
     origins |= actuals[i].origins;
     deps |= actuals[i].origin_deps;
     trace = merge_traces(trace, actuals[i].trace);
     any = true;
+    if (has_secret_origin_value(actuals[i])) any_secret = true;
   }
+  if (any_secret) origins |= Origin::Secret;
+  out.explicit_secret = any_secret;
+  if ((out.context & Context::SecretDisclosure) != 0 && !any_secret) {
+    out.context &= ~static_cast<ContextMask>(Context::SecretDisclosure);
+  }
+  if (out.context == 0) {
+    satisfied = true;
+    return out;
+  }
+  satisfied = false;
   if (any) {
     out.value_origins = origins;
     out.value_param_deps = deps;
@@ -3514,14 +3542,24 @@ void ProvenanceEngine::Impl::Analyzer::check_sink(const Provenance& value,
   std::array<Requirement, kContextCount> reqs;
   for (Requirement& req : reqs) req = Requirement::unconditional_req();
   bool any_unsaturated = false;
+  const bool secret_origin = has_secret_origin_value(value);
+  const bool has_secret_context = (mask & Context::SecretDisclosure) != 0;
   for (std::size_t i = 0; i < kContextCount; ++i) {
     const ContextMask bit = 1u << i;
     if ((mask & bit) == 0) continue;
     Requirement req = normalize_requirement(value.reqs[i]);
-    if (req.unconditional) return;
+    if (req.unconditional) {
+      if (!has_secret_context) return;
+      continue;
+    }
     failing |= bit;
     reqs[i] = req;
     if (req.unsatisfiable) any_unsaturated = true;
+  }
+  if (failing == 0) return;
+  if (any_unsaturated && (failing & Context::SecretDisclosure) != 0 &&
+      !secret_origin) {
+    failing &= ~static_cast<ContextMask>(Context::SecretDisclosure);
   }
   if (failing == 0) return;
   SinkObligation obligation;

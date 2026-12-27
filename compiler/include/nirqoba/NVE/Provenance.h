@@ -198,6 +198,10 @@ struct SinkObligation {
   // Parameter bits that specifically reached the sink (used to name the
   // untrusted input in diagnostics).
   std::uint64_t value_param_deps = 0;
+  // True when the obligation comes from an explicitly secret-classified or
+  // secret-source value (Origin::Secret), as opposed to ordinary untrusted
+  // input with an unsatisfied per-context requirement.
+  bool explicit_secret = false;
   bool has_failure_evidence = false;
   SourceLocation location;
 };
