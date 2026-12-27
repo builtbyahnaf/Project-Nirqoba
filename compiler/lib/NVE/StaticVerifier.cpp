@@ -231,6 +231,7 @@ struct ProofOutcome {
       case ProofState::Unproven: return 1;
       case ProofState::Unsupported: return 2;
       case ProofState::Contradicted: return 3;
+      case ProofState::RuntimeEnforced: return 1;
     }
     return 1;
   }
@@ -824,8 +825,10 @@ std::uint64_t hash_statement(std::uint64_t hash, const Stmt& stmt) {
     case Stmt::Kind::Expression:
       return hash_expression(hash, static_cast<const ExprStmt&>(stmt).expr());
     case Stmt::Kind::Verify: {
-      for (const VerifyClause& clause :
-           static_cast<const VerifyStmt&>(stmt).clauses()) {
+      const auto& verify_stmt = static_cast<const VerifyStmt&>(stmt);
+      hash = hash_mix(hash,
+                      static_cast<std::uint64_t>(verify_stmt.mode()));
+      for (const VerifyClause& clause : verify_stmt.clauses()) {
         if (!clause.condition) continue;
         hash = hash_mix(hash, static_cast<std::uint64_t>(clause.kind));
         hash = hash_mix(hash, static_cast<std::uint64_t>(clause.scope));
@@ -899,7 +902,17 @@ void collect_contracts_in_statement(const Stmt& statement,
     }
   };
   if (statement.kind() == Stmt::Kind::Verify) {
-    visit_verify(static_cast<const VerifyStmt&>(statement));
+    const auto& verify = static_cast<const VerifyStmt&>(statement);
+    if (verify.mode() != VerifyMode::Static) {
+      // Runtime/hybrid clauses are clause-point guards, not call-site
+      // preconditions or deferred postconditions. Reserve their stable ids so
+      // lowering can match them, but never let a runtime guard become a
+      // static contract assumption.
+      for (const VerifyClause& clause : verify.clauses())
+        contracts.ids.emplace(&clause, contracts.next_clause_id++);
+      return;
+    }
+    visit_verify(verify);
     return;
   }
   switch (statement.kind()) {
@@ -3511,6 +3524,8 @@ struct StaticVerifier::Impl {
             "point; NVE 1.171-beta fails closed rather than accepting an "
             "unproven rejection policy";
         return outcome;
+      case ProofState::RuntimeEnforced:
+        return outcome;
       case ProofState::Unsupported:
         outcome.explanation =
             "NVE cannot analyze the forbidden-state predicate: " +
@@ -3571,6 +3586,57 @@ struct StaticVerifier::Impl {
     return std::string("nve-") + buffer;
   }
 
+  std::string runtime_failure_category(const VerifyClause& clause) const {
+    std::string source;
+    source.reserve(clause.source_text.size());
+    for (char c : clause.source_text) {
+      if (c != ' ' && c != '\t' && c != '\n' && c != '\r') source.push_back(c);
+    }
+    auto is_identifier_char = [](char c) {
+      return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+             (c >= '0' && c <= '9') || c == '_';
+    };
+    // Match a complete call name rather than a substring, so a user function
+    // such as `my_capability(...)` or `policy_check(...)` is not misclassified.
+    auto calls = [&](const char* name) {
+      const std::string token(name);
+      const std::string call = token + "(";
+      std::size_t position = 0;
+      while ((position = source.find(call, position)) != std::string::npos) {
+        const bool qualified = token.find('.') != std::string::npos;
+        const bool left_ok =
+            position == 0 ||
+            (!is_identifier_char(source[position - 1]) &&
+             (qualified || source[position - 1] != '.'));
+        if (left_ok) return true;
+        ++position;
+      }
+      return false;
+    };
+    auto any_calls = [&](std::initializer_list<const char*> names) {
+      for (const char* name : names)
+        if (calls(name)) return true;
+      return false;
+    };
+    if (any_calls({"nve.capability", "capability", "nrq_nve_capability"}))
+      return "capability";
+    if (any_calls({"nve.provenance", "provenance", "nrq_nve_provenance"}))
+      return "provenance";
+    if (any_calls({"nve.policy", "policy", "nrq_nve_policy"}))
+      return "policy";
+    if (any_calls({"nve.trust_boundary", "trust_boundary",
+                   "nrq_nve_trust_boundary"}))
+      return "trust_boundary";
+    if (any_calls({"nve.deadline_ok", "deadline_ok", "nrq_nve_deadline_ok",
+                   "nve.guard_budget_ok", "guard_budget_ok",
+                   "nrq_nve_guard_budget_ok", "nve.remaining_guards",
+                   "remaining_guards", "nrq_nve_remaining_guards",
+                   "nve.remaining_ms", "remaining_ms",
+                   "nrq_nve_remaining_ms"}))
+      return "resource_limit";
+    return "runtime_guard";
+  }
+
   Obligation make_obligation(AnalysisContext& ctx, const VerifyClause& clause) {
     FunctionVerification& verification =
         ctx.program->verification_for_or_create(ctx.symbol, ctx.name);
@@ -3629,6 +3695,23 @@ struct StaticVerifier::Impl {
                                      const VerifyClause& clause,
                                      const std::string& construct) {
     Obligation obligation = make_obligation(ctx, clause);
+    if (clause.mode != VerifyMode::Static) {
+      obligation.state = ProofState::RuntimeEnforced;
+      obligation.failure_category = runtime_failure_category(clause);
+      obligation.rule = "runtime_guard";
+      obligation.inferred = "not statically analyzed";
+      obligation.explanation =
+          "static analysis does not model the enclosing '" + construct +
+          "' construct; the runtime/hybrid clause is enforced by a mandatory "
+          "runtime guard at its clause point";
+      obligation.guidance =
+          "the guard fails closed with NRQ3061 at execution; move the clause "
+          "into analyzed control flow to eliminate the runtime check";
+      obligation.reachable = true;
+      ctx.program->verification_for_or_create(ctx.symbol, ctx.name)
+          .obligations.push_back(std::move(obligation));
+      return;
+    }
     obligation.state = ProofState::Unsupported;
     obligation.failure_category = "unsupported_statement";
     obligation.rule = "unsupported_context";
@@ -3975,7 +4058,7 @@ struct StaticVerifier::Impl {
       ProofOutcome outcome =
           prove_clause_condition(clause, *clause.condition, state, ctx);
       bool assumed_precondition = false;
-      if (top_level_precondition &&
+      if (clause.mode == VerifyMode::Static && top_level_precondition &&
           outcome.state == ProofState::Unproven) {
         assumed_precondition = true;
         const std::string detail = outcome.explanation;
@@ -3990,6 +4073,25 @@ struct StaticVerifier::Impl {
             "function's entry assumptions; NVE never counts an assumption as "
             "a proof";
       }
+      if (clause.mode != VerifyMode::Static &&
+          (outcome.state == ProofState::Unproven ||
+           outcome.state == ProofState::Unsupported)) {
+        const std::string static_category = outcome.category.empty()
+                                                ? proof_state_name(outcome.state)
+                                                : outcome.category;
+        outcome.state = ProofState::RuntimeEnforced;
+        outcome.category = runtime_failure_category(clause);
+        outcome.rule = "runtime_guard";
+        outcome.inferred = "static proof unavailable";
+        outcome.explanation =
+            "static analysis did not establish this clause (" +
+            static_category +
+            "); the runtime/hybrid mode emits a mandatory guard at this "
+            "clause point that fails closed with NRQ3061";
+        outcome.guidance =
+            "the guard remains mandatory at execution; strengthen static "
+            "facts or remove side-effecting policy calls to eliminate it";
+      }
       Obligation obligation = make_obligation(ctx, clause);
       fill_obligation_from_outcome(obligation, outcome, true, &ctx);
       if (assumed_precondition) {
@@ -4000,7 +4102,8 @@ struct StaticVerifier::Impl {
       FunctionVerification& verification =
           ctx.program->verification_for_or_create(ctx.symbol, ctx.name);
       verification.obligations.push_back(obligation);
-      if (outcome.state == ProofState::Proven || assumed_precondition) {
+      if (outcome.state == ProofState::Proven || assumed_precondition ||
+          outcome.state == ProofState::RuntimeEnforced) {
         refine_contract_condition(
             *clause.condition, clause.kind != VerifyClauseKind::Reject, state,
             ctx);
@@ -4030,7 +4133,8 @@ struct StaticVerifier::Impl {
           }
         }
       }
-      if (outcome.state != ProofState::Proven && !assumed_precondition)
+      if (outcome.state != ProofState::Proven &&
+          outcome.state != ProofState::RuntimeEnforced && !assumed_precondition)
         report_failure(obligation);
     }
   }
