@@ -1,0 +1,11 @@
+import env;
+
+@requires("env.read")
+int function read_home() {
+    let r = exists("HOME");
+    return 0;
+}
+
+int function main() {
+    return read_home();
+}
