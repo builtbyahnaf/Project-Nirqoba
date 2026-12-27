@@ -1,0 +1,15 @@
+// Allocation capacity is statically known, so an unknown index on an
+// allocated pointer is guarded against that capacity.
+int function read_slot(int index) {
+    verify runtime { assert 1 == 1; }
+    var ptr int p = memory.allocate<int>(32);
+    p[3] = 42;
+    int v = p[index];
+    memory.deallocate(p);
+    return v;
+}
+
+int function main() {
+    print(read_slot(3));
+    return 0;
+}
