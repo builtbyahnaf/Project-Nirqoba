@@ -1,0 +1,11 @@
+int function check(int value) {
+    verify runtime { assert value > 0; }
+    return value;
+}
+
+int function main() {
+    print("before");
+    print(check(0));
+    print("after");
+    return 0;
+}

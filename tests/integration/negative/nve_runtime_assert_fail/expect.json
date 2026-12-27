@@ -1,0 +1,23 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 70,
+  "expect_stdout_contains": [
+    "before"
+  ],
+  "expect_stdout_not_contains": [
+    "after",
+    "0"
+  ],
+  "expect_stderr_contains": [
+    "NVE runtime violation: code=NRQ3061",
+    "kind=assert",
+    "category=runtime_guard",
+    "obligation=nve-",
+    "condition=\"value > 0\"",
+    "function=check",
+    "context=\"entry\"",
+    "location=",
+    "nve_runtime_assert_fail",
+    "main.nrqba:2:29"
+  ]
+}
