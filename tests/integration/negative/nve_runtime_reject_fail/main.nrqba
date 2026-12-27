@@ -1,5 +1,6 @@
 int function check(int value) {
     verify runtime { reject value < 0; }
+    print("FORBIDDEN_OPERATION");
     return value;
 }
 

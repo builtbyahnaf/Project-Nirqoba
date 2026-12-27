@@ -1,11 +1,23 @@
 {
   "mode": "build_and_run",
-  "expect_exit": 70,
-  "expect_stderr_contains": [
-    "NVE runtime violation: code=NRQ3061",
+  "expect_exit": 0,
+  "expect_stdout": "0\n",
+  "expect_stdout_not_contains": [
+    "-2",
+    "FORBIDDEN_OPERATION"
+  ],
+  "expect_stderr": "NRQ_NVE: Operation rejected.\n",
+  "expect_stderr_not_contains": [
+    "NRQ3061",
+    "NVE runtime violation",
     "kind=reject",
-    "category=runtime_guard",
-    "obligation=nve-",
-    "condition=\"value < 0\""
+    "category=",
+    "obligation=",
+    "condition=",
+    "location=",
+    "function=",
+    "context=",
+    "value < 0",
+    "main.nrqba"
   ]
 }

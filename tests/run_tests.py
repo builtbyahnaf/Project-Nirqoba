@@ -25,7 +25,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 ALLOWED_EXPECT_KEYS = {
     "mode", "platforms", "expect_exit", "expect_program_exit", "expect_stdout",
     "expect_stdout_contains", "expect_stdout_not_contains", "expect_stderr_contains",
-    "expect_stderr_not_contains", "expect_error_code", "expect_stdout_index_order",
+    "expect_stderr_not_contains", "expect_stderr", "expect_stderr_counts",
+    "expect_error_code", "expect_stdout_index_order",
     "expect_ir_contains", "expect_ir_not_contains", "expect_ir_counts",
     "expect_optimized_ir_contains", "expect_optimized_ir_not_contains",
     "expect_optimized_ir_counts", "expect_asm_contains", "expect_asm_not_contains",
@@ -980,6 +981,21 @@ def run_case_with_spec(case_dir, compiler_exe, temp_dir, spec):
     for needle in expected_stderr_not_contains:
         if needle in err:
             return False, f"Stderr unexpectedly contains '{needle}'.\nGot:\n{err}"
+    expected_stderr = spec.get("expect_stderr", None)
+    if expected_stderr is not None:
+        normalized_err = err.replace("\r\n", "\n")
+        normalized_exp = expected_stderr.replace("\r\n", "\n")
+        if normalized_err != normalized_exp:
+            return False, (
+                f"Stderr mismatch.\nExpected:\n{normalized_exp}\nGot:\n{normalized_err}"
+            )
+    for needle, expected in spec.get("expect_stderr_counts", {}).items():
+        actual = err.count(needle)
+        if actual != expected:
+            return False, (
+                f"Stderr contains '{needle}' {actual} time(s), expected {expected}.\n"
+                f"Got:\n{err}"
+            )
 
     # Special check for MLIR proof
     expect_mlir = case_dir / "expect.mlir"

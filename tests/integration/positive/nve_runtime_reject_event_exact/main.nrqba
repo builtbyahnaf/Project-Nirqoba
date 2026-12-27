@@ -1,0 +1,10 @@
+int function check(int value) {
+    reject runtime { forbid value < 0; }
+    return value;
+}
+
+int function main() {
+    print(check(-5));
+    print(check(7));
+    return 0;
+}

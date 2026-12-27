@@ -1,0 +1,20 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "0\n7\n",
+  "expect_stderr": "NRQ_NVE: Operation rejected.\n",
+  "expect_stderr_not_contains": [
+    "NRQ3061",
+    "NVE runtime violation",
+    "kind=reject",
+    "category=",
+    "obligation=",
+    "condition=",
+    "location=",
+    "function=",
+    "context=",
+    "value < 0",
+    "-5",
+    "main.nrqba"
+  ]
+}
