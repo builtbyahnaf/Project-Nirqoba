@@ -1,0 +1,17 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3063",
+  "expect_stderr_contains": [
+    "error[NRQ3063]",
+    "function 'mid' performs 'call to 'leaf'' requiring capability 'env.read'",
+    "does not declare '@requires(\"env.read\")'"
+  ],
+  "expect_stderr_not_contains": [
+    "function 'top' performs",
+    "function 'leaf' performs"
+  ]
+}
