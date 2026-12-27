@@ -1,0 +1,14 @@
+{
+  "mode": "check",
+  "args": ["--ignore-warnings"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3051",
+  "expect_stderr_contains": [
+    "error[NRQ3051]",
+    "obligation",
+    "contradicted"
+  ],
+  "expect_stderr_not_contains": [
+    "warning["
+  ]
+}
