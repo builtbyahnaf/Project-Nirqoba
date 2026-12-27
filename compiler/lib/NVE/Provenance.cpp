@@ -798,7 +798,9 @@ std::unordered_map<std::string, Contract> build_contracts() {
     add(name, source_contract(Origin::ProcessOutput));
   }
   for (const char* name : {"process.Process_write_stdin",
-                           "process.Process_write_stdin_text"}) {
+                           "process.Process_write_stdin_text",
+                           "process.Process_write_stdin_timeout",
+                           "process.Process_write_stdin_text_timeout"}) {
     Contract c = constant_contract();
     sink(c, 0, Context::SecretDisclosure);
     sink(c, 1, Context::SecretDisclosure);
@@ -869,6 +871,7 @@ std::unordered_map<std::string, Contract> build_contracts() {
   add("env.args", source_contract(Origin::Environment));
   add("env.entries", source_contract(Origin::Environment));
   add("env.var", source_contract(Origin::Environment));
+  add("env.get", source_contract(Origin::Environment));
   add_constant("env.exists");
   {
     Contract c = constant_contract();
@@ -915,12 +918,20 @@ std::unordered_map<std::string, Contract> build_contracts() {
     add("http.Request_set_body_file", c);
   }
   for (const char* name : {"http.Request_set_body_text",
-                           "http.Request_set_body_bytes",
-                           "http.Request_add_query",
+                           "http.Request_set_body_bytes"}) {
+    Contract c = constant_contract();
+    mutate(c, -1, 0, MutationSpec::Kind::Append);
+    add(name, c);
+  }
+  for (const char* name : {"http.Request_add_query",
                            "http.Request_set_header",
                            "http.Request_add_header"}) {
     Contract c = constant_contract();
+    // Header and query helpers take (name, value); track both arguments so a
+    // classified name or value is carried into the Request and checked at
+    // http.send/open.
     mutate(c, -1, 0, MutationSpec::Kind::Append);
+    mutate(c, -1, 1, MutationSpec::Kind::Append);
     add(name, c);
   }
   add_constant("http.Request_set_follow_redirects");
@@ -928,8 +939,12 @@ std::unordered_map<std::string, Contract> build_contracts() {
   add_constant("http.Request_set_limits");
   add_constant("http.Request_set_timeouts");
   add_constant("http.Headers_create");
-  add_constant("http.Headers_add");
-  add_constant("http.Headers_set");
+  for (const char* name : {"http.Headers_add", "http.Headers_set"}) {
+    Contract c = constant_contract();
+    mutate(c, -1, 0, MutationSpec::Kind::Append);
+    mutate(c, -1, 1, MutationSpec::Kind::Append);
+    add(name, c);
+  }
   add_constant("http.Client_create");
   add_constant("http.Client_create_with_custom_ca");
   add_constant("http.Client_close");
@@ -1019,6 +1034,13 @@ std::unordered_map<std::string, Contract> build_contracts() {
   for (const char* name : {"tls.TlsStream_read",
                            "tls.TlsStream_read_with_timeout"}) {
     add(name, source_contract(Origin::NetworkInput));
+  }
+  for (const char* name : {"tls.TlsStream_write",
+                           "tls.TlsStream_write_with_timeout",
+                           "tls.TlsStream_write_text"}) {
+    Contract c = constant_contract();
+    sink(c, 0, Context::SecretDisclosure);
+    add(name, c);
   }
 
   // JSON serialization and accessors. The parser entry points treat their
@@ -1368,7 +1390,7 @@ std::unordered_map<std::string, Contract> build_contracts() {
   add_constant("time.now_ms");
   add_constant("time.monotonic_ms");
   for (const char* name : {"print", "println", "io.write_stdout",
-                           "io.write_stderr"}) {
+                           "io.write_stderr", "terminal.Terminal_write_ansi"}) {
     Contract c = constant_contract();
     sink(c, 0, Context::SecretDisclosure);
     add(name, c);

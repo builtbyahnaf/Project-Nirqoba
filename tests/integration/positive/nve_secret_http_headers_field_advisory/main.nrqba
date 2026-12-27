@@ -1,0 +1,20 @@
+import secret;
+import http;
+import result;
+
+int function main() {
+    let result.Result<http.Request, http.HttpError> made =
+        request_create("GET", "http://127.0.0.1:1/submit");
+    switch (made) {
+        case Result.Ok(http.Request req): {
+            var http.Request request = req;
+            let result.Result<bool, http.HttpError> h =
+                request.headers.set("Authorization", classify("Bearer" + "-secret"));
+            let http.Client client = Client.create();
+            let result.Result<http.Response, http.HttpError> resp =
+                client.send(&request);
+        }
+        case Result.Err(http.HttpError e): { }
+    }
+    return 0;
+}

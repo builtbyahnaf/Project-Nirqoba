@@ -1,0 +1,13 @@
+import secret;
+import process;
+import result;
+
+void function leak(borrow ptr process.Process child) {
+    let string_owned token = classify("stdin-secret" + "-value");
+    let result.Result<process.StdinWrite, int> written =
+        (*child).write_stdin_text_timeout(token, 50);
+}
+
+int function main() {
+    return 0;
+}

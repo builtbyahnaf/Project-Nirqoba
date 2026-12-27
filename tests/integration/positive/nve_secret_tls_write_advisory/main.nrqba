@@ -1,0 +1,13 @@
+import secret;
+import tls;
+import result;
+
+void function leak(borrow ptr tls.TlsStream stream) {
+    let string_owned token = classify("tls-secret" + "-value");
+    let result.Result<int, tls.TlsError> written =
+        (*stream).write_text(token);
+}
+
+int function main() {
+    return 0;
+}

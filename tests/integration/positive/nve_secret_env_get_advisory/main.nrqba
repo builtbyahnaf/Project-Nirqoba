@@ -1,0 +1,5 @@
+int function main() {
+    var string token = env.get("APP_SECRET");
+    print(token);
+    return 0;
+}

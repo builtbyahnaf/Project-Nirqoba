@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "warning[NRQ4110]",
+    "sink 'tls.TlsStream_write_text'"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "NRQ3060"
+  ]
+}
