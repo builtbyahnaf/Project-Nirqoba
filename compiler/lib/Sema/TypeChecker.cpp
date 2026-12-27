@@ -7726,6 +7726,21 @@ void TypeChecker::check_verify(VerifyStmt& statement) {
     return false;
   };
   for (VerifyClause& clause : statement.clauses()) {
+    clause.mode = statement.mode();
+    if (statement.mode() != VerifyMode::Static &&
+        clause.kind != VerifyClauseKind::Require &&
+        clause.kind != VerifyClauseKind::Assert &&
+        clause.kind != VerifyClauseKind::Reject) {
+      diagnostics_.error(
+          diag::kUnsupportedVerifyMode, clause.location,
+          std::string("'") +
+              (clause.kind == VerifyClauseKind::Ensure ? "ensure"
+                                                       : "invariant") +
+              "' is only supported in static NVE mode; runtime and hybrid "
+              "verification blocks accept 'require', 'assert', and 'reject' "
+              "clauses (standalone 'reject' uses 'forbid')");
+      continue;
+    }
     bool placement_ok = true;
     if (clause.kind == VerifyClauseKind::Require ||
         clause.kind == VerifyClauseKind::Assert ||
