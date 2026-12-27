@@ -1,0 +1,10 @@
+import secret;
+
+int function main() {
+    var string_owned token = classify("closure-secret" + "-value");
+    let show = fn () -> void {
+        print(token);
+    };
+    show();
+    return 0;
+}
