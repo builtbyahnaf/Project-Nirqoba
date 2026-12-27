@@ -3,7 +3,7 @@
   "expect_exit": 0,
   "expect_stdout": "4\n",
   "expect_ir_contains": [
-    "nrq_nve_guard",
+    "nrq_nve_reject_guard",
     "runtime_enforced"
   ],
   "expect_stderr_not_contains": [
