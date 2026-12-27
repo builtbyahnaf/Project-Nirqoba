@@ -1395,7 +1395,7 @@ Build NVE to make strong verification practical without making it an unavoidable
 
 ---
 
-# 24. Implementation status (updated after 1.197-beta)
+# 24. Implementation status (updated after 1.202-beta)
 
 This section supersedes the historical `1.163-beta` status below. Earlier milestone reports remain historical records and must not be rewritten to imply that later features existed at those milestones.
 
@@ -1409,7 +1409,8 @@ This section supersedes the historical `1.163-beta` status below. Earlier milest
 - **Phase 8.1:** Memory safety integration completed in 1.189-beta. Report: `reports/nve-1.189-beta.md`. Commit range: `9f419ccd` to `daa69aab`; 44 conventional commits. Windows x64 qualification: RelWithDebInfo NVE unit 111/111, `nve_*` 248/248, `memory_model/` 167/167; Release NVE unit 111/111, `nve_*` 248/248; full regression 1,975 passed, 0 failed, 2 pre-existing PGO skips.
 - **1.193-beta verification policy and advisories:** Opt-in NVE policy with default `advisory`, CLI/manifest precedence and visible build summary; dedicated security warning catalog `NRQ4100`-`NRQ4109` with structured directive and limits; fixed runtime rejection event `NRQ_NVE: Operation rejected.`; NCA and Altair advisory integration contracts. Report: `reports/nve-1.193-beta.md`. Commit range: `daa69aab` through the `1.193-beta` release commit. Windows x64 qualification and measured benchmark results are recorded in that report; unmeasured configurations are not claimed.
 - **Phase 8.2 (1.197-beta):** Secret handling and sensitive memory implemented in `lib/std/secret.nrqba`, `Origin::Secret`/`Context::SecretDisclosure` provenance, reviewed disclosure boundaries with `NRQ4110`/`NRQ3060`, policy-independent `NRQ3062` guarantee, existing `memory.secure_allocate`/`secure_zero`/`secure_release` lifecycle and optimized zeroization survival; 32 `nve_secret_*` fixtures. Report: `reports/nve-1.197-beta.md`; commit range `ce1513f3` through the `1.197-beta` release commit. Windows x64 qualification and benchmark results are recorded in that report; Linux validation is deferred and unmeasured configurations are not claimed.
-- **Phase 8 remaining:** Capabilities and resource guarantees (8.3/8.4) are not implemented. Their integration points are recorded in `docs/nve/MEMORY_SAFETY_INTEGRATION.md`.
+- **Phase 8.3 (1.202-beta):** Capability security implemented as an opt-in second dimension of the Phase 6 provenance engine: `@capability` module ceilings, `@requires` function/method requirements, a reviewed standard-library operation catalog (`fs.read`, `fs.write`, `net.connect`, `net.listen`, `process.exec`, `env.read`, `env.write`, `db.access`, `secret.declassify`, `dynamic.code`, `ffi.call`), compile-time `Capability` tokens in `lib/std/capability.nrqba` (`acquire`/`use`/`attenuate`/`revoke`), authorization and declaration checks across functions, returns, parameters, aggregates, containers, aliases, closures, generics, cross-module calls and FFI, conservative `call.unknown`/`ffi.call`, and `NRQ4111` advisory / `NRQ3063` enforce diagnostics. Compile-time only: no keyword, metadata, guard or runtime cost, explicit `verify runtime { assert capability(...); }` guards remain unchanged through the existing ABI/allow-list and survive optimization/LTO. Report: `reports/nve-1.202-beta.md`; starting commit `5c3c2294` (design committed at `9c826826`) through the `1.202-beta` release commit. Windows x64 qualification is recorded in that report; Linux validation is deferred and no sandbox/universal-security claim is made. 6 `NveCapability` unit tests and 37 `nve_capability_*` fixtures (11 positive, 26 negative).
+- **Phase 8 remaining:** Resource guarantees (8.4: `budget`/`deadline`/`tmr<T>`, full resource lifetime accounting) are not implemented. Integration points are recorded in `docs/nve/MEMORY_SAFETY_INTEGRATION.md`.
 
 ## 1.189-beta limitations
 
@@ -1437,7 +1438,24 @@ This section supersedes the historical `1.163-beta` status below. Earlier milest
 - Capabilities and resource guarantees (Phases 8.3/8.4) remain future opt-in work; NCA and Altair implementations remain separate repositories and are not claimed complete.
 - Benchmarks in `reports/nve-1.197-beta.md` cover only the measured Windows x64 single-host configurations; they are not universal overhead or zeroization-cost claims.
 
-## Immediate next steps after 1.197-beta
+## 1.202-beta limitations
+
+- Debug is unsupported by design due to the pinned Release-CRT MLIR SDK.
+- Native Linux qualification is deferred in `TODO_FOR_LINUX.md`; only Windows x64 is validated for `1.202-beta`.
+- Capability security is a compile-time declaration and data-flow model for modeled standard-library operations and explicit annotations; it is not an OS sandbox, runtime taint tracker, unforgeable-token system or security proof. Tokens have a trivial runtime representation and copying a token copies authority in the model.
+- Standard-library functions outside the reviewed catalog are assumed pure by trust in the shipped standard library; custom FFI is covered only as `ffi.call`, and unresolved indirect calls require `call.unknown`. Ceilings and requirements are declaration-level with no per-call-site narrowing beyond token attenuation/revocation, no global permission registry, no deploy-time revocation registry and no cross-process delegation.
+- Runtime enforcement remains limited to explicit `verify` clauses and the existing fail-closed environment allow-list; `verify hybrid` capability predicates keep the existing conservative dynamic treatment.
+- Resource guarantees (Phase 8.4) remain future opt-in work; NCA and Altair implementations remain separate repositories and are not claimed complete.
+- No capability-specific benchmark was added because the pass is compile-time-only and opt-in; zero `nrq_nve` IR and zero capability diagnostics for ordinary code are fixture-verified, and no single-host compile-time delta is claimed.
+
+## Immediate next steps after 1.202-beta
+
+1. Implement the NCA and Altair advisory/secret integration contracts in their respective repositories without claiming them from compiler tests.
+2. Complete native Linux qualification before claiming Linux support.
+3. Implement remaining Phase 8 work (resources/`budget`/`deadline`/`tmr<T>` and full resource lifetime accounting) as opt-in capabilities preserving the documented opt-in policy and advisory contracts.
+4. Extend benchmarks to additional configurations and platforms where measured; do not generalize single-host numbers.
+
+## Historical immediate next steps after 1.197-beta
 
 1. Implement the NCA and Altair advisory/secret integration contracts in their respective repositories without claiming them from compiler tests.
 2. Complete native Linux qualification before claiming Linux support.
@@ -1455,5 +1473,5 @@ This section supersedes the historical `1.163-beta` status below. Earlier milest
 
 ## Historical status note
 
-The original implementation status from `1.163-beta` is retained in the repository's milestone reports and version history. Do not use that historical status as the current implementation baseline. The latest reported baseline in this roadmap is 1.197-beta; confirm the actual checked-out branch and repository state before making further claims.
+The original implementation status from `1.163-beta` is retained in the repository's milestone reports and version history. Do not use that historical status as the current implementation baseline. The latest reported baseline in this roadmap is 1.202-beta; confirm the actual checked-out branch and repository state before making further claims.
 
