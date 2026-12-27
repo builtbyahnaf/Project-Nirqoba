@@ -1,0 +1,6 @@
+import guard_checks;
+
+int function main() {
+    print(guard_checks.guarded(0));
+    return 0;
+}

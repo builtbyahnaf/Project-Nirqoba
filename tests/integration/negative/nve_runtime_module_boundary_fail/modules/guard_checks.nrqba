@@ -1,0 +1,6 @@
+module guard_checks;
+
+public int function guarded(int value) {
+    verify runtime { assert value > 0; }
+    return value;
+}

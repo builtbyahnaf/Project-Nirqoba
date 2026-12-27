@@ -1,0 +1,14 @@
+{
+  "mode": "build_and_run",
+  "module_paths": [
+    "modules"
+  ],
+  "expect_exit": 70,
+  "expect_stderr_contains": [
+    "NVE runtime violation: code=NRQ3061",
+    "category=runtime_guard",
+    "obligation=nve-",
+    "condition=\"value > 0\"",
+    "guard_checks.nrqba"
+  ]
+}
