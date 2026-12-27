@@ -108,3 +108,33 @@ python benchmarks/nve/run_benchmark.py `
 
 The script exits non-zero if a compiler is missing, a workload fails, or it is
 run on a non-Windows host (peak working-set counters are Windows-specific).
+
+## NVE Phase 8.1 memory safety benchmark (`1.189-beta`)
+
+`run_memory_benchmark.py` measures three memory-access programs under `-O2`
+with 1,000,000 loop iterations (median of 7 timed runs after one warmup):
+
+1. **unverified** — a function returning a constant index into a fixed array
+   with no `verify` clause, so no NVE memory analysis runs and no guard exists.
+2. **statically_proven** — the same body inside a `verify runtime` function.
+   The constant index is proven in bounds, `runtime_enforced=0`, no guard is
+   emitted, and executable size and runtime are compared with unverified.
+3. **runtime_guarded** — the same body indexed by an unknown parameter. The
+   bounds obligation becomes `runtime_enforced`, one `nrq_nve_guard` call is
+   bound to the indexed access, and the guard executes on every call.
+
+For each program the script records the `NIRQOBA_MEMORY_STATS=1` check line
+(functions analysed, obligations generated, runtime-enforced count), optimized
+IR guard call sites and declarations, executable size, compile wall time, run
+wall time, and peak working set. The measured record is
+`results-memory-1.189-beta.json`; it is a single-host relative comparison, not
+a portable performance guarantee. The statically proven path records
+`executable_bytes_delta=0` and zero guard call sites versus unverified, while
+the guarded path adds one guard call site and a 7,168-byte executable
+difference on Windows x64.
+
+```powershell
+python benchmarks/nve/run_memory_benchmark.py `
+  --compiler build\msvc-dev\bin\nirqoba.exe `
+  --output benchmarks/nve/results-memory-1.189-beta.json --runs 7
+```
