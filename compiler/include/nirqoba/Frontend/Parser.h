@@ -93,7 +93,16 @@ class Parser {
     bool cfg_guarded = false;
     bool is_static = false;
     std::string predicates;
+    std::vector<std::string> requires_capabilities;
+    bool has_requires_annotation = false;
+    SourceLocation requires_location;
   };
+  // Parses '@capability(...)' or '@requires(...)' starting at the '@'. The
+  // arguments must be string literals; an empty list or non-string argument is
+  // a diagnostic. Names are deduplicated into out_names.
+  bool parse_capability_name_annotation(const char* annotation_name,
+                                        std::vector<std::string>& out_names,
+                                        SourceLocation& out_location);
   // Parses member annotations up to the first token that starts the member
   // itself. `allow_static` accepts `static` before a class method, and
   // `allow_visibility` accepts `public`/`private`. Returns false only when a

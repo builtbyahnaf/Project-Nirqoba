@@ -2571,6 +2571,24 @@ unique_ptr<Program> Parser::parse_program() {
   bool seen_declaration = false;
   bool seen_import = false;
   while (!check(TokenKind::EndOfFile)) {
+    // NVE Phase 8.3: '@capability(...)' declares the source file's authority
+    // ceiling. It is accepted before the module declaration, imports and the
+    // first declaration, and rejected once declarations have begun.
+    if (check(TokenKind::At) && peek(1).kind == TokenKind::Identifier &&
+        peek(1).text == "capability" && peek(2).kind == TokenKind::LParen) {
+      vector<string> module_capabilities;
+      SourceLocation module_capability_location;
+      const bool parsed = parse_capability_name_annotation(
+          "capability", module_capabilities, module_capability_location);
+      if (seen_declaration) {
+        error_at(peek(), diag::kUnexpectedToken,
+                 "'@capability(...)' must appear before the first declaration");
+      } else if (parsed) {
+        program->add_capability_ceiling(module_capabilities,
+                                        module_capability_location);
+      }
+      continue;
+    }
     if (check(TokenKind::KwModule)) {
       auto mod = parse_module();
       if (mod) {
@@ -2591,6 +2609,20 @@ unique_ptr<Program> Parser::parse_program() {
     bool cfg_active = true;
     bool cfg_guarded = false;
     string cfg_predicates;
+    vector<string> requires_names;
+    bool has_requires_annotation = false;
+    SourceLocation requires_location;
+    auto apply_requires = [&](FunctionDecl& function) {
+      if (has_requires_annotation) {
+        function.set_requires_capabilities(requires_names, requires_location);
+      }
+    };
+    auto reject_requires_outside_function = [&]() {
+      if (has_requires_annotation) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a function declaration after '@requires(...)'");
+      }
+    };
     // Visibility and annotations (`@cfg`, `@repr(C)`) may appear in any order
     // before an import or a declaration. Every `@cfg` is parsed and evaluated
     // even after an earlier one failed, so all predicates are validated.
@@ -2613,6 +2645,22 @@ unique_ptr<Program> Parser::parse_program() {
           cfg_predicates += rendered;
           continue;
         }
+        if (peek(1).kind == TokenKind::Identifier && peek(1).text == "requires" &&
+            peek(2).kind == TokenKind::LParen) {
+          advance();  // '@'
+          vector<string> names;
+          SourceLocation location;
+          parse_capability_name_annotation("requires", names, location);
+          has_requires_annotation = true;
+          if (!requires_location.is_valid()) requires_location = location;
+          for (const string& name : names) {
+            if (std::find(requires_names.begin(), requires_names.end(), name) ==
+                requires_names.end()) {
+              requires_names.push_back(name);
+            }
+          }
+          continue;
+        }
         advance();  // '@'
         if (check(TokenKind::Identifier) && peek().text == "repr" &&
             peek(1).kind == TokenKind::LParen) {
@@ -2630,7 +2678,7 @@ unique_ptr<Program> Parser::parse_program() {
           continue;
         }
         error_at(peek(), diag::kExpectedToken,
-                 "expected 'repr(C)' or 'cfg(...)' after '@'");
+                 "expected 'repr(C)', 'cfg(...)' or 'requires(...)' after '@'");
         continue;
       }
       break;
@@ -2639,6 +2687,7 @@ unique_ptr<Program> Parser::parse_program() {
     // `@cfg(...) import name;`: an excluded import is parsed for syntax but
     // never added to the program, so the resolver never loads its module.
     if (check(TokenKind::KwImport)) {
+      reject_requires_outside_function();
       auto imp = parse_import();
       if (imp) {
         if (seen_declaration) {
@@ -2660,6 +2709,7 @@ unique_ptr<Program> Parser::parse_program() {
     // `static_assert(condition, "message");`: a module-scope compile-time check.
     if (check(TokenKind::Identifier) && peek().text == "static_assert" &&
         peek(1).kind == TokenKind::LParen) {
+      reject_requires_outside_function();
       seen_declaration = true;
       const Token assert_tok = advance();
       advance();  // '('
@@ -2699,6 +2749,7 @@ unique_ptr<Program> Parser::parse_program() {
           parse_function(vis, /*external=*/false, /*prototype=*/false,
                          /*member=*/false, /*comptime=*/true);
       if (function) {
+        apply_requires(*function);
         if (!cfg_active) {
           record_excluded_declaration(*program, "comptime function",
                                       function->name(), function->location(),
@@ -2722,6 +2773,7 @@ unique_ptr<Program> Parser::parse_program() {
       const size_t before = position_;
       unique_ptr<FunctionDecl> function = parse_function(vis, /*external=*/true);
       if (function) {
+        apply_requires(*function);
         if (!cfg_active) {
           record_excluded_declaration(*program, "extern function",
                                       function->name(), function->location(),
@@ -2743,6 +2795,7 @@ unique_ptr<Program> Parser::parse_program() {
     // are still reported) but is not added to the program and registers no
     // parser state that later declarations could observe.
     if (check(TokenKind::KwStruct)) {
+      reject_requires_outside_function();
       seen_declaration = true;
       unique_ptr<StructDecl> s = parse_struct(vis, repr_c, program.get());
       if (s) {
@@ -2758,11 +2811,13 @@ unique_ptr<Program> Parser::parse_program() {
       continue;
     }
     if (check(TokenKind::KwType)) {
+      reject_requires_outside_function();
       seen_declaration = true;
       parse_type_alias(vis, *program, cfg_active, cfg_guarded, cfg_predicates);
       continue;
     }
     if (check(TokenKind::KwEnum)) {
+      reject_requires_outside_function();
       seen_declaration = true;
       unique_ptr<EnumDecl> e = parse_enum(vis, *program);
       if (e) {
@@ -2778,6 +2833,7 @@ unique_ptr<Program> Parser::parse_program() {
       continue;
     }
     if (check(TokenKind::KwClass)) {
+      reject_requires_outside_function();
       seen_declaration = true;
       unique_ptr<ClassDecl> c = parse_class(vis, *program);
       if (c) {
@@ -2799,6 +2855,7 @@ unique_ptr<Program> Parser::parse_program() {
     if (check(TokenKind::Identifier) && peek().text == "impl" &&
         (peek(1).kind == TokenKind::Identifier ||
          peek(1).kind == TokenKind::Less)) {
+      reject_requires_outside_function();
       seen_declaration = true;
       unique_ptr<ImplDecl> impl = parse_impl(vis, *program);
       if (impl) {
@@ -2814,6 +2871,7 @@ unique_ptr<Program> Parser::parse_program() {
       continue;
     }
     if (check(TokenKind::KwTrait)) {
+      reject_requires_outside_function();
       seen_declaration = true;
       unique_ptr<TraitDecl> t = parse_trait(vis, *program);
       if (t) {
@@ -2829,6 +2887,7 @@ unique_ptr<Program> Parser::parse_program() {
       continue;
     }
     if (check(TokenKind::KwInterface)) {
+      reject_requires_outside_function();
       seen_declaration = true;
       unique_ptr<InterfaceDecl> i = parse_interface(vis, *program);
       if (i) {
@@ -2844,6 +2903,7 @@ unique_ptr<Program> Parser::parse_program() {
       continue;
     }
     if (check(TokenKind::KwConst)) {
+      reject_requires_outside_function();
       seen_declaration = true;
       unique_ptr<ConstDecl> c = parse_const(vis, cfg_active);
       if (c) {
@@ -2913,6 +2973,7 @@ unique_ptr<Program> Parser::parse_program() {
       const size_t before = position_;
       unique_ptr<FunctionDecl> function = parse_function(vis);
       if (function) {
+        apply_requires(*function);
         if (!cfg_active) {
           record_excluded_declaration(*program, "function", function->name(),
                                       function->location(), cfg_predicates);
@@ -3293,6 +3354,53 @@ void Parser::parse_generic_call_arguments(
   expect(TokenKind::Greater, "after generic call arguments");
 }
 
+bool Parser::parse_capability_name_annotation(
+    const char* annotation_name, std::vector<std::string>& out_names,
+    SourceLocation& out_location) {
+  const Token at = advance();  // '@'
+  if (check(TokenKind::Identifier)) advance();  // annotation name
+  out_location = at.location;
+  const std::string label = std::string("@") + annotation_name + "(...)";
+  if (!match(TokenKind::LParen)) {
+    error_at(peek(), diag::kExpectedToken,
+             "expected '(' after '@" + std::string(annotation_name) + "'");
+    return false;
+  }
+  bool ok = true;
+  if (check(TokenKind::RParen)) {
+    error_at(peek(), diag::kExpectedToken,
+             "expected at least one capability name in '" + label + "'");
+    advance();
+    return false;
+  }
+  while (!check(TokenKind::EndOfFile) && !check(TokenKind::RParen)) {
+    if (!check(TokenKind::StringLiteral)) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected a string literal capability name in '" + label + "'");
+      ok = false;
+      while (!check(TokenKind::Comma) && !check(TokenKind::RParen) &&
+             !check(TokenKind::EndOfFile)) {
+        advance();
+      }
+    } else {
+      const Token literal = advance();
+      const std::string& name = literal.string_value;
+      if (name.empty()) {
+        error_at(literal, diag::kExpectedToken,
+                 "capability names in '" + label + "' must not be empty");
+        ok = false;
+      } else if (std::find(out_names.begin(), out_names.end(), name) ==
+                 out_names.end()) {
+        out_names.push_back(name);
+      }
+    }
+    if (!match(TokenKind::Comma)) break;
+  }
+  expect(TokenKind::RParen,
+         "to close '@" + std::string(annotation_name) + "(...)'");
+  return ok;
+}
+
 bool Parser::parse_member_annotations(MemberAnnotations& annotations,
                                       bool allow_visibility, bool allow_static,
                                       const char* owner) {
@@ -3326,8 +3434,29 @@ bool Parser::parse_member_annotations(MemberAnnotations& annotations,
         annotations.predicates += rendered;
         continue;
       }
+      if (peek(1).kind == TokenKind::Identifier && peek(1).text == "requires" &&
+          peek(2).kind == TokenKind::LParen) {
+        advance();  // '@'
+        vector<string> names;
+        SourceLocation location;
+        if (parse_capability_name_annotation("requires", names, location)) {
+          annotations.has_requires_annotation = true;
+          if (!annotations.requires_location.is_valid()) {
+            annotations.requires_location = location;
+          }
+          for (const string& name : names) {
+            if (std::find(annotations.requires_capabilities.begin(),
+                          annotations.requires_capabilities.end(),
+                          name) == annotations.requires_capabilities.end()) {
+              annotations.requires_capabilities.push_back(name);
+            }
+          }
+        }
+        continue;
+      }
       error_at(peek(), diag::kExpectedToken,
-               string("expected '@cfg(...)' before a member of ") + owner);
+               string("expected '@cfg(...)' or '@requires(...)' before a member of ") +
+                   owner);
       ok = false;
       // Consume the unsupported annotation so the member it guards is still
       // parsed, then excluded rather than turned into a cascade of errors.
@@ -3378,6 +3507,10 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c,
     if (!parse_member_annotations(annotations, /*allow_visibility=*/true,
                                   /*allow_static=*/false, "struct")) {
       annotations.cfg_active = false;
+    }
+    if (annotations.has_requires_annotation) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected a function declaration after '@requires(...)'");
     }
     // 17.1: fields use the same ownership qualifier grammar as parameters. `owned`
     // takes an optional resource domain; a borrowed field may also name one.
@@ -3472,6 +3605,10 @@ unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility, Program& program)
     if (!parse_member_annotations(annotations, /*allow_visibility=*/false,
                                   /*allow_static=*/false, "enum")) {
       annotations.cfg_active = false;
+    }
+    if (annotations.has_requires_annotation) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected a function declaration after '@requires(...)'");
     }
     if (!check(TokenKind::Identifier)) {
       error_at(peek(), diag::kExpectedToken,
@@ -3570,6 +3707,10 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility, Program& progra
           /*member=*/true);
       if (method) {
         method->set_static(is_static);
+        if (annotations.has_requires_annotation) {
+          method->set_requires_capabilities(annotations.requires_capabilities,
+                                            annotations.requires_location);
+        }
         if (!annotations.cfg_active) {
           record_excluded_declaration(program, "method",
                                       name.text + "." + method->name(),
@@ -3583,6 +3724,10 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility, Program& progra
         }
       }
     } else {
+      if (annotations.has_requires_annotation) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a function declaration after '@requires(...)'");
+      }
       if (is_static) {
         error_at(peek(), diag::kExpectedToken,
                  "expected 'function' after 'static' in the class body");
@@ -3636,6 +3781,10 @@ vector<unique_ptr<FunctionDecl>> Parser::parse_prototype_members(
     unique_ptr<FunctionDecl> signature =
         parse_function(Visibility::Public, /*external=*/false, /*prototype=*/true);
     if (signature) {
+      if (annotations.has_requires_annotation) {
+        signature->set_requires_capabilities(annotations.requires_capabilities,
+                                             annotations.requires_location);
+      }
       if (!annotations.cfg_active) {
         record_excluded_declaration(program, "method",
                                     qualified_owner + "." + signature->name(),
@@ -3765,6 +3914,10 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility, Program
       annotations.cfg_active = false;
     }
     if (check(TokenKind::KwType)) {
+      if (annotations.has_requires_annotation) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a function declaration after '@requires(...)'");
+      }
       const Token type_token = advance();  // 'type'
       if (!check(TokenKind::Identifier)) {
         error_at(peek(), diag::kExpectedToken,
@@ -3801,6 +3954,10 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility, Program
           Visibility::Public, /*external=*/false, /*prototype=*/true,
           /*member=*/true, /*comptime=*/false, /*allow_body=*/true);
       if (method) {
+        if (annotations.has_requires_annotation) {
+          method->set_requires_capabilities(annotations.requires_capabilities,
+                                            annotations.requires_location);
+        }
         if (!annotations.cfg_active) {
           record_excluded_declaration(program, "method",
                                       name.text + "." + method->name(),
@@ -3913,6 +4070,10 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility, Program& program)
       annotations.cfg_active = false;
     }
     if (check(TokenKind::KwType)) {
+      if (annotations.has_requires_annotation) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a function declaration after '@requires(...)'");
+      }
       const Token type_token = advance();  // 'type'
       if (!check(TokenKind::Identifier)) {
         error_at(peek(), diag::kExpectedToken,
@@ -3954,6 +4115,10 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility, Program& program)
           parse_function(Visibility::Public, /*external=*/false,
                          /*prototype=*/false, /*member=*/true);
       if (method) {
+        if (annotations.has_requires_annotation) {
+          method->set_requires_capabilities(annotations.requires_capabilities,
+                                            annotations.requires_location);
+        }
         if (!annotations.cfg_active) {
           record_excluded_declaration(program, "method",
                                       target_name.text + "." + method->name(),
