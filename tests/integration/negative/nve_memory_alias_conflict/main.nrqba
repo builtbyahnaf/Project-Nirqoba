@@ -1,0 +1,11 @@
+int function aliases() {
+    verify { assert 1 == 1; }
+    int x = 5;
+    var ptr int a = &x;
+    var ptr int b = &x;
+    return *a + *b;
+}
+
+int function main() {
+    return aliases();
+}

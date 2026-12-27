@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3051",
+  "expect_stderr_contains": [
+    "memory_aliasing obligation '&x' is contradicted",
+    "failure category: aliasing_violation",
+    "rule: alias_conflict",
+    "place=local:x"
+  ]
+}
