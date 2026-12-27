@@ -9,8 +9,10 @@ engine, plus the Phase 6 provenance and taint semantics introduced in
 `1.175-beta` was a compiler-correctness maintenance update, `1.178-beta` adds
 the compile-time provenance layer without changing Phase 5 rules, `1.181-beta`
 connects additional real standard-library APIs without changing the algebra,
-and `1.185-beta` adds explicit runtime/hybrid clause guards without changing
-static-mode rules.
+`1.185-beta` adds explicit runtime/hybrid clause guards without changing
+static-mode rules, and `1.189-beta` adds Phase 8.1 intraprocedural
+memory-safety verification over NVE-enabled functions (section 13) without
+changing prior static, provenance or clause-guard rules.
 
 NVE static mode remains a **strict static verification** system. Static
 contracts, invariants and rejection policies are checked at compile time and
@@ -850,78 +852,252 @@ snapshot is read once.
 
 ## 13. Memory safety semantics (Phase 8.1, `1.189-beta`)
 
-Phase 8.1 extends the verification pipeline with an intraprocedural,
-flow-sensitive memory-safety analysis over functions that already carry an NVE
-verification record. It reuses HMMM/CDMM ownership families and Sema's
-borrow/lifetime facts; it does not add a competing ownership model. The full
-rule tables, abstract state and integration points are in
-`docs/nve/MEMORY_SAFETY_INTEGRATION.md`.
+Phase 8.1 extends the verification pipeline with `nve::MemorySafetyVerifier`
+(`compiler/include/nirqoba/NVE/MemorySafety.h`,
+`compiler/lib/NVE/MemorySafety.cpp`), an intraprocedural, flow-sensitive
+memory-safety analysis over functions that already carry an NVE
+`FunctionVerification` record (functions containing at least one verify
+clause). It runs from `TypeChecker::run_static_verification` after
+`StaticVerifier` and `ProvenanceEngine`, only when no earlier diagnostic has
+failed. It reuses HMMM/CDMM ownership families (`ValueOwnership`) and Sema's
+borrow/lifetime facts without introducing a competing ownership model.
+Ordinary programs without verify clauses are not analysed and receive no new
+obligations, metadata or diagnostics. See
+`docs/nve/MEMORY_SAFETY_INTEGRATION.md` for the full integration inventory.
 
-### 13.1 Obligations
+### 13.1 Proof states and obligations
 
-| Kind | Proven when | Contradicted when | Unproven when | Unsupported when |
-|---|---|---|---|---|
-| `MemoryNullability` | pointer is non-null on this path | pointer is definitely null | pointer may be null; runtime-eligible in runtime/hybrid mode | not applicable |
-| `MemoryBounds` | constant index within known bound | constant index outside known bound | unknown index or unknown capacity; runtime-eligible only with known `static_bound >= 0` | not applicable |
-| `MemoryLifetime` | target object is live at the access; returned pointer outlives frame or is promoted | target is dead/out of scope; escaping borrow/raw pointer | no tracked origin or unknown liveness | pointer-capturing closure |
-| `MemoryOwnership` | move/borrow transfer is valid | use after move or invalid ownership transfer | unverified ownership source | pointer argument to external/unverified or indirect call; unsupported memory statement |
-| `MemoryAliasing` | new address has no other live pointer alias | another live non-moved pointer aliases the same place | unknown aliasing from havoced external calls stays unproven/rejected | not applicable |
-| `MemoryInitialization` | tracked field is initialized before read | tracked field read while uninitialized | not tracked -> no claim | not applicable |
-| `MemoryDeallocation` | release matches family and live object | double release, family mismatch, release of borrow/stack local | unknown pointer origin/family | not applicable |
-| `MemoryPermission` | write goes to mutable storage | write to read-only borrow or immutable binding | write permission unknown | not applicable |
+Phase 8.1 adds eight memory obligation kinds appended after the V4 24-field
+manifest layout in `NVE-MANIFEST-V5` (25 fields total, adding the
+`static_bound` field while preserving existing V4 record positions):
 
-Memory obligations have `contract_scope = "memory"`, `trust = Verified`, stable
-`contract_id` `nve-<fnv1a64>`, and optional `static_bound` (`-1` = unknown).
-Failure categories are `null_dereference`, `out_of_bounds`,
-`use_after_free`, `lifetime_unknown`, `unverified_call`,
-`aliasing_violation`, `uninitialized_read`, `double_free`,
-`release_family_mismatch`, `release_of_borrow`, `release_of_stack_local`,
-`write_to_readonly` and `permission_unknown` (plus related ownership
-categories). Diagnostics are `NRQ3051` (contradicted), `NRQ3050` (unproven)
-and `NRQ3052` (unsupported).
+| Manifest kind (`ObligationKind`) | Meaning | Failure category(s) |
+|---|---|---|
+| `memory_nullability` (`MemoryNullability`) | dereference or index requires a non-null pointer | `null_dereference` |
+| `memory_bounds` (`MemoryBounds`) | index is within fixed array length or known allocation capacity | `out_of_bounds` |
+| `memory_lifetime` (`MemoryLifetime`) | pointed-to object or borrow is live at access; returned pointers do not outlive storage | `use_after_free`, `lifetime_unknown`, `borrow_escape` |
+| `memory_ownership` (`MemoryOwnership`) | ownership/borrow transfer across calls and moves is valid | `unverified_call`, `use_after_move`, `ownership_violation` |
+| `memory_aliasing` (`MemoryAliasing`) | taking an address or writing through a pointer does not create a conflicting exclusive alias | `aliasing_violation` |
+| `memory_initialization` (`MemoryInitialization`) | tracked aggregate fields are initialized before read | `uninitialized_read` |
+| `memory_deallocation` (`MemoryDeallocation`) | release matches allocation family, is not duplicated, and does not release borrows or stack locals | `double_free`, `release_family_mismatch`, `release_of_borrow`, `release_of_stack_local` |
+| `memory_permission` (`MemoryPermission`) | writes go through mutable storage, not a read-only borrow or immutable binding | `write_to_readonly`, `permission_unknown` |
 
-### 13.2 Proof-state and runtime rule
+Memory obligations carry:
 
-Unknown aliasing, unknown lifetime, unknown bounds and unknown permissions are
-never treated as safe. `Unsupported` is a rejection. Only two cases become
-`RuntimeEnforced`, and only when the function has a `verify runtime` or
-`verify hybrid` block (or a non-static `VerifyStmt`): unproven
-`MemoryNullability`, and unproven `MemoryBounds` with `static_bound >= 0`.
-All other unproven/contradicted/unsupported memory obligations fail
-compilation. A runtime-enforced obligation carries rule `runtime_guard` and
-failure category `null_dereference` or `out_of_bounds`; it is not a proof.
+- `contract_scope = "memory"` and `trust = Verified`;
+- a stable `contract_id` of the form `nve-<fnv1a64>` derived from function
+  identity, obligation kind, source location and source text;
+- a control-flow context such as `entry`, `/if-then`, `/if-else`,
+  `/while-body` or `/for-body`; and
+- `static_bound`: the statically known element count for a bounds obligation,
+  or `-1` when unknown (default `-1`).
 
-At each protected dereference, index or pointer-member operation, TIR lowering
-emits the obligation markers and, for `RuntimeEnforced`, a
-`nve.runtime_guard` call bound to the same lowered operands:
-`pointer != null` for nullability, or `index >= 0 && index < static_bound` for
-bounds. The condition is evaluated once with the operation's own values; no
-side-effecting expression is evaluated twice. Failure uses the Phase 7
-`nrq_nve_guard` ABI, deterministic `NRQ3061` diagnostic, exit code 70 and no
-cleanup. A function is never silently compiled with an unbound runtime-enforced
-memory obligation. Static `verify` mode rejects even these cases with
-`NRQ3050`.
+Duplicate emissions for the same kind, location and source are merged, keeping
+the worst proof state and the maximum known `static_bound`.
 
-### 13.3 Scope and interaction with earlier checks
+Proof states reuse the five-state vocabulary from section 3:
 
-- Sema's tracked-binding, borrow-flow and lifetime checks run before NVE and
-  reject simple nullable dereference, use-after-move, use-after-free, double
-  free, uninitialized field reads, local-address returns and constant
-  fixed-array out-of-range indices. The memory verifier is an additional
-  obligation layer for the NVE-enabled subset; when Sema reports an error the
-  memory verifier does not run, so diagnostics are never masked.
-- External or unverified calls with pointer-like arguments are `Unsupported`
-  (`unverified_call`); verified-call return-borrow summaries propagate origin,
-  alias, capacity and nullability. Unknown indirect calls with pointer
-  arguments are `Unsupported`.
-- Unsupported constructs for memory analysis (destructuring, `switch`,
-  `match`, `goto`, `fallback`, `resolve`, `task_scope`, stream loops,
-  `timeout`, pointer-capturing closures) are rejected as `Unsupported` when
-  they carry memory operations; they are never approximated as safe.
-- `NIRQOBA_MEMORY_STATS=1` prints `NVE-MEMORY-STATS functions=... obligations=...
-  runtime_enforced=... elapsed_ms=...` to stderr for diagnostics and
-  benchmarks.
-- No claim is made for concurrency races, type punning, DMA/device memory,
-  inline assembly, universal erasure, termination or liveness. Secrets,
-  capabilities and full resource lifetimes remain outside Phase 8.1.
+| Situation | State | Diagnostic |
+|---|---|---|
+| analysis proves the condition | `Proven` | none; no guard emitted |
+| analysis establishes a definite violation | `Contradicted` | `NRQ3051` |
+| condition cannot be established and is not runtime-eligible | `Unproven` | `NRQ3050` |
+| construct or call is outside the verified memory model | `Unsupported` | `NRQ3052` |
+| unproven runtime-eligible obligation under `verify runtime` / `verify hybrid` | `RuntimeEnforced` | none at compile time; bound guard emitted |
+
+**Runtime/hybrid eligibility:** only two memory cases are eligible to become
+`RuntimeEnforced` when the function contains a `verify runtime` or
+`verify hybrid` statement (non-static `VerifyStmt`):
+
+1. unproven `memory_nullability` (guard `pointer != null`, category
+   `null_dereference`); and
+2. unproven `memory_bounds` with `static_bound >= 0` (guard
+   `index >= 0 && index < static_bound`, category `out_of_bounds`).
+
+In a static `verify` function, even unproven `memory_nullability` and
+`memory_bounds` fail compilation with `NRQ3050`. Every other unproven,
+contradicted or unsupported memory obligation remains a compile-time error in
+all modes. Unknown aliasing, unknown lifetime, unknown bounds and unknown
+permissions are never treated as safe.
+
+### 13.2 Abstract state and control flow
+
+The analyzer is flow-sensitive and intraprocedural over the typed AST. Its
+abstract state tracks:
+
+- `Tri { No, Maybe, Yes }` three-valued facts (nullability, liveness,
+  writability, move state);
+- a stack of lexical scopes mapping names to `Binding` records (type, pointer
+  flag, nullability, writability, alias place, target object, unknown-lifetime
+  flag, known capacity, allocation/release family, origin parameter, owned
+  pointer flag, borrow-parameter flag, move state, immutability, uninitialized
+  flag, initialized/uninitialized field sets, local-array flag);
+- tracked objects keyed `local:<name>`, `alloc:<N>` or `borrow:<name>` with
+  liveness and allocation family; and
+- a `terminated` flag so statements after a definite `return`, `break` or
+  `continue` are not analysed as reachable.
+
+Parameter seeding follows language ownership forms: borrowed parameters seed
+live `borrow:<name>` objects in the `borrowed` family; owned and shared
+parameters seed live `alloc:<N>` objects in their family; raw pointer
+parameters have unknown target lifetime. Local bindings leave scope at block
+exit (`leave_scope` kills their objects and drops their bindings).
+
+Control-flow rules:
+
+- **Branches:** `if`/`else` conditions refine null/non-null facts via
+  `x is nullptr`, `x is not nullptr`, equality/inequality with `nullptr`,
+  negation and short-circuit `&&`/`||`. At merge points, a branch join keeps a
+  target only when both sides agree, except that when one side is definitely
+  null the join adopts the other side's target identity so the non-null path's
+  lifetime remains usable while nullability joins to `Maybe`.
+- **Loops:** analysed conservatively; loop bodies run under joined state and
+  `do-while` uses two iterations.
+- **Block nesting:** recursion depth of nested blocks is capped at 48; deeper
+  blocks are reported as `Unsupported`.
+- **External and indirect calls:** calls to external or unverified functions
+  that receive pointer-like arguments emit `Unsupported` (`memory_ownership`,
+  `unverified_call`) and havoc pointer state so no stale proof survives.
+  Indirect calls with pointer-like arguments are likewise `Unsupported`.
+- **Statement and expression coverage:** analysed statements include blocks,
+  variable declarations (including `uninit` aggregates, fixed arrays and
+  allocation calls), assignments, compound assignments (havocing pointer
+  target state), `if`/`else`, `while`, `for`, `for-in`, `break`, `continue`,
+  `do-while`, `return`, expression statements and `verify` blocks
+  (synchronisation skipped). Destructuring declarations, `switch`, `match`,
+  `goto`, `fallback`, `resolve`, `task_scope`, stream loops and `timeout`
+  blocks are reported as `Unsupported` (`memory_ownership` when containing
+  memory operations) and havoc pointer state. Analysed expressions cover
+  literals, names, indexing, member access, calls, casts, conditional
+  expressions (both arms joined), short-circuit logical operators with literal
+  folding, unary address-of, dereference, struct/array/tuple literals,
+  closures, `readonly` and `old` wrappers; closures capturing pointers or
+  borrowed references are `Unsupported` (`memory_lifetime`,
+  `closure_pointer_capture`), and other unmodelled forms are `Unsupported`.
+
+### 13.3 Nullability, bounds, lifetime and aliasing
+
+- **Nullability:** a pointer binding is seeded `non_null = Yes` unless its
+  type or initializer is `nullptr`; assigning `nullptr` sets `non_null = No`;
+  unverified call results are `Maybe`. `check_pointer_access` maps non-null to
+  `Proven` (`non_null_pointer`), definitely null to `Contradicted`
+  (`null_pointer_dereference`), and unknown to `Unproven`
+  (`nullability_unknown`). Dereference nullability is checked for all
+  dereference forms, including conditional-expression operands (whereas Sema
+  rejects simple `*p` by `Name` earlier with `NRQ3015`). A `@Nullable` pointer
+  with known storage retains a proven lifetime, so runtime mode emits a
+  nullability guard with a proven lifetime marker rather than a lifetime error.
+- **Bounds:**
+  - Fixed arrays use `bound = array_length()`. A constant index in `[0, bound)`
+    is `Proven` (`constant_index_in_bounds`); out of range is `Contradicted`
+    (`constant_index_out_of_bounds`); an unknown index is `Unproven`
+    (`bounds_unknown_index`) with `static_bound = bound`.
+  - Allocated pointers use `bound = bytes / sizeof(element)` for a constant
+    byte count and known element type. Unknown capacity yields `Unproven`
+    (`bounds_unknown`) with `static_bound = -1` and is not runtime-eligible.
+  - Array views, owned arrays and other descriptor-backed storage without a
+    static element count yield `Unproven` (`bounds_runtime_capacity`) with
+    `static_bound = -1` and remain compile-time errors.
+  - Runtime bounds guards check both `index >= 0` and `index < static_bound`,
+    catching negative runtime indices as `out_of_bounds`.
+- **Lifetime:** address-of binds `local:<name>`; allocation creates a fresh
+  live `alloc:<N>`; borrowed parameters bind live `borrow:<name>`; verified
+  callees with `return_borrow_parameter` summaries propagate the argument's
+  target, alias, capacity, family and nullability. Live tracked targets are
+  `Proven` (`live_object`), dead/out-of-scope targets are `Contradicted`
+  (`use_after_free`, `access_to_dead_object`), unknown liveness is `Unproven`
+  (`lifetime_unknown`), and untracked origin is `Unproven`
+  (`unknown_pointer_origin`). Returning a pointer checks lifetime and
+  ownership: borrowed and raw pointers cannot escape (Sema also rejects), owned
+  returns require owning storage, and Sema-promoted local aggregates record
+  `Proven` (`implicit_promotion`). Non-pointer returns still evaluate their
+  return expression so nested dereferences and indexes are checked.
+- **Aliasing:** taking `&place` records `alias_of = place`. If another
+  non-moved pointer binding already aliases the same place, the address-of is
+  `Contradicted` (`memory_aliasing`, category `aliasing_violation`, rule
+  `alias_conflict`); otherwise it is `Proven` (`unique_alias`). Re-binding the
+  same target name does not conflict with itself. Unknown aliasing from
+  external calls havocs pointer state rather than assuming disjointness.
+
+### 13.4 Initialization, permission, deallocation and ownership
+
+- **Initialization:** `var T x = uninit` records uninitialized fields; field
+  assignment moves a field to the initialized set. Reading an uninitialized
+  tracked field is `Contradicted` (`memory_initialization`,
+  `uninitialized_read`, rule `read_uninitialized_field`); reading an
+  initialized tracked field is `Proven` (`initialized_field`).
+- **Permission:** writes check writability: `Proven` (`writable_access`),
+  `Contradicted` (`write_to_readonly`, rule `readonly_pointer_write`), or
+  `Unproven` (`permission_unknown`). Immutable bindings and read-only borrows
+  seed `writable = No`; ordinary mutable bindings and allocated storage are
+  writable.
+- **Deallocation:** release calls (`memory.deallocate`,
+  `memory.manual_release`, `memory.shared_release`, `memory.secure_release`)
+  check pointer family and liveness. Releasing a dead object is `Contradicted`
+  (`double_free` for raw deallocation, `double_release` for other families);
+  family mismatch is `Contradicted` (`release_family_mismatch`); releasing a
+  borrow or stack local is `Contradicted` (`release_of_borrow`,
+  `release_of_stack_local`). A valid release marks the tracked object dead so
+  subsequent accesses are contradicted.
+- **Ownership:** passing an owned pointer by name to an owning parameter moves
+  and invalidates the source binding; using a moved binding is `Contradicted`
+  (`memory_ownership`, `use_after_move`). Verified callees with
+  `return_borrow_parameter` summaries propagate origin; external or unverified
+  callees receiving pointer-like arguments emit `Unsupported`
+  (`memory_ownership`, `unverified_call`) and havoc pointer state. Indirect
+  calls with pointer-like arguments are `Unsupported`; closures capturing
+  pointers or borrows emit `Unsupported` (`memory_lifetime`,
+  `closure_pointer_capture`).
+- **Division of labour with Sema:** Sema runs before NVE and rejects classic
+  simple nullable dereference by `Name` (`NRQ3015`), use-after-free and double
+  free in tracked bindings (`NRQ3033`), deallocating a borrow or stack local,
+  constant fixed-array out-of-bounds indexing (`NRQ3026`), uninitialized field
+  reads and returning a local address, and passing borrowed pointers to FFI.
+  Any earlier diagnostic prevents the memory verifier from running, so Sema
+  errors are never masked by memory obligation diagnostics.
+
+### 13.5 Runtime guard binding and failure
+
+- TIR lowering (`compiler/lib/TIR/Builder.cpp`) emits one `VerifyObligation`
+  marker per memory obligation (preserving the one-to-one invariant) and binds
+  `RuntimeEnforced` memory obligations to hooks at:
+  - dereference read (`*p` rvalue) and dereference lvalue write;
+  - index read (`a[i]` rvalue) and index lvalue write (`a[i] = ...`); and
+  - member read through a pointer base (`p.field`) and pointer-member lvalue
+    write.
+  Non-runtime obligations without a dedicated hook emit metadata-only markers
+  immediately before the function's terminator.
+- Each guard shares the exact lowered pointer or index value used by the
+  protected operation, so side-effecting expressions are evaluated once with
+  no check-use gap for that operation. Bounds conjunction
+  (`index >= 0 && index < static_bound`) is emitted with
+  `tir.binary.bitwise_and` on boolean operands.
+- The guard call `@nve.runtime_guard(passed, message, contract_id,
+  failure_category)` lowers to the existing `nrq_nve_guard(i32, ptr, ptr, ptr)`
+  ABI, marked side-effecting, `nounwind`, non-`willreturn` and with
+  `nocapture` metadata arguments, using `null_dereference` or `out_of_bounds`
+  and the stable `contract_id`.
+- An unbound `RuntimeEnforced` memory obligation fails compilation with an
+  internal error rather than being silently dropped. Statically proven
+  obligations emit no guard call and no guard-related runtime site.
+- Runtime failure follows the Phase 7 contract: one deterministic `NRQ3061`
+  diagnostic on stderr, exit code 70, no user cleanup, and the existing
+  process-wide guard budget/deadline policy.
+- Setting `NIRQOBA_MEMORY_STATS=1` prints one deterministic stderr line:
+  `NVE-MEMORY-STATS functions=<n> obligations=<n> runtime_enforced=<n> elapsed_ms=<ms>`.
+- **Validation and scope note:** `1.189-beta` adds 9 unit tests
+  (`tests/unit/nve_memory_test.cpp`) and 17 integration fixtures
+  (`tests/integration/{positive,negative}/nve_memory_*`: 6 positive, 11
+  negative). Windows x64 RelWithDebInfo passes `Nve` unit 111/111, `nve_*`
+  248/248 (231 prior + 17 new) and `memory_model` 167/167; Release and
+  full-repository regression results are pending and not claimed here. On
+  Windows x64 `-O2` (1,000,000 iterations, median of 7,
+  `benchmarks/nve/results-memory-1.189-beta.json`), `statically_proven` emits
+  0 guard calls with 0 bytes executable delta vs unverified
+  (`runtime_enforced=0`), and `runtime_guarded` emits 1 guard call (+7168
+  bytes, run ratio 1.3264). Windows x64 is the only qualified platform; Linux
+  validation is deferred in `TODO_FOR_LINUX.md`. Secrets/zeroization,
+  capabilities/effects, resource/`budget`/`deadline`/`tmr<T>` integration,
+  concurrency races, union punning, DMA/device memory, inline assembly,
+  universal erasure, termination and liveness are out of scope.
 
