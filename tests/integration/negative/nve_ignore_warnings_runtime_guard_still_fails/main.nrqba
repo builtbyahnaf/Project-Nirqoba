@@ -1,0 +1,11 @@
+int function guarded(int value) {
+    verify runtime { require value > 0; }
+    return value;
+}
+
+int function main() {
+    print("before");
+    print(guarded(-1));
+    print("after");
+    return 0;
+}
