@@ -1,0 +1,47 @@
+module capability;
+
+// Explicit capability delegation tokens (NVE Phase 8.3).
+//
+// These functions are compile-time provenance boundaries recognized by the
+// NVE capability analysis. They add no runtime metadata, guard, allocation or
+// instrumentation: the runtime behaviour is the trivial operation shown in
+// each body. Compile-time authority is tracked statically (an acquire creates
+// a token carrying exactly the named capability, use checks that the token's
+// static authority includes the name, attenuate only narrows, revoke empties
+// the authority while keeping the value a token).
+//
+// Tokens are authority evidence inside the compiler's capability model, not
+// unforgeable runtime capabilities. Runtime enforcement of an authority
+// boundary still requires an explicit `verify runtime { assert capability("..."); }`
+// clause and the fail-closed NIRQOBA_NVE_CAPABILITIES allow-list.
+
+// Opaque value type carrying compile-time capability authority. Its runtime
+// representation is a plain struct with no hidden fields.
+public struct Capability {
+    public int tag;
+}
+
+// Acquires a token carrying exactly `name`. The acquisition itself requires
+// the enclosing function and module to be authorized for `name`.
+public Capability function acquire(string name) {
+    return Capability { tag: 1 };
+}
+
+// Checked use of a token. Compile-time analysis requires the token's static
+// authority to include `name`; the runtime value is the constant `true` on
+// every analyzed path.
+public bool function use(Capability token, string name) {
+    return true;
+}
+
+// Narrows a token's authority to `name` (intersection with the input
+// authority). Attenuation can only remove authority, never add it.
+public Capability function attenuate(Capability token, string name) {
+    return token;
+}
+
+// Revokes all authority carried by a token while keeping it a token, so a
+// later checked use is rejected statically rather than treated as unknown.
+public Capability function revoke(Capability token) {
+    return token;
+}
