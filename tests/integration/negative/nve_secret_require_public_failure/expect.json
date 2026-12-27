@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3062",
+  "expect_stderr_contains": [
+    "error[NRQ3062]",
+    "explicit secret guarantee 'secret.require_public' failed",
+    "secret-classified"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ3060]"
+  ]
+}

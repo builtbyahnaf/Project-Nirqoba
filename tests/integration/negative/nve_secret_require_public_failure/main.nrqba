@@ -1,0 +1,7 @@
+import secret;
+
+int function main() {
+    var string value = classify("still-secret-value");
+    print(require_public(value));
+    return 0;
+}
