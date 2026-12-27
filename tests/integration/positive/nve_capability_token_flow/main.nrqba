@@ -1,0 +1,29 @@
+@capability("db.access")
+module main;
+
+import capability;
+
+struct Holder {
+    Capability tok;
+}
+
+@requires("db.access")
+Capability function identity(Capability tok) {
+    return tok;
+}
+
+@requires("db.access")
+bool function through_params_and_fields(Capability tok) {
+    var Holder h = Holder { tok: identity(tok) };
+    let arr = [h.tok];
+    var Capability alias = arr[0];
+    let check = fn () -> bool {
+        return use(alias, "db.access");
+    };
+    return use(h.tok, "db.access") && check();
+}
+
+int function main() {
+    var Capability tok = acquire("db.access");
+    return through_params_and_fields(tok) ? 0 : 1;
+}
