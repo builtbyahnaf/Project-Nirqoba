@@ -1,0 +1,15 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 70,
+  "expect_stdout_contains": [
+    "before"
+  ],
+  "expect_stdout_not_contains": [
+    "after",
+    "drop"
+  ],
+  "expect_stderr_contains": [
+    "NVE runtime violation: code=NRQ3061",
+    "category=runtime_guard"
+  ]
+}

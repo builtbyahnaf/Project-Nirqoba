@@ -1,0 +1,22 @@
+struct Tracker {
+    int id;
+}
+
+impl Drop for Tracker {
+    void function drop() {
+        print("drop");
+    }
+}
+
+int function guarded(int value) {
+    verify runtime { assert value > 0; }
+    return value;
+}
+
+int function main() {
+    let Tracker tracker = Tracker { id: 1 };
+    print("before");
+    guarded(0);
+    print("after");
+    return 0;
+}
