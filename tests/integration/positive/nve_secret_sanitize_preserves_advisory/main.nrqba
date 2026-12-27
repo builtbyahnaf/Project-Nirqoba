@@ -1,0 +1,9 @@
+import secret;
+import sanitize;
+
+int function main() {
+    var string_owned secret_value = classify("sanitized-secret" + "-value");
+    var string_owned path_value = sanitize.path_segment(secret_value);
+    print(path_value);
+    return 0;
+}
