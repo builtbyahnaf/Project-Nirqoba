@@ -1,0 +1,13 @@
+import secret;
+
+string_owned function forward(string_owned value) {
+    var string_owned copy = value;
+    return copy;
+}
+
+int function main() {
+    var string_owned secret_value = classify("top-secret" + "-value");
+    var string_owned forwarded = forward(secret_value);
+    print(forwarded);
+    return 0;
+}
