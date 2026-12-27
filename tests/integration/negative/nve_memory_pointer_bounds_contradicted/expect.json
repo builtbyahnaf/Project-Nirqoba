@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3051",
+  "expect_stderr_contains": [
+    "memory_bounds obligation 'p[4]' is contradicted",
+    "failure category: out_of_bounds",
+    "rule: constant_index_out_of_bounds",
+    "index=4 bound=4"
+  ]
+}

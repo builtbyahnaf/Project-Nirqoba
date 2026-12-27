@@ -1,0 +1,11 @@
+int function bad_index() {
+    verify { assert 1 == 1; }
+    var ptr int p = memory.allocate<int>(32);
+    p[4] = 1;
+    memory.deallocate(p);
+    return 0;
+}
+
+int function main() {
+    return bad_index();
+}
