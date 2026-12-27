@@ -1,0 +1,16 @@
+int function check(int mode) {
+    match mode {
+        0 => {
+            verify runtime { assert mode == 1; }
+        }
+        _ => {}
+    }
+    return mode;
+}
+
+int function main() {
+    print("before");
+    print(check(0));
+    print("after");
+    return 0;
+}
