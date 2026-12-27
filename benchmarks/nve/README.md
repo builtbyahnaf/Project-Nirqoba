@@ -138,3 +138,82 @@ python benchmarks/nve/run_memory_benchmark.py `
   --compiler build\msvc-dev\bin\nirqoba.exe `
   --output benchmarks/nve/results-memory-1.189-beta.json --runs 7
 ```
+
+
+## NVE Phase 8.2 secret-handling benchmark (`1.197-beta`)
+
+`run_secret_benchmark.py` uses only the Python standard library and measures
+compile time, runtime and zeroization separately on Windows x64. Each workload
+is generated deterministically and compiled with both `-O2` and
+`-O2 --ipo=aggressive`; source SHA-256 digests, median/min/max compile and run
+times, executable size, optimized-IR call counts, stderr warning counts and
+peak working set (`GetProcessMemoryInfo`) are recorded in
+`results-secret-1.197-beta.json`. The saved record is a single-host relative
+comparison, not a portable performance guarantee.
+
+Compile-time workloads (15 generated functions plus `main`; median of 5
+timed runs after 1 warmup):
+
+1. **`ordinary_unannotated`** — arithmetic/branch functions with no `secret`
+   module, no secret API and no NVE clauses.
+2. **`advisory_secret_sensitive`** — each function calls `secret.classify`
+   and passes the value to `print` under the default `advisory` policy. It
+   must emit 15 `NRQ4110` warnings, no errors, 0 NVE guard call sites and no
+   secret runtime metadata; compilation succeeds with ordinary codegen.
+3. **`explicit_compile_analysis`** — each function classifies, declassifies,
+   confirms with `require_public` and prints `redact(...)` under
+   `--nve-policy=enforce`. It must compile with 0 warnings and 0 guards.
+4. **`secret_enforce_rejected`** — the advisory source compiled with
+   `--nve-policy=enforce`. It must fail closed with exit 1, `NRQ3060`, no
+   `NRQ4110` fallback and no executable produced.
+
+Runtime workloads (median of 7 timed runs after 1 warmup; 2,000,000 guard
+iterations or 200,000 allocation iterations):
+
+1. **`statically_proven_guard`** — `verify runtime` with a constant array
+   index and a classified string value under enforce policy; the index
+   obligation is proven so 0 `nrq_nve_guard` call sites remain.
+2. **`runtime_enforced_guard`** — the same bounds obligation with a dynamic
+   index; 1 guarded call site performs one NVE guard per call. This is the
+   existing Phase 8.1 control, not secret-specific runtime instrumentation.
+3. **`ordinary_alloc_release`** — control using
+   `memory.allocate`/`memory.deallocate`.
+4. **`sensitive_alloc_cleanup`** — `memory.secure_allocate` followed by
+   `memory.secure_release`; release zeroes the tracked allocation before
+   deallocation.
+5. **`zeroization`** — `memory.secure_allocate`, an explicit
+   `memory.secure_zero` pass and `memory.secure_release`. Optimized IR
+   must retain the `nrq_memory_secure_zero` and `nrq_memory_secure_release`
+   calls; the saved record's `zeroization_survives_ir` field checks this for
+   both optimization modes.
+
+The RelWithDebInfo development run on Windows AMD64 (before the final version
+label bump; see the JSON for exact per-workload values) recorded median
+compile times of about 161/162 ms ordinary, 166/170 ms advisory secret-sensitive
+and 183/182 ms explicit compile-time analysis (`-O2` / `-O2
+--ipo=aggressive`). Advisory secret-sensitive compilation added roughly
+4-8 ms on this host for 15 functions; executable sizes differ by about 8 KiB
+because the workload uses the `secret` module and string/print support, not
+because secret runtime instrumentation is emitted (0 guards, 0 secret runtime
+metadata bytes). The reject workload fails in about 37 ms without producing a
+binary. Runtime medians were about 132/130 ns per iteration for ordinary
+allocation/release, 428/386 ns for sensitive allocation/release and 401/376 ns
+for sensitive allocation with an additional explicit zeroization pass. The
+extra explicit pass measured within noise relative to automatic release
+zeroization on this single host; optimized IR verification—not the noisy
+timing delta—is the evidence that the zeroization calls are retained. These
+figures do not imply zero cost or universal zeroization: copies, aliases,
+registers, stack spills, allocator caches, temporary buffers, unmodeled
+external libraries, the OS and hardware remain outside any erasure claim.
+
+Run the benchmark from the repository root:
+
+```powershell
+python benchmarks/nve/run_secret_benchmark.py `
+  --compiler build/msvc-dev/bin/nirqoba.exe `
+  --output benchmarks/nve/results-secret-1.197-beta.json
+```
+
+The script verifies expected outputs and IR-call invariants and exits non-zero
+if a workload fails, a warning count or rejection outcome differs, or the
+required secure-runtime calls disappear from optimized IR.
