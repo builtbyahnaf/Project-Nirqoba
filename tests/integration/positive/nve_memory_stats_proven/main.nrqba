@@ -1,0 +1,12 @@
+int function read_alloc() {
+    verify { assert 1 == 1; }
+    var ptr int p = memory.allocate<int>(16);
+    p[0] = 5;
+    int v = p[0];
+    memory.deallocate(p);
+    return v;
+}
+
+int function main() {
+    return read_alloc() - 5;
+}

@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "env": {
+    "NIRQOBA_MEMORY_STATS": "1"
+  },
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "NVE-MEMORY-STATS functions=1 obligations=",
+    "runtime_enforced=0"
+  ]
+}
