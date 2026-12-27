@@ -1,0 +1,14 @@
+@capability("env.read", "db.access")
+module main;
+
+import env;
+import capability;
+
+int function main() {
+    let r = exists("HOME");
+    var Capability tok = acquire("db.access");
+    if (use(tok, "db.access")) {
+        return 0;
+    }
+    return 1;
+}
