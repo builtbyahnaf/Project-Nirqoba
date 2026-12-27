@@ -1,0 +1,26 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "-O2",
+    "--ipo=aggressive",
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "write_allowed\n",
+  "env": {
+    "NIRQOBA_NVE_CAPABILITIES": "fs.write,net.read"
+  },
+  "expect_ir_contains": [
+    "nrq_nve_guard",
+    "NVE-MANIFEST-V5"
+  ],
+  "expect_optimized_ir_contains": [
+    "nrq_nve_guard"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "NRQ3063",
+    "NRQ4111",
+    "NVE runtime violation"
+  ]
+}
