@@ -423,3 +423,12 @@ third policy or a per-module override.
 
 See `docs/nve/SECRET_HANDLING_DESIGN.md` for the full contract and
 `reports/nve-1.197-beta.md` for tests, benchmarks and limitations.
+
+Validation on Windows x64 for `1.197-beta`: on MSVC RelWithDebInfo,
+1284/1284 unit tests, full integration (`--skip-memory-model`) 1885 discovered /
+1883 passed / 0 failed / 2 skipped (pre-existing PGO toolchain skips), 167/167
+`memory_model/`, and 340/340 targeted `nve_|warning_|ignore_warnings|help_warnings`
+post-bump; on MSVC Release, 1284/1284 unit tests and 340/340 targeted
+post-bump; both rebuilt compilers report `Nirqoba version 1.197-beta`. Debug is
+unsupported by design and native Linux validation is deferred in
+`TODO_FOR_LINUX.md`.

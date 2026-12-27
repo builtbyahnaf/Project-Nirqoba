@@ -666,9 +666,13 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   filesystem/network/HTTP mutation/headers/TLS/process/environment/stdin
   disclosure, sanitizer preservation, declassify/redact, ignore-warnings
   check/JSON/enforce/require_public, exact fixed runtime rejection, early-return
-  cleanup and optimized zeroization survival. Final unit, targeted
-  `nve_`/`nve_policy`/`warning_*`/`help_warnings`, full integration and
-  `memory_model/` results are recorded in `reports/nve-1.197-beta.md`.
+  cleanup and optimized zeroization survival. Qualification on Windows x64:
+  RelWithDebInfo 1284/1284 unit tests, full integration
+  (`--skip-memory-model`) 1885 discovered / 1883 passed / 0 failed / 2 skipped
+  (pre-existing PGO toolchain skips), 167/167 `memory_model/`, and 340/340
+  targeted post-bump; Release 1284/1284 unit tests and 340/340 targeted pre- and
+  post-bump; both post-bump compilers report `Nirqoba version 1.197-beta`; see
+  `reports/nve-1.197-beta.md`.
 - Opt-in policy qualification (`1.193-beta`, Windows x64; Debug unsupported by
   design): on MSVC RelWithDebInfo, 1279/1279 unit tests pass (including
   `NvePolicy` 6, `NveSecurityWarning` 6 and `ParseNvePolicyFlag` 1),
