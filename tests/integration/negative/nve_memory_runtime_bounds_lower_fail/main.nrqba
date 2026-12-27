@@ -1,0 +1,12 @@
+int function pick(int index) {
+    verify runtime { assert 1 == 1; }
+    var int[4] a = [10, 20, 30, 40];
+    return a[index];
+}
+
+int function main() {
+    print("before");
+    print(pick(-1));
+    print("after");
+    return 0;
+}
