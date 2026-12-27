@@ -1,17 +1,19 @@
-# NVE Implementation Status (`1.193-beta`)
+# NVE Implementation Status (`1.195-beta`)
 
-Milestone: **NVE Milestone 1.193-beta** (Phases 0-7, Phase 8.1, and the
+Milestone: **NVE Milestone 1.195-beta** (Phases 0-7, Phase 8.1, the 1.193-beta
 compiler-only opt-in policy, security advisory catalog and fixed runtime
-rejection event), with static verification, contracts, static rejection,
-Phase 6/6.1 compile-time provenance, Phase 7 runtime enforcement and Phase 8.1
-memory-safety integration maintained.
+rejection event, and 1.195-beta per-invocation advisory warning suppression),
+with static verification, contracts, static rejection, Phase 6/6.1
+compile-time provenance, Phase 7 runtime enforcement and Phase 8.1 memory-safety
+integration maintained.
 Branch: `main`. Target: Windows x64 (`x86_64-pc-windows-msvc`).
 Version label: `1.155-beta` -> `1.159-beta` (Phases 0-3) -> `1.163-beta` (Phase 4)
 -> `1.171-beta` (Phase 5) -> `1.175-beta` (maintenance) -> `1.178-beta`
 (Phase 6 provenance and taint engine) -> `1.181-beta` (Phase 6.1 standard-library
 sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
 -> `1.189-beta` (Phase 8.1 memory-safety integration) -> `1.193-beta`
-(opt-in compiler policy, security advisories and runtime rejection event).
+(opt-in compiler policy, security advisories and runtime rejection event)
+-> `1.195-beta` (per-invocation advisory warning suppression).
 
 ## Phase summary
 
@@ -29,6 +31,7 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
 | 7 | Runtime enforcement engine: `verify runtime`/`verify hybrid` and `reject runtime`/`reject hybrid` clause-point guards; static elimination; manifest V4; runtime policy/trust/capability/provenance allow-lists, guard budget/deadline; `lib/std/nve.nrqba` helpers | Implemented for `require`, `assert` and `reject`/`forbid` only. In `1.193-beta`, explicit runtime rejection clauses emit only the fixed non-fatal `NRQ_NVE: Operation rejected.` event and return safely; runtime `require`/`assert` guards keep deterministic `NRQ3061` fatal enforcement (exit 70). Runtime/hybrid `ensure`/`invariant`, `assume`, conditional/operation-form rejection and runtime taint tracking remain rejected/absent; guards are clause-point predicates, not atomic transactions |
 | 8.1 | Memory-safety integration with HMMM/CDMM ownership: `nve::MemorySafetyVerifier`, eight memory obligation kinds, manifest V5, TIR-bound nullability/static-bounds runtime guards | Implemented for the NVE-enabled subset (NVE unit suite 111 tests; 17 `nve_memory_*` fixtures; Windows x64 RelWithDebInfo and Release-qualified). Contradicted/unproven/unsupported memory obligations fail compilation except runtime-eligible unproven nullability and bounded index in runtime/hybrid mode; no universal memory-safety/erasure/termination/liveness claim |
 | 1.193 | Compiler-only opt-in policy (`advisory` default / `enforce`), `--nve-policy` and root manifest `[nve] policy`, dedicated security warning catalog `NRQ4100`-`NRQ4109` with exact AI-agent directive and limits, structured JSON fields, fixed non-fatal runtime rejection event, deserialization sink-context completion, NCA/Altair integration contracts | Implemented and documented in `docs/nve/OPT_IN_POLICY.md`, `docs/nca/INTEGRATION.md`, `docs/altair/INTEGRATION.md` and `reports/nve-1.193-beta.md`. No source-level unchecked scope exists; NCA and Altair implementations themselves remain separate repository work |
+| 1.195 | Per-invocation `--ignore-warnings` human warning presentation suppression for `build`, `run`, `check` and `test`; no analysis, warning-recording, JSON, error, enforcement or persistence change | Implemented and documented in `docs/nve/WARNING_SUPPRESSION.md`, `docs/nve/OPT_IN_POLICY.md`, `docs/compiler/cli.md` and `reports/nve-1.195-beta.md`; covered by CLI/renderer unit tests and `ignore_warnings` integration fixtures |
 | Later | Phase 8.2+ compatibility integration (secrets/zeroization, capabilities/effects, resources/`budget`/`deadline`/`tmr<T>`), proof certificates | Not implemented; deliberately absent; exact prerequisites and integration points documented in `docs/nve/MEMORY_SAFETY_INTEGRATION.md` and `docs/nve/ARCHITECTURE.md` |
 
 ## What is implemented
