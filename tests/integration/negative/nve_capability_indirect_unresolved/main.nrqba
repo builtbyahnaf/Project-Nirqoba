@@ -1,0 +1,12 @@
+@capability("db.access")
+module main;
+
+import capability;
+
+int function invoke(fn () -> int f) {
+    return f();
+}
+
+int function main() {
+    return invoke(fn () -> int { return 0; });
+}
