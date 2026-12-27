@@ -1513,3 +1513,54 @@ python3 tests/run_tests.py --compiler build/linux-1181/bin/nirqoba \
 
 macOS remains out of scope. Until these checks pass on Linux, native Linux
 validation for `1.181-beta` remains deferred.
+
+## NVE Phase 7 runtime enforcement engine (`1.185-beta`) validation - deferred
+
+Native Linux validation for `1.185-beta` was not performed; Windows x64 is the
+only validated target for Phase 7. The new runtime policy/guard implementation
+(`runtime/include/nirqoba/runtime/nve.h`, `runtime/src/nve_runtime.cpp`),
+standard-library helpers (`lib/std/nve.nrqba`) and compiler/TIR lowering are
+portable C++/Nirqoba code, but no native Linux build, unit run, integration
+run, fail-closed environment probe or benchmark was performed for this
+milestone. Before claiming Linux support:
+
+- Build a fresh Linux tree with the pinned LLVM/MLIR toolchain (for example
+  `build/linux-1185`, `RelWithDebInfo`, assertions ON) using the repository
+  build conventions, and confirm `nirqoba --version` reports
+  `Nirqoba version 1.185-beta`.
+- Run the complete NVE unit suite (Windows x64 passed 102/102, including 11
+  `NveRuntimeMode` tests) and the NVE integration selections (Windows x64
+  passed 231/231 `nve_*` including 27/27 `nve_runtime_*`):
+
+```sh
+build/linux-1185/tests/nirqoba_unit_tests Nve
+python3 tests/run_tests.py --compiler build/linux-1185/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 --filter 'nve_runtime_' --skip-memory-model
+python3 tests/run_tests.py --compiler build/linux-1185/bin/nirqoba \
+  --configuration RelWithDebInfo --timeout 300 --filter 'nve_' --skip-memory-model
+```
+
+- Validate a Release/optimized configuration (Windows x64 Release passed
+  102/102 unit and 27/27 runtime fixtures): run the NVE unit suite and runtime
+  fixtures with the optimized compiler, and inspect optimized IR/LTO output to
+  confirm `nrq_nve_guard` calls remain side-effecting and are not removed,
+  hoisted or constant-folded even when the predicate folds. Confirm an
+  unverified program emits 0 guard call sites and a statically proven
+  runtime/hybrid clause emits 0 guard call sites while a dynamically guarded
+  clause emits a guard call site.
+- Probe fail-closed runtime environment behavior on Linux: missing named
+  allow-lists must deny (`capability`/`policy`/`trust_boundary`/`provenance`);
+  malformed or empty `NIRQOBA_NVE_MAX_GUARDS` / `NIRQOBA_NVE_DEADLINE_MS` must
+  latch `enforcement_error`; exceeding the guard budget or deadline must
+  fail with category `resource_limit`; all guard failures must print
+  deterministic `NRQ3061` diagnostics and exit 70 with no user cleanup.
+- Port the runtime benchmark (`benchmarks/nve/run_runtime_benchmark.py`) to a
+  Linux-compatible peak-RSS sampler (the Windows results used process working
+  set polling), rerun the unverified, statically proven and dynamically guarded
+  cases on Linux, and record Linux results separately. Do not reuse Windows
+  timing, size or memory numbers as Linux evidence.
+- Run the full repository regression suite on Linux and confirm no failures,
+  including the pre-existing memory-model tests when supported.
+
+A skipped test is not a pass. macOS remains out of scope. Until these checks
+pass on Linux, native Linux validation for `1.185-beta` remains deferred.
