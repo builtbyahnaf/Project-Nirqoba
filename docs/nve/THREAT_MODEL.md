@@ -1,56 +1,66 @@
-# NVE Threat Model (`1.181-beta`)
+# NVE Threat Model (`1.185-beta`)
 
-This document states what NVE `1.181-beta` protects, what it explicitly does
-not protect, and the assumptions behind the static verification, contract and
-rejection-policy pipeline plus the Phase 6/6.1 provenance/taint layer. The
-protection scope is the NVE Phase 5 milestone (`1.171-beta`), the
+This document states what NVE `1.185-beta` protects, what it explicitly does
+not protect, and the assumptions behind the static verification, contract,
+rejection-policy, provenance/taint and Phase 7 runtime-enforcement pipeline.
+The protection scope is the NVE Phase 5 milestone (`1.171-beta`), the
 `1.175-beta` compiler-correctness maintenance update, NVE Phase 6
-(provenance and taint engine) introduced in `1.178-beta`, and NVE Phase 6.1
-(standard-library sink coverage closure) in `1.181-beta`.
+(provenance and taint engine) introduced in `1.178-beta`, NVE Phase 6.1
+(standard-library sink coverage closure) in `1.181-beta`, and NVE Phase 7
+(runtime enforcement engine) in `1.185-beta`.
 
 ## Scope
 
-NVE `1.181-beta` is a **strict static verification** release with function
-contracts, the Phase 5 **static rejection engine** and the Phase 6
-**compile-time provenance and taint engine**. It proves `require`, `assert`,
-`ensure`, `invariant` and negative `reject`/`forbid` conditions written in
-`verify { ... }` and `reject { ... }` blocks at compile time over a
-conservative integer/boolean/nullability/length and tracked-state-path domain,
-checks postconditions on every applicable successful return, and rejects
-compilation whenever a reachable obligation is not discharged. A rejection
-predicate must be **provably false**; a proven-true forbidden predicate is a
-compile-time contradiction (`NRQ3051`, category `forbidden_state`).
-Function-entry `require` obligations that cannot be established from the body
-are recorded as trust `Assumed` and must be discharged by direct callers; they
-are never counted as proofs, and rejection clauses never get that exemption.
+NVE `1.185-beta` retains **strict static verification** for static-mode clauses
+with function contracts, the Phase 5 **static rejection engine**, and the
+Phase 6 **compile-time provenance and taint engine**, and adds the Phase 7
+**runtime enforcement engine**. Static-mode proofs, contracts and negative
+rejection behave exactly as before.
 
-Phase 6 adds a compile-time-only provenance/taint analysis that classifies
-data origins, propagates provenance through the typed AST (branches, loops,
-aliases, containers, closures, calls, modules, `attempt`/defer and FFI), and
-rejects confirmed source-to-sensitive-sink flows with `NRQ3060` unless a
-reviewed sanitizer for the exact sink context is present. It adds no runtime
-metadata, runtime checks, TIR obligations or verification-table entries, so
-NVE proof/rejection and `NVE-MANIFEST-V3` integrity semantics are unchanged.
-There is no runtime enforcement, runtime/hybrid rejection policy, runtime
-taint tracking or runtime provenance component.
+Phase 7 adds explicit `verify runtime`/`verify hybrid` and
+`reject runtime`/`reject hybrid` clause-point predicates for `require`,
+`assert` and `reject`/`forbid`. Every runtime/hybrid clause is still checked
+by the static engine first: a statically proven clause emits no guard, a
+contradicted clause still fails compilation (`NRQ3051`), and an unresolved
+clause becomes `RuntimeEnforced` and emits a mandatory `nrq_nve_guard` call.
+At execution the guard fails closed with deterministic `NRQ3061` diagnostics
+and exit code 70 when policy configuration is invalid, the guard budget or
+deadline is exhausted, or the predicate does not hold. Runtime helper
+predicates cover named capability/policy/trust-boundary/provenance allow-lists
+and resource limits; `provenance("label")` is an allow-list lookup, not
+runtime taint tracking. Runtime/hybrid `ensure`, `invariant` and `assume`,
+conditional/operation-form rejection and runtime taint tracking remain absent.
+
+Phase 6 remains a compile-time-only provenance/taint analysis with no runtime
+metadata or taint propagation. Phase 7 does not alter the Phase 6 algebra; it
+adds clause-point runtime checks and deployment policy helpers as a separate
+layer. `NVE-MANIFEST-V4` records `RuntimeEnforced` obligations (24-field layout
+unchanged) and is compared at every stage.
 
 ## Assets
 
-1. **Soundness of acceptance.** A program that compiles must have every
-   non-assumed `verify` obligation statically proven, every call-site
-   precondition discharged, and no contract/invariant silently weakened. An
-   assumption must remain visibly distinct from a proof.
+1. **Soundness of acceptance and enforcement.** In static mode, a program
+   that compiles must have every non-assumed `verify` obligation statically
+   proven, every call-site precondition discharged, and no contract/invariant
+   silently weakened. An assumption must remain visibly distinct from a proof.
+   In runtime/hybrid mode, every unresolved clause must remain guarded at its
+   clause point and fail closed if the guard cannot establish compliance;
+   statically proven clauses remain free of runtime checks.
 2. **Diagnostic integrity.** Failures must report the stable code, original
    location/expression, proof status, failure category, inferred values,
    explanation and actionable guidance without collapsing distinct failure kinds
    (including rejected forbidden states vs contradicted assertions vs unproven
    proofs vs unsupported predicates).
 3. **Source/runtime equivalence of verification metadata.** The obligation set,
-   including `contract_id`, `contract_scope` and trust classification, recorded
-   from analysis must be preserved through TIR, MLIR and LLVM IR.
-4. **No unintended runtime behaviour.** Verification conditions, `old()`
+   including `contract_id`, `contract_scope`, trust classification and
+   `RuntimeEnforced` proof state, recorded from analysis must be preserved
+   through TIR, MLIR and LLVM IR.
+4. **No unintended runtime behaviour.** Static verification conditions, `old()`
    snapshots and call-site checks must never be evaluated at runtime or
-   evaluated twice; `old()` must not copy runtime objects.
+   evaluated twice; `old()` must not copy runtime objects. A runtime-enforced
+   condition must be evaluated exactly once at its clause point and its result
+   must reach a guard that optimization/LTO cannot remove, duplicate, hoist or
+   weaken.
 5. **Existing language guarantees.** HMMM + CDMM memory management,
    deterministic ownership, and existing compile/runtime diagnostics remain in
    force.
@@ -61,7 +71,16 @@ taint tracking or runtime provenance component.
 7. **No provenance overhead in emitted programs.** Provenance facts are
    compiler analysis state only; no runtime metadata, hidden allocation,
    duplicate runtime pass, new TIR obligation or manifest table entry is
-   introduced.
+   introduced. Phase 7's `provenance(label)` runtime helper is a separate
+   allow-list predicate and does not add per-value taint metadata.
+8. **Fail-closed runtime policy and resources.** Missing or malformed runtime
+   configuration, unavailable policies, guard-budget exhaustion and deadline
+   expiry must never be treated as success; resource/configuration failures
+   override predicate categories without losing clause identity/location.
+9. **Secret-free deterministic runtime diagnostics.** A runtime guard failure
+   must report condition kind/text, source location, obligation identity,
+   failure category, function and context without printing runtime operand
+   values or secrets, and must terminate deterministically.
 
 ## Trust boundaries and adversaries
 
@@ -74,6 +93,9 @@ taint tracking or runtime provenance component.
 | Platform/build | Windows x64 host toolchain, optimization levels (`-O0`, `-O2`), debug/release modes | Configuration-dependent behaviour must not change verification results |
 | Provenance engine | Typed AST, source/sink classifications, reviewed sanitizer catalog, function summaries, closure shapes and external/FFI contracts | Can attempt to route untrusted data to a sensitive sink through indirect calls, aliases, containers, closures, branches/loops, `attempt`/defer, cross-module calls, FFI or missing summaries; can confuse sanitizer contexts, use arbitrary functions/transforms as fake sanitizers, smuggle SQL via string concatenation, or exploit unknown provenance |
 | Sanitizer library and catalog | `lib/std/sanitize.nrqba` implementations and reviewed catalog contracts | A sanitizer that does not actually escape its context, or a catalog entry treating a transform/user function as a sanitizer, would grant false safety |
+| Runtime configuration | Environment variables `NIRQOBA_NVE_CAPABILITIES`, `NIRQOBA_NVE_POLICIES`, `NIRQOBA_NVE_TRUST_BOUNDARIES`, `NIRQOBA_NVE_PROVENANCE`, `NIRQOBA_NVE_MAX_GUARDS`, `NIRQOBA_NVE_DEADLINE_MS` | Deployment configuration can omit lists, be malformed, be changed after startup, name a different label, or set tight/exhausted limits; an attacker may try to make an unconfigured check pass or reset the policy snapshot |
+| Runtime guard and helper ABI | Optimized IR/LLVM, `nrq_nve_guard`, `lib/std/nve.nrqba` helpers, concurrent threads | A compiler optimization/LTO defect could remove or weaken a guard; a program could call a similarly named user function, misuse helper return values, race guard counters or bypass the budget/deadline; a guard is only a clause-point predicate and cannot prevent check-use races on mutable shared memory |
+| Runtime diagnostics | Violating guard metadata and process exit | A failure message could leak operand values/secrets, omit the category/obligation/location, run user cleanup unpredictably or produce a non-deterministic exit path |
 
 Out of scope as adversaries: a malicious compiler binary, tampered toolchain,
 malicious OS/hardware, or a programmer who edits generated IR by hand. The
@@ -84,23 +106,23 @@ control of the compiler executable.
 
 | # | Threat | Mitigation | Evidence |
 |---|---|---|---|
-| T1 | Unknown or unsupported condition is treated as true | Four proof states only (`Proven`, `Contradicted`, `Unproven`, `Unsupported`) plus separate trust (`Verified`, `Assumed`, `External`); any non-`Proven` obligation other than a recorded entry assumption produces an error and fails compilation; unsupported never becomes an assumption | `NveStaticVerifier.*`, `negative/nve_verify_unproven_*`, `negative/nve_verify_unsupported_*`, `negative/nve_contract_*` |
-| T2 | Later-phase syntax silently accepted or approximated | Parser/sema reject `verify runtime`, `verify hybrid`, `reject runtime/hybrid`, `forbid runtime/hybrid`, conditional `reject/forbid ... if|when`, operation-form `reject`, `forbid` in `verify` and `assume` with `NRQ2022`; `ensure`/`invariant` are accepted only in their valid placements, otherwise `NRQ3049`; `old()`/`result` restrictions, including in reject clauses, are enforced in Sema | `negative/nve_verify_mode_*`, `negative/nve_verify_clause_*`, `negative/nve_reject_mode_*`, `negative/nve_reject_conditional_*`, `negative/nve_reject_forbid_in_verify_*`, `nve_contract_old_*_invalid`, `nve_reject_old_invalid`, `nve_reject_result_invalid` |
+| T1 | Unknown or unsupported condition is treated as true | Five proof states (`Proven`, `Contradicted`, `Unproven`, `Unsupported`, `RuntimeEnforced`) plus separate trust (`Verified`, `Assumed`, `External`). Static mode still fails compilation for any non-`Proven` obligation other than a recorded entry assumption. Runtime/hybrid mode converts unresolved clauses to `RuntimeEnforced` (never a proof) and emits a mandatory guard; unsupported never becomes an assumption or a static proof | `NveStaticVerifier.*`, `NveRuntimeMode.*`, `negative/nve_verify_unproven_*`, `negative/nve_verify_unsupported_*`, `negative/nve_contract_*` |
+| T2 | Unsupported runtime/hybrid syntax silently accepted or approximated | `verify runtime|hybrid` accepts only `require`/`assert`/`reject` clause-point guards; `reject runtime|hybrid { forbid ...; }` is accepted as standalone rejection. `ensure`/`invariant` in runtime/hybrid blocks, `assume`, conditional `reject/forbid ... if|when`, operation-form `reject`, bare `reject runtime/hybrid` without a block, and `forbid` inside `verify` are rejected with `NRQ2022`. Other `ensure`/`invariant` placement rules still use `NRQ3049`; `old()`/`result` restrictions apply including reject clauses | `negative/nve_verify_mode_*` (static-only cases), `negative/nve_runtime_*` (unsupported constructs/modes), `negative/nve_verify_clause_*`, `negative/nve_reject_conditional_*`, `negative/nve_reject_forbid_in_verify_*`, `nve_contract_old_*_invalid`, `nve_reject_old_invalid`, `nve_reject_result_invalid` |
 | T3 | Non-boolean, comptime, async or mis-scoped contract bypasses verification | `check_verify` rejects non-`bool` conditions and comptime/async contexts with `NRQ3049`; placement rules classify `ensure`/`invariant` scopes; async rejection runs on the pre-coroutine AST (including nested blocks) | `negative/nve_verify_non_bool_condition`, `nve_verify_async_*`, `nve_verify_comptime_function`, `nve_contract_object_invariant` / placement fixtures |
-| T4 | Side effects duplicated or verification conditions executed; `old()` copies large objects | The verifier is a pure static analysis over the AST and never calls user functions at runtime; `old()` reads a shallow abstract `State` snapshot; TIR emits no runtime code for `VerifyObligation`; emitted programs print only their own output | `NveStaticVerifier.*`, `positive/nve_verify_runtime_nonevaluation`, runtime fixtures at `-O0`/`-O2`/debug |
+| T4 | Side effects duplicated or verification conditions executed; `old()` copies large objects | Static verification is a pure analysis over the AST; `old()` reads a shallow abstract `State` snapshot; static `VerifyObligation` emits no runtime code. In runtime/hybrid mode only `RuntimeEnforced` clauses evaluate their condition exactly once at the clause point and pass the bool to `nrq_nve_guard`; proven clauses are eliminated without evaluating the condition | `NveStaticVerifier.*`, `NveRuntimeMode.*`, `positive/nve_verify_runtime_nonevaluation`, `positive/nve_runtime_guard_side_effect_once`, `positive/nve_runtime_guard_static_elimination`, runtime fixtures at `-O0`/`-O2`/debug |
 | T5 | Unsupported/unknown value silently widens into a proof through mutation, merges, aliasing or contract refinement | `VarState` carries unsupported category/reason through assignments, path writes, eval and branch joins; pointer writes invalidate address-taken facts (`mutation_invalidated`); pointer/mutable-ref contract access is unsupported; unknown arithmetic yields `Top` with overflow/divzero reasons | `nve_verify_adversarial_assert_after_unsupported`, `nve_verify_unsupported_merge_propagation`, `nve_contract_alias_pointer_write`, `nve_contract_mutable_ref_unsupported`, unproven overflow/divzero fixtures |
 | T6 | Arithmetic overflow/underflow/division-by-zero hidden by algebra or wrapping in a contract | Interval arithmetic checks every representable input; any possible wrap or zero divisor makes the relation unproven with category `overflow` or `division_by_zero`; narrow casts that may truncate are unproven | `NveIntegerDomain.*`, `nve_verify_adversarial_overflow_rewrite`, `nve_verify_unproven_overflow_*`, `nve_contract_overflow_postcondition` |
 | T7 | Function summary lies, is stale after a definition/contract change, or hides an unproven obligation | Summaries cover only pure scalar user functions with bodies, reject externs/comptime/pointers/aggregates/impure operations, are validated by definition/dependency fingerprints with dependent invalidation, and become unusable when a contract/invariant is not proven on every return; unusable summaries cannot discharge call-site preconditions | `nve_verify_unsupported_impure_summary`, `nve_contract_call_site_summary_unusable_pre/post`, `SummaryCacheReusedAndInvalidated`, `SummaryCacheInvalidationCascadesToDependents`, `SummaryUnusableWhenContractNotProvenForArguments` |
-| T8 | Obligations, contract identity, scope, trust or rejection records removed, reordered or altered in TIR/MLIR/LLVM | TIR verifier checks table/marker pairing and contract metadata (`NRQ3053`); canonical manifest `NVE-MANIFEST-V3` (adds obligation kind `reject`; same 24-field layout) with FNV-1a digest and percent-encoded fields is re-derived and compared at TIR, MLIR translation, MLIR optimization, MLIR lowering, LLVM translation and LLVM optimization/LTO. `1.175-beta` also emits metadata-only markers before block terminators for verification statements after `return`/`break`/`continue` and preserves generated module-prefixed link symbols for non-root-module closures, closing two paths that previously dropped or mismatched obligations | `NveTirIntegrity.*`, `NveVerificationIR.*`, `CallSiteObligationsSurviveLowering`, `nve_verify_unreachable_clauses`/`_o2`, `nve_verify_closure_nonroot_module`/`_o2`, `NveRejection.ManifestRoundTripAndTamper`, `negative/nve_reject_consistency_*` |
-| T9 | Build mode or optimization level changes acceptance | Verification completes before lowering; the same static result is used for `check`, `build`, `run`, release/debug and `-O0`/`-O2`; manifest persists in optimized IR | `positive/nve_verify_runtime_*`, `positive/nve_contract_consistency_*`, `negative/nve_contract_consistency_*_contradicted` |
-| T10 | Diagnostics hide why a proof failed or mislead a fix | Each failure carries a stable code (`NRQ3050`/`NRQ3051`/`NRQ3052`), location, original expression, proof status, failure category, rule, inferred values, explanation and suggestion; contradicted vs unproven vs unsupported use distinct codes | `NveStaticVerifier.*`, diagnostic assertions throughout negative fixtures |
+| T8 | Obligations, contract identity, scope, trust, proof state or rejection records removed, reordered or altered in TIR/MLIR/LLVM | TIR verifier checks table/marker pairing and contract metadata (`NRQ3053`); canonical manifest `NVE-MANIFEST-V4` (adds `RuntimeEnforced` proof state; 24-field layout unchanged) with FNV-1a digest and percent-encoded fields is re-derived and compared at TIR, MLIR translation, MLIR optimization, MLIR lowering, LLVM translation and LLVM optimization/LTO. Runtime guard calls are side-effecting and remain in optimized IR. `1.175-beta` also emits metadata-only markers before block terminators for verification statements after `return`/`break`/`continue` and preserves generated module-prefixed link symbols for non-root-module closures, closing two paths that previously dropped or mismatched obligations | `NveTirIntegrity.*`, `NveVerificationIR.*`, `CallSiteObligationsSurviveLowering`, `nve_verify_unreachable_clauses`/`_o2`, `nve_verify_closure_nonroot_module`/`_o2`, `NveRejection.ManifestRoundTripAndTamper`, `negative/nve_reject_consistency_*` |
+| T9 | Build mode or optimization level changes acceptance, or optimization/LTO removes/weakens a runtime guard | Verification completes before lowering; the same verification result is used for `check`, `build`, `run`, release/debug and `-O0`/`-O2`; V4 manifest persists in optimized IR. `nrq_nve_guard` has side-effecting `OtherReadWriteArgRead` memory effects, `nounwind`, no `willreturn` and `nocapture` metadata arguments, so optimized/LTO IR retains the call even when the predicate folds | `positive/nve_verify_runtime_*`, `positive/nve_contract_consistency_*`, `negative/nve_contract_consistency_*_contradicted`, `negative/nve_runtime_guard_unsupported_construct`, `benchmarks/nve/results-runtime-1.185-beta.json` |
+| T10 | Diagnostics hide why a proof failed or mislead a fix | Compile-time failures carry a stable code (`NRQ3050`/`NRQ3051`/`NRQ3052`), location, original expression, proof status, failure category, rule, inferred values, explanation and suggestion; contradicted vs unproven vs unsupported use distinct codes. Runtime failures use deterministic `NRQ3061` with kind, condition text, location, function, context, category, obligation id and optional detail, without operand values/secrets | `NveStaticVerifier.*`, `NveRuntimeMode.*`, diagnostic assertions throughout negative fixtures, `negative/nve_runtime_*` |
 | T11 | Programs without `verify` blocks break, gain spurious failures, or pay contract-processing cost | Empty manifest is always emitted and checked; contract collection, scope frames, deferred contract state and entry snapshots are skipped for functions with no clauses; programs without obligations compile and run normally with no runtime NVE behaviour | `positive/nve_verify_no_obligations`, `OrdinaryFunctionRecordsNoContractObligations`, `benchmarks/nve/results.json` |
-| T12 | Malformed manifests accepted or compared loosely | `decode_manifest` checks header version (`NVE-MANIFEST-V3`), digest, 24-field count and percent-decoding; `compare_manifests` reports missing/extra/changed; tampered manifests are rejected | `NveVerificationIR.ManifestDetectsTamperingAndMalformedInput`, `CompareManifestsReportsMissingExtraChanged` |
+| T12 | Malformed manifests accepted or compared loosely | `decode_manifest` checks header version (`NVE-MANIFEST-V4`), digest, 24-field count and percent-decoding; `compare_manifests` reports missing/extra/changed; tampered manifests are rejected | `NveVerificationIR.ManifestDetectsTamperingAndMalformedInput`, `CompareManifestsReportsMissingExtraChanged`, `NveRuntimeMode.ManifestV4RoundTripsRuntimeEnforcedState` |
 | T13 | An assumed precondition or assumed-dependent proof is presented as proven, or a callee precondition is skipped by its caller | Entry `require` that is unproven is recorded `Unproven` with trust `Assumed` and category `assumed_precondition`; proofs depending on it — including reject proofs — inherit trust `Assumed`; direct call sites discharge function-scope preconditions and record call-site obligations sharing the clause `contract_id`; callee-local preconditions are internal, not caller assumptions; method/receiver and indirect calls are explicitly documented as not discharged at the call site and remain `Assumed` | `AssumedPreconditionPropagatesTrustToDependentProof`, `CallSitePreconditionProvenAndLinkedToClause`, `CallSitePreconditionContradictedAtCaller`, `CallSiteSkipsCalleeLocalPrecondition`, `nve_contract_call_site_local_precondition_fail` |
 | T14 | A postcondition or invariant is checked on only one return path or against mutated state using stale entry facts | `ensure` and object invariants are deferred and merged over every applicable successful return path; loop/scoped invariant checks cover base/preservation/break/exit and abrupt exits; `old()` reads an immutable entry snapshot while bare names read the current path state | `PostconditionProvenOnEveryReturnPath`, `PostconditionContradictedOnOneReturnPath`, `ObjectInvariantCheckedOnEveryReturn`, `LoopInvariantBasePreservationAndBreak`, `ScopedInvariantCheckedAtDeclarationAndExit`, `nve_contract_*_fail` |
-| T15 | A forbidden state is silently accepted, downgraded to a warning, or admitted as an entry assumption | Rejection subjects are never added to the assumed-precondition fact set; a true forbidden predicate is `Contradicted` category `forbidden_state` (`NRQ3051`); unknown/unsupported predicates fail closed (`NRQ3050`/`NRQ3052`); summary use is blocked unless every reject clause is `Proven`; accepted rejection leaves state refined with `P=false` and emits zero runtime code | `NveRejection.*`, `negative/nve_reject_unproven`, `negative/nve_reject_mutation_contradicted`, `negative/nve_reject_standalone_contradicted`, `negative/nve_reject_loop_unproven` |
-| T16 | Unsupported/negated rejection predicate is inverted into a proof, or a forbidden predicate evaluated after mutation/aliasing uses stale facts | `reject_outcome_for` inverts `Proven`/`Contradicted` only, never `Unsupported`/`Unproven`; predicate wrapper rejects unsupported categories; mutation, alias/pointer writes and branch joins update or invalidate state before rejection checks; `if`/`when` conditional policies are rejected with `NRQ2022` rather than partially modeled | `NveRejection.UnsupportedFailClosed`, `NveRejection.MutationInvalidatesAndContradicts`, `negative/nve_reject_alias_pointer_write_unproven`, `negative/nve_reject_conditional_unsupported`, `negative/nve_reject_unsupported_external` |
-| T17 | Rejection clauses bypass scope, type, async/comptime or pipeline integrity rules | Reject/forbid conditions must be `bool`; placement follows local `require`/`assert` (`FunctionScope`/`Loop`/`ScopedBlock`); `old()`/`result` are rejected in reject clauses (`NRQ3049`); async/comptime blocks are rejected before transforms; obligation kind `reject` round-trips through TIR/MLIR/LLVM under `NVE-MANIFEST-V3` tamper checks (`NRQ3053`) | `negative/nve_reject_{type_not_bool,old_invalid,result_invalid,async_context,comptime_context,consistency_*}`, `NveRejection.*` |
+| T15 | A forbidden state is silently accepted, downgraded to a warning, or admitted as an entry assumption | Rejection subjects are never added to the assumed-precondition fact set; a true forbidden predicate is `Contradicted` category `forbidden_state` (`NRQ3051`); unknown/unsupported predicates fail closed (`NRQ3050`/`NRQ3052`); summary use is blocked unless every reject clause is `Proven`; accepted static rejection leaves state refined with `P=false` and emits zero runtime code | `NveRejection.*`, `negative/nve_reject_unproven`, `negative/nve_reject_mutation_contradicted`, `negative/nve_reject_standalone_contradicted`, `negative/nve_reject_loop_unproven` |
+| T16 | Unsupported/negated rejection predicate is inverted into a proof or runtime guard, or a forbidden predicate evaluated after mutation/aliasing uses stale facts | `reject_outcome_for` inverts `Proven`/`Contradicted` only, never `Unsupported`/`Unproven`; predicate wrapper rejects unsupported categories; mutation, alias/pointer writes and branch joins update or invalidate state before rejection checks. In runtime/hybrid mode unresolved forbidden predicates become `RuntimeEnforced` with lowering passing the negated predicate to the guard, so true at the clause point fails `NRQ3061`. `if`/`when` conditional policies and operation-form rejection remain rejected with `NRQ2022` | `NveRejection.UnsupportedFailClosed`, `NveRejection.MutationInvalidatesAndContradicts`, `negative/nve_reject_alias_pointer_write_unproven`, `negative/nve_reject_conditional_unsupported`, `negative/nve_reject_unsupported_external`, `negative/nve_runtime_reject_fail`, `negative/nve_runtime_reject_standalone_fail` |
+| T17 | Rejection clauses bypass scope, type, async/comptime or pipeline integrity rules | Reject/forbid conditions must be `bool`; placement follows local `require`/`assert` (`FunctionScope`/`Loop`/`ScopedBlock`); `old()`/`result` are rejected in reject clauses (`NRQ3049`); async/comptime blocks (static and runtime/hybrid) are rejected before transforms; obligation kind `reject` and proof state `RuntimeEnforced` round-trip through TIR/MLIR/LLVM under `NVE-MANIFEST-V4` tamper checks (`NRQ3053`) | `negative/nve_reject_{type_not_bool,old_invalid,result_invalid,async_context,comptime_context,consistency_*}`, `NveRejection.*` |
 
 | T18 | Untrusted source reaches a sink directly or indirectly (helpers, cross-module/package calls, containers, aliases, closures, `attempt`/defer, FFI) without sanitization | Origins and parameter deps are tracked across assignments, expressions, containers/builders, pointer targets, closure captures/escape, branch/loop fixed points, `attempt` arms, deferred cleanups and summary instantiation; confirmed flows report `NRQ3060` with source, trace, sink and missing guarantee | `negative/nve_prov_{direct_source_sink,indirect_cross_function,branch_join,loop_fixed_point,alias_pointer_write,container_list_flow,closure_capture_mutation,closure_escape,attempt_fallback,deferred_cleanup,cross_module,ffi_external_flow}` |
 | T19 | Missing/unknown/unmodeled provenance silently erases taint or grants safety | Unknown/unmodeled indirect calls, externals, FFI out-parameters, missing bodies and unmodeled library calls add `Unknown`/`Ffi` and unsatisfiable requirements instead of becoming constants; conservative summaries and joins require all paths safe | `negative/nve_prov_unknown_indirect`, `negative/nve_prov_ffi_external_flow`, `negative/nve_prov_cross_module`, `positive/nve_prov_ffi_sanitized` |
@@ -108,25 +130,43 @@ control of the compiler executable.
 | T21 | Validation, normalization, encoding or an arbitrary user function is mistaken for a sanitizer; a later transform invalidates a sanitizer | Only reviewed `sanitize.*` catalog names grant target-context guarantees; transforms set target requirements to `trust_to_req(input.trust)` and clear prior guarantees; user functions are analyzed from their body | `negative/nve_prov_unreviewed_sanitizer`, `negative/nve_prov_sanitizer_invalidated_by_transform`, `positive/nve_prov_cross_module_safe` |
 | T22 | Externally influenced SQL becomes executable syntax, or legitimate bound values are wrongly rejected | `Database_exec`/`Database_prepare` are `SqlSyntax \| SqlIdentifier` sinks; concatenated/query-text values fail; `Statement_bind_*` is a safe constant API preserving legitimate user values; `sanitize.sql_identifier` satisfies only identifier context; reviewed DB contracts only, no new driver/runtime | `negative/nve_prov_sql_concatenated`, `negative/nve_prov_sql_unsafe_identifier`, `positive/nve_prov_sql_prepared` |
 | T23 | Stale or recursive summaries, closure shape timing or escaping closures hide taint | Summaries are per-declaration, instantiated and applied to actual slots; recursion uses a conservative uncached summary; closure shapes refresh pre-shape summaries and capture values are passed defensively, including escaping closures | `negative/nve_prov_closure_escape`, `negative/nve_prov_closure_capture_mutation`, `positive/nve_prov_validated_flows` |
-| T24 | Provenance analysis weakens or alters NVE proofs, rejection, manifest integrity or runtime behavior | Engine runs after `StaticVerifier`, adds no runtime metadata/TIR obligations/verification-table entries; `NRQ3053`/`NVE-MANIFEST-V3` remain intact; violations fail compilation with `NRQ3060` like a rejection | `negative/nve_prov_verify_integrity_o2`, `positive/nve_prov_manifest_integrity_o2` |
+| T24 | Provenance analysis weakens or alters NVE proofs, rejection, manifest integrity or runtime behavior | Phase 6 engine runs after `StaticVerifier`, adds no runtime metadata/TIR obligations/verification-table entries; `NRQ3053`/`NVE-MANIFEST-V4` remain intact; violations fail compilation with `NRQ3060` like a rejection. Phase 7 runtime `provenance(label)` is a separate allow-list predicate with no effect on Phase 6 static analysis | `negative/nve_prov_verify_integrity_o2`, `positive/nve_prov_manifest_integrity_o2`, `NveRuntimeMode.CapabilityPolicyAndTrustCategories` |
 | T25 | Analysis loops or repeated diagnostics make compilation pathological | Loop analysis uses a muted fixed point with cap 24 and one final unmuted pass; summaries are cached (hit counters exposed) and diagnostics deduplicated by location/sink/context; `NIRQOBA_PROVENANCE_STATS=1` measures elapsed time and entries | `ProvenanceEngine::run`, measurements in `reports/nve-1.181-beta.md` |
 | T26 | Untrusted data manipulates a URL destination, host, port, path or query, or legitimate dynamic query parameters are over-rejected | `url.from_parts` checks scheme/host/port as `NetworkDestination`, path as `NetworkPath` and query as `NetworkQuery`; HTTP/TLS/socket connect/bind/send-to/resolve check destination host and port; `sanitize.url_path_segment` and `sanitize.url_query_value` grant only their own component; `http.Request_add_query` is a documented safe encoder for dynamic params; `http.send` checks pointer pointee/request-target mutations | `negative/nve_prov_{url_host_flow,url_path_flow,url_query_flow,tls_destination_flow,net_port_flow,http_destination_flow,http_upload_flow,http_request_mutation}`, `positive/nve_prov_{url_dynamic_safe,network_constant_flows}` |
 | T27 | Successful parsing/decoding is mistaken for trusted data, or untrusted deserialized data reaches a path/executable sink | JSON, TOML, archive, compression and SPIR-V decoders produce `SerializedData`; free serializers and document accessors preserve pointee provenance; archive extraction and compression/file APIs check filesystem paths; no executable-object deserialization sink exists in the library | `negative/nve_prov_{json_deserialized_flow,toml_deserialized_flow,archive_entry_flow,archive_path_flow,compression_flow,fs_file_read_flow}`, `positive/nve_prov_{json_deserialized_sanitized,toml_deserialized_sanitized}` |
 | T28 | Untrusted data enters executable code or is confused with ordinary command arguments | GPU shader compile source/entry are `DynamicCode` sinks and compilation output is `ProcessOutput`; `process.Command_new` remains the only `ProcessProgram` sink; `Command_arg(s)` are ordinary argv data because the runtime invokes directly without a shell; GPU compilation/deserialized shader sources remain tainted | `negative/nve_prov_{gpu_dynamic_code,process_program_flow}`, `positive/nve_prov_{process_argv_safe,gpu_constant_code}` |
 | T29 | A component sanitizer is confused across URL contexts or a transform/encoding is mistaken for sanitization; sensitive environment secrets flow into sinks | URL sanitizers are registered only for their single context (`url_query_value` does not satisfy path or destination); `string.to_upper`/other transforms invalidate guarantees; `text_codec.sanitize_utf8`/`valid_utf8`, `url.percent_encode*` and `url.parse*` are transforms; secret-like environment variables carry `Secret` and require context sanitizers; FFI output can only be sanitized by a reviewed context sanitizer | `negative/nve_prov_{url_sanitizer_confusion,url_sanitizer_invalidated,secret_env_flow,ffi_url_query_flow}`, `positive/nve_prov_{ffi_url_sanitized,secret_env_sanitized}` |
 
+| T30 | A runtime/hybrid clause that cannot be proven is silently dropped, weakened or treated as an assumption | Static engine still classifies every runtime/hybrid clause; `Proven` emits no guard, `Contradicted` fails compile time, and `Unproven`/`Unsupported` becomes `RuntimeEnforced`. Lowering emits a mandatory `nrq_nve_guard` call at the clause point with stable obligation id and metadata; `NVE-MANIFEST-V4` and TIR marker checks preserve the record through all stages. Runtime `require` is not recorded as an assumed entry precondition and does not create call-site contracts | `NveRuntimeMode.*`, `positive/nve_runtime_guard_static_elimination`, `positive/nve_runtime_guard_nested_early_return`, `negative/nve_runtime_contradicted_static` |
+| T31 | A runtime condition side effect runs twice, at the wrong point, or a statically proven clause still evaluates it | TIR lowering evaluates the clause condition expression exactly once and passes its bool result to the guard; proven clauses are eliminated and do not evaluate the condition. Guard lowering happens at the clause point, not at entry or return | `NveRuntimeMode.RuntimeGuardRefinesStateAndEliminatesLaterGuard`, `positive/nve_runtime_guard_side_effect_once`, `positive/nve_runtime_guard_static_elimination` |
+| T32 | Optimization or LTO removes, hoists, duplicates or constant-folds away a runtime guard | `nrq_nve_guard` is declared side-effecting (`OtherReadWriteArgRead`), `nounwind`, non-`willreturn`, with `nocapture` metadata arguments; guard calls remain in optimized IR even when the predicate becomes constant. Runtime build links the guard implementation | `RuntimeAttributes.h`, optimized IR fixture `negative/nve_runtime_guard_unsupported_construct`, `benchmarks/nve/results-runtime-1.185-beta.json` |
+| T33 | Missing, empty or malformed runtime policy configuration is treated as allow | Policy snapshot is read once under `std::call_once`; missing named allow-lists are empty and named checks deny. Malformed/empty `NIRQOBA_NVE_MAX_GUARDS` or `NIRQOBA_NVE_DEADLINE_MS` latches a configuration error that fails every later guard with `enforcement_error` before predicate category. Absent resource limits mean no limit, not an error | `NveRuntimeMode.*`, `negative/nve_runtime_invalid_config_fail_closed`, `negative/nve_runtime_capability_deny` |
+| T34 | Capability/policy/trust/provenance checks can be spoofed by prefix, substring, user function name or case confusion | Named lists are trimmed exact whole-name matches; empty names deny. Runtime calls use the dedicated runtime symbol; user functions with similar names keep their own meaning and cannot spoof the guard category. `provenance(label)` is only an allow-list lookup, not taint tracking | `NveRuntimeMode.UserFunctionsWithSimilarNamesKeepRuntimeGuardCategory`, `negative/nve_runtime_capability_spoof_deny`, `negative/nve_runtime_provenance_deny`, `negative/nve_runtime_policy_deny`, `negative/nve_runtime_trust_boundary_deny` |
+| T35 | Guard budget or deadline is bypassed, miscounted or raced | Process-wide guard counter is atomic and incremented on every guard call (including failing calls), never on statically eliminated clauses or helper calls; exceeds-limit fails `resource_limit`. Deadline uses a monotonic clock started at the first NVE call; `DEADLINE_MS=0` expires guards. Both are checked before predicate evaluation and override predicate category while preserving metadata | `NveRuntimeMode.ResourceCategoryForPolicyHelpers`, `positive/nve_runtime_guard_budget_exact`, `positive/nve_runtime_guard_concurrent`, `negative/nve_runtime_guard_budget_exceeded`, `negative/nve_runtime_concurrent_budget`, `negative/nve_runtime_deadline_exceeded` |
+| T36 | Nested-call, early-return, panic or cleanup paths swallow a guard failure, or cleanup runs when enforcement fails | Runtime guard writes one deterministic `NRQ3061` line and terminates via `nrq_runtime_fatal` with exit code 70; user `Drop`/cleanup does not run. Failure propagates out of nested calls and across module boundaries without being converted to a normal return | `negative/nve_runtime_guard_no_cleanup`, `negative/nve_runtime_nested_fail_propagation`, `negative/nve_runtime_module_boundary_fail`, `positive/nve_runtime_guard_nested_early_return` |
+| T37 | A runtime guard is treated as an atomic transaction, allowing a check-use race on shared memory | Documented boundary: guards are clause-point predicates, not operation transactions or locks; a value may change between the guard and a later operation. Operation-form rejection is rejected (`NRQ2022`), not approximated. No universal concurrency or memory-safety claim is made | `docs/nve/SEMANTICS.md` section 12.4, `negative/nve_reject_conditional_unsupported`, `negative/nve_runtime_guard_unsupported_construct` |
+| T38 | Runtime diagnostics leak operand values/secrets or omit identity/context | Guard metadata contains only static kind, source condition text, location, function, control-flow context, obligation id and category; runtime appends category/obligation and config/resource detail without runtime operand values. Long/unsafe metadata is sanitized/bounded at lowering. Failure category, clause identity and location are always present | `NveRuntimeMode.*`, negative runtime fixtures asserting `NRQ3061` structure and no secret operand output |
+| T39 | Async, comptime or invalidly placed runtime/hybrid clauses bypass enforcement | Parser/Sema reject runtime/hybrid `ensure`/`invariant`, conditional/operation-form rejection, `assume` and invalid forms with `NRQ2022`; async/comptime blocks (including runtime/hybrid) are rejected with `NRQ3049` before lowering | `negative/nve_runtime_async_rejected`, `negative/nve_runtime_guard_unsupported_construct`, `NveRuntimeMode.RuntimeClauseRejectsEnsureAndInvariant`, `negative/nve_verify_mode_*` (static-only cases) |
+| T40 | Guard overhead or unnecessary metadata is paid for unverified or statically proven code | Unverified programs emit no guard declarations/calls; statically proven runtime/hybrid clauses are eliminated and emit no guard; only unresolved clauses pay the guard call. Benchmark measures executable size, compile time, run time and peak working set for all three paths | `benchmarks/nve/results-runtime-1.185-beta.json`, `positive/nve_runtime_guard_static_elimination`, `positive/nve_verify_no_obligations` |
+| T41 | Runtime enforcement is mistaken for Phase 8 memory, secret, capability-effect or termination guarantees | Phase 8 compatibility boundary is documented only; no ownership/borrowing/lifetime/provenance/bounds/aliasing/initialization/deallocation/memory-region permissions integration, secret classification/propagation/restricted access/zeroization/lifecycle, least-privilege effect system, or `budget`/`deadline`/`tmr<T>` implementation is claimed. No universal erasure, termination, liveness or memory-safety claim is made | `docs/nve/ARCHITECTURE.md` Phase 8 boundary, `docs/nve/SEMANTICS.md` section 12.4, this document's non-goals |
+
 ## Explicit non-goals and limits
 
-- **No runtime enforcement.** NVE `1.181-beta` never inserts checks. A condition
-  that cannot be proven statically — and a forbidden predicate that cannot be
-  proven false — is a compile-time error, not a runtime check or rejection.
-  Provenance analysis is likewise compile-time only: it emits no runtime
-  metadata, guards or taint propagation.
-- **No runtime, hybrid or conditional rejection policy.** Rejection is static
-  only; `reject runtime/hybrid`, `forbid runtime/hybrid`, conditional
-  `reject/forbid ... if|when` and operation-form `reject` are rejected with
-  `NRQ2022`, not approximated. No policy engine, allow-list/deny-list runtime
-  enforcement or counterexample witness is produced.
+- **Static mode never inserts checks; runtime mode checks clause points only.**
+  Static-mode unproven conditions and forbidden predicates that cannot be
+  proven false are compile-time errors. `verify runtime`/`verify hybrid` and
+  `reject runtime`/`reject hybrid` add clause-point guards only for
+  `require`, `assert` and `reject`/`forbid`; a guard is a predicate check, not
+  an atomic operation transaction, and cannot prevent a check-use race on
+  mutable shared state. Runtime/hybrid `ensure`/`invariant`, `assume`,
+  conditional `reject/forbid ... if|when` and operation-form `reject` are
+  rejected with `NRQ2022`, not approximated. No general policy engine,
+  counterexample witness, security proof or universal concurrency guarantee is
+  produced. Runtime policy helpers are named allow-list predicates and resource
+  limits, not a taint tracker or effect system.
+- **Runtime `provenance(label)` is not taint tracking.** It checks an exact
+  label against `NIRQOBA_NVE_PROVENANCE`; values carry no runtime provenance
+  metadata and no taint propagation is added.
 - **Compile-time provenance only, with a reviewed catalog.** Phase 6.1 tracks
   the origins/contexts and real standard-library APIs listed in
   `docs/nve/SEMANTICS.md`. The standard library has no HTML/template/script
@@ -135,16 +175,25 @@ control of the compiler executable.
   `JavaScript`, `Deserialization` and `AuthBoundary` therefore have no invented
   standard-library sinks and remain available for FFI boundaries and future
   APIs. TLS custom-CA configuration is not modeled as an authentication
-  decision. There is no runtime taint enforcement, security policy/capability/
-  effect system, `assume`, or external proof certificate. User-defined
+  decision. There is no runtime taint enforcement, least-privilege capability/
+  effect system, `assume`, or external proof certificate. Runtime capability/
+  policy/trust-boundary helpers are deployment allow-list predicates only and
+  are not integrated with memory ownership or secret lifecycle. User-defined
   wrappers around sinks are only checked through their bodies or conservative
   unknown behavior; the analysis does not claim a complete security policy
   language.
-- **No memory-safety proof.** Pointer dereferences, dynamic indexing, mutable
-  reference field access, object ownership, borrowing, allocation lifetimes and
-  aggregate contents not represented as tracked state paths are rejected as
-  unsupported in obligations rather than modelled. Mutation through pointers
-  invalidates local facts conservatively.
+- **No memory-safety proof; Phase 8 boundary only.** Pointer dereferences,
+  dynamic indexing, mutable reference field access, object ownership,
+  borrowing, allocation lifetimes and aggregate contents not represented as
+  tracked state paths are rejected as unsupported in obligations rather than
+  modelled. Mutation through pointers invalidates local facts conservatively.
+  Phase 7 does not integrate NVE with HMMM/CDMM ownership, borrowing, lifetimes,
+  provenance, bounds, aliasing, initialization, deallocation or memory-region
+  permissions; nor with secret classification/propagation/restricted access/
+  zeroization/lifecycle, least-privilege capabilities/effects, or `budget`/
+  `deadline`/`tmr<T>`. Those are documented compatibility points for Phase 8,
+  not implemented guarantees. No universal memory-safety, erasure, termination
+  or liveness claim is made.
 - **No deep or arbitrary `old()`.** `old()` is limited to trackable state paths
   at function entry and reads a shallow abstract snapshot; nested `old()`,
   `result` inside `old()`, and copying arbitrary expressions or heap objects are
@@ -165,15 +214,22 @@ control of the compiler executable.
 - **FFI and external functions are unverified.** Any call with no body is
   `unsupported/unverified_call` unless it is a recognised builtin with an exact
   model; external/impure calls in contract paths are unsupported.
-- **Windows x64 only.** Linux is not validated for `1.181-beta`; macOS is out
+- **Windows x64 only.** Linux is not validated for `1.185-beta`; macOS is out
   of scope. `TODO_FOR_LINUX.md` records the deferred work. The `1.175-beta`
-  Windows x64 qualification remains historical (91/91 `Nve` unit tests and
-  143/143 `nve_*` integration fixtures). Phase 6.1 `1.181-beta` carries 61
-  `nve_prov_*` integration fixtures (45 negative, 16 positive); all 61 pass on
-  Windows x64, the complete NVE unit suite passes 91/91, and the full
-  repository suite passes as recorded in `reports/nve-1.181-beta.md`. No
-  native Linux run has been performed for `1.181-beta`.
+  and `1.181-beta` qualifications remain historical (91/91 `Nve` unit tests,
+  143/143 and 231/231 `nve_*` integration fixtures respectively at those
+  milestones). Phase 7 `1.185-beta` adds 11 runtime unit tests (102 `Nve`
+  unit tests total) and 27 `nve_runtime_*` integration fixtures (9 positive,
+  18 negative; 231 `nve_*` total). On Windows x64 RelWithDebInfo all 102 unit
+  tests and 231 `nve_*` fixtures pass; Release validation passes 102/102 unit
+  tests and 27/27 runtime fixtures; full repository regression is recorded in
+  `reports/nve-1.185-beta.md`. No native Linux run has been performed for
+  `1.185-beta`.
 - **Residual risk:** a defect in the verifier's modeling of an expression,
-  contract scoping/caching, or the integrity checks is a correctness bug, not a
-  designed bypass; unit, integration, adversarial and integrity tests are the
-  current evidence.
+  contract scoping/caching, runtime guard lowering/attributes, runtime policy
+  snapshot/concurrency primitives or manifest integrity checks is a
+  correctness bug, not a designed bypass; unit, integration, adversarial,
+  concurrency and integrity tests are the current evidence. Runtime guards are
+  evaluated at clause points, so mutable shared state can change after a guard
+  passes; callers needing atomic check-use behavior must use other language or
+  Phase 8 mechanisms.
