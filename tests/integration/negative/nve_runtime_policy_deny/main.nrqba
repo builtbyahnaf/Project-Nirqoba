@@ -1,0 +1,7 @@
+import nve;
+
+int function main() {
+    verify runtime { assert policy("tls.strict"); }
+    print("after");
+    return 0;
+}
