@@ -1,0 +1,5 @@
+module helpertoken;
+
+public string_owned function expose(string_owned value) {
+    return value;
+}
