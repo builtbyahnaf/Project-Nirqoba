@@ -1,9 +1,11 @@
-# NVE Memory Safety Integration (Phase 8.1, 1.189-beta)
+# NVE Memory Safety Integration (Phase 8.1, 1.189-beta; Phase 8.2, 1.197-beta)
 
 This document records the Phase 8.1 integration between NVE and Nirqoba's
-Hybrid Memory Management Model (HMMM) / CDMM ownership model. It is updated as
-the milestone is implemented; the authoritative qualification report is
-`reports/nve-1.189-beta.md`.
+Hybrid Memory Management Model (HMMM) / CDMM ownership model and the Phase 8.2
+reuse of that ownership model for sensitive allocations and zeroization. The
+Phase 8.1 qualification report is `reports/nve-1.189-beta.md`; Phase 8.2
+secret handling is designed in `docs/nve/SECRET_HANDLING_DESIGN.md` and
+qualified in `reports/nve-1.197-beta.md`.
 
 ## Baseline audit (starting commit 9f419ccd)
 
@@ -332,6 +334,7 @@ obligation diagnostic.
 | pointer capture in a closure | `NRQ3052` `closure_pointer_capture` | memory verifier |
 | statically proven path in runtime mode | no `nrq_nve_guard` call in TIR or optimized IR; same executable size as unverified | memory verifier + TIR |
 | runtime guard under `-O2 --ipo=aggressive` | guard call remains in optimized IR and fires deterministically | runtime ABI + optimizer contract |
+| `memory.secure_zero`/`memory.secure_release` on a buffer that is never read again under `-O2 --ipo=aggressive` | secure-zero/release calls remain in optimized IR; release zeroes the allocator-tracked range before deallocation | runtime ABI + optimizer contract + `1.197-beta` IR fixtures |
 
 The Phase 8.1 integration is a safety-checking layer, not a sandbox: it does
 not claim universal memory erasure, termination or liveness, and it does not
@@ -372,22 +375,63 @@ the existing fail-closed runtime failure path.
 - The runtime guard uses the existing process-wide guard budget/deadline
   policy; memory guards are not separately budgeted. A guard failure exits
   with code 70 and performs no user cleanup, as in Phase 7.
-- Native Linux validation of `1.189-beta` is deferred because no Linux host
-  or WSL distribution is available; see `TODO_FOR_LINUX.md`. Windows x64 is
-  the only qualified platform. macOS is out of scope.
+- Native Linux validation of `1.189-beta` and `1.197-beta` is deferred because
+  no Linux host or WSL distribution is available; see `TODO_FOR_LINUX.md`.
+  Windows x64 is the only qualified platform. macOS is out of scope.
 - These limitations are not defects against Phase 8.1 scope; they define its
   exact boundary and are recorded so later phases do not infer unsupported
   guarantees.
 
+## Phase 8.2 secret lifecycle and zeroization integration (`1.197-beta`)
+
+Phase 8.2 does **not** add a secret storage type, a secret ownership category,
+a memory obligation kind, manifest fields or a runtime guard ABI. Compile-time
+secret classification (`lib/std/secret.nrqba`) is a provenance fact; sensitive
+storage remains the existing owned secure-allocation family so HMMM/CDMM
+ownership, Sema borrow/move rules, early-return cleanup and the Phase 8.1
+memory verifier keep their single model.
+
+- `memory.secure_allocate<T>(bytes)` creates an owned raw allocation whose
+  requested bytes are zero-initialized through
+  `nrq_memory_secure_allocate`. `memory.secure_zero(pointer, bytes)` calls
+  `nrq_memory_secure_zero` for the requested range, and
+  `memory.secure_release(pointer)` queries the allocator-tracked byte count,
+  zeroes that entire tracked range through the same primitive and then
+  deallocates it. The verifier treats `secure_release` as its own release
+  family; a mismatched family, borrow or stack local is rejected as before.
+  Ordinary `memory.deallocate` is not converted into secure release, and
+  `secret.classify` does not move an ordinary value into secure storage or
+  inject cleanup for it.
+- The zeroization entry points live in the runtime library and lower as calls
+  with observable side effects. On Windows they use `SecureZeroMemory`; the
+  Linux runtime uses a volatile byte loop followed by a sequential-consistency
+  fence. The `1.197-beta` fixtures check that optimized IR retains
+  `nrq_memory_secure_zero` and `nrq_memory_secure_release` under `-O2` and
+  `-O2 --ipo=aggressive`, including a dead-store probe where the buffer is not
+  read after clearing, and check cleanup on early return. The benchmark harness
+  measures sensitive allocation/cleanup and explicit zeroization separately
+  from ordinary allocation and compile-time analysis.
+- Limits remain explicit: zeroing a tracked allocation erases only bytes in
+  that allocation. Copies made before or during the allocation's lifetime,
+  aliases, registers, stack spills, allocator caches, temporary buffers,
+  unmodeled external libraries, OS/syscall effects and hardware are outside the
+  claim. There is no universal erasure, encryption, constant-time or
+  side-channel protection, and no automatic erasure of ordinary strings or
+  aggregates. Early-return and deferred cleanups follow the existing lexical
+  cleanup semantics; this milestone does not prove every possible allocation
+  or copy strategy.
+
 ## Phase 8 boundary and prerequisites for later milestones
 
-Phase 8.1 ends at memory-safety verification integrated with HMMM/CDMM
-ownership. The following subsystems are **not** implemented here and are only
-identified by their integration points:
+Phase 8.1 provides memory-safety verification integrated with HMMM/CDMM
+ownership, and Phase 8.2 adds compile-time secret classification/disclosure
+handling plus the secure allocation/zeroization integration above. The
+following subsystems remain **not** implemented here and are only identified
+by their integration points:
 
 | Later Phase 8 area | Required prerequisite and exact integration point |
 |---|---|
-| Secrets / erasure | A secret type and secret-storage ownership category in `Common/Type.h` and Sema's ownership table; explicit `borrow`/`move` rules for secret handles; a compiler-recognized erasure/secure-release contract on `memory.secure_release` or a new secret release operation; memory obligation kinds (or a new trust scope) for secret non-disclosure and erasure; and a runtime ABI extension beyond `nrq_nve_guard` for zeroization proof. Phase 8.1 only models generic secure-allocation release family checks. |
+| Secrets / erasure | **Partially implemented in `1.197-beta` (Phase 8.2)**: explicit compile-time `secret.classify`/`declassify`/`require_public`/`redact` provenance, disclosure advisories/enforcement and documentation/qualification of the existing `memory.secure_allocate`/`secure_zero`/`secure_release` lifecycle. Still absent: a dedicated secret storage type or secret ownership category in `Common/Type.h`/Sema, automatic erasure of ordinary values, compiler-proved erasure obligations or memory obligation kinds for erasure, runtime zeroization proof ABI, encryption, constant-time execution and universal erasure. |
 | Capabilities | Capability values with unforgeable origin in Sema's type/ownership system and a verified-call/catalog contract that carries capability provenance across function and FFI boundaries; NVE provenance contexts and failure category `capability` already exist as runtime allow-list predicates, but there is no static capability type, delegation, revocation or attenuation analysis. |
 | Resources | Resource handles with deterministic close/lease semantics in HMMM/CDMM and Sema's destruction rules; NVE obligations for acquire/release pairing, double close, use-after-close and cleanup on early exit, plus a runtime close-guard contract. Phase 8.1 only checks generic allocation/deallocation families; arena/pool region lifetimes are left to the existing HMMM checks. |
 | Full secrecy / threat guarantees | Constant-time or side-channel guarantees, hardware enclaves, encrypted memory and universal erasure are outside this milestone and are not claimed. |
@@ -404,4 +448,6 @@ model.
 Pre-existing unstaged user changes in `docs/TODO.md` and
 `docs/compiler/cli.md` were preserved untouched throughout Phase 8.1 and are
 not part of any Phase 8.1 commit. The pre-existing `stash@{0}` entry was not
-applied, popped, dropped or modified.
+applied, popped, dropped or modified. The same preservation rule applies to
+all Phase 8.2 (`1.197-beta`) edits and commits, which retain the existing
+user changes and stash untouched.
