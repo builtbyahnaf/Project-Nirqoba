@@ -1,0 +1,14 @@
+{
+  "mode": "check",
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "warning[NRQ4111]",
+    "Capability authority check: function 'read_home' performs 'env.exists' requiring capability 'env.read'",
+    "Under-declared or missing authority",
+    "not an OS sandbox"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "NRQ3063"
+  ]
+}
