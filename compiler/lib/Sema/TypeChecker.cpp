@@ -1,6 +1,7 @@
 #include "nirqoba/Sema/TypeChecker.h"
 #include "nirqoba/NVE/StaticVerifier.h"
 #include "nirqoba/NVE/Provenance.h"
+#include "nirqoba/NVE/MemorySafety.h"
 
 #include <algorithm>
 #include <functional>
@@ -4035,6 +4036,9 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
   auto provenance_symbols = by_symbol;
   auto provenance_declarations = by_declaration;
   auto provenance_programs = programs;
+  auto memory_symbols = by_symbol;
+  auto memory_declarations = by_declaration;
+  auto memory_programs = programs;
   nve::StaticVerifier verifier(diagnostics_, std::move(by_symbol),
                                std::move(by_declaration));
   verifier.run(std::move(programs));
@@ -4054,6 +4058,21 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
           provenance.summary_cache_hits(), provenance.violations_reported(),
           provenance.diagnostics_checked(), provenance.memory_entries(),
           provenance.elapsed_milliseconds());
+    }
+  }
+  if (!diagnostics_.has_errors()) {
+    nve::MemorySafetyVerifier memory(
+        diagnostics_, std::move(memory_symbols),
+        std::move(memory_declarations));
+    memory.run(std::move(memory_programs));
+    if (const char* stats = std::getenv("NIRQOBA_MEMORY_STATS");
+        stats != nullptr && stats[0] != '\0') {
+      std::fprintf(stderr,
+                   "NVE-MEMORY-STATS functions=%zu obligations=%zu "
+                   "runtime_enforced=%zu elapsed_ms=%.3f\n",
+                   memory.functions_analyzed(), memory.obligations_generated(),
+                   memory.runtime_enforced(),
+                   memory.elapsed_milliseconds());
     }
   }
 }
