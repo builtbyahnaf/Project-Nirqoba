@@ -904,6 +904,44 @@ TEST(CliTest, RejectsMalformedIgnoreWarningsValue) {
   }
 }
 
+TEST(CliTest, IgnoreWarningsComposesWithExistingFlags) {
+  {
+    // --no-warnings still disables recording; --ignore-warnings is independent.
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--no-warnings", "--ignore-warnings"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(5, argv, opts, err));
+    ASSERT_FALSE(opts.warning_filter.enabled);
+    ASSERT_TRUE(opts.ignore_warnings);
+  }
+  {
+    // Warning selection filters generation; presentation suppression is separate.
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--warnings=NRQ4105", "--ignore-warnings"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(5, argv, opts, err));
+    ASSERT_TRUE(opts.warning_filter.selection_only);
+    ASSERT_TRUE(opts.warning_filter.allows("NRQ4105"));
+    ASSERT_FALSE(opts.warning_filter.allows("NRQ4101"));
+    ASSERT_TRUE(opts.ignore_warnings);
+  }
+  {
+    // JSON output keeps records; the option does not alter policy mode.
+    const char* argv[] = {"nirqoba", "check", "main.nrqba",
+                          "--ignore-warnings", "--message-format=json",
+                          "--nve-policy=enforce"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(6, argv, opts, err));
+    ASSERT_TRUE(opts.ignore_warnings);
+    ASSERT_TRUE(opts.json_diagnostics);
+    ASSERT_TRUE(opts.nve_policy.mode == nve::NvePolicyMode::Enforce);
+    ASSERT_TRUE(opts.nve_policy.source == nve::NvePolicySource::CommandLine);
+  }
+}
+
 TEST(CliTest, ParseCfgSymbols) {
   {
     const char* argv[] = {"nirqoba", "build", "main.nrqba",
