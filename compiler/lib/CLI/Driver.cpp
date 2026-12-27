@@ -578,6 +578,7 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   pipe_opts.inspect_cdmm = options.inspect_cdmm;
   pipe_opts.warning_filter = options.warning_filter;
   pipe_opts.warning_confirmation = options.warning_confirmation;
+  pipe_opts.ignore_warnings = options.ignore_warnings;
   pipe_opts.nve_policy = options.nve_policy;
   pipe_opts.emit_debug_info = options.emit_debug_info;
   pipe_opts.link_libs = options.link_libs;
@@ -1141,6 +1142,12 @@ bool parse_command_line(int argc, const char* const* argv,
     }
     if (arg == "--no-warnings") {
       set_warning_baseline(options.warning_filter, WarningLevel::Low, false);
+      continue;
+    }
+    if (arg == "--ignore-warnings") {
+      // Presentation-only flag: it takes no argument, and repeating it in one
+      // invocation is idempotent.
+      options.ignore_warnings = true;
       continue;
     }
     if (arg == "--warning-confirm" ||
