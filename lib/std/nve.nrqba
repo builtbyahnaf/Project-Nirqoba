@@ -1,0 +1,75 @@
+module nve;
+
+// Runtime NVE enforcement policy helpers for Nirqoba 1.185-beta.
+//
+// These functions read an immutable process policy snapshot configured through
+// NIRQOBA_NVE_* environment variables. Named checks fail closed: a missing
+// variable or missing name denies the check. Resource helpers return true when
+// no limit is configured and false when the configured limit is exhausted or
+// the configuration is invalid.
+//
+// After `import nve;` the whole-module import exposes the helpers unqualified
+// (qualifying them as `nve.capability` is also accepted but triggers NRQ4001):
+//   assert capability("fs.write");
+//   assert policy("tls.strict");
+//   assert trust_boundary("network.ingress");
+//   assert provenance("session.user");
+//   assert deadline_ok();
+//   assert guard_budget_ok();
+//
+// `verify hybrid` eliminates a guard when the condition is statically proven;
+// `verify runtime` emits a guard for every non-contradicted clause. Runtime
+// policy calls are side-effecting from the static verifier's view, so their
+// guards stay dynamic.
+
+extern "C" __cdecl int32 function nrq_nve_capability(ptr byte name);
+extern "C" __cdecl int32 function nrq_nve_policy(ptr byte name);
+extern "C" __cdecl int32 function nrq_nve_trust_boundary(ptr byte name);
+extern "C" __cdecl int32 function nrq_nve_provenance(ptr byte name);
+extern "C" __cdecl int32 function nrq_nve_deadline_ok();
+extern "C" __cdecl int32 function nrq_nve_guard_budget_ok();
+extern "C" __cdecl int64 function nrq_nve_remaining_guards();
+extern "C" __cdecl int64 function nrq_nve_remaining_ms();
+
+// True when the deployment allow-list grants the named capability.
+public bool function capability(string name) {
+    return nrq_nve_capability(name) != (0 as int32);
+}
+
+// True when the deployment enables the named security policy.
+public bool function policy(string name) {
+    return nrq_nve_policy(name) != (0 as int32);
+}
+
+// True when the deployment permits crossing the named trust boundary.
+public bool function trust_boundary(string name) {
+    return nrq_nve_trust_boundary(name) != (0 as int32);
+}
+
+// True when the deployment accepts the named provenance label. This is a
+// deployment allow-list, not runtime taint tracking; compile-time provenance
+// remains the Phase 6 static engine.
+public bool function provenance(string name) {
+    return nrq_nve_provenance(name) != (0 as int32);
+}
+
+// True while no deadline is configured or the configured deadline has not
+// elapsed since the first NVE call in this process.
+public bool function deadline_ok() {
+    return nrq_nve_deadline_ok() != (0 as int32);
+}
+
+// True while no guard budget is configured or at least one guard remains.
+public bool function guard_budget_ok() {
+    return nrq_nve_guard_budget_ok() != (0 as int32);
+}
+
+// Remaining guard budget, or -1 when no budget is configured.
+public int function remaining_guards() {
+    return nrq_nve_remaining_guards() as int;
+}
+
+// Remaining deadline milliseconds, or -1 when no deadline is configured.
+public int function remaining_ms() {
+    return nrq_nve_remaining_ms() as int;
+}
