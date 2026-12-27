@@ -1,0 +1,17 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3063",
+  "expect_stderr_contains": [
+    "error[NRQ3063]",
+    "operation 'secret.declassify' requires capability 'secret.declassify'",
+    "function 'reveal' performs 'secret.declassify' requiring capability 'secret.declassify'"
+  ],
+  "expect_stderr_not_contains": [
+    "do-not-leak-s3cr3t",
+    "s3cr3t"
+  ]
+}

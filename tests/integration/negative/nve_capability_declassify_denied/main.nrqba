@@ -1,0 +1,15 @@
+@capability("env.read")
+module main;
+
+import secret;
+
+int function reveal() {
+    var string_owned value = classify("do-not-leak-" + "s3cr3t");
+    var string_owned out = declassify(value);
+    print(out);
+    return 0;
+}
+
+int function main() {
+    return reveal();
+}
