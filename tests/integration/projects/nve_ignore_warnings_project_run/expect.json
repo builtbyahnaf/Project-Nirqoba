@@ -1,0 +1,18 @@
+{
+  "mode": "project_run",
+  "args": ["--ignore-warnings"],
+  "expect_exit": 0,
+  "expect_stdout": "ok\n",
+  "expect_stderr_contains": [
+    "nve-policy: mode=advisory source=manifest security_warnings=1 verified_functions=0 runtime_enforced=0"
+  ],
+  "expect_stderr_not_contains": [
+    "warning[NRQ4105]",
+    "warning[NRQ4001]",
+    "Security warning: NVE protection recommended",
+    "= ai-agent:",
+    "= limits:",
+    "error[",
+    "NRQ3060"
+  ]
+}
