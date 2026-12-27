@@ -942,6 +942,25 @@ TEST(CliTest, IgnoreWarningsComposesWithExistingFlags) {
   }
 }
 
+TEST(CliTest, IgnoreWarningsDoesNotPersistBetweenInvocations) {
+  {
+    const char* with_flag[] = {"nirqoba", "build", "main.nrqba",
+                               "--ignore-warnings"};
+    CommandLineOptions first;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, with_flag, first, err));
+    ASSERT_TRUE(first.ignore_warnings);
+
+    // A fresh invocation gets a fresh option state: nothing is persisted.
+    const char* without_flag[] = {"nirqoba", "build", "main.nrqba"};
+    CommandLineOptions second;
+    ASSERT_TRUE(parse_command_line(3, without_flag, second, err));
+    ASSERT_FALSE(second.ignore_warnings);
+    ASSERT_TRUE(second.warning_filter.enabled);
+    ASSERT_EQ(second.warning_filter.minimum_level, WarningLevel::Low);
+  }
+}
+
 TEST(CliTest, ParseCfgSymbols) {
   {
     const char* argv[] = {"nirqoba", "build", "main.nrqba",
