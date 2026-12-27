@@ -601,18 +601,66 @@ void TirBuilder::lower_verify_statement(const VerifyStmt& verify,
           "value in function '" + function.name() + "'");
       return;
     }
-    tir::Value passed = condition;
     if (clause.kind == VerifyClauseKind::Reject) {
-      tir::Value inverted = function.allocate_value(Type::bool_type());
+      // An explicit runtime reject clause is a non-fatal rejection point. The
+      // condition is evaluated once; a true (forbidden) result calls the fixed
+      // rejection event and branches to a safe return, so the rejected
+      // operation's remaining code does not run and the process does not crash.
+      // The event carries no metadata beyond its fixed sentence.
+      tir::Value allowed = function.allocate_value(Type::bool_type());
       tir::Op negate;
       negate.kind = tir::OpKind::Unary;
       negate.location = marker_location;
       negate.unary_op = tir::UnaryOp::LogicalNot;
       negate.operand = condition;
-      negate.result = inverted;
+      negate.result = allowed;
       function.add_operation(std::move(negate));
-      passed = inverted;
+
+      tir::Value status = function.allocate_value(Type::bool_type());
+      tir::Op check;
+      check.kind = tir::OpKind::Call;
+      check.location = marker_location;
+      check.callee = "nve.reject_guard";
+      check.arguments = {allowed};
+      check.result = status;
+      function.add_operation(std::move(check));
+
+      const int reject_label = function.allocate_label();
+      const int continue_label = function.allocate_label();
+      tir::Op branch;
+      branch.kind = tir::OpKind::BranchCond;
+      branch.location = marker_location;
+      branch.operand = status;
+      branch.true_label = continue_label;
+      branch.false_label = reject_label;
+      function.add_operation(std::move(branch));
+
+      tir::Op reject_block;
+      reject_block.kind = tir::OpKind::Label;
+      reject_block.label_id = reject_label;
+      function.add_operation(std::move(reject_block));
+
+      // The rejected path leaves every lexical scope safely: borrows end and
+      // owned/cleanup obligations are discharged, then the function returns a
+      // zero value (or void). It never falls through to later statements.
+      emit_all_end_borrows(function);
+      emit_deferred_from(0, function);
+      tir::Op safe_return;
+      safe_return.kind = tir::OpKind::Return;
+      safe_return.location = marker_location;
+      if (!function.return_type().is_void()) {
+        safe_return.operand =
+            zero_value(function, marker_location, function.return_type());
+      }
+      function.add_operation(std::move(safe_return));
+
+      tir::Op continue_block;
+      continue_block.kind = tir::OpKind::Label;
+      continue_block.label_id = continue_label;
+      function.add_operation(std::move(continue_block));
+      continue;
     }
+    tir::Value passed = condition;
     tir::Value message = constant_text(
         function, marker_location, runtime_guard_message(*obligation, clause));
     tir::Value obligation_id = constant_text(

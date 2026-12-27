@@ -35,6 +35,19 @@ extern "C" {
 void nrq_nve_guard(std::int32_t passed, const char* metadata,
                    const char* obligation_id, const char* predicate_category);
 
+// Checks one explicitly declared runtime NVE rejection clause. `allowed` is
+// non-zero when the rejected condition is false. When it is zero this emits
+// exactly `NRQ_NVE: Operation rejected.` on standard error (falling back to
+// the platform debug channel when no standard error handle is available),
+// returns zero, and does not terminate the process; the caller must branch to
+// its safe rejection path (typically returning a zero value) instead of
+// continuing the rejected operation. On the allowed path it returns non-zero
+// unchanged. No condition text, source location, policy, operand, stack or
+// other metadata is ever emitted, and nothing is emitted twice. This entry
+// point is used only for `reject` clauses; `require`/`assert` clauses keep
+// the fail-closed `nrq_nve_guard` behavior above.
+std::int32_t nrq_nve_reject_guard(std::int32_t allowed);
+
 // Named allow-list checks. Return 1 when allowed, 0 otherwise. Provenance is
 // a deployment allow-list of accepted provenance labels, not runtime taint
 // tracking; Phase 6 provenance remains a compile-time static analysis.

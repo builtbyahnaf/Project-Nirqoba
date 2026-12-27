@@ -99,6 +99,16 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
     policy.nocapture_args_mask = (1u << 1) | (1u << 2) | (1u << 3);
     return policy;
   }
+  if (symbol == "nrq_nve_reject_guard") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    // Returns the acceptance status used to choose between the continue path
+    // and the safe rejection path. It writes the fixed rejection event when
+    // rejected, so it cannot be removed or reordered across observable effects.
+    policy.willreturn = true;
+    policy.memory = MemoryEffectKind::OtherReadWrite;
+    return policy;
+  }
   if (symbol == "nrq_nve_capability" || symbol == "nrq_nve_policy" ||
       symbol == "nrq_nve_trust_boundary" || symbol == "nrq_nve_provenance") {
     RuntimeFunctionPolicy policy;

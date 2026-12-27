@@ -28,6 +28,13 @@
 #include <string>
 #include <vector>
 
+#ifdef _WIN32
+#  define WIN32_LEAN_AND_MEAN
+#  include <windows.h>
+#else
+#  include <unistd.h>
+#endif
+
 #include "nirqoba/runtime/fatal.h"
 
 namespace {
@@ -142,6 +149,43 @@ std::uint64_t elapsed_ms(const NveConfig& current) {
     return elapsed < 0 ? 0 : static_cast<std::uint64_t>(elapsed);
 }
 
+// The fixed runtime rejection event. The entire message is exactly this one
+// sentence and newline: no operation name, source location, policy, condition,
+// operand, secret, provenance, stack or diagnosis is appended. It is written
+// directly to the standard error handle (the runtime's established diagnostic
+// channel) without CRT stdio so it works in both runtime configurations.
+// When the standard error handle is unavailable on Windows the same exact text
+// goes to the debug output channel; no other fallback text exists.
+void emit_rejection_event() {
+    static constexpr char kMessage[] = "NRQ_NVE: Operation rejected.\n";
+    constexpr std::size_t kLength = sizeof(kMessage) - 1;
+#ifdef _WIN32
+    bool wrote = false;
+    HANDLE handle = GetStdHandle(STD_ERROR_HANDLE);
+    if (handle != INVALID_HANDLE_VALUE && handle != nullptr) {
+        DWORD written = 0;
+        if (WriteFile(handle, kMessage, static_cast<DWORD>(kLength), &written,
+                      nullptr) != 0 &&
+            written == kLength) {
+            FlushFileBuffers(handle);
+            wrote = true;
+        }
+    }
+    if (!wrote) OutputDebugStringA(kMessage);
+#else
+    std::size_t written = 0;
+    while (written < kLength) {
+        const ssize_t chunk = ::write(2, kMessage + written, kLength - written);
+        if (chunk > 0) {
+            written += static_cast<std::size_t>(chunk);
+            continue;
+        }
+        if (chunk < 0 && errno == EINTR) continue;
+        break;
+    }
+#endif
+}
+
 [[noreturn]] void fail_guard(const char* category, const char* obligation_id,
                              const char* metadata, const char* detail) {
     std::string message = "NVE runtime violation: code=NRQ3061 ";
@@ -190,6 +234,14 @@ void nrq_nve_guard(std::int32_t passed, const char* metadata,
     if (passed == 0) {
         fail_guard(predicate_category, obligation_id, metadata, nullptr);
     }
+}
+
+std::int32_t nrq_nve_reject_guard(std::int32_t allowed) {
+    if (allowed == 0) {
+        emit_rejection_event();
+        return 0;
+    }
+    return 1;
 }
 
 std::int32_t nrq_nve_capability(const char* name) {

@@ -10418,6 +10418,14 @@ class FunctionTranslator {
           runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
           runtime_arg_tys = {builder_.getI32Type(), llvm_ptr_type(ctx_),
                              llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};
+        } else if (callee == "nve.reject_guard") {
+          // Explicit runtime reject clauses use a fixed, non-fatal event: the
+          // runtime reports the rejection and returns the acceptance status the
+          // caller branches on (non-zero continues, zero enters the safe
+          // rejection return).
+          runtime_sym = "nrq_nve_reject_guard";
+          runtime_ret_ty = builder_.getI32Type();
+          runtime_arg_tys = {builder_.getI32Type()};
         } else if (callee == "runtime.assert_failed") {
           runtime_sym = "nrq_assert_failed";
           runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
