@@ -1,0 +1,9 @@
+import secret;
+import http;
+
+int function main() {
+    var string_owned token = classify("network-secret" + "-value");
+    let result.Result<http.Response, http.HttpError> response =
+        http.post_text("http://127.0.0.1:1/submit", "text/plain", token);
+    return 0;
+}
