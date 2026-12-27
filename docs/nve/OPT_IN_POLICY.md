@@ -82,6 +82,14 @@ change the policy mode, never convert a warning into an error, and never hide a
 real error or an explicit NVE failure. In particular, `--no-warnings` with an
 enforce policy still reports and fails on `NRQ3060`.
 
+Since `1.195-beta`, `--ignore-warnings` is a per-invocation console
+presentation control accepted by `build`, `run`, `check` and `test`. It hides
+Warning-severity diagnostics on human stderr for that invocation only while
+leaving analysis, warning recording, errors, explicit NVE guarantees and
+enforcement unchanged. Unlike `--no-warnings`, it does not alter the warning
+filter: `--message-format=json` still emits every warning record, including
+`NRQ4100`-`NRQ4109` with `category`, `ai_agent_directive` and `limits`.
+
 ## 4. Precedence
 
 From highest to lowest for **provenance reporting policy**:
@@ -142,6 +150,11 @@ nve-policy: mode=<advisory|enforce> source=<default|manifest|command-line> secur
   newline-delimited JSON, and is not printed when compilation fails in enforce
   mode with `NRQ3060`. Successful ordinary default builds with no security
   warnings remain quiet.
+- With human `--ignore-warnings`, the security-warning-triggered summary is
+  omitted so a clean default advisory build stays quiet. An explicit
+  `--nve-policy`, a manifest policy and `--verbose` still print the summary
+  (the `security_warnings` count proves diagnostics were recorded); JSON output
+  is unchanged.
 - This line reports policy and explicit verification summary; it is not a
   claim that the whole program is secure or verified. Functions without NVE
   obligations are not counted as verified.
@@ -202,6 +215,11 @@ Presentation rules:
   semantics. The operation-specific scope limit is appended.
 - Warnings never fabricate errors, auto-edit source, insert guards or enable
   NVE. The AI-agent directive is advice, not an automatic enforcement action.
+- `--ignore-warnings` suppresses presentation of all Warning-severity
+  diagnostics on human stderr for one invocation only. It is a no-op in JSON
+  mode (structured records stay complete), skips the interactive High-warning
+  confirmation because no warning text is shown, and never suppresses errors,
+  explicit NVE failures or `NRQ_NVE: Operation rejected.`
 
 ### Coverage limits of the catalog
 
@@ -325,3 +343,14 @@ regression (`--skip-memory-model`) discovers 1831 cases with 1829 passed,
 `Nirqoba version 1.193-beta`. Debug is unsupported by design (Release-CRT MLIR
 SDK); native Linux validation is deferred in `TODO_FOR_LINUX.md`. Measurements
 and exact commands are recorded in `reports/nve-1.193-beta.md`.
+
+## 10. Presentation-only suppression (`1.195-beta`)
+
+`--ignore-warnings` is the per-invocation advisory warning suppression option.
+It takes no value, consumes no argument and is not persistent configuration.
+It hides Warning-severity output on human stderr only; NVE provenance analysis,
+warning recording, JSON records, errors (`NRQ3060` under enforce,
+`NRQ3051`/`NRQ3052`/`NRQ2022` explicit verification failures), runtime guards
+and the fixed runtime rejection message are unchanged. See
+`docs/nve/WARNING_SUPPRESSION.md` for the exact contract and
+`reports/nve-1.195-beta.md` for qualification evidence.
