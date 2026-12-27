@@ -1,0 +1,7 @@
+{
+  "mode": "build_and_run",
+  "args": ["--ignore-warnings", "--ignore-warnings"],
+  "expect_exit": 0,
+  "expect_stdout": "3\n",
+  "expect_stderr": ""
+}
