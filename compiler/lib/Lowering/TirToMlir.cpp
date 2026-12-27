@@ -10413,6 +10413,11 @@ class FunctionTranslator {
           runtime_sym = "nrq_panic";
           runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
           runtime_arg_tys = {llvm_ptr_type(ctx_)};
+        } else if (callee == "nve.runtime_guard") {
+          runtime_sym = "nrq_nve_guard";
+          runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
+          runtime_arg_tys = {builder_.getI32Type(), llvm_ptr_type(ctx_),
+                             llvm_ptr_type(ctx_), llvm_ptr_type(ctx_)};
         } else if (callee == "runtime.assert_failed") {
           runtime_sym = "nrq_assert_failed";
           runtime_ret_ty = mlir::LLVM::LLVMVoidType::get(ctx_);
