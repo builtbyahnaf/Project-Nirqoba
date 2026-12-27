@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "args": ["--ignore-warnings", "--message-format=json"],
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "\"severity\":\"warning\",\"code\":\"NRQ4001\"",
+    "\"suggestion\":\"add\""
+  ],
+  "expect_stderr_not_contains": [
+    "warning[NRQ4001]",
+    "error["
+  ]
+}
