@@ -1,0 +1,19 @@
+@capability("db.access", "net.connect")
+module main;
+
+import capability;
+
+@requires("db.access")
+Capability function bounded(Capability tok) {
+    let ok = use(tok, "db.access");
+    return tok;
+}
+
+int function main() {
+    var Capability n = acquire("net.connect");
+    var Capability r = bounded(n);
+    if (use(r, "db.access")) {
+        return 1;
+    }
+    return 0;
+}
