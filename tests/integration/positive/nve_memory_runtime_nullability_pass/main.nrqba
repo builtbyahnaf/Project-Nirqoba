@@ -1,0 +1,16 @@
+// A nullable pointer assigned only on one branch is dereferenced through a
+// conditional expression; the dereference gets a bound nullability guard.
+int function nullable_conditional(bool flag) {
+    verify runtime { assert 1 == 1; }
+    int x = 7;
+    @Nullable var ptr int p = nullptr;
+    if (flag) {
+        p = &x;
+    }
+    return *(flag ? p : p);
+}
+
+int function main() {
+    print(nullable_conditional(true));
+    return 0;
+}
