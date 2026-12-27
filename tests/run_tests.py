@@ -282,11 +282,11 @@ def win32_console_available():
     """True when a child process can allocate a private Win32 console.
 
     Fixtures that exercise real Win32 console APIs detach from the inherited
-    console and call `AllocConsole` before opening `CONIN$`/`CONOUT$`.
-    GitHub-hosted Windows runners are headless and have no window station, so
-    `AllocConsole` fails there even though the API is available. Probe in a
-    throwaway child process so the runner's own stdio and console are never
-    disturbed; the result is cached for the run.
+    console and call `AllocConsole` before opening `CONIN$`/`CONOUT$`. Some
+    service-session or minimal Windows hosts cannot allocate a private console
+    even though the API is available. Probe in a throwaway child process so the
+    runner's own stdio and console are never disturbed; the result is cached
+    for the run.
     """
     global _CONSOLE_PROBE_RESULT
     if _CONSOLE_PROBE_RESULT is not None:
@@ -891,8 +891,8 @@ def run_case_with_spec(case_dir, compiler_exe, temp_dir, spec):
 
     if spec.get("requires_console") and not win32_console_available():
         return None, (
-            "skipped: this host cannot allocate a private Win32 console "
-            "(no window station), so the real-console fixture cannot run")
+            "skipped: this host cannot allocate a private Win32 console, "
+            "so the real-console fixture cannot run")
 
     for pre_cmd in spec.get("pre_run", []):
         resolved_cmd = [sys.executable if tok == "{python}" else tok for tok in pre_cmd]
