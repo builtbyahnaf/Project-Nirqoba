@@ -166,6 +166,9 @@ inline constexpr const char* kVerifyPipelineIntegrity = "NRQ3053";
 // A confirmed provenance flow reaches a sensitive sink without a sanitizer
 // for that sink's context (NVE Phase 6).
 inline constexpr const char* kProvenanceViolation = "NRQ3060";
+// A runtime NVE guard failed: a runtime/hybrid clause evaluated false against
+// a fail-closed capability, policy, trust-boundary, resource, or predicate check.
+inline constexpr const char* kRuntimeEnforcementViolation = "NRQ3061";
 // A `@cfg(...)` annotation uses a predicate the language does not define.
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.
