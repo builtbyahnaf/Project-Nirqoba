@@ -1,0 +1,11 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 70,
+  "expect_stderr_contains": [
+    "NVE runtime violation: code=NRQ3061",
+    "kind=reject",
+    "category=runtime_guard",
+    "obligation=nve-",
+    "condition=\"value < 0\""
+  ]
+}
