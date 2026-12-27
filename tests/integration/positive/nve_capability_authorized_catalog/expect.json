@@ -1,0 +1,15 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "nve-policy: mode=enforce source=command-line"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "NRQ3063",
+    "NRQ4111"
+  ]
+}
