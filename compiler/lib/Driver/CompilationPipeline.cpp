@@ -691,6 +691,7 @@ int run_pipeline(const PipelineOptions& options,
          << " contradicted=" << nve_summary.contradicted
          << " unproven=" << nve_summary.unproven
          << " unsupported=" << nve_summary.unsupported
+         << " runtime_enforced=" << nve_summary.runtime_enforced
          << " verified_functions=" << expected_nve_verifications.size()
          << "\n";
   }
