@@ -228,7 +228,9 @@ TEST(DiagnosticsTest, JsonRendererProducesStableOneLineObject) {
             std::string("{\"severity\":\"error\",\"code\":\"NRQ5002\","
                         "\"file\":\"src\\\\demo.nrqba\",\"line\":4,"
                         "\"column\":7,\"message\":\"bad \\\"token\\\"\\nhere\","
-                        "\"help\":\"try \\\\path\",\"suggestion\":\"other\"}\n"));
+                        "\"help\":\"try \\\\path\",\"suggestion\":\"other\","
+                        "\"category\":\"\",\"ai_agent_directive\":\"\","
+                        "\"limits\":\"\"}\n"));
 
   Diagnostic no_location;
   no_location.severity = Severity::Warning;
@@ -240,7 +242,8 @@ TEST(DiagnosticsTest, JsonRendererProducesStableOneLineObject) {
             std::string("{\"severity\":\"warning\",\"code\":\"NRQ4001\","
                         "\"file\":\"\",\"line\":0,\"column\":0,"
                         "\"message\":\"plain\",\"help\":\"\","
-                        "\"suggestion\":\"\"}\n"));
+                        "\"suggestion\":\"\",\"category\":\"\","
+                        "\"ai_agent_directive\":\"\",\"limits\":\"\"}\n"));
 }
 
 TEST(DiagnosticsTest, LongSourceLinesUseWindowedSnippet) {
