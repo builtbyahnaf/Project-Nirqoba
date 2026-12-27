@@ -141,6 +141,30 @@ TEST(NveSecurityWarning, WarningSuppressionHidesAdvisoryOnly) {
   ASSERT_EQ(diag.warning_count(), 0u);
 }
 
+TEST(NveSecurityWarning, SuppressionPreservesExplicitDiagnosticFormatting) {
+  DiagnosticEngine diag;
+  record_sample(diag);
+  // Recording is independent of presentation suppression.
+  ASSERT_EQ(diag.warning_count(), 1u);
+  ASSERT_EQ(diag.security_warning_count(), 1u);
+
+  DiagnosticRenderOptions options;
+  options.suppress_warnings = true;
+  const std::string human =
+      format_diagnostic(diag.diagnostics().front(), nullptr, options);
+  ASSERT_TRUE(contains(human, "warning[NRQ4101]"));
+
+  options.format = DiagnosticFormat::Json;
+  const std::string json =
+      format_diagnostic(diag.diagnostics().front(), nullptr, options);
+  ASSERT_TRUE(contains(json, "\"severity\":\"warning\""));
+  ASSERT_TRUE(contains(json, "\"code\":\"NRQ4101\""));
+  ASSERT_TRUE(contains(json, "\"category\":\"security\""));
+  ASSERT_TRUE(contains(json, std::string("\"ai_agent_directive\":\"") +
+                                   diag::kAiAgentDirective + "\""));
+  ASSERT_TRUE(contains(json, std::string("\"limits\":\"") + kLimits + "\""));
+}
+
 TEST(NveSecurityWarning, ColorStylingIsOptInOnly) {
   DiagnosticEngine diag;
   record_sample(diag);
