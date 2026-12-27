@@ -906,9 +906,15 @@ std::unordered_map<std::string, Contract> build_contracts() {
     add(name, source_contract(Origin::NetworkInput));
   }
 
-  // JSON serialization and accessors.
-  add("json.parse", source_contract(Origin::SerializedData));
-  add("json.parse_with_depth", source_contract(Origin::SerializedData));
+  // JSON serialization and accessors. The parser entry points treat their
+  // input as an untrusted deserialization boundary: unvalidated input reaching
+  // them is reported as a deserialization obligation, and every parsed value
+  // still carries the untrusted SerializedData origin.
+  for (const char* name : {"json.parse", "json.parse_with_depth"}) {
+    Contract c = source_contract(Origin::SerializedData);
+    sink(c, 0, Context::Deserialization);
+    add(name, c);
+  }
   {
     Contract c = source_contract(Origin::SerializedData);
     sink(c, 0, Context::FilesystemPath);
@@ -963,8 +969,11 @@ std::unordered_map<std::string, Contract> build_contracts() {
 
   // TOML deserialization, accessors and serialization. Parsing never grants
   // trust: every result carries the untrusted SerializedData origin.
-  add("tomlsupport.parse", source_contract(Origin::SerializedData));
-  add("tomlsupport.parse_with_depth", source_contract(Origin::SerializedData));
+  for (const char* name : {"tomlsupport.parse", "tomlsupport.parse_with_depth"}) {
+    Contract c = source_contract(Origin::SerializedData);
+    sink(c, 0, Context::Deserialization);
+    add(name, c);
+  }
   for (const char* name : {"tomlsupport.parse_file", "tomlsupport.load_file",
                            "tomlsupport.load_file_with_depth"}) {
     Contract c = source_contract(Origin::SerializedData);
@@ -1034,7 +1043,9 @@ std::unordered_map<std::string, Contract> build_contracts() {
                            "archive.list_archive_bytes",
                            "archive.ArchiveReader_from_bytes",
                            "archive.ArchiveReader_create"}) {
-    add(name, source_contract(Origin::SerializedData));
+    Contract c = source_contract(Origin::SerializedData);
+    sink(c, 0, Context::Deserialization);
+    add(name, c);
   }
   for (const char* name : {
            "archive.ArchiveReader_format",
@@ -1078,7 +1089,9 @@ std::unordered_map<std::string, Contract> build_contracts() {
                            "compression.inflate_with_limit",
                            "compression.gzip_decompress",
                            "compression.gzip_decompress_with_limit"}) {
-    add(name, source_contract(Origin::SerializedData));
+    Contract c = source_contract(Origin::SerializedData);
+    sink(c, 0, Context::Deserialization);
+    add(name, c);
   }
   for (const char* name : {"compression.gzip_decompress_file",
                            "compression.gzip_decompress_file_with_limit"}) {
@@ -1155,7 +1168,9 @@ std::unordered_map<std::string, Contract> build_contracts() {
   }
   for (const char* name : {"gpu_shader.parse_spirv_words",
                            "gpu_shader.parse_spirv_bytes"}) {
-    add(name, source_contract(Origin::SerializedData));
+    Contract c = source_contract(Origin::SerializedData);
+    sink(c, 0, Context::Deserialization);
+    add(name, c);
   }
   for (const char* name : {"gpu_shader.load_shader_module_file",
                            "gpu_shader.read_shader_cache_file"}) {
