@@ -37,6 +37,10 @@ struct DiagnosticRenderOptions {
   // styled. Callers enable this only when stderr is an interactive terminal
   // and NO_COLOR is unset; tests capture plain text and leave it false.
   bool color = false;
+  // When true, human rendering omits Warning-severity diagnostics. JSON
+  // rendering never drops records; callers use this only for console output
+  // suppression (`--ignore-warnings`).
+  bool suppress_warnings = false;
 };
 
 // True when stderr is an interactive terminal and NO_COLOR is not set.

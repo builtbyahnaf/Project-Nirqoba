@@ -324,6 +324,10 @@ void render_diagnostics(const DiagnosticEngine& engine, const SourceFile* source
         continue;
       }
       ++warning_index;
+      if (options.suppress_warnings &&
+          options.format == DiagnosticFormat::Human) {
+        continue;
+      }
     }
     const string rendered = format_diagnostic(diag, source, options);
     fwrite(rendered.data(), 1, rendered.size(), stderr);
@@ -356,6 +360,10 @@ void render_diagnostics(const DiagnosticEngine& engine,
         continue;
       }
       ++warning_index;
+      if (options.suppress_warnings &&
+          options.format == DiagnosticFormat::Human) {
+        continue;
+      }
     }
     const SourceFile* match = nullptr;
     for (const SourceFile* source : sources) {
