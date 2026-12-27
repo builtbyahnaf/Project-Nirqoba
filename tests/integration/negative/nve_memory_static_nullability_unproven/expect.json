@@ -1,0 +1,10 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3050",
+  "expect_stderr_contains": [
+    "memory_nullability obligation '*flag ? p : p' is unproven",
+    "failure category: null_dereference",
+    "rule: nullability_unknown"
+  ]
+}
