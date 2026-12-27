@@ -1,0 +1,10 @@
+import secret;
+
+int function main() {
+    var string_owned secret_value = classify("controlled-secret" + "-value");
+    print(redact(secret_value));
+    var string_owned public_value = declassify(secret_value);
+    print(public_value);
+    print(require_public(public_value));
+    return 0;
+}
