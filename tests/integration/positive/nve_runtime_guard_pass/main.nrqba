@@ -1,0 +1,10 @@
+int function check(int value) {
+    verify runtime { assert value > 0; }
+    verify hybrid { require value >= 1; }
+    return value;
+}
+
+int function main() {
+    print(check(3));
+    return 0;
+}
