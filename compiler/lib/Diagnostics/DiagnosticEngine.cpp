@@ -163,6 +163,10 @@ const vector<WarningDescriptor>& warning_catalog() {
        "explicitly classified secret reaches a disclosure boundary without "
        "explicit declassification or redaction",
        true},
+      {diag::kSecurityAdvisoryCapability, WarningLevel::High,
+       "operation uses or requires a capability that is not authorized by the "
+       "enclosing function or module declaration",
+       true},
   };
   return catalog;
 }

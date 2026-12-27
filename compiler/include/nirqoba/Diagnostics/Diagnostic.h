@@ -178,6 +178,11 @@ inline constexpr const char* kRuntimeEnforcementViolation = "NRQ3061";
 // was applied to a value that NVE still classifies as secret. This error is
 // independent of the advisory/enforce policy mode.
 inline constexpr const char* kSecretGuaranteeViolation = "NRQ3062";
+// A confirmed capability violation under NVE enforce policy (NVE Phase 8.3):
+// an operation outside the module ceiling, a missing @requires declaration,
+// a token use without sufficient static authority, or an unauthorized FFI /
+// unresolved indirect call.
+inline constexpr const char* kCapabilityViolation = "NRQ3063";
 // A `@cfg(...)` annotation uses a predicate the language does not define.
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.
@@ -247,6 +252,11 @@ inline constexpr const char* kSecurityAdvisoryResource = "NRQ4109";
 // Explicitly classified secret reaches a disclosure boundary without explicit
 // declassification, redaction or safe handling.
 inline constexpr const char* kSecurityAdvisorySecretDisclosure = "NRQ4110";
+// A confirmed capability finding under the default advisory policy (NVE Phase
+// 8.3): an operation outside the module ceiling, a missing @requires
+// declaration, a token use without sufficient static authority, or an
+// unauthorized FFI / unresolved indirect call.
+inline constexpr const char* kSecurityAdvisoryCapability = "NRQ4111";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";
