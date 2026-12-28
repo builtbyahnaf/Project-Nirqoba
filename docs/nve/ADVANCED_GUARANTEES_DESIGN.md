@@ -82,11 +82,25 @@ declaration of the same kind.
 
 ### 3.1 Supported concurrent entry points
 
-The verifier models `thread.spawn(...)` closures, `launch`/`launch_io`
-calls, and async/worker calls reachable from them as concurrent execution
-contexts, together with the enclosing/main execution context. A function or
-closure is assigned to a context; direct calls inherit the caller's context.
-Locks are identified by receiver/argument variable name written in source.
+The verifier models `thread.spawn(...)` closures or direct function targets,
+`launch`/`launch_io` calls, and async/worker calls reachable from them as
+concurrent execution contexts, together with the enclosing/main execution
+context. A function or closure is assigned to a context; direct calls inherit
+the caller's context. Locks are identified by frame-aware alias/pointer keys
+derived from the receiver/argument expression and from pointer parameters or
+captures bound across calls and launches, rather than only by the textual
+variable name written in source.
+
+Async functions are lowered by the frontend into a state-machine factory with
+generated resume/step/drop helpers. The concurrency verifier skips the
+generated helpers, analyzes resume bodies with per-invocation state-machine
+field keys (`machine:<context>:<field>` for values and
+`machineptr:<context>:<field>` for pointer fields bound to the caller's
+pointee key), and treats an `await` as a join boundary that ends the current
+invocation's interval. Sibling launches whose intervals are separated by an
+`await` of the earlier task do not overlap; launches whose intervals overlap
+are compared. Any concurrent entry point the verifier cannot model is reported
+as unproven (advisory `NRQ4113`, error `NRQ3065` under `enforce`).
 
 ### 3.2 Shared locations and accesses
 
@@ -109,10 +123,11 @@ when at least one is a write, unless either:
   respected for the spawning context).
 
 A definite conflict is `NRQ3065`. When shared-state evidence is incomplete
-(unknown external/indirect call while concurrency is active, unsupported
-synchronization, dynamic lock key, escaped pointer/shared object), the verifier
-reports an unproven advisory `NRQ4113` (error under `enforce`). It never
-reports "race-free" for such cases.
+(unknown external/indirect call while concurrency is active, unmodeled spawn
+target, unsupported atomic operation or synchronization, non-constant memory
+order, dynamic lock key, escaped pointer/shared object), the verifier reports
+an unproven advisory `NRQ4113` (error under `enforce`). It never reports
+"race-free" for such cases.
 
 ### 3.3 Ownership and aliasing
 
@@ -130,14 +145,16 @@ Modeled operations: `mutex.lock/unlock/try_lock/lock_for`,
 `semaphore.acquire/release/try_acquire/acquire_for`, `condvar.wait/wait_for`.
 Exclusive acquisitions (`mutex.lock`, `rwlock.write_lock`,
 `semaphore.acquire`) protect shared accesses; read locks protect only
-read/read pairs. Lock release must be modeled; unbalanced or dynamic lock keys
-are unproven. `@lock_order` is checked against acquisition order and a
-lock-order graph built from all modeled acquisition sequences. A cycle in the
-combined order (for example function A acquires x+y while B acquires y+x, or a
-callee acquires in reversed order) is a definite deadlock risk (`NRQ3065`).
-An incomplete lock graph (dynamic keys, unknown calls, unsupported primitives)
-is reported as unproven (`NRQ4113`); absence of a detected cycle is never
-reported as universal deadlock freedom.
+read/read pairs. Lock release must be modeled; dynamic lock keys are unproven,
+and a function that exits with a modeled lock still held is unproven
+(advisory `NRQ4113`, error `NRQ3065` under `enforce`). `@lock_order` is
+checked against acquisition order and a lock-order graph built from all
+modeled acquisition sequences. A cycle in the combined order (for example
+function A acquires x+y while B acquires y+x, or a callee acquires in reversed
+order) is a definite deadlock risk (`NRQ3065`). An incomplete lock graph
+(dynamic keys, unknown calls, unsupported primitives) is reported as unproven
+(`NRQ4113`); absence of a detected cycle is never reported as universal
+deadlock freedom.
 
 ### 3.5 Atomics and memory ordering
 
@@ -151,7 +168,11 @@ Reasoning about relaxed/acquire/release and seq_cst ordering is limited to
 atomic-vs-atomic access classification and the documented synchronization
 boundaries; the verifier does not prove arbitrary happens-before or weak-memory
 outcomes, and reports unproven when synchronization depends on unsupported
-operations.
+operations. A non-constant memory-order argument is unproven (advisory
+`NRQ4113`, error under `enforce`). For `atomic.compare_exchange`, a failure
+order of release/acq_rel (`3`/`4`) or a failure order stronger than the
+success order is a detected error. An unsupported `atomic.*` operation is
+unproven, never silently proven.
 
 ## 4. Progress, resource and timing model
 
