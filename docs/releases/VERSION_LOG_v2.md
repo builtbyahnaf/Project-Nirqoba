@@ -12,6 +12,23 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.221-beta
+
+### Summary of Changes (since `1.217-beta`)
+
+Release label `1.217-beta` -> `1.221-beta`. This is **NVE Phase 11: Concurrency, Termination, and Advanced Guarantees**. It adds three opt-in, annotation-gated compile-time verifiers integrated after Phase 8.4 in the unified Sema pipeline (order: provenance, memory, resource, concurrency, progress, constant-time): `ConcurrencyVerifier` (`@concurrency`), `ProgressVerifier` (`@terminates`, `@liveness("prop")`), and `ConstantTimeVerifier` (`@constant_time`). Diagnostics add errors `NRQ3065`-`NRQ3067` and High security advisories `NRQ4113`-`NRQ4115`, honoring CLI > root manifest `[nve] policy` > default precedence. Unmodeled/unknown constructs fail conservatively as unproven (advisory by default, error under `enforce`); detected contradictions are always errors. Non-blocking synchronization handle management calls (`mutex.create`/`destroy`/`is_locked`, `rwlock.create`/`destroy`, `sem.*`/`semaphore.*`, `condvar.create`/`destroy`) are modeled without false shared-state advisories. No Phase 11 runtime detector, guard, IR attribute, metadata, runtime call, manifest, guard ABI, or proof-certificate change is added; unannotated code incurs zero hidden overhead. Windows x64 (`RelWithDebInfo`): 62/62 Phase 11 unit tests (`NveConcurrency` 20, `NveProgress` 22, `NveConstantTime` 20), 1470/1470 full unit tests, 35/35 filtered Phase 11 integration fixtures, and 416/416 `nve_` integration regression cases. Native Linux qualification remains deferred and Debug remains unsupported by design. Numeric project version remains `0.431.0`.
+
+### Changes in the release
+
+- **AST, parser and diagnostics (`compiler/include/nirqoba/Frontend/Ast.h`, `compiler/lib/Frontend/Parser.cpp`, `compiler/include/nirqoba/Diagnostics/Diagnostic.h`, `compiler/lib/Diagnostics/DiagnosticEngine.cpp`):** adds `@concurrency`, `@terminates`, `@liveness("prop")` (function only, non-empty) and `@constant_time`, plus error codes `NRQ3065`-`NRQ3067` and advisory codes `NRQ4113`-`NRQ4115`.
+- **Concurrency verifier (`compiler/include/nirqoba/NVE/ConcurrencyVerifier.h`, `compiler/lib/NVE/ConcurrencyVerifier.cpp`):** models `thread.spawn`, `launch`/`launch_io`, async state machines, `task_scope`, frame-aware aliases/ownership transfer, mutex/rwlock/semaphore/condvar synchronization, atomic memory-order validation, non-blocking sync handle lifecycle ops, and interprocedural `@lock_order` cycle detection.
+- **Progress verifier (`compiler/include/nirqoba/NVE/ProgressVerifier.h`, `compiler/lib/NVE/ProgressVerifier.cpp`):** checks structural termination for counted/induction loops and decreasing direct recursion, `@budget("exec", N)`, `@liveness("prop")` for untimed waits, non-blocking sync/atomic builtins, and constant sleep/timeout bounds against `@deadline(ms)`.
+- **Constant-time verifier (`compiler/include/nirqoba/NVE/ConstantTimeVerifier.h`, `compiler/lib/NVE/ConstantTimeVerifier.cpp`):** performs context-sensitive taint tracking from `secret.classify` (cleared at `declassify`/`redact`/`require_public`), detecting secret-dependent branches, indexing, loop bounds and timing-sensitive sinks, while reporting variable-latency arithmetic, unknown/external/indirect calls, async state machines and recursion as unproven.
+- **Sema pipeline (`compiler/lib/Sema/TypeChecker.cpp`):** runs the three verifiers after `ResourceGuaranteesVerifier` with policy precedence and `NIRQOBA_CONCURRENCY_STATS`, `NIRQOBA_PROGRESS_STATS` and `NIRQOBA_CONSTANT_TIME_STATS` opt-in reporting.
+- **Tests and docs (`tests/unit/nve_{concurrency,progress,constant_time}_test.cpp`, `tests/integration/{positive,negative,projects}/nve_*`, `docs/nve/{ADVANCED_GUARANTEES_DESIGN,ARCHITECTURE,SEMANTICS,THREAT_MODEL,VERIFICATION_MATRIX,IMPLEMENTATION_STATUS,OPT_IN_POLICY}.md`, `project_context/NVE_ROADMAP_REVISED.md`, `reports/nve-1.221-beta.md`):** adds 62 unit tests, 35 integration fixtures, complete design/semantics/matrix docs and qualification report.
+
+---
+
 ## Version 1.217-beta
 
 ### Summary of Changes (since `1.212-beta`)
