@@ -1,0 +1,16 @@
+module main;
+
+import resource;
+
+int function main() {
+    let d = deadline_ms(500);
+    let narrowed = deadline_narrow(d, 200);
+    let ok = deadline_ok(narrowed);
+    let expired = deadline_expired(narrowed);
+    let rem = deadline_remaining_ms(narrowed);
+
+    if (ok && !expired && rem >= 0) {
+        return 0;
+    }
+    return 1;
+}
