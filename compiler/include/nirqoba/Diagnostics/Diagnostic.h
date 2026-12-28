@@ -183,6 +183,10 @@ inline constexpr const char* kSecretGuaranteeViolation = "NRQ3062";
 // a token use without sufficient static authority, or an unauthorized FFI /
 // unresolved indirect call.
 inline constexpr const char* kCapabilityViolation = "NRQ3063";
+// A confirmed resource guarantee violation under NVE enforce policy (NVE Phase
+// 8.4): an allocation, heap, stack, execution, recursion, deadline, or lock
+// ordering guarantee is violated or exceeded.
+inline constexpr const char* kResourceViolation = "NRQ3064";
 // A `@cfg(...)` annotation uses a predicate the language does not define.
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.
@@ -257,6 +261,10 @@ inline constexpr const char* kSecurityAdvisorySecretDisclosure = "NRQ4110";
 // declaration, a token use without sufficient static authority, or an
 // unauthorized FFI / unresolved indirect call.
 inline constexpr const char* kSecurityAdvisoryCapability = "NRQ4111";
+// A confirmed resource guarantee finding under the default advisory policy
+// (NVE Phase 8.4): an allocation, heap, stack, execution, recursion, deadline,
+// or lock ordering guarantee is violated or exceeded.
+inline constexpr const char* kSecurityAdvisoryResourceGuarantee = "NRQ4112";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";

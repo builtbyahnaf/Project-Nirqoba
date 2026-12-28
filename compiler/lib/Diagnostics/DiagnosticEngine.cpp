@@ -167,6 +167,10 @@ const vector<WarningDescriptor>& warning_catalog() {
        "operation uses or requires a capability that is not authorized by the "
        "enclosing function or module declaration",
        true},
+      {diag::kSecurityAdvisoryResourceGuarantee, WarningLevel::High,
+       "operation violates or exceeds a declared resource budget, deadline, "
+       "or lock ordering guarantee",
+       true},
   };
   return catalog;
 }
