@@ -1636,3 +1636,115 @@ TEST(NveTVArtifacts, ParsesMinimalPeHeadersEntryAndRejectsCorruption) {
                               limits, parsed));
   ASSERT_FALSE(parsed.well_formed);
 }
+
+TEST(NveTVManifest, HandlesQuotesCountsAndRecordDecoding) {
+  std::vector<ObligationRecord> records;
+  std::string error;
+
+  // Trailing metadata after the quoted payload is ignored.
+  ASSERT_TRUE(parse_manifest(
+      "NVE-MANIFEST-V5|0123456789abcdef|0\", \"extra\":1", records, error));
+  ASSERT_TRUE(records.empty());
+
+  // Header, count and record-shape errors fail closed.
+  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V4|0123456789abcdef|0", records,
+                              error));
+  ASSERT_TRUE(error.find("header") != std::string::npos);
+  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|0123456789abcdef", records,
+                              error));
+  ASSERT_TRUE(error.find("header") != std::string::npos);
+  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|0123456789abcdef|x", records,
+                              error));
+  ASSERT_TRUE(error.find("count") != std::string::npos);
+  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|0123456789abcdef|1", records,
+                              error));
+  ASSERT_TRUE(error.find("without records") != std::string::npos);
+  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|0123456789abcdef|2;O|main",
+                              records, error));
+  ASSERT_TRUE(error.find("too few fields") != std::string::npos);
+
+  // Percent-encoded text is decoded and normalized on read.
+  const std::string one = make_manifest_record(
+      "runtime_enforced", "((value%20%20%3E%200))");
+  ASSERT_TRUE(parse_manifest(one, records, error));
+  ASSERT_EQ(records.size(), 1u);
+  ASSERT_TRUE(records[0].function == "main");
+  ASSERT_TRUE(records[0].kind == "assert");
+  ASSERT_TRUE(records[0].state == "runtime_enforced");
+  ASSERT_TRUE(records[0].text == "value > 0");
+  ASSERT_TRUE(records[0].contract == "nve-contract");
+  ASSERT_TRUE(records[0].scope == "function");
+  ASSERT_TRUE(records[0].trust == "verified");
+
+  // Count mismatch is rejected.
+  const std::string body = one.substr(37);  // Strip the header prefix.
+  const std::string two =
+      "NVE-MANIFEST-V5|0123456789abcdef|2;O|" + body + ";O|" + body;
+  std::vector<ObligationRecord> pair;
+  ASSERT_TRUE(parse_manifest(two, pair, error));
+  ASSERT_EQ(pair.size(), 2u);
+  ASSERT_TRUE(pair[0] == pair[1]);
+  ASSERT_FALSE(parse_manifest(
+      "NVE-MANIFEST-V5|0123456789abcdef|1;O|" + body + ";O|" + body, records,
+      error));
+  ASSERT_TRUE(error.find("does not match") != std::string::npos);
+}
+
+TEST(NveTVManifest, NormalizesClauseTextKindsAndTypes) {
+  ASSERT_TRUE(normalize_clause_text("((a > 0))") == "a > 0");
+  ASSERT_TRUE(normalize_clause_text("  a   >   0  ") == "a > 0");
+  ASSERT_TRUE(normalize_clause_text("(a > 0) && (b < 2)") ==
+              "(a > 0) && (b < 2)");
+  ASSERT_TRUE(normalize_clause_text("print(\"a   b\")") ==
+              "print(\"a   b\")");
+  ASSERT_TRUE(normalize_clause_text("\"  spaced  \"") == "\"  spaced  \"");
+  ASSERT_TRUE(normalize_clause_text("a\t+\n b") == "a + b");
+  ASSERT_TRUE(normalize_clause_text("") == "");
+
+  ASSERT_TRUE(normalize_clause_kind("forbid") == "reject");
+  ASSERT_TRUE(normalize_clause_kind(" assert ") == "assert");
+  ASSERT_TRUE(normalize_clause_kind("require") == "require");
+  ASSERT_TRUE(normalize_clause_kind("ensure") == "ensure");
+  ASSERT_TRUE(normalize_clause_kind("invariant") == "invariant");
+  ASSERT_TRUE(normalize_clause_kind("reject") == "reject");
+  ASSERT_TRUE(normalize_clause_kind("custom") == "custom");
+
+  const std::set<std::string> structs = {"Point"};
+  ASSERT_TRUE(normalize_ast_type("int", structs) == "i64");
+  ASSERT_TRUE(normalize_ast_type("uint64", structs) == "i64");
+  ASSERT_TRUE(normalize_ast_type("uint", structs) == "i64");
+  ASSERT_TRUE(normalize_ast_type("int32", structs) == "i32");
+  ASSERT_TRUE(normalize_ast_type("uint16", structs) == "i16");
+  ASSERT_TRUE(normalize_ast_type("int8", structs) == "i8");
+  ASSERT_TRUE(normalize_ast_type("bool", structs) == "i1");
+  ASSERT_TRUE(normalize_ast_type("string", structs) == "ptr");
+  ASSERT_TRUE(normalize_ast_type("void", structs) == "void");
+  ASSERT_TRUE(normalize_ast_type(" int* ", structs) == "ptr");
+  ASSERT_TRUE(normalize_ast_type("uint8*", structs) == "ptr");
+  ASSERT_TRUE(normalize_ast_type("float*", structs).empty());
+  ASSERT_TRUE(normalize_ast_type("int[]", structs) == "array(i64)");
+  ASSERT_TRUE(normalize_ast_type("int[4]", structs) == "array(4,i64)");
+  ASSERT_TRUE(normalize_ast_type("int[2][3]", structs) ==
+              "array(3,array(2,i64))");
+  ASSERT_TRUE(normalize_ast_type("Point", structs) == "struct(Point)");
+  ASSERT_TRUE(normalize_ast_type("Other", structs).empty());
+  ASSERT_TRUE(normalize_ast_type("float", structs).empty());
+  ASSERT_TRUE(normalize_ast_type("int[x]", structs).empty());
+  ASSERT_TRUE(normalize_ast_type("", structs).empty());
+
+  ASSERT_TRUE(normalize_ir_type("!llvm.ptr") == "ptr");
+  ASSERT_TRUE(normalize_ir_type("!llvm.ptr {llvm.nocapture}") == "ptr");
+  ASSERT_TRUE(normalize_ir_type("ptr") == "ptr");
+  ASSERT_TRUE(normalize_ir_type("i128") == "i128");
+  ASSERT_TRUE(normalize_ir_type("i256").empty());
+  ASSERT_TRUE(normalize_ir_type("A3_i64") == "array(3,i64)");
+  ASSERT_TRUE(normalize_ir_type("!llvm.array<3 x i64>") == "array(3,i64)");
+  ASSERT_TRUE(normalize_ir_type("!llvm.array<3 x !llvm.ptr>") ==
+              "array(3,ptr)");
+  ASSERT_TRUE(normalize_ir_type("[3 x i64]") == "array(3,i64)");
+  ASSERT_TRUE(normalize_ir_type("S5Point") == "struct(Point)");
+  ASSERT_TRUE(normalize_ir_type("S0").empty());
+  ASSERT_TRUE(normalize_ir_type("A3_float").empty());
+  ASSERT_TRUE(normalize_ir_type("!llvm.struct<(i64)>").empty());
+  ASSERT_TRUE(normalize_ir_type("").empty());
+}
