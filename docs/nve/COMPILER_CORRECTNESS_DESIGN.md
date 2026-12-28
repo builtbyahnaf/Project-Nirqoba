@@ -328,7 +328,7 @@ deterministic and bounded by the default limits in `TVLimits`.
 
 ## 11. Qualification status and explicit limits.
 
-- **Tested evidence (Windows x64 `RelWithDebInfo`):** 25 TV kernel unit tests;
+- **Tested evidence (Windows x64 `RelWithDebInfo`):** 34 TV kernel unit tests;
   58 standalone CLI fixtures built directly in Python; 69 compiler-output tests
   that compile `nve_runtime_guard_pass`, `nve_reject_contracts_trust`,
   `nve_capability_runtime_allow` and

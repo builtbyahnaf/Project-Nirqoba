@@ -1212,7 +1212,7 @@ verification or runtime enforcement paths:
 - **Tightened ABI check:** for `llvm-optimize`, a pre-optimization module
   that declares a target triple or `nrqoba.target.triple` metadata must agree
   with the post-optimization target; disagreement is `Disproven`.
-- **Qualification:** 25 TV unit tests; 58 standalone CLI tests; 69
+- **Qualification:** 34 TV unit tests; 58 standalone CLI tests; 69
   compiler-output tests across four fixtures and all six boundaries; 20
   adversarial sweeps (648 checker invocations); 381/381 `nve_` integration
   cases; 61 Phase 9 proof unit tests and 15 proof CLI tests. See

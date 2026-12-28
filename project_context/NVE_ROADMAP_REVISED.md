@@ -959,7 +959,7 @@ Phase 10 translation validation is implemented and qualified on Windows x64
   `nve_runtime_guard_pass`, `nve_reject_contracts_trust`,
   `nve_capability_runtime_allow` and
   `nve_runtime_standalone_reject_pass`.
-- Evidence: 25 TV unit tests, 58 standalone CLI tests, 69 compiler-output
+- Evidence: 34 TV unit tests, 58 standalone CLI tests, 69 compiler-output
   tests, 20 adversarial sweep checks (648 checker invocations), 381/381
   `nve_` integration cases, and Phase 9 regression (61 unit + 15 CLI
   proof tests). Full results are in `reports/nve-1.217-beta.md`.
