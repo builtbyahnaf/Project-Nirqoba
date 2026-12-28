@@ -937,3 +937,34 @@ independently in a separate process. `ProofGenerator`, `ProofCache`, the
 benchmark harness, and AI candidate adapters are explicitly untrusted and
 outside the TCB. Details: `docs/nve/PROOF_SYSTEM_DESIGN.md`; qualification:
 `reports/nve-1.212-beta.md`.
+
+## Phase 10 compiler correctness and translation validation (`1.217-beta`)
+
+Phase 10 adds independent translation validation across six compiler
+boundaries: `ast-to-tir`, `tir-to-mlir`, `mlir-to-llvm-raw`,
+`llvm-optimize`, `llvm-to-object` and `object-to-executable`. Each
+validated step is described by a canonical `NVE-TRANSFORM-V1` evidence bundle
+binding the transformation identity, specification digest, declared mandatory
+checks, SHA-256 and size descriptors for the exact input/output bytes, and
+SHA-256 links to dependency bundles.
+
+The trusted computing base is the independent `nirqoba_tv_kernel` static
+library (`TVEvidence`, `TVSerializer`, `TVArtifacts`, `TVChecker`), the
+standalone `nirqoba-tv-check` CLI, reused `nirqoba_proof_kernel` crypto and
+status vocabulary, and the supported-subset semantics plus fixed mandatory
+check table compiled into the checker. The compiler, its emitters,
+`nirqoba-tv-gen`, tests and all other bundle producers are untrusted and
+outside the TCB; a bundle's `producer_kind` is reported as metadata and
+`generator_trusted` is always `false`. The checker parses artifact bytes
+independently (AST/TIR text, unlowered+lowered MLIR, LLVM IR, COFF/PE binary
+structure) rather than trusting compiler-internal data structures.
+
+The Phase 9 proof kernel is reused unchanged: TV does not fork or duplicate
+proof serialization/checking, and `nirqoba-proof-check` remains independently
+usable. `compiler/lib/NVE/TVGenerator.cpp` is an untrusted convenience
+producer used by tests and tools. Design and limits:
+`docs/nve/COMPILER_CORRECTNESS_DESIGN.md`; qualification:
+`reports/nve-1.217-beta.md`. This is translation validation for the supported
+subset, not a fully verified compiler; Windows x64 `RelWithDebInfo` remains
+the only qualified platform, native Linux is deferred and Debug is unsupported
+by design.
