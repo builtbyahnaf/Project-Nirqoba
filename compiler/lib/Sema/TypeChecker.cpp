@@ -2,6 +2,7 @@
 #include "nirqoba/NVE/StaticVerifier.h"
 #include "nirqoba/NVE/Provenance.h"
 #include "nirqoba/NVE/MemorySafety.h"
+#include "nirqoba/NVE/ResourceGuarantees.h"
 
 #include <algorithm>
 #include <functional>
@@ -4039,6 +4040,9 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
   auto memory_symbols = by_symbol;
   auto memory_declarations = by_declaration;
   auto memory_programs = programs;
+  auto resource_symbols = by_symbol;
+  auto resource_declarations = by_declaration;
+  auto resource_programs = programs;
   nve::StaticVerifier verifier(diagnostics_, std::move(by_symbol),
                                std::move(by_declaration));
   verifier.run(std::move(programs));
@@ -4074,6 +4078,26 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
                    memory.functions_analyzed(), memory.obligations_generated(),
                    memory.runtime_enforced(),
                    memory.elapsed_milliseconds());
+    }
+  }
+  if (!diagnostics_.has_errors()) {
+    nve::ResourceGuaranteesVerifier resource(
+        diagnostics_, std::move(resource_symbols),
+        std::move(resource_declarations));
+    resource.set_policy(nve_policy_);
+    resource.run(std::move(resource_programs));
+    if (const char* stats = std::getenv("NIRQOBA_RESOURCE_STATS");
+        stats != nullptr && stats[0] != '\0') {
+      std::fprintf(stderr,
+                   "NVE-RESOURCE-STATS functions=%zu contradictions=%zu "
+                   "advisories=%zu recursion_cycles=%zu lock_violations=%zu "
+                   "elapsed_ms=%.3f\n",
+                   resource.functions_analyzed(),
+                   resource.contradictions_reported(),
+                   resource.advisories_reported(),
+                   resource.recursion_cycles_found(),
+                   resource.lock_violations_found(),
+                   resource.elapsed_milliseconds());
     }
   }
 }
@@ -23258,6 +23282,9 @@ Type TypeChecker::check_call(CallExpr& call) {
        sig.name == "attenuate" || sig.name == "revoke")) {
     current_program_->set_uses_capability_token_api();
   }
+  if (current_program_ != nullptr && sig.module_name == "resource") {
+    current_program_->set_uses_resource_api();
+  }
   // A variadic declaration fixes only its prefix, so arguments past it are
   // expected rather than surplus: the callee reads them with its own types.
   const bool variadic_tail_supplied = sig.is_variadic &&
@@ -24913,6 +24940,7 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     c_decl->set_link_symbol(c_symbol);
     if (current_function_decl_ != nullptr) {
       c_decl->copy_requires_from(*current_function_decl_);
+      c_decl->copy_resource_annotations_from(*current_function_decl_);
       if (current_function_decl_->capability_exempt()) {
         c_decl->set_capability_exempt();
       }
@@ -24943,6 +24971,7 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     thunk_decl->set_link_symbol(fn_symbol);
     if (current_function_decl_ != nullptr) {
       thunk_decl->copy_requires_from(*current_function_decl_);
+      thunk_decl->copy_resource_annotations_from(*current_function_decl_);
       if (current_function_decl_->capability_exempt()) {
         thunk_decl->set_capability_exempt();
       }
@@ -24998,6 +25027,7 @@ Type TypeChecker::check_closure(ClosureExpr& closure) {
     impl_decl->set_link_symbol(fn_symbol);
     if (current_function_decl_ != nullptr) {
       impl_decl->copy_requires_from(*current_function_decl_);
+      impl_decl->copy_resource_annotations_from(*current_function_decl_);
       if (current_function_decl_->capability_exempt()) {
         impl_decl->set_capability_exempt();
       }
@@ -25064,6 +25094,7 @@ std::string TypeChecker::ensure_function_ref_thunk(const FunctionSignature& sig,
   thunk->set_link_symbol(thunk_sym);
   if (sig.declaration != nullptr) {
     thunk->copy_requires_from(*sig.declaration);
+    thunk->copy_resource_annotations_from(*sig.declaration);
     if (sig.declaration->capability_exempt()) thunk->set_capability_exempt();
   }
   pending_closure_functions_.push_back(
