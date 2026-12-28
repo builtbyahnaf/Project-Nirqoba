@@ -1847,3 +1847,30 @@ Phase 11 adds no runtime guard, no IR attribute, no metadata, no runtime
 library call and no change to proof-certificate states or manifests. Optional
 diagnostic statistics are emitted only when the corresponding
 `NIRQOBA_*_STATS` environment variable is set.
+
+## FFI, dependency verification and ecosystem trust semantics (`1.226-beta`)
+
+Phase 12 establishes five distinct, project-selectable trust levels:
+
+1. **`independently_verified`:** Requires kernel-verified proof or translation
+   validation evidence (`proof_bundle`/`tv_bundle` with `verified_by_kernel=1`).
+   Non-proof evidence kinds (`checksum`, `signature`, `registry_claim`) never
+   satisfy this level.
+2. **`contract_verified`:** External behavior is checked against a complete,
+   canonical `NVE-FFI-CONTRACT-V1` contract covering ABI, layout, alignment,
+   ownership, pointer validity, aliasing, lifetime, release, callbacks, and
+   effects. The external implementation itself remains outside the proof
+   boundary.
+3. **`runtime_enforced`:** Supported contract conditions are checked
+   dynamically via an explicitly selected `runtime_harness` with documented
+   coverage and cost.
+4. **`explicitly_trusted`:** Unverified boundary explicitly accepted by the
+   project owner. Emits `NRQ4116`/`NRQ4117` advisory warnings carrying the
+   exact AI-agent directive; never reported as verification.
+5. **`prohibited`:** Rejected with `NRQ3069` under both advisory and strict
+   policies.
+
+Transitions obey strict non-escalation: no boundary or dependency is silently
+promoted to a stronger trust level without satisfying that level's evidence
+requirements. Missing, incomplete, incompatible, or ambiguous contracts are
+treated conservatively.
