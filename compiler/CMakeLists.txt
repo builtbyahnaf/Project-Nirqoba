@@ -105,6 +105,7 @@ add_library(nirqoba_compiler_lib STATIC
   lib/NVE/ResourceGuarantees.cpp
   lib/NVE/ConcurrencyVerifier.cpp
   lib/NVE/ProgressVerifier.cpp
+  lib/NVE/ConstantTimeVerifier.cpp
   lib/NVE/Policy.cpp
   lib/NVE/ProofCache.cpp
   lib/NVE/ProofGenerator.cpp
