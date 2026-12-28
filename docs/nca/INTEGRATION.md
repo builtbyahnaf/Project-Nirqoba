@@ -146,3 +146,20 @@ obligation it verifies, not the whole program.
 This document describes an integration contract only. It does not claim that
 NCA has implemented these behaviors; the NCA repository must record its own
 implementation and qualification status.
+
+## 7. Phase 12 FFI and dependency trust advisories (`1.226-beta`)
+
+NVE Phase 12 adds two High security advisories and three fail-closed error
+codes that NCA must keep distinct:
+
+| Code | Severity | Meaning |
+|---|---|---|
+| `NRQ4116` | warning | Unverified or explicitly-trusted FFI boundary crossing (missing contract, conservative provenance taint, or external effect) |
+| `NRQ4117` | warning | Unverified or explicitly-trusted dependency or non-proof integrity claim (checksum/signature/registry claim != proof) |
+| `NRQ3068` | error | Explicit FFI contract, ABI, layout, calling convention, ownership, aliasing, or lifetime violation |
+| `NRQ3069` | error | Prohibited boundary, strict-policy trust rejection, missing required evidence, or unauthorized trust-level escalation |
+| `NRQ3070` | error | Malformed, stale, mismatched, or integrity-invalid dependency verification metadata |
+
+NCA advisory findings remain non-blocking and are never equivalent to compiler
+enforcement (`NRQ3068`-`NRQ3070`). NCA must never report an `explicitly_trusted`
+dependency as verified.
