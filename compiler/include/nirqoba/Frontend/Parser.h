@@ -96,6 +96,14 @@ class Parser {
     std::vector<std::string> requires_capabilities;
     bool has_requires_annotation = false;
     SourceLocation requires_location;
+    std::vector<ResourceBudgetAnnotation> resource_budgets;
+    DeadlineAnnotation deadline_annotation;
+    bool has_deadline_annotation = false;
+    std::vector<LockOrderAnnotation> lock_orders;
+    bool has_resource_annotation() const {
+      return !resource_budgets.empty() || has_deadline_annotation ||
+             !lock_orders.empty();
+    }
   };
   // Parses '@capability(...)' or '@requires(...)' starting at the '@'. The
   // arguments must be string literals; an empty list or non-string argument is
@@ -103,6 +111,13 @@ class Parser {
   bool parse_capability_name_annotation(const char* annotation_name,
                                         std::vector<std::string>& out_names,
                                         SourceLocation& out_location);
+  // NVE Phase 8.4 resource guarantee annotation parsers. Each expects peek()
+  // to be the leading '@' token and consumes through the closing ')'.
+  bool parse_budget_annotation(ResourceBudgetAnnotation& out_budget);
+  bool parse_deadline_annotation(DeadlineAnnotation& out_deadline);
+  bool parse_lock_order_annotation(LockOrderAnnotation& out_order);
+  bool parse_non_negative_uint64_literal(const char* context,
+                                         std::uint64_t& out_value);
   // Parses member annotations up to the first token that starts the member
   // itself. `allow_static` accepts `static` before a class method, and
   // `allow_visibility` accepts `public`/`private`. Returns false only when a

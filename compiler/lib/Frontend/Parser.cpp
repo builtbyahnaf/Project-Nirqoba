@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <functional>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -2589,21 +2591,6 @@ unique_ptr<Program> Parser::parse_program() {
       }
       continue;
     }
-    if (check(TokenKind::KwModule)) {
-      auto mod = parse_module();
-      if (mod) {
-        if (program->module_decl()) {
-          diagnostics_.error(diag::kDuplicateModule, mod->location(),
-                             "only one 'module' declaration is allowed per source file");
-        } else if (seen_declaration || seen_import) {
-          diagnostics_.error(diag::kUnexpectedToken, mod->location(),
-                             "the 'module' declaration must be the first item in a source file");
-        } else {
-          program->set_module(move(mod));
-        }
-      }
-      continue;
-    }
     Visibility vis = Visibility::Public;
     bool repr_c = false;
     bool cfg_active = true;
@@ -2612,10 +2599,46 @@ unique_ptr<Program> Parser::parse_program() {
     vector<string> requires_names;
     bool has_requires_annotation = false;
     SourceLocation requires_location;
+    vector<ResourceBudgetAnnotation> resource_budgets;
+    DeadlineAnnotation deadline_annotation;
+    bool has_deadline_annotation = false;
+    vector<LockOrderAnnotation> lock_orders;
+    auto has_resource_annotation = [&]() {
+      return !resource_budgets.empty() || has_deadline_annotation ||
+             !lock_orders.empty();
+    };
     auto apply_requires = [&](FunctionDecl& function) {
       if (has_requires_annotation) {
         function.set_requires_capabilities(requires_names, requires_location);
       }
+    };
+    auto apply_resources_to_function = [&](FunctionDecl& function) {
+      for (ResourceBudgetAnnotation& budget : resource_budgets) {
+        function.add_resource_budget(std::move(budget));
+      }
+      resource_budgets.clear();
+      if (has_deadline_annotation) {
+        function.set_deadline_annotation(deadline_annotation);
+        has_deadline_annotation = false;
+      }
+      for (LockOrderAnnotation& order : lock_orders) {
+        function.add_lock_order(std::move(order));
+      }
+      lock_orders.clear();
+    };
+    auto apply_resources_to_program = [&]() {
+      for (ResourceBudgetAnnotation& budget : resource_budgets) {
+        program->add_resource_budget(std::move(budget));
+      }
+      resource_budgets.clear();
+      if (has_deadline_annotation) {
+        program->set_deadline_annotation(deadline_annotation);
+        has_deadline_annotation = false;
+      }
+      for (LockOrderAnnotation& order : lock_orders) {
+        program->add_lock_order(std::move(order));
+      }
+      lock_orders.clear();
     };
     auto reject_requires_outside_function = [&]() {
       if (has_requires_annotation) {
@@ -2623,9 +2646,16 @@ unique_ptr<Program> Parser::parse_program() {
                  "expected a function declaration after '@requires(...)'");
       }
     };
-    // Visibility and annotations (`@cfg`, `@repr(C)`) may appear in any order
-    // before an import or a declaration. Every `@cfg` is parsed and evaluated
-    // even after an earlier one failed, so all predicates are validated.
+    auto reject_resources_outside_function = [&]() {
+      if (has_resource_annotation()) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a function declaration after resource annotation");
+      }
+    };
+    // Visibility and annotations (`@cfg`, `@repr(C)`, `@requires`, `@budget`,
+    // `@deadline`, `@lock_order`) may appear in any order before a module,
+    // import or declaration. Every `@cfg` is parsed and evaluated even after
+    // an earlier one failed, so all predicates are validated.
     while (true) {
       if (check(TokenKind::KwPublic) || check(TokenKind::KwPrivate)) {
         vis = match(TokenKind::KwPrivate) ? Visibility::Private
@@ -2661,6 +2691,52 @@ unique_ptr<Program> Parser::parse_program() {
           }
           continue;
         }
+        if (peek(1).kind == TokenKind::Identifier && peek(1).text == "budget" &&
+            peek(2).kind == TokenKind::LParen) {
+          ResourceBudgetAnnotation budget;
+          if (parse_budget_annotation(budget)) {
+            resource_budgets.push_back(std::move(budget));
+          }
+          continue;
+        }
+        if (peek(1).kind == TokenKind::Identifier && peek(1).text == "deadline" &&
+            peek(2).kind == TokenKind::LParen) {
+          DeadlineAnnotation deadline;
+          if (parse_deadline_annotation(deadline)) {
+            deadline_annotation = std::move(deadline);
+            has_deadline_annotation = true;
+          }
+          continue;
+        }
+        if (peek(1).kind == TokenKind::Identifier &&
+            peek(1).text == "lock_order" &&
+            peek(2).kind == TokenKind::LParen) {
+          LockOrderAnnotation order;
+          if (parse_lock_order_annotation(order)) {
+            lock_orders.push_back(std::move(order));
+          }
+          continue;
+        }
+        if (peek(1).kind == TokenKind::Identifier &&
+            peek(1).text == "capability" &&
+            peek(2).kind == TokenKind::LParen) {
+          if (has_resource_annotation()) {
+            apply_resources_to_program();
+          }
+          vector<string> module_capabilities;
+          SourceLocation module_capability_location;
+          const bool parsed = parse_capability_name_annotation(
+              "capability", module_capabilities, module_capability_location);
+          if (seen_declaration) {
+            error_at(
+                peek(), diag::kUnexpectedToken,
+                "'@capability(...)' must appear before the first declaration");
+          } else if (parsed) {
+            program->add_capability_ceiling(module_capabilities,
+                                            module_capability_location);
+          }
+          continue;
+        }
         advance();  // '@'
         if (check(TokenKind::Identifier) && peek().text == "repr" &&
             peek(1).kind == TokenKind::LParen) {
@@ -2678,16 +2754,52 @@ unique_ptr<Program> Parser::parse_program() {
           continue;
         }
         error_at(peek(), diag::kExpectedToken,
-                 "expected 'repr(C)', 'cfg(...)' or 'requires(...)' after '@'");
+                 "expected 'repr(C)', 'cfg(...)', 'requires(...)', "
+                 "'budget(...)', 'deadline(...)' or 'lock_order(...)' after '@'");
         continue;
       }
       break;
+    }
+
+    if (check(TokenKind::KwModule)) {
+      reject_requires_outside_function();
+      if (has_resource_annotation()) {
+        if (seen_declaration || seen_import) {
+          error_at(peek(), diag::kUnexpectedToken,
+                   "module-level resource annotations must appear before the "
+                   "first declaration");
+        } else {
+          apply_resources_to_program();
+        }
+      }
+      auto mod = parse_module();
+      if (mod) {
+        if (program->module_decl()) {
+          diagnostics_.error(diag::kDuplicateModule, mod->location(),
+                             "only one 'module' declaration is allowed per source file");
+        } else if (seen_declaration || seen_import) {
+          diagnostics_.error(diag::kUnexpectedToken, mod->location(),
+                             "the 'module' declaration must be the first item in a source file");
+        } else {
+          program->set_module(move(mod));
+        }
+      }
+      continue;
     }
 
     // `@cfg(...) import name;`: an excluded import is parsed for syntax but
     // never added to the program, so the resolver never loads its module.
     if (check(TokenKind::KwImport)) {
       reject_requires_outside_function();
+      if (has_resource_annotation()) {
+        if (seen_declaration) {
+          error_at(peek(), diag::kUnexpectedToken,
+                   "module-level resource annotations must appear before the "
+                   "first declaration");
+        } else {
+          apply_resources_to_program();
+        }
+      }
       auto imp = parse_import();
       if (imp) {
         if (seen_declaration) {
@@ -2710,6 +2822,7 @@ unique_ptr<Program> Parser::parse_program() {
     if (check(TokenKind::Identifier) && peek().text == "static_assert" &&
         peek(1).kind == TokenKind::LParen) {
       reject_requires_outside_function();
+      reject_resources_outside_function();
       seen_declaration = true;
       const Token assert_tok = advance();
       advance();  // '('
@@ -2750,6 +2863,7 @@ unique_ptr<Program> Parser::parse_program() {
                          /*member=*/false, /*comptime=*/true);
       if (function) {
         apply_requires(*function);
+        apply_resources_to_function(*function);
         if (!cfg_active) {
           record_excluded_declaration(*program, "comptime function",
                                       function->name(), function->location(),
@@ -2774,6 +2888,7 @@ unique_ptr<Program> Parser::parse_program() {
       unique_ptr<FunctionDecl> function = parse_function(vis, /*external=*/true);
       if (function) {
         apply_requires(*function);
+        apply_resources_to_function(*function);
         if (!cfg_active) {
           record_excluded_declaration(*program, "extern function",
                                       function->name(), function->location(),
@@ -2796,6 +2911,7 @@ unique_ptr<Program> Parser::parse_program() {
     // parser state that later declarations could observe.
     if (check(TokenKind::KwStruct)) {
       reject_requires_outside_function();
+      reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<StructDecl> s = parse_struct(vis, repr_c, program.get());
       if (s) {
@@ -2812,12 +2928,14 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwType)) {
       reject_requires_outside_function();
+      reject_resources_outside_function();
       seen_declaration = true;
       parse_type_alias(vis, *program, cfg_active, cfg_guarded, cfg_predicates);
       continue;
     }
     if (check(TokenKind::KwEnum)) {
       reject_requires_outside_function();
+      reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<EnumDecl> e = parse_enum(vis, *program);
       if (e) {
@@ -2834,6 +2952,7 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwClass)) {
       reject_requires_outside_function();
+      reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<ClassDecl> c = parse_class(vis, *program);
       if (c) {
@@ -2856,6 +2975,7 @@ unique_ptr<Program> Parser::parse_program() {
         (peek(1).kind == TokenKind::Identifier ||
          peek(1).kind == TokenKind::Less)) {
       reject_requires_outside_function();
+      reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<ImplDecl> impl = parse_impl(vis, *program);
       if (impl) {
@@ -2872,6 +2992,7 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwTrait)) {
       reject_requires_outside_function();
+      reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<TraitDecl> t = parse_trait(vis, *program);
       if (t) {
@@ -2888,6 +3009,7 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwInterface)) {
       reject_requires_outside_function();
+      reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<InterfaceDecl> i = parse_interface(vis, *program);
       if (i) {
@@ -2904,6 +3026,7 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwConst)) {
       reject_requires_outside_function();
+      reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<ConstDecl> c = parse_const(vis, cfg_active);
       if (c) {
@@ -2974,6 +3097,7 @@ unique_ptr<Program> Parser::parse_program() {
       unique_ptr<FunctionDecl> function = parse_function(vis);
       if (function) {
         apply_requires(*function);
+        apply_resources_to_function(*function);
         if (!cfg_active) {
           record_excluded_declaration(*program, "function", function->name(),
                                       function->location(), cfg_predicates);
@@ -3401,6 +3525,234 @@ bool Parser::parse_capability_name_annotation(
   return ok;
 }
 
+bool Parser::parse_non_negative_uint64_literal(const char* context,
+                                               std::uint64_t& out_value) {
+  out_value = 0;
+  if (check(TokenKind::Minus)) {
+    const Token minus_tok = advance();
+    error_at(minus_tok, diag::kInvalidVerifySyntax,
+             std::string("expected a non-negative integer literal in '") +
+                 context + "'");
+    if (check(TokenKind::IntegerLiteral)) advance();
+    return false;
+  }
+  if (!check(TokenKind::IntegerLiteral)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             std::string("expected a non-negative integer literal in '") +
+                 context + "'");
+    return false;
+  }
+  const Token lit = advance();
+  std::string digits;
+  digits.reserve(lit.text.size());
+  for (char c : lit.text) {
+    if (c != '_') digits.push_back(c);
+  }
+  std::uint64_t base = 10;
+  std::size_t start = 0;
+  if (digits.size() >= 2 && digits[0] == '0') {
+    if (digits[1] == 'x' || digits[1] == 'X') {
+      base = 16;
+      start = 2;
+    } else if (digits[1] == 'b' || digits[1] == 'B') {
+      base = 2;
+      start = 2;
+    } else if (digits[1] == 'o' || digits[1] == 'O') {
+      base = 8;
+      start = 2;
+    }
+  }
+  if (start >= digits.size()) {
+    error_at(lit, diag::kInvalidVerifySyntax,
+             std::string("invalid integer literal in '") + context + "'");
+    return false;
+  }
+  constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+  std::uint64_t value = 0;
+  for (std::size_t i = start; i < digits.size(); ++i) {
+    const char c = digits[i];
+    std::uint64_t d = 0;
+    if (c >= '0' && c <= '9') {
+      d = static_cast<std::uint64_t>(c - '0');
+    } else if (c >= 'a' && c <= 'f') {
+      d = static_cast<std::uint64_t>(10 + (c - 'a'));
+    } else if (c >= 'A' && c <= 'F') {
+      d = static_cast<std::uint64_t>(10 + (c - 'A'));
+    } else {
+      error_at(lit, diag::kInvalidVerifySyntax,
+               std::string("invalid integer literal in '") + context + "'");
+      return false;
+    }
+    if (d >= base) {
+      error_at(lit, diag::kInvalidVerifySyntax,
+               std::string("invalid integer literal in '") + context + "'");
+      return false;
+    }
+    if (value > (kMax - d) / base) {
+      error_at(lit, diag::kInvalidVerifySyntax,
+               std::string("integer literal overflows unsigned 64-bit range in '") +
+                   context + "'");
+      return false;
+    }
+    value = value * base + d;
+  }
+  out_value = value;
+  return true;
+}
+
+bool Parser::parse_budget_annotation(ResourceBudgetAnnotation& out_budget) {
+  const Token at = advance();  // '@'
+  if (check(TokenKind::Identifier)) advance();  // 'budget'
+  out_budget = ResourceBudgetAnnotation{};
+  out_budget.location = at.location;
+  if (!match(TokenKind::LParen)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected '(' after '@budget'");
+    return false;
+  }
+  bool ok = true;
+  if (check(TokenKind::RParen) || check(TokenKind::EndOfFile)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected budget kind and limit in '@budget(\"<kind>\", <limit>)'");
+    if (check(TokenKind::RParen)) advance();
+    return false;
+  }
+  if (!check(TokenKind::StringLiteral)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected a string literal budget kind in '@budget(...)'");
+    ok = false;
+    while (!check(TokenKind::Comma) && !check(TokenKind::RParen) &&
+           !check(TokenKind::EndOfFile)) {
+      advance();
+    }
+  } else {
+    const Token kind_tok = advance();
+    const std::string& kind = kind_tok.string_value;
+    if (kind != "alloc" && kind != "heap" && kind != "stack" &&
+        kind != "exec" && kind != "recursion") {
+      error_at(kind_tok, diag::kInvalidVerifySyntax,
+               "unknown budget kind '" + kind +
+                   "' in '@budget(...)'; expected one of \"alloc\", \"heap\", "
+                   "\"stack\", \"exec\", or \"recursion\"");
+      ok = false;
+    } else {
+      out_budget.kind = kind;
+    }
+  }
+  if (!match(TokenKind::Comma)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected ',' and non-negative integer limit in '@budget(...)'");
+    ok = false;
+    while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) advance();
+    if (check(TokenKind::RParen)) advance();
+    return false;
+  }
+  std::uint64_t limit = 0;
+  if (!parse_non_negative_uint64_literal("@budget(...)", limit)) {
+    ok = false;
+    while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) advance();
+  } else {
+    out_budget.limit = limit;
+    out_budget.has_limit = true;
+  }
+  if (check(TokenKind::Comma)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "unexpected extra argument in '@budget(\"<kind>\", <limit>)'");
+    ok = false;
+    while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) advance();
+  }
+  expect(TokenKind::RParen, "to close '@budget(...)'");
+  return ok;
+}
+
+bool Parser::parse_deadline_annotation(DeadlineAnnotation& out_deadline) {
+  const Token at = advance();  // '@'
+  if (check(TokenKind::Identifier)) advance();  // 'deadline'
+  out_deadline = DeadlineAnnotation{};
+  out_deadline.location = at.location;
+  if (!match(TokenKind::LParen)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected '(' after '@deadline'");
+    return false;
+  }
+  bool ok = true;
+  if (check(TokenKind::RParen) || check(TokenKind::EndOfFile)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected a non-negative integer millisecond value in '@deadline(...)'");
+    if (check(TokenKind::RParen)) advance();
+    return false;
+  }
+  std::uint64_t budget_ms = 0;
+  if (!parse_non_negative_uint64_literal("@deadline(...)", budget_ms)) {
+    ok = false;
+    while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) advance();
+  } else {
+    out_deadline.budget_ms = budget_ms;
+  }
+  if (check(TokenKind::Comma)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "unexpected extra argument in '@deadline(<ms>)'");
+    ok = false;
+    while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) advance();
+  }
+  expect(TokenKind::RParen, "to close '@deadline(...)'");
+  return ok;
+}
+
+bool Parser::parse_lock_order_annotation(LockOrderAnnotation& out_order) {
+  const Token at = advance();  // '@'
+  if (check(TokenKind::Identifier)) advance();  // 'lock_order'
+  out_order = LockOrderAnnotation{};
+  out_order.location = at.location;
+  if (!match(TokenKind::LParen)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected '(' after '@lock_order'");
+    return false;
+  }
+  bool ok = true;
+  if (check(TokenKind::RParen) || check(TokenKind::EndOfFile)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected at least two lock names in '@lock_order(...)'");
+    if (check(TokenKind::RParen)) advance();
+    return false;
+  }
+  while (!check(TokenKind::EndOfFile) && !check(TokenKind::RParen)) {
+    if (!check(TokenKind::StringLiteral)) {
+      error_at(peek(), diag::kInvalidVerifySyntax,
+               "expected a string literal lock name in '@lock_order(...)'");
+      ok = false;
+      while (!check(TokenKind::Comma) && !check(TokenKind::RParen) &&
+             !check(TokenKind::EndOfFile)) {
+        advance();
+      }
+    } else {
+      const Token lit = advance();
+      const std::string& lock_name = lit.string_value;
+      if (lock_name.empty()) {
+        error_at(lit, diag::kInvalidVerifySyntax,
+                 "lock names in '@lock_order(...)' must not be empty");
+        ok = false;
+      } else if (std::find(out_order.locks.begin(), out_order.locks.end(),
+                           lock_name) != out_order.locks.end()) {
+        error_at(lit, diag::kInvalidVerifySyntax,
+                 "duplicate lock name '" + lock_name +
+                     "' in '@lock_order(...)'");
+        ok = false;
+      } else {
+        out_order.locks.push_back(lock_name);
+      }
+    }
+    if (!match(TokenKind::Comma)) break;
+  }
+  if (ok && out_order.locks.size() < 2) {
+    error_at(at, diag::kInvalidVerifySyntax,
+             "'@lock_order(...)' requires at least two lock names");
+    ok = false;
+  }
+  expect(TokenKind::RParen, "to close '@lock_order(...)'");
+  return ok;
+}
+
 bool Parser::parse_member_annotations(MemberAnnotations& annotations,
                                       bool allow_visibility, bool allow_static,
                                       const char* owner) {
@@ -3454,8 +3806,35 @@ bool Parser::parse_member_annotations(MemberAnnotations& annotations,
         }
         continue;
       }
+      if (peek(1).kind == TokenKind::Identifier && peek(1).text == "budget" &&
+          peek(2).kind == TokenKind::LParen) {
+        ResourceBudgetAnnotation budget;
+        if (parse_budget_annotation(budget)) {
+          annotations.resource_budgets.push_back(std::move(budget));
+        }
+        continue;
+      }
+      if (peek(1).kind == TokenKind::Identifier && peek(1).text == "deadline" &&
+          peek(2).kind == TokenKind::LParen) {
+        DeadlineAnnotation deadline;
+        if (parse_deadline_annotation(deadline)) {
+          annotations.deadline_annotation = std::move(deadline);
+          annotations.has_deadline_annotation = true;
+        }
+        continue;
+      }
+      if (peek(1).kind == TokenKind::Identifier &&
+          peek(1).text == "lock_order" &&
+          peek(2).kind == TokenKind::LParen) {
+        LockOrderAnnotation order;
+        if (parse_lock_order_annotation(order)) {
+          annotations.lock_orders.push_back(std::move(order));
+        }
+        continue;
+      }
       error_at(peek(), diag::kExpectedToken,
-               string("expected '@cfg(...)' or '@requires(...)' before a member of ") +
+               string("expected '@cfg(...)', '@requires(...)', '@budget(...)', "
+                      "'@deadline(...)' or '@lock_order(...)' before a member of ") +
                    owner);
       ok = false;
       // Consume the unsupported annotation so the member it guards is still
@@ -3511,6 +3890,10 @@ unique_ptr<StructDecl> Parser::parse_struct(Visibility visibility, bool repr_c,
     if (annotations.has_requires_annotation) {
       error_at(peek(), diag::kExpectedToken,
                "expected a function declaration after '@requires(...)'");
+    }
+    if (annotations.has_resource_annotation()) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected a method declaration after resource annotation");
     }
     // 17.1: fields use the same ownership qualifier grammar as parameters. `owned`
     // takes an optional resource domain; a borrowed field may also name one.
@@ -3609,6 +3992,10 @@ unique_ptr<EnumDecl> Parser::parse_enum(Visibility visibility, Program& program)
     if (annotations.has_requires_annotation) {
       error_at(peek(), diag::kExpectedToken,
                "expected a function declaration after '@requires(...)'");
+    }
+    if (annotations.has_resource_annotation()) {
+      error_at(peek(), diag::kExpectedToken,
+               "expected a method declaration after resource annotation");
     }
     if (!check(TokenKind::Identifier)) {
       error_at(peek(), diag::kExpectedToken,
@@ -3711,6 +4098,15 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility, Program& progra
           method->set_requires_capabilities(annotations.requires_capabilities,
                                             annotations.requires_location);
         }
+        for (ResourceBudgetAnnotation& budget : annotations.resource_budgets) {
+          method->add_resource_budget(std::move(budget));
+        }
+        if (annotations.has_deadline_annotation) {
+          method->set_deadline_annotation(annotations.deadline_annotation);
+        }
+        for (LockOrderAnnotation& order : annotations.lock_orders) {
+          method->add_lock_order(std::move(order));
+        }
         if (!annotations.cfg_active) {
           record_excluded_declaration(program, "method",
                                       name.text + "." + method->name(),
@@ -3727,6 +4123,10 @@ unique_ptr<ClassDecl> Parser::parse_class(Visibility visibility, Program& progra
       if (annotations.has_requires_annotation) {
         error_at(peek(), diag::kExpectedToken,
                  "expected a function declaration after '@requires(...)'");
+      }
+      if (annotations.has_resource_annotation()) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a method declaration after resource annotation");
       }
       if (is_static) {
         error_at(peek(), diag::kExpectedToken,
@@ -3784,6 +4184,15 @@ vector<unique_ptr<FunctionDecl>> Parser::parse_prototype_members(
       if (annotations.has_requires_annotation) {
         signature->set_requires_capabilities(annotations.requires_capabilities,
                                              annotations.requires_location);
+      }
+      for (ResourceBudgetAnnotation& budget : annotations.resource_budgets) {
+        signature->add_resource_budget(std::move(budget));
+      }
+      if (annotations.has_deadline_annotation) {
+        signature->set_deadline_annotation(annotations.deadline_annotation);
+      }
+      for (LockOrderAnnotation& order : annotations.lock_orders) {
+        signature->add_lock_order(std::move(order));
       }
       if (!annotations.cfg_active) {
         record_excluded_declaration(program, "method",
@@ -3918,6 +4327,10 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility, Program
         error_at(peek(), diag::kExpectedToken,
                  "expected a function declaration after '@requires(...)'");
       }
+      if (annotations.has_resource_annotation()) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a method declaration after resource annotation");
+      }
       const Token type_token = advance();  // 'type'
       if (!check(TokenKind::Identifier)) {
         error_at(peek(), diag::kExpectedToken,
@@ -3957,6 +4370,15 @@ unique_ptr<InterfaceDecl> Parser::parse_interface(Visibility visibility, Program
         if (annotations.has_requires_annotation) {
           method->set_requires_capabilities(annotations.requires_capabilities,
                                             annotations.requires_location);
+        }
+        for (ResourceBudgetAnnotation& budget : annotations.resource_budgets) {
+          method->add_resource_budget(std::move(budget));
+        }
+        if (annotations.has_deadline_annotation) {
+          method->set_deadline_annotation(annotations.deadline_annotation);
+        }
+        for (LockOrderAnnotation& order : annotations.lock_orders) {
+          method->add_lock_order(std::move(order));
         }
         if (!annotations.cfg_active) {
           record_excluded_declaration(program, "method",
@@ -4074,6 +4496,10 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility, Program& program)
         error_at(peek(), diag::kExpectedToken,
                  "expected a function declaration after '@requires(...)'");
       }
+      if (annotations.has_resource_annotation()) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a method declaration after resource annotation");
+      }
       const Token type_token = advance();  // 'type'
       if (!check(TokenKind::Identifier)) {
         error_at(peek(), diag::kExpectedToken,
@@ -4118,6 +4544,15 @@ unique_ptr<ImplDecl> Parser::parse_impl(Visibility visibility, Program& program)
         if (annotations.has_requires_annotation) {
           method->set_requires_capabilities(annotations.requires_capabilities,
                                             annotations.requires_location);
+        }
+        for (ResourceBudgetAnnotation& budget : annotations.resource_budgets) {
+          method->add_resource_budget(std::move(budget));
+        }
+        if (annotations.has_deadline_annotation) {
+          method->set_deadline_annotation(annotations.deadline_annotation);
+        }
+        for (LockOrderAnnotation& order : annotations.lock_orders) {
+          method->add_lock_order(std::move(order));
         }
         if (!annotations.cfg_active) {
           record_excluded_declaration(program, "method",
