@@ -465,3 +465,23 @@ proof-certificate state change, and unannotated code is not analyzed by the
 Phase 11 verifiers. Design and explicit non-claims:
 `docs/nve/ADVANCED_GUARANTEES_DESIGN.md`; semantics:
 `docs/nve/SEMANTICS.md`; qualification: `reports/nve-1.221-beta.md`.
+
+## Phase 12 FFI, dependencies and ecosystem trust (`1.226-beta`)
+
+Phase 12 introduces a trust policy that preserves **CLI > manifest > default**
+precedence:
+
+- CLI flags: `--nve-trust-policy=<advisory|strict>`, `--nve-strict-trust`,
+  `--nve-trust-min=<level>`, `--nve-ffi-metadata=<path>`.
+- Manifest: `[nve.trust]` (`mode`, `min_level`, `metadata`) and optional
+  `[dependencies]` fields `trust`, `version`, `sha256`, `metadata`.
+- Default mode is `advisory` (compatible with NVE's established advisory model):
+  unverified or explicitly-trusted boundaries emit `NRQ4116`/`NRQ4117`
+  warnings carrying the exact AI-agent directive.
+- `strict` mode rejects prohibited or insufficiently trusted boundaries with
+  `NRQ3069`. ABI/ownership violations emit `NRQ3068`, and malformed/stale/
+  integrity-invalid metadata emits `NRQ3070`.
+- `--ignore-warnings` remains presentation-only and never suppresses errors
+  or strict-policy rejections.
+- Design and explicit non-claims: `docs/nve/FFI_TRUST_DESIGN.md`;
+  qualification: `reports/nve-1.226-beta.md`.
