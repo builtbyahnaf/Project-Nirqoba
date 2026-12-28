@@ -186,8 +186,10 @@ Exact serialized rule names and signatures checked by `ProofChecker`:
     certificate's `dependencies` and present in `CheckerContext::dependencies`
     with matching `obligation_id`, `status == Proven`, a proposition SHA-256
     matching both the referenced dependency and the step conclusion, and an
-    acyclic dependency graph within bounds. Missing/unproven dependencies
-    yield `Unproven`; unsupported dependencies yield `Unsupported`.
+    acyclic dependency graph within bounds. Every transitive dependency in the
+    context must also be present, id-consistent, and `Proven` before reuse.
+    Missing/unproven dependencies yield `Unproven`; unsupported dependencies
+    yield `Unsupported`.
 
 `Iff` is representable as data but has no introduction/elimination rule in
 `NVE-PROOF-V1`; obligations or steps containing `Iff` are classified as
@@ -227,9 +229,13 @@ records the soundness and hardening findings fixed during qualification.
 ## 7. Dependency tracking, incremental reuse, and cache integrity
 
 - **Acyclic obligation dependencies:** the checker validates every declared
-  dependency against `CheckerContext` using three-colour DFS with a hard depth
-  bound, rejecting self-dependencies and cycles. `DependencyGraph` performs
-  the same acyclicity check iteratively for large graphs.
+  dependency and its transitive context dependencies against
+  `CheckerContext` using three-colour DFS with a hard depth bound. Each node
+  must be present, id-consistent, and `Proven` before reuse; missing or
+  unproven transitive nodes yield `Unproven` and are reported as unresolved,
+  unsupported nodes yield `Unsupported`, and self-dependencies or cycles are
+  rejected as `InvalidCertificate`. `DependencyGraph` performs the same
+  acyclicity check iteratively for large graphs.
 - **Incremental cache key:** `ProofCacheKey` commits to
   `obligation_id`, `prop_sha256`, `cert_sha256`,
   `dep_fingerprint_sha256`, and `format_version`. `ProofCacheKey::digest()`
@@ -272,7 +278,8 @@ and `format_json()`) containing:
   labels and axiom labels that flow into the final conclusion step.
 - `dependencies_used` — declared dependency labels actually used by the
   conclusion step and verified against context.
-- `unresolved_obligations` — missing/unproven dependency labels.
+- `unresolved_obligations` — missing/unproven dependency labels, including
+  transitive dependencies.
 - `tcb_components` — `ProofCrypto`, `ProofIR`, `ProofSerializer`,
   `ProofChecker`.
 - `spec_validity_note` — explicit statement that proof validity does not
@@ -302,9 +309,16 @@ AI and other external generators are strictly outside the TCB.
 `AiCandidateAdapter::is_trusted_generator` always returns `false`. Candidate
 counterexamples (`CandidateCounterexample`) start with `validated = false`;
 no adapter code marks them verified, and they require independent validation
-before use. The kernel and standalone checker contain no AI model,
-confidence logic, or generator dependency and remain fully functional without
-AI tooling.
+before use. AI systems may also propose candidate specifications or
+invariants, but only as untrusted input outside the TCB: there is no adapter
+path that converts such a proposal directly into a trusted obligation or
+marks it validated. A host/compiler must explicitly construct a
+`ProofObligation` (for example through `obligation_from_nve` or a manual
+obligation with a recorded source reference and `spec_sha256`) before a
+certificate can be checked, and specification adequacy remains a separate
+specification-validity judgment. The kernel and standalone checker contain no
+AI model, confidence logic, or generator dependency and remain fully
+functional without AI tooling.
 
 ## 10. Security hardening checklist (implemented)
 

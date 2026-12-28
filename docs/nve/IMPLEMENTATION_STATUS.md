@@ -1184,7 +1184,7 @@ verification or runtime enforcement paths:
   provenance, ignores claimed proof/confidence/requested assumptions, and
   strips all candidate-declared assumptions/axioms; only host allowlists can
   authorize premises. Counterexamples remain unvalidated candidates.
-- **Qualification:** 58 proof unit tests, 15 separate-process standalone CLI
+- **Qualification:** 61 proof unit tests, 15 separate-process standalone CLI
   fixtures generated without the compiler/generator, NVE regression suites,
   and reproducible `nirqoba-proof-bench` measurements on Windows x64
   `RelWithDebInfo`. Full evidence and explicit non-claims are in
