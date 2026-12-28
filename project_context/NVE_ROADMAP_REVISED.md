@@ -1100,6 +1100,31 @@ Support multiple trust levels:
 
 Provide clear diagnostics when a program crosses an unverified boundary.
 
+### 15.1 Implementation status (`1.226-beta`)
+
+Phase 12 FFI, dependencies and ecosystem trust is implemented and qualified on
+Windows x64 `RelWithDebInfo`:
+
+- Standalone trust kernel (`nirqoba_dep_trust_kernel`: `FfiTrust`,
+  `FfiContract`, `DependencyMetadata`) and standalone CLI verifier
+  `nirqoba-dep-check` (`verify-contract`, `verify-dep`, `invalidate`, `hash`).
+- Explicit, versioned `NVE-FFI-CONTRACT-V1` contracts with ABI compatibility,
+  calling convention, layout, alignment, platform, ownership, pointer validity,
+  aliasing, lifetime, release, callback, and external effect validation.
+- Deterministic, integrity-bound `NVE-DEP-META-V1` dependency metadata with
+  strict canonical parsing, non-proof claim rejection (`checksum`, `signature`,
+  `registry_claim` cannot establish `independently_verified`), and transitive
+  cache invalidation.
+- All five explicit project-selectable trust levels (`independently_verified`,
+  `contract_verified`, `runtime_enforced`, `explicitly_trusted`, `prohibited`)
+  with non-escalation semantics and CLI > manifest > default precedence.
+- Compiler integration via `FfiTrustVerifier` in the Sema pipeline, manifest
+  `[nve.trust]` / dependency trust fields, CLI flags (`--nve-trust-policy`,
+  `--nve-strict-trust`, `--nve-trust-min`, `--nve-ffi-metadata`), errors
+  `NRQ3068`-`NRQ3070`, and advisories `NRQ4116`-`NRQ4117`.
+- Evidence: 17/17 Phase 12 unit tests, 14/14 CLI tests, 8/8 adversarial
+  mutation checks, and full regression results in `reports/nve-1.226-beta.md`.
+
 # 16. Phase 13: Developer experience and AI-native tooling
 
 **Objective:** Make strong verification practical for everyday development.
