@@ -829,7 +829,8 @@ CheckOutcome check_llvm_optimize_signatures(const ArtifactSummary& raw,
 }
 
 CheckOutcome check_llvm_target_abi(const ArtifactSummary& llvm,
-                                   const std::string& label) {
+                                   const std::string& label,
+                                   const ArtifactSummary* input = nullptr) {
   if (llvm.target_triple != kExpectedTriple)
     return fail(label + " target triple is '" + llvm.target_triple +
                 "', expected '" + std::string(kExpectedTriple) + "'");
@@ -837,6 +838,23 @@ CheckOutcome check_llvm_target_abi(const ArtifactSummary& llvm,
     return fail(label + " nrqoba.target.triple metadata is '" +
                 llvm.target_meta_triple + "', expected '" +
                 std::string(kExpectedTriple) + "'");
+  // A pre-optimization module may be target-neutral (no declared triple), but
+  // when it does declare a target it must already be the target the optimized
+  // module claims, otherwise the transformation silently retargeted the code.
+  if (input != nullptr) {
+    if (!input->target_triple.empty() &&
+        input->target_triple != llvm.target_triple)
+      return fail("pre-optimization target triple '" + input->target_triple +
+                  "' disagrees with post-optimization target triple '" +
+                  llvm.target_triple + "'");
+    if (!input->target_meta_triple.empty() &&
+        input->target_meta_triple != llvm.target_meta_triple)
+      return fail(
+          "pre-optimization nrqoba.target.triple metadata '" +
+          input->target_meta_triple +
+          "' disagrees with post-optimization metadata '" +
+          llvm.target_meta_triple + "'");
+  }
   auto check_ccc = [&](const std::map<std::string, FunctionSig>& map) -> CheckOutcome {
     for (const auto& entry : map) {
       if (entry.second.calling_convention != "ccc")
@@ -1055,7 +1073,8 @@ CheckOutcome run_check(CheckKind kind, TransformationKind trans,
 
   case CheckKind::TargetAbi:
     if (trans == TransformationKind::LlvmOptimize)
-      return check_llvm_target_abi(out.summary, "post-optimization LLVM");
+      return check_llvm_target_abi(out.summary, "post-optimization LLVM",
+                                   &in.summary);
     if (trans == TransformationKind::LlvmToObject)
       return check_object_target_abi(out.summary, in.summary);
     if (trans == TransformationKind::ObjectToExecutable)
