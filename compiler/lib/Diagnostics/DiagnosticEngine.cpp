@@ -171,6 +171,18 @@ const vector<WarningDescriptor>& warning_catalog() {
        "operation violates or exceeds a declared resource budget, deadline, "
        "or lock ordering guarantee",
        true},
+      {diag::kSecurityAdvisoryConcurrency, WarningLevel::High,
+       "shared-state access, atomic ordering, or lock ordering violates or "
+       "cannot be proven under the declared concurrency guarantee",
+       true},
+      {diag::kSecurityAdvisoryProgress, WarningLevel::High,
+       "termination, liveness, resource-bound, or timing obligation is "
+       "violated or unproven under the declared progress guarantee",
+       true},
+      {diag::kSecurityAdvisoryConstantTime, WarningLevel::High,
+       "secret-dependent control flow, memory access, or timing-sensitive "
+       "operation violates or cannot be proven under a constant-time guarantee",
+       true},
   };
   return catalog;
 }

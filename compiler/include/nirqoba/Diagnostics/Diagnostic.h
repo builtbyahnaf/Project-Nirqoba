@@ -187,6 +187,18 @@ inline constexpr const char* kCapabilityViolation = "NRQ3063";
 // 8.4): an allocation, heap, stack, execution, recursion, deadline, or lock
 // ordering guarantee is violated or exceeded.
 inline constexpr const char* kResourceViolation = "NRQ3064";
+// A concurrency guarantee is contradicted or unproven under enforce policy
+// (NVE Phase 11): a shared-state data race, conflicting mixed atomic access,
+// invalid memory order, or lock-order cycle.
+inline constexpr const char* kConcurrencyViolation = "NRQ3065";
+// A progress guarantee is contradicted or unproven under enforce policy (NVE
+// Phase 11): nontermination, unbounded loop/recursion, blocking-wait liveness
+// failure, or a known timing lower bound exceeding @deadline.
+inline constexpr const char* kProgressViolation = "NRQ3066";
+// A constant-time guarantee is contradicted or unproven under enforce policy
+// (NVE Phase 11): secret-dependent control flow, memory index, loop bound or
+// timing-sensitive operation.
+inline constexpr const char* kConstantTimeViolation = "NRQ3067";
 // A `@cfg(...)` annotation uses a predicate the language does not define.
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.
@@ -265,6 +277,15 @@ inline constexpr const char* kSecurityAdvisoryCapability = "NRQ4111";
 // (NVE Phase 8.4): an allocation, heap, stack, execution, recursion, deadline,
 // or lock ordering guarantee is violated or exceeded.
 inline constexpr const char* kSecurityAdvisoryResourceGuarantee = "NRQ4112";
+// A concurrency finding or unproven obligation under the default advisory
+// policy (NVE Phase 11).
+inline constexpr const char* kSecurityAdvisoryConcurrency = "NRQ4113";
+// A progress, termination, liveness or timing finding under the default
+// advisory policy (NVE Phase 11).
+inline constexpr const char* kSecurityAdvisoryProgress = "NRQ4114";
+// A constant-time finding or unsupported timing-sensitive construct under the
+// default advisory policy (NVE Phase 11).
+inline constexpr const char* kSecurityAdvisoryConstantTime = "NRQ4115";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";
