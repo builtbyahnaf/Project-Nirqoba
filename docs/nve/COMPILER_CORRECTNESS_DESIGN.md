@@ -274,3 +274,54 @@ Compiler build-and-run programs are tested separately and clearly labeled as
 testing evidence. Single-host Windows x64 `RelWithDebInfo` qualification is the
 only claimed platform; native Linux qualification remains deferred and Debug
 builds remain unsupported by design.
+
+## 10. Implementation notes.
+
+### 10.1 Components and build targets
+
+- `compiler/include/nirqoba/NVE/TVEvidence.h`, `TVSerializer.{h,cpp}`,
+  `TVArtifacts.{h,cpp}`, `TVChecker.{h,cpp}` and `TVGenerator.{h,cpp}`
+  implement the independent kernel, canonical `NVE-TRANSFORM-V1` serializer,
+  five artifact-family parsers (text AST/TIR, two-section MLIR, LLVM IR,
+  COFF/PE binaries), checker, and untrusted generator used by tests.
+- `compiler/tools/nirqoba-tv-check/main.cpp` builds
+  `nirqoba-tv-check`, linked only to `nirqoba_tv_kernel` and the Phase 9
+  proof kernel. It performs no compilation and never calls the generator.
+- `compiler/tools/nirqoba-tv-gen/main.cpp` builds `nirqoba-tv-gen`, an
+  untrusted bundle producer. `nirqoba-tv-gen --spec-hash <file>` prints the
+  SHA-256 used as `spec_sha256`; verification runs with
+  `nirqoba-tv-check verify <bundle>`.
+- TV builds are separate static libraries and executables; the Phase 9 proof
+  kernel is linked, not forked or duplicated.
+
+### 10.2 Checker invocation and result reporting
+
+```
+nirqoba-tv-check verify <bundle.nvetv>
+    --input <artifact> --output <artifact>
+    --artifact [<claimed-sha256>=]<file> ...
+    --dep <bundle.nvetv> ...
+    [--json]
+    [--max-bytes N] [--max-artifact-bytes N]
+    [--max-dependencies N] [--max-depth N]
+```
+
+`--input` and `--output` bind a file to the bundle's declared input/output
+digest; a digest or size disagreement is `InvalidCertificate`. A plain
+`--artifact` file is content-addressed by its actual hash and satisfies a
+descriptor only on exact SHA-256 match; a missing descriptor is `Unproven`
+with the digest listed in `unresolved:`. `--dep` supplies dependency
+bundles, which the checker re-verifies and links by digest and output-to-input
+descriptor equality; dependencies may be supplied in any order and duplicates
+are tolerated. `--max-bytes` bounds the top bundle and every dependency
+bundle.
+
+Status precedence is `Disproven > ResourceLimit > InvalidCertificate >
+Unsupported > Unproven > Proven`. Exit codes reuse the Phase 9 vocabulary:
+`0` Proven, `2` Disproven, `3` Unproven, `4` Unsupported, `5`
+InvalidCertificate, `6` ResourceLimit; `1` is a CLI or I/O error. JSON output
+carries `status`, `exit_code`, `checker_id`, `transformation`,
+`spec_id`, `spec_sha256`, `input`, `output`, `producer_kind`,
+`generator_trusted` (always `false`), the per-check list, `dependencies`,
+`unresolved`, `trusted_components` and `detail`. Verification is
+deterministic and bounded by the default limits in `TVLimits`.
