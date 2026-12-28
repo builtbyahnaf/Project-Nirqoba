@@ -116,6 +116,11 @@ class Parser {
   bool parse_budget_annotation(ResourceBudgetAnnotation& out_budget);
   bool parse_deadline_annotation(DeadlineAnnotation& out_deadline);
   bool parse_lock_order_annotation(LockOrderAnnotation& out_order);
+  // NVE Phase 11 advanced-guarantee annotations. Each expects peek() to be
+  // the leading '@' token and consumes the complete annotation.
+  bool parse_flag_annotation(const char* annotation_name,
+                             SourceLocation& out_location);
+  bool parse_liveness_annotation(LivenessAnnotation& out_liveness);
   bool parse_non_negative_uint64_literal(const char* context,
                                          std::uint64_t& out_value);
   // Parses member annotations up to the first token that starts the member

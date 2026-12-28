@@ -2603,9 +2603,20 @@ unique_ptr<Program> Parser::parse_program() {
     DeadlineAnnotation deadline_annotation;
     bool has_deadline_annotation = false;
     vector<LockOrderAnnotation> lock_orders;
+    bool concurrency_annotation = false;
+    SourceLocation concurrency_location;
+    bool terminates_annotation = false;
+    SourceLocation terminates_location;
+    bool constant_time_annotation = false;
+    SourceLocation constant_time_location;
+    vector<LivenessAnnotation> liveness_annotations;
     auto has_resource_annotation = [&]() {
       return !resource_budgets.empty() || has_deadline_annotation ||
              !lock_orders.empty();
+    };
+    auto has_advanced_annotation = [&]() {
+      return concurrency_annotation || terminates_annotation ||
+             constant_time_annotation || !liveness_annotations.empty();
     };
     auto apply_requires = [&](FunctionDecl& function) {
       if (has_requires_annotation) {
@@ -2639,6 +2650,69 @@ unique_ptr<Program> Parser::parse_program() {
         program->add_lock_order(std::move(order));
       }
       lock_orders.clear();
+    };
+    auto apply_advanced_to_function = [&](FunctionDecl& function) {
+      if (concurrency_annotation) {
+        function.set_concurrency_annotation(concurrency_location);
+        concurrency_annotation = false;
+      }
+      if (terminates_annotation) {
+        function.set_terminates_annotation(terminates_location);
+        terminates_annotation = false;
+      }
+      if (constant_time_annotation) {
+        function.set_constant_time_annotation(constant_time_location);
+        constant_time_annotation = false;
+      }
+      for (LivenessAnnotation& liveness : liveness_annotations) {
+        function.add_liveness_annotation(std::move(liveness));
+      }
+      liveness_annotations.clear();
+    };
+    auto apply_advanced_to_program = [&]() {
+      if (concurrency_annotation) {
+        program->set_concurrency_annotation(concurrency_location);
+        concurrency_annotation = false;
+      }
+      if (terminates_annotation) {
+        program->set_terminates_annotation(terminates_location);
+        terminates_annotation = false;
+      }
+      if (constant_time_annotation) {
+        program->set_constant_time_annotation(constant_time_location);
+        constant_time_annotation = false;
+      }
+    };
+    auto handle_module_advanced = [&](bool after_declaration) {
+      if (!has_advanced_annotation()) return;
+      if (!liveness_annotations.empty()) {
+        error_at(peek(), diag::kExpectedToken,
+                 "'@liveness(...)' applies only to functions");
+        liveness_annotations.clear();
+      }
+      if (concurrency_annotation || terminates_annotation ||
+          constant_time_annotation) {
+        if (after_declaration) {
+          error_at(peek(), diag::kUnexpectedToken,
+                   "module-level advanced guarantee annotations must appear "
+                   "before the first declaration");
+          concurrency_annotation = false;
+          terminates_annotation = false;
+          constant_time_annotation = false;
+        } else {
+          apply_advanced_to_program();
+        }
+      }
+    };
+    auto reject_advanced_outside_function = [&]() {
+      if (has_advanced_annotation()) {
+        error_at(peek(), diag::kExpectedToken,
+                 "expected a function declaration after advanced guarantee annotation");
+        concurrency_annotation = false;
+        terminates_annotation = false;
+        constant_time_annotation = false;
+        liveness_annotations.clear();
+      }
     };
     auto reject_requires_outside_function = [&]() {
       if (has_requires_annotation) {
@@ -2718,6 +2792,41 @@ unique_ptr<Program> Parser::parse_program() {
           continue;
         }
         if (peek(1).kind == TokenKind::Identifier &&
+            peek(1).text == "concurrency") {
+          SourceLocation location;
+          if (parse_flag_annotation("concurrency", location)) {
+            concurrency_annotation = true;
+            concurrency_location = location;
+          }
+          continue;
+        }
+        if (peek(1).kind == TokenKind::Identifier &&
+            peek(1).text == "terminates") {
+          SourceLocation location;
+          if (parse_flag_annotation("terminates", location)) {
+            terminates_annotation = true;
+            terminates_location = location;
+          }
+          continue;
+        }
+        if (peek(1).kind == TokenKind::Identifier &&
+            peek(1).text == "constant_time") {
+          SourceLocation location;
+          if (parse_flag_annotation("constant_time", location)) {
+            constant_time_annotation = true;
+            constant_time_location = location;
+          }
+          continue;
+        }
+        if (peek(1).kind == TokenKind::Identifier &&
+            peek(1).text == "liveness") {
+          LivenessAnnotation liveness;
+          if (parse_liveness_annotation(liveness)) {
+            liveness_annotations.push_back(std::move(liveness));
+          }
+          continue;
+        }
+        if (peek(1).kind == TokenKind::Identifier &&
             peek(1).text == "capability" &&
             peek(2).kind == TokenKind::LParen) {
           if (has_resource_annotation()) {
@@ -2755,7 +2864,9 @@ unique_ptr<Program> Parser::parse_program() {
         }
         error_at(peek(), diag::kExpectedToken,
                  "expected 'repr(C)', 'cfg(...)', 'requires(...)', "
-                 "'budget(...)', 'deadline(...)' or 'lock_order(...)' after '@'");
+                 "'budget(...)', 'deadline(...)', 'lock_order(...)', "
+                 "'concurrency', 'terminates', 'liveness(...)' or "
+                 "'constant_time' after '@'");
         continue;
       }
       break;
@@ -2763,6 +2874,7 @@ unique_ptr<Program> Parser::parse_program() {
 
     if (check(TokenKind::KwModule)) {
       reject_requires_outside_function();
+      handle_module_advanced(seen_declaration || seen_import);
       if (has_resource_annotation()) {
         if (seen_declaration || seen_import) {
           error_at(peek(), diag::kUnexpectedToken,
@@ -2791,6 +2903,7 @@ unique_ptr<Program> Parser::parse_program() {
     // never added to the program, so the resolver never loads its module.
     if (check(TokenKind::KwImport)) {
       reject_requires_outside_function();
+      handle_module_advanced(seen_declaration);
       if (has_resource_annotation()) {
         if (seen_declaration) {
           error_at(peek(), diag::kUnexpectedToken,
@@ -2822,6 +2935,7 @@ unique_ptr<Program> Parser::parse_program() {
     if (check(TokenKind::Identifier) && peek().text == "static_assert" &&
         peek(1).kind == TokenKind::LParen) {
       reject_requires_outside_function();
+      reject_advanced_outside_function();
       reject_resources_outside_function();
       seen_declaration = true;
       const Token assert_tok = advance();
@@ -2864,6 +2978,7 @@ unique_ptr<Program> Parser::parse_program() {
       if (function) {
         apply_requires(*function);
         apply_resources_to_function(*function);
+        apply_advanced_to_function(*function);
         if (!cfg_active) {
           record_excluded_declaration(*program, "comptime function",
                                       function->name(), function->location(),
@@ -2889,6 +3004,7 @@ unique_ptr<Program> Parser::parse_program() {
       if (function) {
         apply_requires(*function);
         apply_resources_to_function(*function);
+        apply_advanced_to_function(*function);
         if (!cfg_active) {
           record_excluded_declaration(*program, "extern function",
                                       function->name(), function->location(),
@@ -2911,6 +3027,7 @@ unique_ptr<Program> Parser::parse_program() {
     // parser state that later declarations could observe.
     if (check(TokenKind::KwStruct)) {
       reject_requires_outside_function();
+      reject_advanced_outside_function();
       reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<StructDecl> s = parse_struct(vis, repr_c, program.get());
@@ -2928,6 +3045,7 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwType)) {
       reject_requires_outside_function();
+      reject_advanced_outside_function();
       reject_resources_outside_function();
       seen_declaration = true;
       parse_type_alias(vis, *program, cfg_active, cfg_guarded, cfg_predicates);
@@ -2935,6 +3053,7 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwEnum)) {
       reject_requires_outside_function();
+      reject_advanced_outside_function();
       reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<EnumDecl> e = parse_enum(vis, *program);
@@ -2952,6 +3071,7 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwClass)) {
       reject_requires_outside_function();
+      reject_advanced_outside_function();
       reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<ClassDecl> c = parse_class(vis, *program);
@@ -2975,6 +3095,7 @@ unique_ptr<Program> Parser::parse_program() {
         (peek(1).kind == TokenKind::Identifier ||
          peek(1).kind == TokenKind::Less)) {
       reject_requires_outside_function();
+      reject_advanced_outside_function();
       reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<ImplDecl> impl = parse_impl(vis, *program);
@@ -2992,6 +3113,7 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwTrait)) {
       reject_requires_outside_function();
+      reject_advanced_outside_function();
       reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<TraitDecl> t = parse_trait(vis, *program);
@@ -3009,6 +3131,7 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwInterface)) {
       reject_requires_outside_function();
+      reject_advanced_outside_function();
       reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<InterfaceDecl> i = parse_interface(vis, *program);
@@ -3026,6 +3149,7 @@ unique_ptr<Program> Parser::parse_program() {
     }
     if (check(TokenKind::KwConst)) {
       reject_requires_outside_function();
+      reject_advanced_outside_function();
       reject_resources_outside_function();
       seen_declaration = true;
       unique_ptr<ConstDecl> c = parse_const(vis, cfg_active);
@@ -3098,6 +3222,7 @@ unique_ptr<Program> Parser::parse_program() {
       if (function) {
         apply_requires(*function);
         apply_resources_to_function(*function);
+        apply_advanced_to_function(*function);
         if (!cfg_active) {
           record_excluded_declaration(*program, "function", function->name(),
                                       function->location(), cfg_predicates);
@@ -3598,6 +3723,69 @@ bool Parser::parse_non_negative_uint64_literal(const char* context,
   }
   out_value = value;
   return true;
+}
+
+bool Parser::parse_flag_annotation(const char* annotation_name,
+                                  SourceLocation& out_location) {
+  const Token at = advance();  // '@'
+  if (check(TokenKind::Identifier)) advance();  // annotation name
+  out_location = at.location;
+  if (check(TokenKind::LParen)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             std::string("'@") + annotation_name + "' takes no arguments");
+    int depth = 0;
+    while (!check(TokenKind::EndOfFile)) {
+      if (check(TokenKind::LParen)) ++depth;
+      if (check(TokenKind::RParen)) {
+        --depth;
+        advance();
+        if (depth <= 0) break;
+        continue;
+      }
+      advance();
+    }
+    return false;
+  }
+  return true;
+}
+
+bool Parser::parse_liveness_annotation(LivenessAnnotation& out_liveness) {
+  const Token at = advance();  // '@'
+  if (check(TokenKind::Identifier)) advance();  // 'liveness'
+  out_liveness = LivenessAnnotation{};
+  out_liveness.location = at.location;
+  if (!match(TokenKind::LParen)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected '(' after '@liveness'");
+    return false;
+  }
+  bool ok = true;
+  if (!check(TokenKind::StringLiteral)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "expected a non-empty string literal property in '@liveness(\"property\")'");
+    ok = false;
+    while (!check(TokenKind::Comma) && !check(TokenKind::RParen) &&
+           !check(TokenKind::EndOfFile)) {
+      advance();
+    }
+  } else {
+    const Token lit = advance();
+    if (lit.string_value.empty()) {
+      error_at(lit, diag::kInvalidVerifySyntax,
+               "liveness property name in '@liveness(...)' must not be empty");
+      ok = false;
+    } else {
+      out_liveness.property = lit.string_value;
+    }
+  }
+  if (check(TokenKind::Comma)) {
+    error_at(peek(), diag::kInvalidVerifySyntax,
+             "unexpected extra argument in '@liveness(\"property\")'");
+    ok = false;
+    while (!check(TokenKind::RParen) && !check(TokenKind::EndOfFile)) advance();
+  }
+  expect(TokenKind::RParen, "to close '@liveness(...)'");
+  return ok;
 }
 
 bool Parser::parse_budget_annotation(ResourceBudgetAnnotation& out_budget) {
