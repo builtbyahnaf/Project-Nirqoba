@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=enforce",
+    "--ignore-warnings"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3064",
+  "expect_stderr_contains": [
+    "error[NRQ3064]",
+    "contains a loop with unproven iteration bound under @budget(\"exec\", 50)"
+  ]
+}

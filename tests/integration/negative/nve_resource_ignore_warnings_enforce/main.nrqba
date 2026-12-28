@@ -1,0 +1,14 @@
+module main;
+
+@budget("exec", 50)
+int function spin(int n) {
+    var int i = 0;
+    while (i < n) {
+        i = i + 1;
+    }
+    return i;
+}
+
+int function main() {
+    return spin(5);
+}
