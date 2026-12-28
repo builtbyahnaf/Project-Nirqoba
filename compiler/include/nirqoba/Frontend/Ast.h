@@ -1714,6 +1714,12 @@ struct LockOrderAnnotation {
   SourceLocation location;
 };
 
+// NVE Phase 11 liveness obligation annotation: @liveness("property").
+struct LivenessAnnotation {
+  std::string property;
+  SourceLocation location;
+};
+
 class FunctionDecl {
  public:
   FunctionDecl(Type return_type, std::string name, std::vector<Parameter> parameters,
@@ -1894,12 +1900,75 @@ class FunctionDecl {
     return !resource_budgets_.empty() || has_deadline_annotation_ ||
            !lock_orders_.empty();
   }
+  // NVE Phase 11 advanced guarantee annotations.
+  bool has_concurrency_annotation() const {
+    return has_concurrency_annotation_;
+  }
+  const SourceLocation& concurrency_location() const {
+    return concurrency_location_;
+  }
+  void set_concurrency_annotation(const SourceLocation& location) {
+    has_concurrency_annotation_ = true;
+    concurrency_location_ = location;
+  }
+  bool has_terminates_annotation() const {
+    return has_terminates_annotation_;
+  }
+  const SourceLocation& terminates_location() const {
+    return terminates_location_;
+  }
+  void set_terminates_annotation(const SourceLocation& location) {
+    has_terminates_annotation_ = true;
+    terminates_location_ = location;
+  }
+  const std::vector<LivenessAnnotation>& liveness_annotations() const {
+    return liveness_annotations_;
+  }
+  bool has_liveness_annotation() const { return !liveness_annotations_.empty(); }
+  void add_liveness_annotation(LivenessAnnotation annotation) {
+    liveness_annotations_.push_back(std::move(annotation));
+  }
+  bool has_constant_time_annotation() const {
+    return has_constant_time_annotation_;
+  }
+  const SourceLocation& constant_time_location() const {
+    return constant_time_location_;
+  }
+  void set_constant_time_annotation(const SourceLocation& location) {
+    has_constant_time_annotation_ = true;
+    constant_time_location_ = location;
+  }
+  bool has_advanced_annotation() const {
+    return has_concurrency_annotation_ || has_terminates_annotation_ ||
+           !liveness_annotations_.empty() ||
+           has_constant_time_annotation_;
+  }
+  void copy_advanced_annotations_from(const FunctionDecl& other) {
+    if (!other.has_advanced_annotation()) return;
+    if (other.has_concurrency_annotation_) {
+      has_concurrency_annotation_ = true;
+      concurrency_location_ = other.concurrency_location_;
+    }
+    if (other.has_terminates_annotation_) {
+      has_terminates_annotation_ = true;
+      terminates_location_ = other.terminates_location_;
+    }
+    for (const LivenessAnnotation& annotation : other.liveness_annotations_) {
+      liveness_annotations_.push_back(annotation);
+    }
+    if (other.has_constant_time_annotation_) {
+      has_constant_time_annotation_ = true;
+      constant_time_location_ = other.constant_time_location_;
+    }
+  }
   void copy_resource_annotations_from(const FunctionDecl& other) {
-    if (!other.has_resource_annotation()) return;
-    resource_budgets_ = other.resource_budgets_;
-    deadline_annotation_ = other.deadline_annotation_;
-    has_deadline_annotation_ = other.has_deadline_annotation_;
-    lock_orders_ = other.lock_orders_;
+    if (other.has_resource_annotation()) {
+      resource_budgets_ = other.resource_budgets_;
+      deadline_annotation_ = other.deadline_annotation_;
+      has_deadline_annotation_ = other.has_deadline_annotation_;
+      lock_orders_ = other.lock_orders_;
+    }
+    copy_advanced_annotations_from(other);
   }
 
  private:
@@ -1935,6 +2004,13 @@ class FunctionDecl {
   DeadlineAnnotation deadline_annotation_;
   bool has_deadline_annotation_ = false;
   std::vector<LockOrderAnnotation> lock_orders_;
+  bool has_concurrency_annotation_ = false;
+  SourceLocation concurrency_location_;
+  bool has_terminates_annotation_ = false;
+  SourceLocation terminates_location_;
+  std::vector<LivenessAnnotation> liveness_annotations_;
+  bool has_constant_time_annotation_ = false;
+  SourceLocation constant_time_location_;
 };
 
 // One enumerator of an `enum`: a name and either an explicit integer value
@@ -2379,6 +2455,49 @@ class Program {
     return !resource_budgets_.empty() || has_deadline_annotation_ ||
            !lock_orders_.empty();
   }
+  // NVE Phase 11 module-level advanced guarantee annotations.
+  bool has_concurrency_annotation() const {
+    return has_concurrency_annotation_;
+  }
+  const SourceLocation& concurrency_location() const {
+    return concurrency_location_;
+  }
+  void set_concurrency_annotation(const SourceLocation& location) {
+    has_concurrency_annotation_ = true;
+    concurrency_location_ = location;
+  }
+  bool has_terminates_annotation() const {
+    return has_terminates_annotation_;
+  }
+  const SourceLocation& terminates_location() const {
+    return terminates_location_;
+  }
+  void set_terminates_annotation(const SourceLocation& location) {
+    has_terminates_annotation_ = true;
+    terminates_location_ = location;
+  }
+  bool has_constant_time_annotation() const {
+    return has_constant_time_annotation_;
+  }
+  const SourceLocation& constant_time_location() const {
+    return constant_time_location_;
+  }
+  void set_constant_time_annotation(const SourceLocation& location) {
+    has_constant_time_annotation_ = true;
+    constant_time_location_ = location;
+  }
+  bool has_liveness_annotation() const { return !liveness_annotations_.empty(); }
+  const std::vector<LivenessAnnotation>& liveness_annotations() const {
+    return liveness_annotations_;
+  }
+  void add_liveness_annotation(LivenessAnnotation annotation) {
+    liveness_annotations_.push_back(std::move(annotation));
+  }
+  bool has_advanced_annotation() const {
+    return has_concurrency_annotation_ || has_terminates_annotation_ ||
+           !liveness_annotations_.empty() ||
+           has_constant_time_annotation_;
+  }
 
  private:
   std::vector<std::string> capability_ceiling_;
@@ -2390,6 +2509,13 @@ class Program {
   DeadlineAnnotation deadline_annotation_;
   bool has_deadline_annotation_ = false;
   std::vector<LockOrderAnnotation> lock_orders_;
+  bool has_concurrency_annotation_ = false;
+  SourceLocation concurrency_location_;
+  bool has_terminates_annotation_ = false;
+  SourceLocation terminates_location_;
+  std::vector<LivenessAnnotation> liveness_annotations_;
+  bool has_constant_time_annotation_ = false;
+  SourceLocation constant_time_location_;
 };
 
 // An anonymous function written where a value is expected:
