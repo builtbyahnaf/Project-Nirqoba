@@ -1291,3 +1291,34 @@ verification or runtime enforcement paths:
   detector, guard, metadata, manifest, guard ABI or proof-certificate change is
   added. Native Linux qualification remains deferred and Debug remains
   unsupported by design.
+
+## Phase 12: FFI, dependencies and ecosystem trust (`1.226-beta`)
+
+- **Standalone trust kernel (`nirqoba_dep_trust_kernel`):**
+  `FfiTrust.{h,cpp}`, `FfiContract.{h,cpp}`, and `DependencyMetadata.{h,cpp}`
+  implement the five trust levels, non-escalation transitions, external effect
+  flags, canonical `NVE-FFI-CONTRACT-V1` contracts with ABI/layout/ownership/
+  aliasing/lifetime/callback validation, canonical `NVE-DEP-META-V1` metadata
+  with strict integrity verification, non-proof claim rejection, and transitive
+  invalidation.
+- **Compiler integration:** `FfiTrustVerifier.{h,cpp}` runs after
+  `ConstantTimeVerifier` in `TypeChecker::run_static_verification` (gated on
+  strict mode, metadata paths, or explicit overrides so ordinary code pays zero
+  overhead). Diagnostics add `NRQ3068`-`NRQ3070` (errors) and `NRQ4116`-
+  `NRQ4117` (High security advisories).
+- **Manifest and CLI:** `Manifest.{h,cpp}` adds `[nve.trust]` and optional
+  dependency trust/pin fields; `Driver.cpp` / `CommandLine.h` /
+  `CompilationPipeline.{h,cpp}` add `--nve-trust-policy`, `--nve-strict-trust`,
+  `--nve-trust-min`, and `--nve-ffi-metadata` with CLI > manifest > default
+  precedence.
+- **Standalone CLI:** `nirqoba-dep-check` (`verify-contract`, `verify-dep`,
+  `invalidate`, `hash`) links only to `nirqoba_dep_trust_kernel` and
+  `nirqoba_proof_kernel`.
+- **Tests:** 17/17 Phase 12 unit tests (`NveFfiTrust`, `NveFfiContract`,
+  `NveDependencyMetadata`, `NveFfiTrustVerifier`), 14/14 CLI tests
+  (`tests/dep/run_dep_cli_tests.py`), and 8/8 adversarial mutation checks
+  (`tests/dep/run_dep_adversarial_tests.py`).
+- **Limits / non-claims:** external contracts never prove the external
+  implementation correct; no universal FFI safety, dependency security, or
+  supply-chain immunity is claimed. Native Linux qualification remains deferred
+  and Debug remains unsupported by design.
