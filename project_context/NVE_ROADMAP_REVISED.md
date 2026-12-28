@@ -778,7 +778,9 @@ The following implementation is reported complete:
 
 **Qualification and limits:** Windows x64 is the only qualified platform; native Linux validation is deferred in `TODO_FOR_LINUX.md` and Debug is unsupported by design. Capabilities (8.3) and resource guarantees (8.4) remain future opt-in work. NCA and Altair secret-advisory integration remains a contract only; their external implementations are not claimed. Earlier milestone reports remain historical records.
 
-## 8.3 Capabilities — future opt-in capability
+## 8.3 Capabilities — implemented in `1.202-beta` (Windows x64 qualified)
+
+**Status:** Implemented and qualified in `1.202-beta` (report: `reports/nve-1.202-beta.md`; design: `docs/nve/CAPABILITY_SECURITY_DESIGN.md`). The original objective follows as historical planning context.
 
 Implement least-privilege capability enforcement.
 
@@ -812,7 +814,9 @@ Do not claim general termination, liveness, universal deadlock freedom, or OS sc
 - Add positive, negative, aliasing, lifetime, bounds, optimization, and adversarial fixtures for each newly enabled guarantee.
 - Complete native Linux qualification before claiming Linux support for this phase.
 
-# 12. Phase 9: Proof system and independent verification
+# 12. Phase 9: Proof system and independent verification — implemented in `1.212-beta` (Windows x64 qualified)
+
+**Status:** Implemented and qualified on Windows x64 (`RelWithDebInfo`) in `1.212-beta`. Report: `reports/nve-1.212-beta.md`; design: `docs/nve/PROOF_SYSTEM_DESIGN.md`; standalone verifier: `nirqoba-proof-check`; minimal kernel library: `nirqoba_proof_kernel` (`ProofCrypto`, `ProofIR`, `ProofSerializer`, `ProofChecker`). Obligation bridge/converters, cache and AI candidate adapter live outside the TCB. The milestone delivers content-derived obligations, deterministic `NVE-PROOF-V1` certificates, six distinct proof states, an independent hardening-audited kernel, trust-boundary reports, dependency fingerprints/cache integrity, standalone separate-process verification, and AI candidate sanitization that strips candidate-declared assumptions/axioms. No automatic compiler certificate generation, general theorem proving, quantifier reasoning, or specification-correctness guarantee is claimed. Native Linux qualification remains deferred in `TODO_FOR_LINUX.md`; Debug remains unsupported by design.
 
 **Objective:** Introduce independently checkable evidence for established properties.
 
@@ -1396,9 +1400,9 @@ Build NVE to make strong verification practical without making it an unavoidable
 
 ---
 
-# 24. Implementation status (updated after 1.202-beta)
+# 24. Implementation status (updated after 1.212-beta)
 
-This section supersedes the historical `1.163-beta` status below. Earlier milestone reports remain historical records and must not be rewritten to imply that later features existed at those milestones.
+This section supersedes the historical `1.163-beta` status below. Earlier milestone reports remain historical records and must not be rewritten to imply that later features existed at those milestones. Latest qualified baseline: `1.212-beta` (NVE Phase 9: Proof System & Independent Verification) on Windows x64; see `reports/nve-1.212-beta.md`.
 
 ## Completed and reported
 
@@ -1411,7 +1415,8 @@ This section supersedes the historical `1.163-beta` status below. Earlier milest
 - **1.193-beta verification policy and advisories:** Opt-in NVE policy with default `advisory`, CLI/manifest precedence and visible build summary; dedicated security warning catalog `NRQ4100`-`NRQ4109` with structured directive and limits; fixed runtime rejection event `NRQ_NVE: Operation rejected.`; NCA and Altair advisory integration contracts. Report: `reports/nve-1.193-beta.md`. Commit range: `daa69aab` through the `1.193-beta` release commit. Windows x64 qualification and measured benchmark results are recorded in that report; unmeasured configurations are not claimed.
 - **Phase 8.2 (1.197-beta):** Secret handling and sensitive memory implemented in `lib/std/secret.nrqba`, `Origin::Secret`/`Context::SecretDisclosure` provenance, reviewed disclosure boundaries with `NRQ4110`/`NRQ3060`, policy-independent `NRQ3062` guarantee, existing `memory.secure_allocate`/`secure_zero`/`secure_release` lifecycle and optimized zeroization survival; 32 `nve_secret_*` fixtures. Report: `reports/nve-1.197-beta.md`; commit range `ce1513f3` through the `1.197-beta` release commit. Windows x64 qualification and benchmark results are recorded in that report; Linux validation is deferred and unmeasured configurations are not claimed.
 - **Phase 8.3 (1.202-beta):** Capability security implemented as an opt-in second dimension of the Phase 6 provenance engine: `@capability` module ceilings, `@requires` function/method requirements, a reviewed standard-library operation catalog (`fs.read`, `fs.write`, `net.connect`, `net.listen`, `process.exec`, `env.read`, `env.write`, `db.access`, `secret.declassify`, `dynamic.code`, `ffi.call`), compile-time `Capability` tokens in `lib/std/capability.nrqba` (`acquire`/`use`/`attenuate`/`revoke`), authorization and declaration checks across functions, returns, parameters, aggregates, containers, aliases, closures, generics, cross-module calls and FFI, conservative `call.unknown`/`ffi.call`, and `NRQ4111` advisory / `NRQ3063` enforce diagnostics. Compile-time only: no keyword, metadata, guard or runtime cost, explicit `verify runtime { assert capability(...); }` guards remain unchanged through the existing ABI/allow-list and survive optimization/LTO. Report: `reports/nve-1.202-beta.md`; starting commit `5c3c2294` (design committed at `9c826826`) through the `1.202-beta` release commit. Windows x64 qualification is recorded in that report; Linux validation is deferred and no sandbox/universal-security claim is made. 6 `NveCapability` unit tests and 37 `nve_capability_*` fixtures (11 positive, 26 negative).
-- **Phase 8 remaining:** Resource guarantees (8.4: `budget`/`deadline`/`tmr<T>`, full resource lifetime accounting) are not implemented. Integration points are recorded in `docs/nve/MEMORY_SAFETY_INTEGRATION.md`.
+- **Phase 8.4 (1.207-beta):** Resource guarantees implemented and qualified on Windows x64: `budget`/`deadline`/`tmr<T>`, `@budget`/`@deadline`/`@lock_order`, static resource verifier and additive runtime hooks. Report: `reports/nve-1.207-beta.md`; design: `docs/nve/RESOURCE_GUARANTEES_DESIGN.md`.
+- **Phase 9 (1.212-beta):** Proof system and independent verification implemented and qualified on Windows x64: minimal `nirqoba_proof_kernel`, deterministic `NVE-PROOF-V1` serialization, hardened parser, six proof states, trust reports, dependency/cache integrity, AI candidate boundary, standalone `nirqoba-proof-check`, 58 proof unit tests, 15 separate-process CLI fixtures, and reproducible benchmarks. Report: `reports/nve-1.212-beta.md`; design: `docs/nve/PROOF_SYSTEM_DESIGN.md`. No compiler certificate generation or general theorem-prover claim is made.
 
 ## 1.189-beta limitations
 
@@ -1449,7 +1454,14 @@ This section supersedes the historical `1.163-beta` status below. Earlier milest
 - Resource guarantees (Phase 8.4) remain future opt-in work; NCA and Altair implementations remain separate repositories and are not claimed complete.
 - No capability-specific benchmark was added because the pass is compile-time-only and opt-in; zero `nrq_nve` IR and zero capability diagnostics for ordinary code are fixture-verified, and no single-host compile-time delta is claimed.
 
-## Immediate next steps after 1.202-beta
+## Immediate next steps after 1.212-beta
+
+1. Wire untrusted certificate generation for selected NVE obligations into compiler/library workflows while keeping `ProofChecker` and `nirqoba-proof-check` free of compiler and generator dependencies.
+2. Extend the supported kernel logic deliberately (with new format-version policy where incompatible) only after soundness/adversarial tests exist; keep unsupported classes fail-closed.
+3. Complete native Linux qualification before claiming Linux support.
+4. Measure additional configurations and platforms where executed; do not generalize single-host benchmark numbers.
+
+## Historical immediate next steps after 1.202-beta
 
 1. Implement the NCA and Altair advisory/secret integration contracts in their respective repositories without claiming them from compiler tests.
 2. Complete native Linux qualification before claiming Linux support.
@@ -1474,5 +1486,5 @@ This section supersedes the historical `1.163-beta` status below. Earlier milest
 
 ## Historical status note
 
-The original implementation status from `1.163-beta` is retained in the repository's milestone reports and version history. Do not use that historical status as the current implementation baseline. The latest reported baseline in this roadmap is 1.202-beta; confirm the actual checked-out branch and repository state before making further claims.
+The original implementation status from `1.163-beta` is retained in the repository's milestone reports and version history. Do not use that historical status as the current implementation baseline. The latest reported baseline in this roadmap is 1.212-beta; confirm the actual checked-out branch and repository state before making further claims.
 

@@ -1,6 +1,11 @@
-# NVE Implementation Status (`1.202-beta`)
+# NVE Implementation Status (through `1.212-beta`)
 
-Milestone: **NVE Milestone 1.202-beta** (Phases 0-7, Phase 8.1, the 1.193-beta
+Latest milestone: **NVE 1.212-beta — Phase 9: Proof System & Independent
+Verification** (see the Phase 9 section at the end and
+`reports/nve-1.212-beta.md`). The historical 1.202-beta summary below is
+retained as milestone context.
+
+Historical milestone: **NVE Milestone 1.202-beta** (Phases 0-7, Phase 8.1, the 1.193-beta
 compiler-only opt-in policy, security advisory catalog and fixed runtime
 rejection event, 1.195-beta per-invocation advisory warning suppression,
 Phase 8.2 compile-time secret handling, and Phase 8.3 optional compile-time
@@ -1151,3 +1156,38 @@ added secret handling, and `1.202-beta` adds capability security, all without
 changing manifest V5 or that ABI. Native Linux validation for `1.185-beta`
 through `1.202-beta` is deferred in `TODO_FOR_LINUX.md`; macOS remains out
 of scope, and Windows x64 is the only validated target.
+
+## Phase 9 — Proof System & Independent Verification (`1.212-beta`)
+
+Phase 9 adds an independent, small proof verification layer on top of the
+Phase 8.4 (`1.207-beta`) baseline without modifying existing compiler NVE
+verification or runtime enforcement paths:
+
+- **Obligation bridge (untrusted):** `obligation_from_nve` in
+  `compiler/include/nirqoba/NVE/ProofGenerator.h` / `ProofGenerator.cpp`
+  maps NVE `Obligation` records to content-derived `ProofObligation` objects
+  independent of compiler numeric IDs/pointers.
+- **Minimal TCB (`nirqoba_proof_kernel`):** `ProofCrypto`, `ProofIR`,
+  `ProofSerializer`, and `ProofChecker` under
+  `compiler/include/nirqoba/NVE/Proof*.h` and `compiler/lib/NVE/Proof*.cpp`.
+  Implements `NVE-PROOF-V1` deterministic certificates and bundle
+  serialization, strict canonical parsing, all supported inference/arithmetic/
+  interval/dependency checks, resource limits, and six distinct proof states.
+- **Standalone verifier:** `compiler/tools/nirqoba-proof-check/main.cpp` builds
+  `nirqoba-proof-check` linked only to `nirqoba_proof_kernel`, with exit codes
+  `0/2/3/4/5/6` for the six proof states and `1` for CLI/I/O errors.
+- **Dependencies/cache (outside TCB):** `ProofCache`/`DependencyGraph` provide
+  dependency fingerprints, selective invalidation, entry integrity checks,
+  strict recheck, and fail-closed cache deserialization. The standalone
+  verifier never consults the cache.
+- **AI boundary (outside TCB):** `AiCandidateAdapter` forces untrusted
+  provenance, ignores claimed proof/confidence/requested assumptions, and
+  strips all candidate-declared assumptions/axioms; only host allowlists can
+  authorize premises. Counterexamples remain unvalidated candidates.
+- **Qualification:** 58 proof unit tests, 15 separate-process standalone CLI
+  fixtures generated without the compiler/generator, NVE regression suites,
+  and reproducible `nirqoba-proof-bench` measurements on Windows x64
+  `RelWithDebInfo`. Full evidence and explicit non-claims are in
+  `reports/nve-1.212-beta.md`; design is
+  `docs/nve/PROOF_SYSTEM_DESIGN.md`. Native Linux qualification remains
+  deferred and Debug remains unsupported by design.

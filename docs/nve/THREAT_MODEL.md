@@ -477,3 +477,32 @@ MLIR SDK). NCA and Altair remain integration-contract documentation only.
   evaluated at clause points, so mutable shared state can change after a guard
   passes; callers needing atomic check-use behavior must use other language or
   Phase 8 mechanisms.
+
+## Phase 9 proof-system trust boundaries (`1.212-beta`)
+
+- **What is trusted:** only the small `nirqoba_proof_kernel` library
+  (`ProofCrypto`, `ProofIR`, `ProofSerializer`, `ProofChecker`) and the
+  minimal CLI wrapper's file/argument handling. The kernel has no compiler,
+  LLVM/MLIR, network, model, or generator dependency.
+- **What is untrusted:** every certificate, obligation, generator kind,
+  claimed proof status, confidence score, AI submission, and cache entry.
+  Certificate SHA-256 footers detect corruption/un-rehashed edits only; they
+  are not signatures and never establish mathematical validity.
+- **Malformed/adversarial input:** canonical UTF-8/percent-encoding and
+  integer checks, exact version/field/count checks, structural rule checks,
+  iterative depth-bounded parsing/graph traversal, bounded reservations, and
+  deterministic resource limits fail closed (`InvalidCertificate` or
+  `ResourceLimit`, never `Proven`).
+- **AI boundary:** AI candidates are sanitized to untrusted provenance, their
+  claims/confidence/requested assumptions are ignored, and all
+  candidate-declared assumptions/axioms are stripped; only host allowlists can
+  authorize premises, and they remain visible in `TrustReport`. The checker
+  works with no AI integration present.
+- **Specification gap:** proving a formula does not prove the specification
+  matches intent, assumptions are true, or FFI/OS/hardware behavior matches
+  the model. Cache integrity hashes are not cryptographic authenticity; the
+  standalone verifier always rechecks certificates and never consults cache.
+- **Residual risk:** unsupported logic (quantifiers, `Iff`, induction,
+  temporal/concurrency, SMT, real arithmetic) fails closed and is not
+  approximated. Windows x64 `RelWithDebInfo` is the only qualified platform
+  for Phase 9; Linux qualification is deferred and Debug is unsupported.

@@ -293,3 +293,20 @@ advisory warning suppression rows `1.195-beta`, secret-handling rows
 | Confirmed capability violation under `enforce` (`--nve-policy=enforce` or manifest `[nve] policy = "enforce"`) | Error `NRQ3063` | Fails compilation; `--ignore-warnings` does not hide it |
 | Capability outside module ceiling, missing `@requires`, requirement outside ceiling, unannotated caller, attenuation/revocation escalation, revoked/unknown/non-token/computed-name use, smuggling, unresolved indirect call without `call.unknown`, FFI without `ffi.call`, closure requiring body, denied `secret.declassify` | Capability violation (advisory/enforced as above) | Reported at declaration/operation/call/use site with human-readable operation/function names; never silently accepted |
 | Explicit `verify runtime { assert capability("name"); }` | Unchanged Phase 7 runtime obligation | Emits `nrq_nve_guard` through the unchanged ABI; fails closed against `NIRQOBA_NVE_CAPABILITIES` allow-list (missing variable/name denies); survives `-O2`/`--ipo=aggressive`; compile-time capability analysis never removes or weakens it |
+
+## Phase 9 proof system (`1.212-beta`)
+
+| Area | Requirement | Status | Evidence |
+|---|---|---|---|
+| Obligations | Stable content-derived obligation representation bridged from NVE records | Implemented | `ProofIR.h`, `ProofGenerator.cpp`, `NveProofGenerator.*`, `docs/nve/PROOF_SYSTEM_DESIGN.md` section 3 |
+| Certificates | Explicit deterministic `NVE-PROOF-V1` proof terms with integrity footer | Implemented | `ProofSerializer.cpp`, `NveProofSerializer.*` |
+| Kernel | Minimal independent checker with explicit TCB and supported rule signatures | Implemented | `nirqoba_proof_kernel`, `ProofChecker.cpp`, `NveProofChecker.*` |
+| Six states | `Proven`, `Disproven`, `Unproven`, `Unsupported`, `InvalidCertificate`, `ResourceLimit` distinct | Implemented/tested | `NveProofIR.StatusNamesRoundTripAndExitCodes`; CLI fixture states for exit codes 0/2/3/4/5/6 |
+| Independent verification | Separate-process verification without compiler/generator/AI | Implemented/tested | `nirqoba-proof-check` (links only kernel); `tests/proof/run_proof_cli_tests.py` 15/15 |
+| Serialization | Canonical deterministic round-trip and hardened parser | Implemented/tested | `NveProofSerializer.*`, `NveProofChecker.IntCompareEvalRefutationSoundness` |
+| Dependencies/cache | Dependency graph, fingerprints, selective invalidation, cache integrity, strict recheck | Implemented/tested | `ProofCache.cpp`, `NveProofCache.*`, bench dependency/cache measurements |
+| Trust reporting | Assumptions, axioms, dependencies, unresolved obligations, generator untrusted, TCB, specification note | Implemented/tested | `TrustReport`, `NveProofChecker.*` trust tests, CLI JSON fixtures |
+| AI boundary | Candidate sanitization; never trusted; no self-authorized assumptions; checker independent | Implemented/tested | `AiCandidateAdapter`, `NveProofGenerator.AiCandidateAssumptionsRequireHostAuthorization` |
+| Hardening | Canonical encoding/UTF-8/integer checks, depth/size/count bounds, cycles, duplicates, overflow, malformed input | Implemented/tested | `NveProofChecker.UnsupportedQuantifiedAndMalformedPropositions`, serializer/cache adversarial tests, bench |
+| Unsupported classes | Quantifiers/`Iff`, general theorem proving, induction, concurrency, SMT, real arithmetic, FFI/OS | Explicitly unsupported/fail-closed | `ProofStatus::Unsupported`, design section 5.1/12, no unsound approximation |
+| Benchmarks | Certificate, parser, checker, malformed, dependency/cache, memory | Measured on Windows x64 | `nirqoba-proof-bench`; numbers in `reports/nve-1.212-beta.md` |

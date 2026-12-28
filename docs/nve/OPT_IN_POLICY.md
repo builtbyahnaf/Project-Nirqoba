@@ -432,3 +432,18 @@ post-bump; on MSVC Release, 1284/1284 unit tests and 340/340 targeted
 post-bump; both rebuilt compilers report `Nirqoba version 1.197-beta`. Debug is
 unsupported by design and native Linux validation is deferred in
 `TODO_FOR_LINUX.md`.
+
+## Phase 9 proof system (`1.212-beta`)
+
+Phase 9's proof system is an opt-in standalone verification path and does not
+change ordinary compiler behavior, source semantics, runtime guards, manifest
+V5, or the NVE policy precedence above. `nirqoba-proof-check` verifies
+serialized `NVE-PROOF-BUNDLE-V1` files independently; generated certificates
+are always untrusted candidates, and no compiler pass accepts a certificate
+or uses it to suppress diagnostics, weaken strict verification, or alter NVE
+proof states. AI candidates are sanitized outside the TCB: claims, confidence
+scores, requested assumptions, and candidate-declared assumptions/axioms are
+discarded, and only host-supplied allowlists can authorize premises. Proof
+validity remains conditional on reported assumptions/axioms and does not
+establish specification correctness. Design: `docs/nve/PROOF_SYSTEM_DESIGN.md`;
+qualification: `reports/nve-1.212-beta.md`.

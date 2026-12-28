@@ -1677,3 +1677,38 @@ outside the model. NCA/Altair implementations remain separate repository work.
 Windows x64 (`RelWithDebInfo`/`Release`) is the only validated target;
 native Linux validation is deferred in `TODO_FOR_LINUX.md`, Debug is
 unsupported by design, and macOS/other architectures are not validated.
+
+## 16. Phase 9 proof-system semantics (`1.212-beta`)
+
+The proof kernel is deliberately separate from compiler NVE proof states. A
+`ProofObligation` carries a stable content-derived ID, canonical `Proposition`
+(`BoolConst`, `IntConst` signed 64-bit, `Var`, `Not`, `And`, `Or`,
+`Implies`, `Iff`, `Eq`, `Ne`, `Lt`, `Le`, `Gt`, `Ge`, `InRange`,
+`ForAll`/`Exists` markers), source reference, origin kind, dependency IDs,
+and specification SHA-256. `NVE-PROOF-V1` certificates contain explicit
+premise steps, declared assumptions/axioms/dependency labels, a conclusion
+step ID, and a SHA-256 integrity footer. Canonical serialization is
+reproducible; parsing is strict and fails closed.
+
+The checker accepts only the rules listed in
+`docs/nve/PROOF_SYSTEM_DESIGN.md` section 5: propositional natural deduction
+(`Assumption`, `Axiom`, `TrueIntro`, `Refl`, `AndIntro`, `AndElimLeft/Right`,
+`OrIntroLeft/Right`, `OrElim`, `ImpliesElim/Intro`, `NotIntro`, `NotElim`,
+`DoubleNegElim`, `ExFalso`), exact ground 64-bit comparison evaluation,
+closed-interval inclusion/comparison, and checked dependency references.
+Premises must reference strictly earlier steps; `ImpliesIntro` discharges an
+earlier `Assumption`; facts flow through verified steps only. Arithmetic is
+exact signed comparison with no wrapping operations. Invalid rule signatures
+or conclusion mismatches are `InvalidCertificate`.
+
+Six states are distinct: `Proven`, `Disproven`, `Unproven`, `Unsupported`,
+`InvalidCertificate`, and `ResourceLimit`. `Disproven` requires a proved
+`Not(target)` or a final false ground comparison equal to the target.
+`Unproven` covers missing/unproven dependencies; `Unsupported` covers
+represented unsupported logic (`ForAll`/`Exists`/`Iff` or unsupported
+dependency state); `ResourceLimit` covers deterministic bounds. A `Proven`
+result is relative to the exact obligation proposition, declared/host-allowed
+assumptions and axioms reported in `TrustReport`, and verified dependencies.
+It establishes proof validity, not specification correctness, and carries no
+claim about general theorem proving, quantifiers, induction, concurrency,
+SMT, real arithmetic, FFI/OS/hardware behavior, or native Linux qualification.

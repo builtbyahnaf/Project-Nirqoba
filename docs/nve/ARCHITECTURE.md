@@ -921,3 +921,19 @@ the only validated target (`RelWithDebInfo` and `Release`; reports
 `reports/nve-1.189-beta.md`, `reports/nve-1.193-beta.md`,
 `reports/nve-1.195-beta.md`, `reports/nve-1.197-beta.md` and
 `reports/nve-1.202-beta.md`), and macOS remains out of scope.
+
+## Phase 9 proof system (`1.212-beta`)
+
+Phase 9 adds a separate proof layer without changing existing compiler
+verification/enforcement behavior. `compiler/lib/NVE/ProofGenerator.cpp`
+bridges NVE `Obligation` records into stable, content-derived
+`ProofObligation` objects; `ProofCache`/`DependencyGraph` provide
+content-keyed incremental reuse outside the trusted kernel. The minimal TCB
+is the `nirqoba_proof_kernel` static library (`ProofCrypto`, `ProofIR`,
+`ProofSerializer`, `ProofChecker`), linked by the standalone
+`nirqoba-proof-check` tool with no LLVM, MLIR, Sema, generator, cache, or AI
+dependency. Deterministic `NVE-PROOF-V1` certificates and bundles are checked
+independently in a separate process. `ProofGenerator`, `ProofCache`, the
+benchmark harness, and AI candidate adapters are explicitly untrusted and
+outside the TCB. Details: `docs/nve/PROOF_SYSTEM_DESIGN.md`; qualification:
+`reports/nve-1.212-beta.md`.
