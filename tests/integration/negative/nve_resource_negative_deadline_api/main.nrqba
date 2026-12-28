@@ -1,0 +1,8 @@
+module main;
+
+import resource;
+
+int function main() {
+    var Deadline d = deadline_ms(-5);
+    return d.budget_ms;
+}
