@@ -102,6 +102,7 @@ add_library(nirqoba_compiler_lib STATIC
   lib/NVE/StaticVerifier.cpp
   lib/NVE/Provenance.cpp
   lib/NVE/MemorySafety.cpp
+  lib/NVE/ResourceGuarantees.cpp
   lib/NVE/Policy.cpp
 
   # TIR
