@@ -3,6 +3,9 @@
 #include "nirqoba/NVE/Provenance.h"
 #include "nirqoba/NVE/MemorySafety.h"
 #include "nirqoba/NVE/ResourceGuarantees.h"
+#include "nirqoba/NVE/ConcurrencyVerifier.h"
+#include "nirqoba/NVE/ProgressVerifier.h"
+#include "nirqoba/NVE/ConstantTimeVerifier.h"
 
 #include <algorithm>
 #include <functional>
@@ -4043,6 +4046,15 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
   auto resource_symbols = by_symbol;
   auto resource_declarations = by_declaration;
   auto resource_programs = programs;
+  auto concurrency_symbols = by_symbol;
+  auto concurrency_declarations = by_declaration;
+  auto concurrency_programs = programs;
+  auto progress_symbols = by_symbol;
+  auto progress_declarations = by_declaration;
+  auto progress_programs = programs;
+  auto constant_time_symbols = by_symbol;
+  auto constant_time_declarations = by_declaration;
+  auto constant_time_programs = programs;
   nve::StaticVerifier verifier(diagnostics_, std::move(by_symbol),
                                std::move(by_declaration));
   verifier.run(std::move(programs));
@@ -4098,6 +4110,66 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
                    resource.recursion_cycles_found(),
                    resource.lock_violations_found(),
                    resource.elapsed_milliseconds());
+    }
+  }
+  if (!diagnostics_.has_errors()) {
+    nve::ConcurrencyVerifier concurrency(
+        diagnostics_, std::move(concurrency_symbols),
+        std::move(concurrency_declarations));
+    concurrency.set_policy(nve_policy_);
+    concurrency.run(std::move(concurrency_programs));
+    if (const char* stats = std::getenv("NIRQOBA_CONCURRENCY_STATS");
+        stats != nullptr && stats[0] != '\0') {
+      std::fprintf(stderr,
+                   "NVE-CONCURRENCY-STATS functions=%zu contradictions=%zu "
+                   "advisories=%zu races=%zu lock_cycles=%zu "
+                   "elapsed_ms=%.3f\n",
+                   concurrency.functions_analyzed(),
+                   concurrency.contradictions_reported(),
+                   concurrency.advisories_reported(),
+                   concurrency.races_detected(),
+                   concurrency.lock_cycles_detected(),
+                   concurrency.elapsed_milliseconds());
+    }
+  }
+  if (!diagnostics_.has_errors()) {
+    nve::ProgressVerifier progress(diagnostics_, std::move(progress_symbols),
+                                   std::move(progress_declarations));
+    progress.set_policy(nve_policy_);
+    progress.run(std::move(progress_programs));
+    if (const char* stats = std::getenv("NIRQOBA_PROGRESS_STATS");
+        stats != nullptr && stats[0] != '\0') {
+      std::fprintf(stderr,
+                   "NVE-PROGRESS-STATS functions=%zu contradictions=%zu "
+                   "advisories=%zu termination_proven=%zu "
+                   "liveness_proven=%zu timing_violations=%zu "
+                   "elapsed_ms=%.3f\n",
+                   progress.functions_analyzed(),
+                   progress.contradictions_reported(),
+                   progress.advisories_reported(),
+                   progress.termination_proven(),
+                   progress.liveness_obligations_proven(),
+                   progress.timing_violations(),
+                   progress.elapsed_milliseconds());
+    }
+  }
+  if (!diagnostics_.has_errors()) {
+    nve::ConstantTimeVerifier constant_time(
+        diagnostics_, std::move(constant_time_symbols),
+        std::move(constant_time_declarations));
+    constant_time.set_policy(nve_policy_);
+    constant_time.run(std::move(constant_time_programs));
+    if (const char* stats = std::getenv("NIRQOBA_CONSTANT_TIME_STATS");
+        stats != nullptr && stats[0] != '\0') {
+      std::fprintf(stderr,
+                   "NVE-CONSTANT-TIME-STATS functions=%zu "
+                   "contradictions=%zu advisories=%zu timing_risks=%zu "
+                   "elapsed_ms=%.3f\n",
+                   constant_time.functions_analyzed(),
+                   constant_time.contradictions_reported(),
+                   constant_time.advisories_reported(),
+                   constant_time.timing_risks_detected(),
+                   constant_time.elapsed_milliseconds());
     }
   }
 }
