@@ -1,0 +1,10 @@
+[package]
+name = "nve_policy_manifest_phase11_cli_advisory"
+version = "0.1.0"
+
+[bin]
+name = "nve_policy_manifest_phase11_cli_advisory"
+path = "src/main.nrqba"
+
+[nve]
+policy = "enforce"
