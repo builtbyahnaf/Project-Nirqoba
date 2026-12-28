@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
+#include "nirqoba/NVE/FfiTrust.h"
 #include "nirqoba/NVE/Policy.h"
 
 namespace nirq {
@@ -24,6 +25,12 @@ struct ManifestDependency {
   // The dependency's project directory, as written in the manifest. It is
   // relative to the manifest that declared it.
   std::filesystem::path path;
+  // Optional Phase 12 trust classification & verification metadata pins.
+  std::string version;
+  std::string sha256;
+  std::string metadata_path;
+  bool has_trust = false;
+  nve::ffi::TrustLevel trust = nve::ffi::TrustLevel::Unspecified;
 };
 
 struct Manifest {
@@ -51,6 +58,13 @@ struct Manifest {
   // (advisory) applies; a command-line flag overrides this value.
   bool has_nve_policy = false;
   nve::NvePolicyMode nve_policy = nve::NvePolicyMode::Advisory;
+  // `[nve.trust]` section (NVE Phase 12): policy mode, minimum trust level, and
+  // optional metadata files.
+  bool has_nve_trust_policy = false;
+  nve::ffi::TrustPolicyMode nve_trust_mode = nve::ffi::TrustPolicyMode::Advisory;
+  bool has_nve_trust_min = false;
+  nve::ffi::TrustLevel nve_trust_min = nve::ffi::TrustLevel::ExplicitlyTrusted;
+  std::vector<std::string> nve_trust_metadata;
 
   std::filesystem::path manifest_path() const {
     return root / "Nirqoba.toml";

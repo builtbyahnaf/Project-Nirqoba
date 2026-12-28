@@ -153,7 +153,7 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
       section = trim(line.substr(1, line.size() - 2));
       if (section == "package" || section == "bin" || section == "lib" ||
           section == "dependencies" || section == "build" ||
-          section == "nve") {
+          section == "nve" || section == "nve.trust") {
         ignored_section = false;
         if (section == "bin") out.has_bin = true;
         if (section == "lib") out.has_lib = true;
@@ -223,12 +223,52 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
       continue;
     }
 
+    if (section == "nve.trust") {
+      if (key == "mode") {
+        if (!is_string_value(value))
+          return fail(line_number, "expected a quoted string for 'mode'");
+        const string mode_text = unquote(value);
+        if (!nve::ffi::parse_trust_policy_mode(mode_text, out.nve_trust_mode))
+          return fail(line_number, "invalid [nve.trust] mode '" + mode_text +
+                                       "'; expected advisory or strict");
+        out.has_nve_trust_policy = true;
+      } else if (key == "min_level") {
+        if (!is_string_value(value))
+          return fail(line_number, "expected a quoted string for 'min_level'");
+        const string level_text = unquote(value);
+        if (!nve::ffi::parse_trust_level(level_text, out.nve_trust_min))
+          return fail(line_number, "invalid [nve.trust] min_level '" +
+                                       level_text + "'");
+        out.has_nve_trust_min = true;
+      } else if (key == "metadata") {
+        if (!is_array_value(value))
+          return fail(line_number,
+                      "expected an array of strings for 'metadata'");
+        for (const string& item :
+             split_list(value.substr(1, value.size() - 2))) {
+          if (!is_string_value(item))
+            return fail(line_number,
+                        "expected a quoted string inside 'metadata'");
+          const fs::path p(unquote(item));
+          const fs::path resolved =
+              (p.is_absolute() ? p : out.root / p).lexically_normal();
+          out.nve_trust_metadata.push_back(resolved.string());
+        }
+      }
+      continue;
+    }
+
     if (section == "dependencies") {
       if (!is_table_value(value))
         return fail(line_number,
                     "expected an inline table like { path = \"../name\" }");
       const string body = value.substr(1, value.size() - 2);
       string path_value;
+      string dep_version;
+      string dep_sha256;
+      string dep_metadata;
+      bool dep_has_trust = false;
+      nve::ffi::TrustLevel dep_trust = nve::ffi::TrustLevel::Unspecified;
       for (const string& entry : split_list(body)) {
         string field_key;
         string field_value;
@@ -238,10 +278,29 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
           if (!is_string_value(field_value))
             return fail(line_number, "expected a quoted path");
           path_value = unquote(field_value);
+        } else if (field_key == "version") {
+          if (!is_string_value(field_value))
+            return fail(line_number, "expected a quoted version");
+          dep_version = unquote(field_value);
+        } else if (field_key == "sha256") {
+          if (!is_string_value(field_value))
+            return fail(line_number, "expected a quoted sha256");
+          dep_sha256 = unquote(field_value);
+        } else if (field_key == "metadata") {
+          if (!is_string_value(field_value))
+            return fail(line_number, "expected a quoted metadata path");
+          const fs::path p(unquote(field_value));
+          dep_metadata =
+              (p.is_absolute() ? p : out.root / p).lexically_normal().string();
+        } else if (field_key == "trust") {
+          if (!is_string_value(field_value))
+            return fail(line_number, "expected a quoted trust level");
+          const string t = unquote(field_value);
+          if (!nve::ffi::parse_trust_level(t, dep_trust))
+            return fail(line_number,
+                        "invalid dependency trust level '" + t + "'");
+          dep_has_trust = true;
         }
-        // A future registry's `version` field is accepted and ignored: a path
-        // dependency only needs the path to build, and rejecting the key would
-        // make a manifest that is valid for a registry invalid here.
       }
       if (path_value.empty())
         return fail(line_number, "dependency '" + key + "' has no 'path'");
@@ -249,7 +308,15 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
         if (dependency.name == key)
           return fail(line_number, "dependency '" + key +
                                        "' is listed more than once");
-      out.dependencies.push_back(ManifestDependency{key, path_value});
+      ManifestDependency dep;
+      dep.name = key;
+      dep.path = path_value;
+      dep.version = dep_version;
+      dep.sha256 = dep_sha256;
+      dep.metadata_path = dep_metadata;
+      dep.has_trust = dep_has_trust;
+      dep.trust = dep_trust;
+      out.dependencies.push_back(std::move(dep));
       continue;
     }
 
