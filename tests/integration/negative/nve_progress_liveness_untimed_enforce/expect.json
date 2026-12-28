@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "args": ["--nve-policy=enforce"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3066",
+  "expect_stderr_contains": [
+    "error[NRQ3066]",
+    "untimed blocking wait"
+  ],
+  "expect_stderr_not_contains": [
+    "warning[NRQ4114]"
+  ]
+}

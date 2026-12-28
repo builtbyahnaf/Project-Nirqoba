@@ -1,0 +1,6 @@
+import time;
+@deadline(10)
+int function main() {
+    time.sleep_ms(50 as int32);
+    return 0;
+}

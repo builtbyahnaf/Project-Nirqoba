@@ -1,0 +1,9 @@
+{
+  "mode": "check",
+  "args": ["--ignore-warnings"],
+  "expect_exit": 0,
+  "expect_stderr_not_contains": [
+    "warning[NRQ4114]",
+    "error["
+  ]
+}

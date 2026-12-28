@@ -1,0 +1,9 @@
+import time;
+int function nap(int ms) {
+    time.sleep_ms(ms as int32);
+    return 0;
+}
+@deadline(100)
+int function main() {
+    return nap(10);
+}

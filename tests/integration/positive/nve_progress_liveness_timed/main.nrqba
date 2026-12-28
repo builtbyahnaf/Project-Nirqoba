@@ -1,0 +1,9 @@
+@liveness("ready")
+int function main() {
+    let ptr byte m = mutex.create();
+    if (mutex.lock_for(m, 50)) {
+        mutex.unlock(m);
+    }
+    mutex.destroy(m);
+    return 0;
+}
