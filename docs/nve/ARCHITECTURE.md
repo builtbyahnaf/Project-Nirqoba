@@ -1003,5 +1003,35 @@ skipping later stages once an earlier stage reports errors. Optional statistics
 output is gated by the `NIRQOBA_CONCURRENCY_STATS`, `NIRQOBA_PROGRESS_STATS`
 and `NIRQOBA_CONSTANT_TIME_STATS` environment variables. Design, semantics
 and limits are in `docs/nve/ADVANCED_GUARANTEES_DESIGN.md` and
-`docs/nve/SEMANTICS.md`; qualification evidence is in
-`reports/nve-1.221-beta.md`.
+`docs/nve/SEMANTICS.md`; qualification evidence is in `reports/nve-1.221-beta.md`.
+
+## Phase 12 FFI, dependencies and ecosystem trust (`1.226-beta`)
+
+Phase 12 extends NVE across foreign-function interfaces and external
+dependencies with a standalone trust kernel (`nirqoba_dep_trust_kernel`) and
+compiler-integrated verifier (`FfiTrustVerifier`):
+
+- `FfiTrust.h/.cpp` defines the five explicit trust levels
+  (`independently_verified`, `contract_verified`, `runtime_enforced`,
+  `explicitly_trusted`, `prohibited`), non-escalation transitions, external
+  effect flags, ownership/pointer/alias/lifetime/release vocabularies, target
+  ABI specs, and canonical percent-encoding helpers.
+- `FfiContract.h/.cpp` defines the canonical LF-terminated
+  `NVE-FFI-CONTRACT-V1` contract format, strict parser with constant-time
+  SHA-256 footer verification, ABI compatibility checker, and ownership /
+  aliasing / lifetime / callback validator.
+- `DependencyMetadata.h/.cpp` defines the canonical `NVE-DEP-META-V1` metadata
+  format binding exact dependency identity, version, content SHA-256/size,
+  contract version, ABI triple, sorted unique contract references, evidence
+  entries (refusing `verified_by_kernel=1` on `checksum`, `signature`, and
+  `registry_claim`), sorted unique transitive pins, and transitive cache
+  invalidation (`compute_invalidation_set`).
+- `FfiTrustVerifier.h/.cpp` runs in `TypeChecker::run_static_verification`
+  after `ConstantTimeVerifier` only when strict trust mode, metadata paths, or
+  explicit overrides are configured (zero overhead for ordinary code).
+- `nirqoba-dep-check` is a standalone CLI linked only to
+  `nirqoba_dep_trust_kernel` and `nirqoba_proof_kernel` (no LLVM/MLIR or
+  compiler internals).
+
+Design: `docs/nve/FFI_TRUST_DESIGN.md`; qualification:
+`reports/nve-1.226-beta.md`.
