@@ -175,7 +175,8 @@ ProofStatus dfs_check_dep(const std::string& dep_id,
                           std::size_t depth,
                           std::size_t max_dep_depth,
                           std::unordered_map<std::string, VisitState>& state,
-                          std::string& detail_out) {
+                          std::string& detail_out,
+                          std::string* unresolved_out = nullptr) {
     if (dep_id == root_obligation_id) {
         detail_out = "dependency cycle involving obligation " + root_obligation_id;
         return ProofStatus::InvalidCertificate;
@@ -198,13 +199,46 @@ ProofStatus dfs_check_dep(const std::string& dep_id,
 
     auto ctx_it = context.dependencies.find(dep_id);
     if (ctx_it != context.dependencies.end()) {
-        for (const std::string& child_id : ctx_it->second.dependency_ids) {
+        const VerifiedDependency& dep = ctx_it->second;
+        if (dep.obligation_id != dep_id) {
+            detail_out = "dependency context id mismatch at " + dep_id;
+            return ProofStatus::InvalidCertificate;
+        }
+        if (dep.status == ProofStatus::Unproven) {
+            if (unresolved_out != nullptr) {
+                *unresolved_out = dep_id;
+            }
+            detail_out = "dependency obligation is Unproven: " + dep_id;
+            return ProofStatus::Unproven;
+        }
+        if (dep.status == ProofStatus::Unsupported) {
+            detail_out = "dependency obligation is Unsupported: " + dep_id;
+            return ProofStatus::Unsupported;
+        }
+        if (dep.status != ProofStatus::Proven) {
+            detail_out = "dependency obligation is not Proven: " + dep_id;
+            return ProofStatus::InvalidCertificate;
+        }
+        for (const std::string& child_id : dep.dependency_ids) {
             if (child_id == dep_id) {
                 detail_out = "self-dependency detected at " + dep_id;
                 return ProofStatus::InvalidCertificate;
             }
+            auto child_it = context.dependencies.find(child_id);
+            if (child_it == context.dependencies.end()) {
+                if (unresolved_out != nullptr) {
+                    *unresolved_out = child_id;
+                }
+                detail_out = "missing transitive dependency obligation: " + child_id;
+                return ProofStatus::Unproven;
+            }
+            if (child_it->second.obligation_id != child_id) {
+                detail_out = "dependency context id mismatch at " + child_id;
+                return ProofStatus::InvalidCertificate;
+            }
             ProofStatus child_status = dfs_check_dep(
-                child_id, root_obligation_id, context, depth + 1, max_dep_depth, state, detail_out);
+                child_id, root_obligation_id, context, depth + 1, max_dep_depth, state,
+                detail_out, unresolved_out);
             if (child_status != ProofStatus::Proven) {
                 return child_status;
             }
@@ -318,15 +352,23 @@ TrustReport ProofChecker::verify(const ProofObligation& obligation,
                              "conclusion_step_id not found in certificate steps");
     }
 
-    // 6. Check dependencies for self-dependency, cycles, and depth limit.
+    // 6. Check dependencies for self-dependency, cycles, depth limits, and
+    // verified/proven transitive states before any proof reuse.
     {
         std::unordered_map<std::string, VisitState> dep_state;
         std::string dep_detail;
         for (const std::string& dep_id : cert.dependencies) {
+            std::string unresolved_dep;
             ProofStatus dep_status = dfs_check_dep(
                 dep_id, obligation.obligation_id, context, 1, limits.max_dep_depth, dep_state,
-                dep_detail);
+                dep_detail, &unresolved_dep);
             if (dep_status != ProofStatus::Proven) {
+                if (!unresolved_dep.empty() &&
+                    std::find(report.unresolved_obligations.begin(),
+                              report.unresolved_obligations.end(),
+                              unresolved_dep) == report.unresolved_obligations.end()) {
+                    report.unresolved_obligations.push_back(unresolved_dep);
+                }
                 return finish_report(std::move(report), dep_status, std::move(dep_detail));
             }
         }

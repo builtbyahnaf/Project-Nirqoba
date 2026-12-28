@@ -1340,6 +1340,53 @@ TEST(NveProofChecker, DependencyDeclarationsAndStatusMapping) {
   }
 }
 
+TEST(NveProofChecker, TransitiveDependenciesMustBeProven) {
+  ProofChecker checker;
+  Proposition prop = Proposition::make_bool(true);
+  const std::string hash = prop.sha256();
+  ProofObligation ob = make_obligation("obl-transitive", prop);
+  ProofCertificate cert = make_cert(
+      ob.obligation_id,
+      {make_step(1, ProofRule::DependencyRef, prop, {}, "parent", 0, hash)}, 1);
+  cert.dependencies = {"parent"};
+
+  // Parent claims Proven but its child is missing: reuse is Unproven.
+  {
+    CheckerContext ctx;
+    ctx.dependencies.emplace(
+        "parent", VerifiedDependency{"parent", hash, ProofStatus::Proven, {"child"}});
+    TrustReport r = checker.verify(ob, cert, ctx);
+    ASSERT_TRUE(r.status == ProofStatus::Unproven);
+    ASSERT_TRUE(!r.unresolved_obligations.empty());
+    ASSERT_EQ(r.unresolved_obligations[0], std::string("child"));
+  }
+
+  // Parent claims Proven while child is Unproven: reuse is Unproven.
+  {
+    CheckerContext ctx;
+    ctx.dependencies.emplace(
+        "parent", VerifiedDependency{"parent", hash, ProofStatus::Proven, {"child"}});
+    ctx.dependencies.emplace(
+        "child", VerifiedDependency{"child", hash, ProofStatus::Unproven, {}});
+    TrustReport r = checker.verify(ob, cert, ctx);
+    ASSERT_TRUE(r.status == ProofStatus::Unproven);
+    ASSERT_EQ(r.unresolved_obligations.size(), static_cast<std::size_t>(1));
+    ASSERT_EQ(r.unresolved_obligations[0], std::string("child"));
+  }
+
+  // Parent and child both independently Proven: dependency reference succeeds.
+  {
+    CheckerContext ctx;
+    ctx.dependencies.emplace(
+        "parent", VerifiedDependency{"parent", hash, ProofStatus::Proven, {"child"}});
+    ctx.dependencies.emplace(
+        "child", VerifiedDependency{"child", hash, ProofStatus::Proven, {}});
+    TrustReport r = checker.verify(ob, cert, ctx);
+    ASSERT_TRUE(r.status == ProofStatus::Proven);
+    ASSERT_EQ(r.dependencies_used.size(), static_cast<std::size_t>(1));
+  }
+}
+
 TEST(NveProofChecker, TrustReportListsOnlyConclusionDependencies) {
   ProofChecker checker;
   Proposition p = Proposition::make_var("P");
