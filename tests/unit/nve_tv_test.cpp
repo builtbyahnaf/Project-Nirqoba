@@ -1244,3 +1244,127 @@ TEST(NveTVGenerator, ValidatesInputsAndLimits) {
   huge_dep.dependency_bundle_bytes = {"abcdef"};
   ASSERT_TRUE(generate_bundle(huge_dep).status == Status::ResourceLimit);
 }
+
+// ---------------------------------------------------------------------------
+// Report formatting and status mapping.
+// ---------------------------------------------------------------------------
+
+TEST(NveTVReport, FormatsAllSixStatusesWithProofKernelExitCodes) {
+  const Status states[] = {Status::Proven,           Status::Disproven,
+                           Status::Unproven,         Status::Unsupported,
+                           Status::InvalidCertificate, Status::ResourceLimit};
+  const int expected_exit[] = {0, 2, 3, 4, 5, 6};
+
+  for (std::size_t i = 0; i < 6; ++i) {
+    TVReport report;
+    report.status = states[i];
+    report.checker_id = std::string(kCheckerId);
+    report.transformation = "ast-to-tir";
+    report.spec_id = "phase10-unit";
+    report.spec_sha256 = std::string(64, 'a');
+    report.input.kind = ArtifactKind::Ast;
+    report.input.sha256 = std::string(64, 'b');
+    report.input.size = 12;
+    report.output.kind = ArtifactKind::Tir;
+    report.output.sha256 = std::string(64, 'c');
+    report.output.size = 34;
+    report.producer_kind = "unit-test";
+    TVCheckResult passed;
+    passed.kind = CheckKind::FunctionInventory;
+    passed.passed = true;
+    TVCheckResult failed;
+    failed.kind = CheckKind::SignaturePreservation;
+    failed.passed = false;
+    failed.detail = "signature changed";
+    report.checks = {passed, failed};
+    report.tcb_components = tcb_components();
+
+    const std::string name(proof::proof_status_name(states[i]));
+    const std::string text = report.format_text();
+    const std::string json = report.format_json();
+
+    ASSERT_TRUE(text.rfind("status: " + name + "\n", 0) == 0);
+    ASSERT_TRUE(text.find("check: function-inventory passed\n") !=
+                std::string::npos);
+    ASSERT_TRUE(text.find("check: signature-preservation failed - signature "
+                          "changed\n") != std::string::npos);
+    ASSERT_TRUE(text.find("generator_trusted: false\n") != std::string::npos);
+    ASSERT_TRUE(text.find("trusted_components:") != std::string::npos);
+    ASSERT_TRUE(text.find("detail:") == std::string::npos);
+
+    ASSERT_TRUE(json.find("\"status\":\"" + name + "\"") !=
+                std::string::npos);
+    ASSERT_TRUE(json.find("\"exit_code\":" +
+                          std::to_string(expected_exit[i])) !=
+                std::string::npos);
+    ASSERT_TRUE(json.find("\"name\":\"function-inventory\",\"passed\":"
+                          "true,\"detail\":\"\"") != std::string::npos);
+    ASSERT_TRUE(json.find("\"name\":\"signature-preservation\",\"passed\":"
+                          "false,\"detail\":\"signature changed\"") !=
+                std::string::npos);
+    ASSERT_TRUE(json.rfind("{", 0) == 0);
+    ASSERT_TRUE(json.back() == '}');
+  }
+}
+
+TEST(NveTVReport, EscapesFieldsAndNeverTrustsProducer) {
+  TVReport report;
+  report.status = Status::InvalidCertificate;
+  report.checker_id = "checker";
+  report.transformation = "tir-to-mlir";
+  report.spec_id = "a\"b\\c\nd\te\x01" "f";
+  report.spec_sha256 = std::string(64, 'd');
+  report.input.kind = ArtifactKind::Tir;
+  report.input.sha256 = std::string(64, 'e');
+  report.input.size = 1;
+  report.output.kind = ArtifactKind::Mlir;
+  report.output.sha256 = std::string(64, 'f');
+  report.output.size = 2;
+  report.producer_kind = "bad\"producer\\kind";
+  report.generator_trusted = true;  // Must still be reported false.
+  TVCheckResult ok;
+  ok.kind = CheckKind::ManifestIntegrity;
+  ok.passed = true;
+  TVCheckResult bad;
+  bad.kind = CheckKind::FunctionInventory;
+  bad.passed = false;
+  bad.detail = "x\"y\\z\nline";
+  report.checks = {ok, bad};
+  report.dependencies_used = {std::string(64, '1')};
+  report.unresolved = {"dependency:" + std::string(64, '2')};
+  report.tcb_components = {"component \"quoted\"\\path"};
+  report.detail = "tab\there\x1f";
+
+  const std::string json = report.format_json();
+  ASSERT_TRUE(json.find("\"spec_id\":\"a\\\"b\\\\c\\nd\\te"
+                        "\\u0001" "f\"") != std::string::npos);
+  ASSERT_TRUE(json.find("\"producer_kind\":\"bad\\\"producer\\\\kind"
+                        "\"") != std::string::npos);
+  ASSERT_TRUE(json.find("\"detail\":\"x\\\"y\\\\z\\nline\"") !=
+              std::string::npos);
+  ASSERT_TRUE(json.find("\"trusted_components\":[\"component "
+                        "\\\"quoted\\\"\\\\path\"]") !=
+              std::string::npos);
+  ASSERT_TRUE(json.find("\"detail\":\"tab\\there\\u001f\"") !=
+              std::string::npos);
+  ASSERT_TRUE(json.find("\"generator_trusted\":false") != std::string::npos);
+  ASSERT_TRUE(json.find("generator_trusted\":true") == std::string::npos);
+
+  const std::string text = report.format_text();
+  ASSERT_TRUE(text.find("generator_trusted: false\n") != std::string::npos);
+  ASSERT_TRUE(text.find("spec_id: a\"b\\c\nd\te\x01" "f\n") !=
+              std::string::npos);
+  ASSERT_TRUE(text.find("check: manifest-integrity passed\n") !=
+              std::string::npos);
+  ASSERT_TRUE(text.find("check: function-inventory failed - x\"y\\z\nline\n") !=
+              std::string::npos);
+  ASSERT_TRUE(text.find("dependency: " + std::string(64, '1') + "\n") !=
+              std::string::npos);
+  ASSERT_TRUE(text.find("unresolved: dependency:" + std::string(64, '2') +
+                        "\n") != std::string::npos);
+  ASSERT_TRUE(text.find("detail: tab\there\x1f\n") != std::string::npos);
+
+  // Same report always formats byte-identically.
+  ASSERT_EQ(report.format_text(), text);
+  ASSERT_EQ(report.format_json(), json);
+}
