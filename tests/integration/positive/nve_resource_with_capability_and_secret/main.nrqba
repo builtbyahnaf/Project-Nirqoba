@@ -1,0 +1,21 @@
+@capability("env.read")
+@budget("exec", 100)
+@deadline(500)
+module main;
+
+import env;
+
+@requires("env.read")
+@budget("exec", 50)
+@deadline(200)
+int function check_home() {
+    let present = exists("HOME");
+    if (present) {
+        return 0;
+    }
+    return 0;
+}
+
+int function main() {
+    return check_home();
+}
