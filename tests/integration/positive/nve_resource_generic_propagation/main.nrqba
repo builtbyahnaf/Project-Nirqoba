@@ -1,0 +1,11 @@
+@budget("exec", 100)
+module main;
+
+@budget("exec", 50)
+T function identity<T>(T value) {
+    return value;
+}
+
+int function main() {
+    return identity<int>(0);
+}
