@@ -1748,3 +1748,68 @@ TEST(NveTVManifest, NormalizesClauseTextKindsAndTypes) {
   ASSERT_TRUE(normalize_ir_type("!llvm.struct<(i64)>").empty());
   ASSERT_TRUE(normalize_ir_type("").empty());
 }
+
+TEST(NveTVArtifacts, ParsesLlvmMetadataCallingConventionsAndUnsupportedForms) {
+  TVLimits limits;
+  const std::string llvm =
+      "target triple = \"x86_64-pc-windows-msvc\"\n"
+      "define i64 @main() {\n"
+      "entry:\n"
+      "  ret i64 0\n"
+      "}\n"
+      "define internal fastcc i64 @helper(i32 %x) {\n"
+      "entry:\n"
+      "  ret i64 0\n"
+      "}\n"
+      "!0 = !{i32 1, !\"nrqoba.target.triple\", "
+      "!\"x86_64-pc-windows-msvc\"}\n"
+      "!1 = !{i32 7, !\"nirqoba.nve_manifest\", "
+      "!\"NVE-MANIFEST-V5|0123456789abcdef|0\"}\n";
+  ParsedArtifact parsed;
+  ASSERT_TRUE(
+      parse_artifact(ArtifactKind::LlvmOptimized, llvm, limits, parsed));
+  ASSERT_TRUE(parsed.well_formed);
+  ASSERT_TRUE(parsed.supported);
+  ASSERT_TRUE(parsed.summary.target_triple == "x86_64-pc-windows-msvc");
+  ASSERT_TRUE(parsed.summary.target_meta_triple == "x86_64-pc-windows-msvc");
+  ASSERT_TRUE(parsed.summary.manifest == "NVE-MANIFEST-V5|0123456789abcdef|0");
+  ASSERT_TRUE(parsed.summary.functions.at("main").calling_convention == "ccc");
+  ASSERT_TRUE(parsed.summary.functions.at("helper").calling_convention ==
+              "fastcc");
+  ASSERT_TRUE(parsed.summary.functions.at("helper").is_internal);
+  ASSERT_TRUE(parsed.summary.functions.at("helper").is_public == false);
+
+  // Variadic declarations are well-formed but outside the modeled subset.
+  ParsedArtifact variadic;
+  ASSERT_FALSE(parse_artifact(ArtifactKind::LlvmOptimized,
+                              "declare i32 @printf(ptr, ...)\n", limits,
+                              variadic));
+  ASSERT_TRUE(variadic.well_formed);
+  ASSERT_FALSE(variadic.supported);
+  ASSERT_TRUE(variadic.error.find("variadic") != std::string::npos);
+
+  // Unsupported scalar return types fail closed as Unsupported.
+  ParsedArtifact bad_type;
+  ASSERT_FALSE(parse_artifact(ArtifactKind::LlvmOptimized,
+                              "define float @bad() {\n  ret float 0.0\n}\n",
+                              limits, bad_type));
+  ASSERT_TRUE(bad_type.well_formed);
+  ASSERT_FALSE(bad_type.supported);
+
+  // Broken function headers and malformed embedded manifests are malformed.
+  ParsedArtifact malformed;
+  ASSERT_FALSE(parse_artifact(ArtifactKind::LlvmRaw,
+                              "define i64 @broken {\n}\n", limits,
+                              malformed));
+  ASSERT_FALSE(malformed.well_formed);
+
+  ParsedArtifact bad_manifest;
+  ASSERT_FALSE(parse_artifact(
+      ArtifactKind::LlvmRaw,
+      "define i64 @main() {\n  ret i64 0\n}\n"
+      "!1 = !{i32 7, !\"nirqoba.nve_manifest\", "
+      "!\"NVE-MANIFEST-V5|0123456789abcdef|1\"}\n",
+      limits, bad_manifest));
+  ASSERT_FALSE(bad_manifest.well_formed);
+  ASSERT_TRUE(bad_manifest.error.find("manifest") != std::string::npos);
+}
