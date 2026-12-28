@@ -325,3 +325,42 @@ carries `status`, `exit_code`, `checker_id`, `transformation`,
 `generator_trusted` (always `false`), the per-check list, `dependencies`,
 `unresolved`, `trusted_components` and `detail`. Verification is
 deterministic and bounded by the default limits in `TVLimits`.
+
+## 11. Qualification status and explicit limits.
+
+- **Tested evidence (Windows x64 `RelWithDebInfo`):** 25 TV kernel unit tests;
+  58 standalone CLI fixtures built directly in Python; 69 compiler-output tests
+  that compile `nve_runtime_guard_pass`, `nve_reject_contracts_trust`,
+  `nve_capability_runtime_allow` and
+  `nve_runtime_standalone_reject_pass` and prove all six boundaries for each;
+  20 adversarial sweep checks (648 checker invocations) covering byte flips,
+  prefix truncations, JSON/text parity, determinism, resource-limit
+  boundaries, duplicate/missing dependencies and oversized inputs; 381/381
+  `nve_` integration cases; 61 Phase 9 proof unit tests and 15 proof CLI
+  tests as unchanged-kernel regression.
+- **Tightened check:** the pre-optimization LLVM module is normally
+  target-neutral; if it does declare `target triple` or
+  `nrqoba.target.triple` metadata, that value must equal the post-optimization
+  target, otherwise `llvm-optimize` fails `target-abi` (`Disproven`).
+- **Manifest contract scope:** for `tir-to-mlir` the integrity contract is the
+  decoded obligation record set and equality of the unlowered and lowered
+  manifest strings; the `NVE-MANIFEST-V5` header hash is not recomputed by
+  TV. For `mlir-to-llvm-raw` and `llvm-optimize` the full manifest string
+  is compared between stages. Tampering with obligation records or with one
+  stage's manifest is rejected.
+- **Unsupported / fail-closed areas:** aggregate/drop-heavy programs whose
+  lowered helper inventory leaves the supported subset, non-default calling
+  conventions such as `fastcc`, generic/import/capability constructs outside
+  the subset, and unimplemented parser constructs are `Unsupported` or
+  `Disproven`; they are never treated as proof. The `adt_cdmm_drop_walk`
+  fixture is expected to fail closed because MLIR emits planned helpers that
+  later lower with `fastcc`. The dead-slot-clear helper is not validated in
+  isolation; the `drop-lowering` check covers recorded release callees.
+- **Boundary granularity:** there is no separately serialized Sema artifact in
+  this version, so AST to Sema to TIR is validated as one `ast-to-tir`
+  boundary; TIR transforms have no separate before/after serialized artifacts,
+  so their observable contract is validated at `tir-to-mlir` and downstream.
+  No fully verified compiler claim is made: this is translation validation of
+  listed transformations against this design's supported subset and explicit
+  TCB, not a proof of the compiler implementation, source-language semantics or
+  target hardware.
