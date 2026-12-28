@@ -1742,3 +1742,108 @@ it excludes aggregate/drop-helper programs outside the supported subset,
 non-default calling conventions such as `fastcc`, the unvalidated isolation
 of the dead-slot-clear helper, generic/import constructs outside the subset,
 and any claim of a fully verified compiler or of LLVM/OS/hardware semantics.
+
+## Advanced guarantees semantics (`1.221-beta`)
+
+Phase 11 defines three opt-in compile-time obligations. They are separate from
+Phase 8.2 secret disclosure checking and from runtime guards: they neither add
+runtime checks nor change program behavior, metadata, manifest format or guard
+ABI. Unannotated functions are not analyzed.
+
+| Annotation | Scope | Obligation | Diagnostics |
+|---|---|---|---|
+| `@concurrency` | function or module | No detected data race, lock-order cycle or modeled lock-imbalance among modeled concurrent contexts | Contradiction `NRQ3065`; unproven advisory `NRQ4113` (error `NRQ3065` under `enforce`) |
+| `@terminates` | function or module | Function has a structural terminating path under the documented model | Contradiction `NRQ3066`; unproven advisory `NRQ4114` (error `NRQ3066` under `enforce`) |
+| `@liveness("property")` | function only (non-empty string) | Modeled terminating path and no reachable untimed blocking wait; the string names the obligation, not an LTL formula | Contradiction `NRQ3066`; unproven advisory `NRQ4114` (error `NRQ3066` under `enforce`) |
+| `@constant_time` | function or module | No detected secret-dependent branch, index, loop bound, timing-sensitive sink or unsupported/proven-unproven timing flow for Phase 8.2 secrets | Detected risk `NRQ3067`; unproven advisory `NRQ4115` (error `NRQ3067` under `enforce`) |
+
+Annotations before a module apply to every non-external function in the
+module unless a function-level declaration of the same kind overrides it.
+`@liveness` on a module is rejected (`NRQ2002`); malformed or empty arguments
+are rejected (`NRQ2021`). `@deadline`, `@budget` and `@lock_order` keep their
+Phase 8.4 meaning and are reused without a second annotation family.
+
+### Epistemic states and policy
+
+- **Proven within the model:** a complete local/structural argument exists and
+  no finding is emitted.
+- **Detected contradiction or risk:** a definite violation under the model.
+  Always an error, independent of policy and `--ignore-warnings`.
+- **Unproven or unsupported:** the property cannot be established (dynamic
+  bounds, unknown/indirect/external call, unmodeled sync, dynamic lock key,
+  non-constant memory order or duration, mutual recursion, untimed wait, async
+  factory scheduling, variable-latency secret arithmetic, recursion in
+  constant-time analysis). Advisory under the default policy, error under
+  `enforce`; never silently proven.
+- **Runtime detection and testing** are separate evidence classes. No Phase 11
+  runtime detector is added, and tests or bounded executions never establish a
+  guarantee.
+
+Precedence is CLI `--nve-policy` > root manifest `[nve] policy` > default
+`advisory`. `--ignore-warnings` only suppresses warning presentation. The
+Sema pipeline runs provenance, memory, resource, concurrency, progress and
+constant-time verifiers in that order, skipping a later stage once an earlier
+stage has produced an error.
+
+### Concurrency model assumptions
+
+Modeled concurrent contexts are `thread.spawn` closures or direct targets,
+`launch`/async state machines and `task_scope` regions, compared with the
+enclosing context. Shared locations are pointer/shared dereferences,
+address-taken locals, escaped captures and parameters or fields reached through
+a shared/pointer value, tracked by frame-aware aliases. A shared location
+accessed by two overlapping contexts with at least one write is a detected race
+unless all conflicting accesses are modeled atomics with valid memory orders or
+are protected by the same exclusive modeled lock. `await` and `thread.join`
+bound intervals; sibling launches that do not overlap are disjoint. Async
+functions lower to state-machine factories whose resume bodies are analyzed
+with per-invocation field keys; generated helpers are skipped and any other
+concurrent entry point is unproven. Lock-order cycles in the combined modeled
+acquisition graph or against a declared `@lock_order` are detected deadlock
+risks; a function exiting with a modeled lock held is unproven. Absence of a
+detected cycle is not a universal deadlock-freedom claim, and unmodeled
+interleavings (weak-memory outcomes beyond the atomic classification,
+allocator/scheduler behavior) are outside the model.
+
+### Progress and timing model assumptions
+
+Termination proofs cover simple counted/induction loops with constant bounds
+and direct recursion with a recognized decreasing measure toward a base case.
+Mutual recursion is unproven. A literal infinite loop with no modeled exit is a
+detected contradiction. `@liveness` additionally requires no reachable untimed
+blocking wait on `mutex.lock`, `rwlock.*_lock`, `semaphore.acquire`,
+`condvar.wait`, `channel.receive` or `thread.join`; timed waits
+(`*_for`), `with_timeout` regions and non-blocking synchronization
+management/release operations and atomics are modeled under the documented
+assumption that the timer/clock and scheduler make progress. Constant sleeps and
+timeouts accumulate as a lower bound against `@deadline`; a known bound above
+the deadline is a contradiction, and dynamic durations, `launch` scheduling,
+unmodeled calls and async factories are unproven. A known loop trip count above
+`@budget("exec", N)` is a contradiction. Deadlines and budgets are static
+bounds, not real-time scheduling guarantees, and bounded tests or timeouts do
+not prove termination.
+
+### Constant-time model assumptions
+
+Secret values originate only from the Phase 8.2 secret classification API
+(`secret.classify`); taint propagates through assignments, expressions,
+fields, direct-call arguments (context-sensitively), returns, launches and
+closures, and is cleared by `secret.declassify`, `secret.redact` and
+`secret.require_public`. Secret-dependent branches, short-circuit conditions,
+match subjects/guards, error propagation, indexes, pointer dereferences/member
+accesses, loop bounds, sleep/timed-wait/`with_timeout` durations are detected
+risks. Unknown/external/indirect calls with secret data, async factories or
+calls with secret data, variable-latency arithmetic (division, remainder,
+exponentiation), recursion and depth-limit exhaustion are unproven. The model
+assumes source-level fixed latency only for the operations it explicitly
+considers timing-independent; compiler optimization, code generation, caches,
+speculative execution, branch predictors, variable-latency instructions,
+interrupts, OS scheduling and hardware side channels are outside the model. No
+claim of universal constant-time execution or side-channel immunity is made.
+
+### Non-effects
+
+Phase 11 adds no runtime guard, no IR attribute, no metadata, no runtime
+library call and no change to proof-certificate states or manifests. Optional
+diagnostic statistics are emitted only when the corresponding
+`NIRQOBA_*_STATS` environment variable is set.
