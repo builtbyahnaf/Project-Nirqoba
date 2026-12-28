@@ -1265,3 +1265,29 @@ verification or runtime enforcement paths:
   error, honoring CLI > root manifest `[nve] policy` > default precedence and
   gating optional statistics on `NIRQOBA_CONCURRENCY_STATS`,
   `NIRQOBA_PROGRESS_STATS` and `NIRQOBA_CONSTANT_TIME_STATS`.
+- **Tests:** `tests/unit/nve_concurrency_test.cpp` (20 tests,
+  `NveConcurrency`), `nve_progress_test.cpp` (22 tests, `NveProgress`) and
+  `nve_constant_time_test.cpp` (20 tests, `NveConstantTime`) add 62 unit
+  tests wired into `tests/CMakeLists.txt`. Integration coverage adds 14
+  positive, 19 negative and 2 policy-precedence project fixtures under
+  `tests/integration/{positive,negative,projects}/nve_*`; the filtered
+  `nve_(concurrency|progress|constant_time|policy_manifest_phase11)` run
+  passes 35/35.
+- **Documentation:** design, semantics and limits are in
+  `docs/nve/ADVANCED_GUARANTEES_DESIGN.md`, `docs/nve/SEMANTICS.md`,
+  `docs/nve/ARCHITECTURE.md`, `docs/nve/THREAT_MODEL.md` and
+  `docs/nve/VERIFICATION_MATRIX.md`. Full qualification evidence is in
+  `reports/nve-1.221-beta.md`.
+- **Benchmarks:** no material performance claim is made. Phase 11 adds only
+  opt-in, annotation-gated compile-time analysis and no runtime paths; optional
+  `NIRQOBA_*_STATS` environment variables print analyzer statistics.
+- **Limits / non-claims:** model-relative detection only; no universal race
+  freedom, deadlock freedom, termination, liveness, timing, constant-time
+  execution or side-channel immunity is claimed. Unsound inputs and unmodeled
+  constructs (unknown/indirect/external calls, unsupported sync/atomics,
+  dynamic keys/durations/bounds, mutual recursion, async factory scheduling,
+  variable-latency secret operations) are unproven and become errors under
+  `enforce`; detected contradictions are always errors. No Phase 11 runtime
+  detector, guard, metadata, manifest, guard ABI or proof-certificate change is
+  added. Native Linux qualification remains deferred and Debug remains
+  unsupported by design.
