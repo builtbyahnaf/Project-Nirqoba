@@ -551,3 +551,103 @@ MLIR SDK). NCA and Altair remain integration-contract documentation only.
   correctness; it is not a fully verified compiler. Windows x64
   `RelWithDebInfo` is the only qualified platform; native Linux qualification
   is deferred and Debug is unsupported by design.
+
+## Phase 11 concurrency, progress and constant-time threats (`1.221-beta`)
+
+### Concurrency threats and limits
+
+- **Definite conflicts are model-relative:** `NRQ3065` is reported only for a
+  definite race, lock-order cycle or modeled lock-imbalance that the analyzer
+  can construct from modeled contexts, accesses and synchronization. It does
+  not prove a program free of races, deadlocks or priority inversion, and
+  absence of a finding is not universal race or deadlock freedom.
+- **Incomplete sharing evidence is unproven:** unknown or indirect calls while
+  concurrency is active, unmodeled spawn targets (`launch`/`launch_io`,
+  async/worker entries), unsupported atomic operations or synchronization
+  primitives, non-constant memory orders and dynamic lock keys yield advisory
+  `NRQ4113` (error `NRQ3065` under `enforce`). They never silently pass and
+  are never reported race-free.
+- **Alias and ownership model:** shared locations are tracked through
+  frame-aware pointer/shared aliases, captures and ownership transfer across
+  calls and launches. Pointer arithmetic beyond the modeled pointee, unsafe
+  casts, FFI-visible memory, allocator reuse, undefined behavior and
+  unmodeled aliasing are outside the guarantee. Escaped pointers and
+  shared-object references are treated conservatively.
+- **Locks and lock order:** `@lock_order` and modeled acquisition sequences
+  are checked for cycles across the combined interprocedural graph; a function
+  exiting with a modeled lock still held is unproven. Dynamic lock keys and
+  unsupported primitives make the lock graph incomplete. Deadlock freedom is
+  not claimed when the graph is incomplete, and condition-variable wakeup
+  ordering, signal delivery and thread starvation are not modeled.
+- **Atomics and memory ordering:** modeled `atomic.*` operations are
+  race-free among themselves, mixing atomic and non-atomic access is a
+  detected race, and memory orders are validated against the modeled set
+  `0..5` with `compare_exchange` success/failure constraints. The verifier
+  does not prove general happens-before, weak-memory litmus outcomes,
+  consume semantics, compiler/reordering behavior or hardware memory-model
+  conformance.
+- **Async and scheduling:** async functions lower to state-machine factories;
+  the verifier skips generated helpers, analyzes resume bodies with
+  per-invocation field keys and treats `await` as a join boundary. Any other
+  concurrent entry point, scheduling order or interleaving not represented by
+  that model is unproven. Absence of a detected conflict across modeled
+  intervals is not a scheduler proof.
+
+### Progress, timing and constant-time threats
+
+- **Termination is structural and partial:** proofs cover simple counted or
+  induction loops with constant bounds and direct recursion with a recognized
+  decreasing measure toward a base case. Arbitrary termination, mutual
+  recursion, dynamic bounds, non-terminating FFI, signal-based exit and
+  cancellation are unproven; a bounded test run or `with_timeout` does not
+  establish termination. Contradictions (`NRQ3066`) are definite only under
+  the modeled loop/recursion/resource/deadline rules.
+- **Liveness and timing assumptions:** `@liveness("prop")` is an obligation
+  name, not an LTL property. A modeled terminating path with no reachable
+  untimed blocking wait is accepted under explicit assumptions that timers,
+  clocks and schedulers make progress; timed waits, `with_timeout` and
+  non-blocking sync operations are bounded only under those assumptions.
+  Untimed blocking waits, dynamic durations, unmodeled blocking calls, launch
+  scheduling and async factories are unproven. Deadlines and budgets are
+  static lower-bound checks, not real-time guarantees; clock drift, timer
+  coalescing, interrupt latency, scheduling jitter and overload are outside
+  the model.
+- **Constant-time is a source-level taint model:** `@constant_time` tracks
+  Phase 8.2 secret classification through assignments, expressions, fields,
+  context-sensitive direct calls, returns, launches and closures, clearing at
+  `secret.declassify`, `secret.redact` and `secret.require_public`. It
+  detects secret-dependent branches, short-circuit conditions, match
+  subjects/guards, error propagation, indexes, pointer dereferences/member
+  accesses, loop bounds and timed-wait/sleep/`with_timeout` durations.
+  Unknown/external/indirect calls with secret data, async factories or calls
+  with secret data, variable-latency arithmetic (division, remainder,
+  exponentiation), recursion and depth exhaustion are unproven advisories
+  `NRQ4115` (error `NRQ3067` under `enforce`). Confidentiality
+  (Phase 8.2 disclosure rules) is a separate property and is not established
+  or replaced by timing analysis.
+- **Hardware and toolchain reality:** the model assumes source-level latency
+  behavior for the operations it treats as timing-independent. Compiler
+  optimization, code generation, caches, speculative execution, branch
+  predictors, variable-latency instructions, interrupts, OS scheduling and
+  hardware side channels are outside the verified model. No claim of universal
+  constant-time execution or side-channel immunity is made.
+- **Safe default and precedence:** unproven/unsupported findings are advisory
+  by default, errors under `enforce` via CLI `--nve-policy` > root manifest
+  `[nve] policy` > default `advisory`. Detected contradictions are always
+  errors and cannot be suppressed by `--ignore-warnings` or policy.
+  `--ignore-warnings` only suppresses warning presentation and never converts
+  unproven into proven.
+- **Pipeline and trusted computing base:** the Sema pipeline runs provenance,
+  memory, resource, concurrency, progress and constant-time verifiers in that
+  order and skips a later stage once an earlier stage reports an error. The
+  TCB is the frontend/AST, Sema-resolved symbols, the three Phase 11 analyzers
+  and their documented models. No runtime guard, IR attribute, metadata,
+  runtime call, manifest change, proof-certificate state change or guard ABI
+  change is added; unannotated code has zero hidden overhead.
+- **Residual risk and non-claims:** Phase 11 adds no Phase 11 runtime detector
+  or runtime enforcement path, and tests, bounded executions and statistical
+  or timing measurements are separate evidence that never upgrade an unproven
+  result. Unsupported or unknown constructs never silently pass. Windows x64
+  `RelWithDebInfo` remains the only qualified platform; native Linux
+  qualification is deferred (see `TODO_FOR_LINUX.md`) and Debug is
+  unsupported by design.
