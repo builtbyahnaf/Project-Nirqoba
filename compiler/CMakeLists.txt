@@ -104,6 +104,8 @@ add_library(nirqoba_compiler_lib STATIC
   lib/NVE/MemorySafety.cpp
   lib/NVE/ResourceGuarantees.cpp
   lib/NVE/Policy.cpp
+  lib/NVE/ProofCache.cpp
+  lib/NVE/ProofGenerator.cpp
 
   # TIR
   lib/TIR/IR.cpp
@@ -191,6 +193,59 @@ endif()
 nirqoba_set_target_warnings(nirqoba_compiler_lib)
 
 # ---------------------------------------------------------------------------
+# Minimal Trusted Proof Verification Kernel (NVE Phase 9, zero LLVM/MLIR/AI)
+# ---------------------------------------------------------------------------
+add_library(nirqoba_proof_kernel STATIC
+  lib/NVE/ProofCrypto.cpp
+  lib/NVE/ProofIR.cpp
+  lib/NVE/ProofSerializer.cpp
+  lib/NVE/ProofChecker.cpp
+)
+target_include_directories(nirqoba_proof_kernel PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+set_property(TARGET nirqoba_proof_kernel PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba_proof_kernel PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba_proof_kernel PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
+nirqoba_set_target_warnings(nirqoba_proof_kernel)
+
+add_executable(nirqoba-proof-check tools/nirqoba-proof-check/main.cpp)
+target_link_libraries(nirqoba-proof-check PRIVATE nirqoba_proof_kernel)
+set_property(TARGET nirqoba-proof-check PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba-proof-check PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba-proof-check PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
+nirqoba_set_target_warnings(nirqoba-proof-check)
+set_target_properties(nirqoba-proof-check PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Reproducible Phase 9 benchmark harness (untrusted tooling, not in TCB).
+add_executable(nirqoba-proof-bench
+  tools/nirqoba-proof-bench/main.cpp
+  lib/NVE/ProofCache.cpp
+)
+target_include_directories(nirqoba-proof-bench PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_link_libraries(nirqoba-proof-bench PRIVATE nirqoba_proof_kernel)
+if(WIN32)
+  target_link_libraries(nirqoba-proof-bench PRIVATE psapi)
+endif()
+set_property(TARGET nirqoba-proof-bench PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba-proof-bench PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba-proof-bench PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
+nirqoba_set_target_warnings(nirqoba-proof-bench)
+set_target_properties(nirqoba-proof-bench PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ---------------------------------------------------------------------------
 # Driver executable
 # ---------------------------------------------------------------------------
 
@@ -206,6 +261,7 @@ nirqoba_set_target_warnings(nirqoba)
 target_link_libraries(nirqoba
   PRIVATE
     nirqoba_compiler_lib
+    nirqoba_proof_kernel
     nirqoba_runtime
 )
 
