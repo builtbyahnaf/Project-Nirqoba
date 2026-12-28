@@ -1712,3 +1712,33 @@ assumptions and axioms reported in `TrustReport`, and verified dependencies.
 It establishes proof validity, not specification correctness, and carries no
 claim about general theorem proving, quantifiers, induction, concurrency,
 SMT, real arithmetic, FFI/OS/hardware behavior, or native Linux qualification.
+
+## Translation-validation semantics (`1.217-beta`)
+
+Translation validation defines observable preservation contracts for the
+supported subset at six boundaries; it does not define a full operational
+semantics of the source language or of LLVM/COFF/PE.
+
+| Transformation | Preservation contract |
+|---|---|
+| `ast-to-tir` | Same function inventory and normalized signatures; TIR obligations preserve each AST verification clause's kind, state, contract identity, scope, trust and normalized text; module qualification is retained; `main` entry point preserved. |
+| `tir-to-mlir` | TIR and both MLIR sections share the function inventory and signatures; decoded `nirqoba.nve_manifest` obligation records match TIR obligations; unlowered and lowered MLIR have identical manifest strings, function obligation attributes and per-function guard-call counts; internal TIR calls remain in unlowered MLIR; recorded drop release callees are lowered rather than dropped; entry point preserved. |
+| `mlir-to-llvm-raw` | Lowered MLIR and LLVM share functions and signatures; obligations and manifest strings preserved; runtime guard calls (`nrq_nve_guard`/`nrq_nve_reject_guard`) preserved; internal call graph preserved; entry point preserved. |
+| `llvm-optimize` | Manifest metadata byte-for-byte equal; externally visible definitions keep names and normalized signatures/default C calling convention; `main` remains defined; total runtime guard call counts preserved; optimized module declares the supported target triple `x86_64-pc-windows-msvc` with agreeing `nrqoba.target.triple` metadata, and any pre-optimization triple/metadata must agree with it; default `ccc` calling convention only. |
+| `llvm-to-object` | COFF object defines the externally visible LLVM symbols; machine is `0x8664` (AMD64); runtime guard references preserved; exported symbols preserved. |
+| `object-to-executable` | Linked PE has valid headers/sections/entry point; machine is `0x8664`; guard markers/calls preserved; entry point present. |
+
+Evidence is a canonical `NVE-TRANSFORM-V1` bundle over exact input/output
+bytes with SHA-256/SHA-256-linked dependencies. Status vocabulary and exit
+codes are shared with the Phase 9 proof kernel: `Proven` (0), `Disproven`
+(2), `Unproven` (3), `Unsupported` (4), `InvalidCertificate` (5),
+`ResourceLimit` (6), with CLI/I/O errors (1). Precedence is `Disproven >
+ResourceLimit > InvalidCertificate > Unsupported > Unproven > Proven`.
+Missing evidence, dependencies or descriptors never count as proof; malformed
+artifacts are `Disproven`; unmodeled parser constructs are `Unsupported`;
+resource caps are `ResourceLimit`. `Proven` means only that the independent
+checker accepted the evidence for those contracts under the documented TCB:
+it excludes aggregate/drop-helper programs outside the supported subset,
+non-default calling conventions such as `fastcc`, the unvalidated isolation
+of the dead-slot-clear helper, generic/import constructs outside the subset,
+and any claim of a fully verified compiler or of LLVM/OS/hardware semantics.
