@@ -1,0 +1,10 @@
+module main;
+
+int function add(int a, int b) {
+    return a + b;
+}
+
+int function main() {
+    let x = add(20, 22);
+    return x - 42;
+}
