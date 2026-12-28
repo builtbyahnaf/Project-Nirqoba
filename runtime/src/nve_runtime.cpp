@@ -22,8 +22,10 @@
 #include <atomic>
 #include <chrono>
 #include <cerrno>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -45,6 +47,12 @@ struct NveConfig {
     std::uint64_t max_guards = 0;
     bool has_deadline = false;
     std::uint64_t deadline_ms = 0;
+    bool has_max_alloc_bytes = false;
+    std::uint64_t max_alloc_bytes = 0;
+    bool has_max_exec_ops = false;
+    std::uint64_t max_exec_ops = 0;
+    bool has_max_recursion_depth = false;
+    std::uint64_t max_recursion_depth = 0;
     std::vector<std::string> capabilities;
     std::vector<std::string> policies;
     std::vector<std::string> trust_boundaries;
@@ -55,6 +63,10 @@ struct NveConfig {
 std::once_flag config_once;
 NveConfig config;
 std::atomic<std::uint64_t> guard_count{0};
+std::atomic<std::uint64_t> alloc_bytes_used{0};
+std::atomic<std::uint64_t> exec_ops_used{0};
+thread_local std::uint64_t tls_recursion_depth = 0;
+thread_local std::vector<std::int64_t> tls_lock_stack;
 
 std::string trim(const std::string& text) {
     std::size_t first = 0;
@@ -135,6 +147,33 @@ void load_config() {
             config.deadline_ms = parsed;
         }
     }
+    if (const char* raw = std::getenv("NIRQOBA_NVE_MAX_ALLOC_BYTES")) {
+        std::uint64_t parsed = 0;
+        if (!parse_u64(raw, parsed)) {
+            config.config_error = true;
+        } else {
+            config.has_max_alloc_bytes = true;
+            config.max_alloc_bytes = parsed;
+        }
+    }
+    if (const char* raw = std::getenv("NIRQOBA_NVE_MAX_EXEC_OPS")) {
+        std::uint64_t parsed = 0;
+        if (!parse_u64(raw, parsed)) {
+            config.config_error = true;
+        } else {
+            config.has_max_exec_ops = true;
+            config.max_exec_ops = parsed;
+        }
+    }
+    if (const char* raw = std::getenv("NIRQOBA_NVE_MAX_RECURSION_DEPTH")) {
+        std::uint64_t parsed = 0;
+        if (!parse_u64(raw, parsed)) {
+            config.config_error = true;
+        } else {
+            config.has_max_recursion_depth = true;
+            config.max_recursion_depth = parsed;
+        }
+    }
 }
 
 const NveConfig& active_config() {
@@ -147,6 +186,52 @@ std::uint64_t elapsed_ms(const NveConfig& current) {
                              std::chrono::steady_clock::now() - current.start)
                              .count();
     return elapsed < 0 ? 0 : static_cast<std::uint64_t>(elapsed);
+}
+
+std::int64_t clamp_i64(std::uint64_t value) {
+    return value > 0x7fffffffffffffffULL ? 0x7fffffffffffffffLL
+                                         : static_cast<std::int64_t>(value);
+}
+
+std::int64_t remaining_i64(std::uint64_t used, std::uint64_t limit) {
+    if (used >= limit) return 0;
+    return clamp_i64(limit - used);
+}
+
+std::int32_t atomic_charge(std::atomic<std::uint64_t>& counter, bool has_limit,
+                           std::uint64_t limit, std::int64_t amount) {
+    if (amount < 0) return 0;
+    const std::uint64_t delta = static_cast<std::uint64_t>(amount);
+    std::uint64_t current_value = counter.load(std::memory_order_relaxed);
+    for (;;) {
+        if (current_value > std::numeric_limits<std::uint64_t>::max() - delta) {
+            return 0;
+        }
+        const std::uint64_t next_value = current_value + delta;
+        if (has_limit && next_value > limit) {
+            return 0;
+        }
+        if (counter.compare_exchange_weak(current_value, next_value,
+                                          std::memory_order_acq_rel,
+                                          std::memory_order_relaxed)) {
+            return 1;
+        }
+    }
+}
+
+void atomic_release(std::atomic<std::uint64_t>& counter, std::int64_t amount) {
+    if (amount <= 0) return;
+    const std::uint64_t delta = static_cast<std::uint64_t>(amount);
+    std::uint64_t current_value = counter.load(std::memory_order_relaxed);
+    for (;;) {
+        const std::uint64_t next_value =
+            (delta >= current_value) ? 0 : (current_value - delta);
+        if (counter.compare_exchange_weak(current_value, next_value,
+                                          std::memory_order_acq_rel,
+                                          std::memory_order_relaxed)) {
+            return;
+        }
+    }
 }
 
 // The fixed runtime rejection event. The entire message is exactly this one
@@ -298,6 +383,130 @@ std::int64_t nrq_nve_remaining_ms(void) {
     const std::uint64_t remaining = current.deadline_ms - elapsed;
     if (remaining > 0x7fffffffffffffffULL) return 0x7fffffffffffffffLL;
     return static_cast<std::int64_t>(remaining);
+}
+
+std::int32_t nrq_nve_alloc_budget_ok(void) {
+    const NveConfig& current = active_config();
+    if (current.config_error) return 0;
+    if (!current.has_max_alloc_bytes) return 1;
+    return alloc_bytes_used.load(std::memory_order_acquire) <
+                   current.max_alloc_bytes
+               ? 1
+               : 0;
+}
+
+std::int32_t nrq_nve_alloc_charge(std::int64_t bytes) {
+    const NveConfig& current = active_config();
+    if (current.config_error) return 0;
+    return atomic_charge(alloc_bytes_used, current.has_max_alloc_bytes,
+                         current.max_alloc_bytes, bytes);
+}
+
+void nrq_nve_alloc_release(std::int64_t bytes) {
+    (void)active_config();
+    atomic_release(alloc_bytes_used, bytes);
+}
+
+std::int64_t nrq_nve_remaining_alloc_bytes(void) {
+    const NveConfig& current = active_config();
+    if (current.config_error) return 0;
+    if (!current.has_max_alloc_bytes) return -1;
+    return remaining_i64(alloc_bytes_used.load(std::memory_order_acquire),
+                         current.max_alloc_bytes);
+}
+
+std::int32_t nrq_nve_exec_budget_ok(void) {
+    const NveConfig& current = active_config();
+    if (current.config_error) return 0;
+    if (!current.has_max_exec_ops) return 1;
+    return exec_ops_used.load(std::memory_order_acquire) < current.max_exec_ops
+               ? 1
+               : 0;
+}
+
+std::int32_t nrq_nve_exec_charge(std::int64_t ops) {
+    const NveConfig& current = active_config();
+    if (current.config_error) return 0;
+    return atomic_charge(exec_ops_used, current.has_max_exec_ops,
+                         current.max_exec_ops, ops);
+}
+
+std::int64_t nrq_nve_remaining_exec_ops(void) {
+    const NveConfig& current = active_config();
+    if (current.config_error) return 0;
+    if (!current.has_max_exec_ops) return -1;
+    return remaining_i64(exec_ops_used.load(std::memory_order_acquire),
+                         current.max_exec_ops);
+}
+
+std::int32_t nrq_nve_recursion_enter(std::int64_t max_depth) {
+    const NveConfig& current = active_config();
+    if (current.config_error) return 0;
+    if (tls_recursion_depth == std::numeric_limits<std::uint64_t>::max()) {
+        return 0;
+    }
+    const std::uint64_t next_depth = tls_recursion_depth + 1;
+    if (max_depth >= 0 &&
+        next_depth > static_cast<std::uint64_t>(max_depth)) {
+        return 0;
+    }
+    if (current.has_max_recursion_depth &&
+        next_depth > current.max_recursion_depth) {
+        return 0;
+    }
+    tls_recursion_depth = next_depth;
+    return 1;
+}
+
+void nrq_nve_recursion_leave(void) {
+    if (tls_recursion_depth > 0) --tls_recursion_depth;
+}
+
+std::int64_t nrq_nve_recursion_depth(void) {
+    return clamp_i64(tls_recursion_depth);
+}
+
+std::int64_t nrq_nve_monotonic_ms(void) {
+    const NveConfig& current = active_config();
+    return clamp_i64(elapsed_ms(current));
+}
+
+std::int32_t nrq_nve_resource_deadline_ok(std::int64_t start_ms,
+                                          std::int64_t budget_ms) {
+    const NveConfig& current = active_config();
+    if (current.config_error) return 0;
+    if (start_ms < 0 || budget_ms < 0) return 0;
+    const std::uint64_t now = elapsed_ms(current);
+    if (current.has_deadline && now >= current.deadline_ms) return 0;
+    const std::uint64_t start_u = static_cast<std::uint64_t>(start_ms);
+    const std::uint64_t budget_u = static_cast<std::uint64_t>(budget_ms);
+    if (start_u > std::numeric_limits<std::uint64_t>::max() - budget_u) {
+        return 0;
+    }
+    if (now < start_u) {
+        return budget_u > 0 ? 1 : 0;
+    }
+    const std::uint64_t elapsed = now - start_u;
+    return elapsed < budget_u ? 1 : 0;
+}
+
+std::int32_t nrq_nve_lock_acquire(std::int64_t lock_id) {
+    if (lock_id < 0) return 0;
+    if (!tls_lock_stack.empty() && lock_id <= tls_lock_stack.back()) {
+        return 0;
+    }
+    tls_lock_stack.push_back(lock_id);
+    return 1;
+}
+
+void nrq_nve_lock_release(std::int64_t lock_id) {
+    for (std::size_t i = tls_lock_stack.size(); i > 0; --i) {
+        if (tls_lock_stack[i - 1] == lock_id) {
+            tls_lock_stack.erase(tls_lock_stack.begin() +
+                                 static_cast<std::ptrdiff_t>(i - 1));
+            return;
+        }
+    }
 }
 
 }  // extern "C"
