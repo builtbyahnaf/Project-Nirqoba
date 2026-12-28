@@ -117,6 +117,39 @@ struct ConstantTimeVerifier::Impl {
   std::size_t timing_risks_detected = 0;
   double elapsed_ms = 0.0;
 
+  // Frontend-lowered async functions: the user-visible declaration is a
+  // state-machine factory, and its resume/step/drop helpers are generated.
+  // Their scheduling-dependent timing is not modeled by this verifier.
+  std::unordered_set<const FunctionDecl*> async_factories;
+  std::unordered_map<const Program*, std::unordered_set<std::string>>
+      async_generated_by_program;
+
+  void collect_async_metadata(const Program& program) {
+    auto& generated = async_generated_by_program[&program];
+    for (const auto& link : program.async_links()) {
+      generated.insert(link.machine_name + "_resume");
+      if (!link.step_function_name.empty()) {
+        generated.insert(link.step_function_name);
+      }
+      if (!link.drop_function_name.empty()) {
+        generated.insert(link.drop_function_name);
+      }
+      for (const auto& fn : program.functions()) {
+        if (!fn || fn->name() != link.function_name) continue;
+        if (fn->has_body() && !fn->is_external()) {
+          async_factories.insert(fn.get());
+        }
+      }
+    }
+  }
+
+  bool is_async_generated(const Program& program,
+                          const FunctionDecl& fn) const {
+    const auto it = async_generated_by_program.find(&program);
+    if (it == async_generated_by_program.end()) return false;
+    return it->second.count(fn.name()) != 0;
+  }
+
   Impl(DiagnosticEngine& diag,
        std::unordered_map<std::string, const FunctionDecl*> sym_decls,
        std::unordered_map<const FunctionDecl*, std::string> decl_syms)
@@ -323,6 +356,15 @@ struct ConstantTimeVerifier::Impl {
       any_tainted = any_tainted || recv_taint;
     }
     const FunctionDecl* callee = resolve_callee(call);
+    if (callee != nullptr && async_factories.count(callee) != 0) {
+      emit_unproven(call.location(),
+                    "launch of async function '" + callee->name() +
+                        "' in function '" + current_name() +
+                        "' has unmodeled state-machine scheduling and "
+                        "concurrent timing; constant-time property is "
+                        "unproven");
+      return false;
+    }
     if (callee != nullptr && !callee->is_external() && callee->has_body() &&
         !call.is_indirect_call()) {
       std::vector<bool> mask = build_param_mask(*callee, call, arg_taints,
@@ -463,6 +505,18 @@ struct ConstantTimeVerifier::Impl {
                       "function '" +
                           display + "' in function '" + current_name() +
                           "'; constant-time property is unproven");
+        return true;
+      }
+      return false;
+    }
+
+    if (async_factories.count(callee) != 0) {
+      if (any_tainted) {
+        emit_unproven(call.location(),
+                      "secret-tainted data flows into async function '" +
+                          callee->name() + "' in function '" + current_name() +
+                          "'; state-machine scheduling timing is unmodeled "
+                          "and constant-time property is unproven");
         return true;
       }
       return false;
@@ -1229,11 +1283,29 @@ void ConstantTimeVerifier::Impl::run_analysis(std::vector<Program*> programs) {
 
   for (Program* program : programs) {
     if (program == nullptr) continue;
+    collect_async_metadata(*program);
+  }
+
+  for (Program* program : programs) {
+    if (program == nullptr) continue;
     const bool module_annotated = program->has_constant_time_annotation();
     for (const auto& fn_ptr : program->functions()) {
       if (!fn_ptr || !fn_ptr->has_body() || fn_ptr->is_external()) continue;
       const FunctionDecl& fn = *fn_ptr;
+      if (is_async_generated(*program, fn)) continue;
       if (!module_annotated && !fn.has_constant_time_annotation()) continue;
+      if (async_factories.count(&fn) != 0) {
+        emit_unproven(
+            fn.has_constant_time_annotation()
+                ? fn.constant_time_location()
+                : fn.location(),
+            "constant-time guarantee for async function '" + fn.name() +
+                "' is unproven: lowered state-machine resumption and "
+                "scheduling timing are not modeled; analyze the synchronous "
+                "core separately under @constant_time or enforce constant-time "
+                "behaviour at the runtime or primitive level");
+        continue;
+      }
       const std::vector<bool> mask(fn.parameters().size() + 1, false);
       const std::string key = context_key(fn, mask);
       analyze_context(fn, mask, key);
