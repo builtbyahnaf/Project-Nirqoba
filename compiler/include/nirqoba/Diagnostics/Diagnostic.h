@@ -199,6 +199,15 @@ inline constexpr const char* kProgressViolation = "NRQ3066";
 // (NVE Phase 11): secret-dependent control flow, memory index, loop bound or
 // timing-sensitive operation.
 inline constexpr const char* kConstantTimeViolation = "NRQ3067";
+// An explicit foreign-function contract, ABI, layout, calling convention,
+// ownership, aliasing, or lifetime violation (NVE Phase 12).
+inline constexpr const char* kFfiContractViolation = "NRQ3068";
+// A prohibited external boundary, strict-policy trust rejection, missing
+// required evidence, or unauthorized trust-level escalation (NVE Phase 12).
+inline constexpr const char* kTrustBoundaryViolation = "NRQ3069";
+// Malformed, stale, mismatched, or integrity-invalid dependency verification
+// metadata (NVE Phase 12).
+inline constexpr const char* kDependencyMetadataViolation = "NRQ3070";
 // A `@cfg(...)` annotation uses a predicate the language does not define.
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.
@@ -286,6 +295,12 @@ inline constexpr const char* kSecurityAdvisoryProgress = "NRQ4114";
 // A constant-time finding or unsupported timing-sensitive construct under the
 // default advisory policy (NVE Phase 11).
 inline constexpr const char* kSecurityAdvisoryConstantTime = "NRQ4115";
+// Unverified or explicitly-trusted FFI boundary crossing, missing external
+// contract, conservative provenance taint, or external effect (NVE Phase 12).
+inline constexpr const char* kSecurityAdvisoryFfiBoundary = "NRQ4116";
+// Unverified or explicitly-trusted dependency or non-proof integrity claim
+// (checksum, signature, or registry claim != correctness proof, NVE Phase 12).
+inline constexpr const char* kSecurityAdvisoryDependencyTrust = "NRQ4117";
 inline constexpr const char* kMissingSourceFile = "NRQ5001";
 inline constexpr const char* kInvalidCommandLine = "NRQ5002";
 inline constexpr const char* kToolchainUnavailable = "NRQ5003";

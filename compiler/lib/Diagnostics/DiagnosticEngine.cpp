@@ -183,6 +183,14 @@ const vector<WarningDescriptor>& warning_catalog() {
        "secret-dependent control flow, memory access, or timing-sensitive "
        "operation violates or cannot be proven under a constant-time guarantee",
        true},
+      {diag::kSecurityAdvisoryFfiBoundary, WarningLevel::High,
+       "external FFI boundary crossing lacks an independently verified "
+       "contract or is explicitly trusted outside NVE's proof boundary",
+       true},
+      {diag::kSecurityAdvisoryDependencyTrust, WarningLevel::High,
+       "dependency is unverified or relies on non-proof integrity metadata "
+       "such as a checksum, signature, or registry claim",
+       true},
   };
   return catalog;
 }
