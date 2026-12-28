@@ -30,6 +30,10 @@ extern "C" __cdecl int32 function nrq_nve_deadline_ok();
 extern "C" __cdecl int32 function nrq_nve_guard_budget_ok();
 extern "C" __cdecl int64 function nrq_nve_remaining_guards();
 extern "C" __cdecl int64 function nrq_nve_remaining_ms();
+extern "C" __cdecl int32 function nrq_nve_alloc_budget_ok();
+extern "C" __cdecl int32 function nrq_nve_exec_budget_ok();
+extern "C" __cdecl int64 function nrq_nve_remaining_alloc_bytes();
+extern "C" __cdecl int64 function nrq_nve_remaining_exec_ops();
 
 // True when the deployment allow-list grants the named capability.
 public bool function capability(string name) {
@@ -72,4 +76,24 @@ public int function remaining_guards() {
 // Remaining deadline milliseconds, or -1 when no deadline is configured.
 public int function remaining_ms() {
     return nrq_nve_remaining_ms() as int;
+}
+
+// True while no allocation byte budget is configured or bytes remain.
+public bool function alloc_budget_ok() {
+    return nrq_nve_alloc_budget_ok() != (0 as int32);
+}
+
+// True while no execution op budget is configured or ops remain.
+public bool function exec_budget_ok() {
+    return nrq_nve_exec_budget_ok() != (0 as int32);
+}
+
+// Remaining allocation bytes, or -1 when no budget is configured.
+public int function remaining_alloc_bytes() {
+    return nrq_nve_remaining_alloc_bytes() as int;
+}
+
+// Remaining execution operations, or -1 when no budget is configured.
+public int function remaining_exec_ops() {
+    return nrq_nve_remaining_exec_ops() as int;
 }
