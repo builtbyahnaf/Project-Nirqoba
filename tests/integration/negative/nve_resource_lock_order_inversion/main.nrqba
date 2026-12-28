@@ -1,0 +1,14 @@
+module main;
+
+void function lock_acquire(string name) {}
+
+@lock_order("a", "b")
+int function bad_order() {
+    lock_acquire("b");
+    lock_acquire("a");
+    return 0;
+}
+
+int function main() {
+    return bad_order();
+}
