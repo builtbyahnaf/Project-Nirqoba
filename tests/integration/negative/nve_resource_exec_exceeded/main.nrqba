@@ -1,0 +1,15 @@
+module main;
+
+@budget("exec", 2)
+int function too_many_ops() {
+    var int a = 1;
+    var int b = 2;
+    var int c = 3;
+    var int d = 4;
+    var int e = 5;
+    return a + b + c + d + e;
+}
+
+int function main() {
+    return too_many_ops();
+}
