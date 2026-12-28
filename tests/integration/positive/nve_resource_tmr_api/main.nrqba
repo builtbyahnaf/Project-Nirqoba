@@ -1,0 +1,20 @@
+module main;
+
+import resource;
+
+int function main() {
+    let ok_res = tmr_ok<int>(42);
+    let err_res = tmr_exhausted<int>(2);
+
+    let a = tmr_is_ok<int>(ok_res);
+    let b = tmr_is_ok<int>(err_res);
+    let st_ok = tmr_status<int>(ok_res);
+    let st_err = tmr_status<int>(err_res);
+    let v1 = tmr_unwrap_or<int>(ok_res, 0);
+    let v2 = tmr_unwrap_or<int>(err_res, 99);
+
+    if (a && !b && st_ok == 0 && st_err == 2 && v1 == 42 && v2 == 99) {
+        return 0;
+    }
+    return 1;
+}
