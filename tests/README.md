@@ -11,6 +11,9 @@ This directory contains the automated test suite for Project Nirqoba.
   - `negative/`: Programs that must fail with specific diagnostic error codes.
   - `cli/`: Command-line interface behavior tests (missing flags, wrong options, exit codes).
   - `mlir/`: Tests checking MLIR generation and lowering invariants.
+- `tv/`: Standalone translation-validation qualification suites for NVE Phase 10
+  (`run_tv_tests.py` dispatches the CLI, compiler-output and adversarial suites).
+- `proof/`: NVE proof-kernel CLI regression tests.
 - `run_tests.py`: Standalone Python integration test runner using only standard library modules.
 
 ## How to Run Tests
@@ -28,6 +31,11 @@ This directory contains the automated test suite for Project Nirqoba.
 ### Run integration tests directly:
 ```powershell
 python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe
+```
+
+### Run translation-validation tests (NVE Phase 10):
+```powershell
+python tests/tv/run_tv_tests.py --bin-dir build/msvc-dev/bin
 ```
 
 ## Adding an Integration Test Case
