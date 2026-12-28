@@ -1,0 +1,20 @@
+@budget("exec", 100)
+module main;
+
+int function ping(int n) {
+    if (n <= 0) {
+        return 0;
+    }
+    return pong(n - 1);
+}
+
+int function pong(int n) {
+    if (n <= 0) {
+        return 0;
+    }
+    return ping(n - 1);
+}
+
+int function main() {
+    return ping(2);
+}
