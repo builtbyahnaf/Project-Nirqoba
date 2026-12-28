@@ -940,6 +940,47 @@ Explore:
 
 Do not claim end-to-end verification until the source frontend, intermediate representations, backend, runtime, and execution assumptions are covered by an explicit evidence chain.
 
+### 10.6 Implementation status (`1.217-beta`)
+
+Phase 10 translation validation is implemented and qualified on Windows x64
+`RelWithDebInfo`:
+
+- `docs/nve/COMPILER_CORRECTNESS_DESIGN.md` defines the supported subset,
+  AST/Sema/TIR contracts, six boundaries, mandatory check table, canonical
+  `NVE-TRANSFORM-V1` evidence format, TCB and explicit non-claims;
+  `docs/nve/SEMANTICS.md` records the preservation semantics.
+- `nirqoba_tv_kernel` (evidence vocabulary, serializer, independent
+  AST/TIR/MLIR/LLVM/COFF/PE parsers, checker) plus `nirqoba-tv-check` and
+  the untrusted `nirqoba-tv-gen` are wired into CMake; the Phase 9 proof
+  kernel is reused unchanged.
+- Boundaries validated on actual compiler outputs:
+  `ast-to-tir`, `tir-to-mlir`, `mlir-to-llvm-raw`, `llvm-optimize`,
+  `llvm-to-object`, `object-to-executable` across
+  `nve_runtime_guard_pass`, `nve_reject_contracts_trust`,
+  `nve_capability_runtime_allow` and
+  `nve_runtime_standalone_reject_pass`.
+- Evidence: 25 TV unit tests, 58 standalone CLI tests, 69 compiler-output
+  tests, 20 adversarial sweep checks (648 checker invocations), 381/381
+  `nve_` integration cases, and Phase 9 regression (61 unit + 15 CLI
+  proof tests). Full results are in `reports/nve-1.217-beta.md`.
+
+### 10.7 Remaining work and boundaries
+
+- Still not a fully verified compiler: TV validates listed transformations
+  against the documented contracts and TCB, not compiler implementation,
+  source-language semantics, LLVM/MLIR/linker internals, runtime, OS or
+  hardware.
+- No separately serialized Sema artifact (AST/Sema/TIR validated as combined
+  `ast-to-tir`); no serialized before/after TIR transform artifacts (observable
+  contract checked at `tir-to-mlir`/downstream).
+- Aggregates and drop-heavy helper inventories, non-default calling
+  conventions such as `fastcc`, and generic/import constructs outside the
+  subset fail closed as `Unsupported`/`Disproven`; the dead-slot-clear helper
+  is not validated in isolation.
+- Native Linux qualification remains deferred and Debug builds remain
+  unsupported by design; `nve_` integration evidence is targeted regression,
+  not a rerun of every test in the repository.
+
 # 14. Phase 11: Concurrency, termination, and advanced guarantees
 
 **Objective:** Extend verification into complex production workloads.
