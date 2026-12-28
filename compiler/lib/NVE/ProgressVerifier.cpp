@@ -94,8 +94,32 @@ bool is_known_pure_builtin(const std::string& sym) {
   static const std::unordered_set<std::string> kBuiltins = {
       "print",    "println",  "eprint",   "eprintln", "len",
       "str",      "toString", "format",   "debug",    "sizeof",
-      "min",      "max",      "abs",      "to_string"};
+      "min",      "max",      "abs",      "to_string",
+      // Non-blocking synchronization management and release operations are
+      // modeled primitives (Phase 8.4 / Phase 11 concurrency model), not
+      // unmodeled external calls. Blocking waits are classified separately
+      // above before this list is consulted.
+      "mutex.create",          "mutex.destroy",
+      "mutex.is_locked",       "mutex.unlock",
+      "rwlock.create",         "rwlock.destroy",
+      "rwlock.read_unlock",    "rwlock.write_unlock",
+      "rwlock.unlock",         "sem.create",
+      "sem.destroy",           "sem.count",
+      "sem.release",           "semaphore.create",
+      "semaphore.destroy",     "semaphore.count",
+      "semaphore.release",     "condvar.create",
+      "condvar.destroy",       "condvar.notify_one",
+      "condvar.notify_all",    "channel.create",
+      "channel.close",         "barrier.create",
+      "barrier.destroy",       "barrier.parties",
+      "once.create",           "once.destroy",
+      "once.is_done",          "once.enter",
+      "once.finish"};
   return kBuiltins.count(sym) != 0;
+}
+
+bool is_atomic_builtin(const std::string& sym) {
+  return sym.rfind("atomic.", 0) == 0;
 }
 
 bool is_non_returning_builtin(const std::string& sym) {
@@ -1513,7 +1537,7 @@ struct ProgressVerifier::Impl {
     }
 
     if (is_non_returning_builtin(sym)) return;
-    if (is_known_pure_builtin(sym)) return;
+    if (is_known_pure_builtin(sym) || is_atomic_builtin(sym)) return;
 
     if (call.is_indirect_call()) {
       add_unproven(call.location(),
