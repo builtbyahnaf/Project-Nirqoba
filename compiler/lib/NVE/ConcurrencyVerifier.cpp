@@ -1251,6 +1251,26 @@ struct ConcurrencyVerifier::Impl {
       handle_join(call, f, ac);
       return;
     }
+    // Non-blocking synchronization management calls (create/destroy/query)
+    // operate on synchronization handles, not user shared memory. Passing a
+    // pointer-typed mutex handle to mutex.destroy must not be misclassified as
+    // an unmodeled shared-state call; blocking waits and lock acquisition are
+    // still handled by the modeled paths below.
+    if (sym == "mutex.create" || sym == "mutex.destroy" ||
+        sym == "mutex.is_locked" || sym == "rwlock.create" ||
+        sym == "rwlock.destroy" || sym == "sem.create" ||
+        sym == "sem.destroy" || sym == "sem.count" ||
+        sym == "semaphore.create" || sym == "semaphore.destroy" ||
+        sym == "semaphore.count" || sym == "condvar.create" ||
+        sym == "condvar.destroy") {
+      for (const auto& arg : call.arguments()) {
+        analyze_expr(arg.get(), f, ac, false);
+      }
+      if (call.receiver() != nullptr) {
+        analyze_expr(call.receiver(), f, ac, false);
+      }
+      return;
+    }
     if (sym.find("mutex.") != std::string::npos) {
       const std::string op = call_suffix(sym);
       if (op == "lock" || op == "try_lock" || op == "lock_for") {
