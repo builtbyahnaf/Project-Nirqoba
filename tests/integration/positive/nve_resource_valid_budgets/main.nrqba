@@ -1,0 +1,21 @@
+@budget("alloc", 1024)
+@budget("heap", 1024)
+@budget("stack", 128)
+@budget("exec", 100)
+module main;
+
+@budget("alloc", 512)
+@budget("heap", 512)
+@budget("stack", 64)
+@budget("exec", 50)
+int function work(int n) {
+    let a = n + 1;
+    let b = a * 2;
+    let c = b + n;
+    return c;
+}
+
+int function main() {
+    let total = work(5);
+    return total - 17;
+}
