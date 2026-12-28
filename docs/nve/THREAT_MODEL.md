@@ -651,3 +651,28 @@ MLIR SDK). NCA and Altair remain integration-contract documentation only.
   `RelWithDebInfo` remains the only qualified platform; native Linux
   qualification is deferred (see `TODO_FOR_LINUX.md`) and Debug is
   unsupported by design.
+
+## Phase 12 FFI, dependency and ecosystem trust threats (`1.226-beta`)
+
+- **Forged or tampered contracts/metadata:** Both `NVE-FFI-CONTRACT-V1` and
+  `NVE-DEP-META-V1` are LF-terminated canonical records with constant-time
+  SHA-256 integrity footers. CR/NUL, non-canonical percent-encoding, missing
+  fields, unsorted/duplicate entries, and footer mismatches are rejected.
+- **Trust-level escalation and non-proof claims:** `checksum`, `signature`, and
+  `registry_claim` entries are forced to `verified_by_kernel=0` and rejected
+  by the parser if forged to `1`. Requesting `independently_verified` without
+  kernel-verified `proof_bundle`/`tv_bundle` evidence fails closed with
+  `NRQ3069`.
+- **ABI, ownership, and lifetime mismatches:** `validate_abi_compatibility`
+  checks calling convention, platform constraint, param count, variadic flag,
+  pointer size, and power-of-two alignment. `validate_ownership_contract`
+  flags double-release risks, mutable/borrow contradictions, mutable/shared
+  aliasing conflicts, out-param `valid_read`, retained `call_duration`
+  pointers, and out-of-range callback or lifetime references.
+- **Stale and transitive dependency drift:** `verify_dependency_metadata`
+  rejects stale versions, SHA-256/size mismatches, and ABI mismatches.
+  `compute_invalidation_set` transitively invalidates all dependents when any
+  upstream dependency changes.
+- **Residual risk and non-claims:** External contracts do not prove the
+  external implementation correct. Phase 12 does not claim universal FFI
+  safety, dependency security, or supply-chain immunity.
