@@ -1,0 +1,274 @@
+module resource;
+
+// Resource guarantee helpers and runtime bridges (NVE Phase 8.4).
+//
+// Plain value structs carry no hidden fields or runtime metadata:
+//   - Budget:   tracks a bounded counter of a given resource kind
+//               (0 = alloc, 1 = stack, 2 = heap, 3 = exec, 4 = recursion).
+//   - Deadline: captures a monotonic start timestamp and millisecond budget.
+//   - tmr<T>:   terminated/typed resource result carrying an ok flag and
+//               status code:
+//                 0 = ok
+//                 1 = memory/alloc exhausted
+//                 2 = exec exhausted
+//                 3 = deadline expired
+//                 4 = recursion exceeded
+//                 5 = lock-order/deadlock violation
+//                 6 = invalid/overflow
+//
+// Runtime bridge functions delegate to the process-global atomic counters and
+// per-thread stacks in runtime/src/nve_runtime.cpp.
+
+extern "C" __cdecl int32 function nrq_nve_alloc_budget_ok();
+extern "C" __cdecl int32 function nrq_nve_alloc_charge(int64 bytes);
+extern "C" __cdecl void function nrq_nve_alloc_release(int64 bytes);
+extern "C" __cdecl int64 function nrq_nve_remaining_alloc_bytes();
+
+extern "C" __cdecl int32 function nrq_nve_exec_budget_ok();
+extern "C" __cdecl int32 function nrq_nve_exec_charge(int64 ops);
+extern "C" __cdecl int64 function nrq_nve_remaining_exec_ops();
+
+extern "C" __cdecl int32 function nrq_nve_recursion_enter(int64 max_depth);
+extern "C" __cdecl void function nrq_nve_recursion_leave();
+extern "C" __cdecl int64 function nrq_nve_recursion_depth();
+
+extern "C" __cdecl int64 function nrq_nve_monotonic_ms();
+extern "C" __cdecl int32 function nrq_nve_resource_deadline_ok(int64 start_ms, int64 budget_ms);
+
+extern "C" __cdecl int32 function nrq_nve_lock_acquire(int64 lock_id);
+extern "C" __cdecl void function nrq_nve_lock_release(int64 lock_id);
+
+public struct Budget {
+    public int limit;
+    public int used;
+    public int kind;
+}
+
+public struct Deadline {
+    public int budget_ms;
+    public int start_ms;
+}
+
+public struct tmr<T> {
+    public T value;
+    public bool ok;
+    public int status;
+}
+
+// ---------------------------------------------------------------------------
+// Budget constructors and helpers
+// ---------------------------------------------------------------------------
+
+public Budget function budget_alloc(int max_bytes) {
+    var clamped = max_bytes;
+    if (clamped < 0) {
+        clamped = 0;
+    }
+    return Budget { limit: clamped, used: 0, kind: 0 };
+}
+
+public Budget function budget_stack(int max_bytes) {
+    var clamped = max_bytes;
+    if (clamped < 0) {
+        clamped = 0;
+    }
+    return Budget { limit: clamped, used: 0, kind: 1 };
+}
+
+public Budget function budget_heap(int max_bytes) {
+    var clamped = max_bytes;
+    if (clamped < 0) {
+        clamped = 0;
+    }
+    return Budget { limit: clamped, used: 0, kind: 2 };
+}
+
+public Budget function budget_exec(int max_ops) {
+    var clamped = max_ops;
+    if (clamped < 0) {
+        clamped = 0;
+    }
+    return Budget { limit: clamped, used: 0, kind: 3 };
+}
+
+public Budget function budget_recursion(int max_depth) {
+    var clamped = max_depth;
+    if (clamped < 0) {
+        clamped = 0;
+    }
+    return Budget { limit: clamped, used: 0, kind: 4 };
+}
+
+public int function budget_remaining(Budget b) {
+    if (b.limit < 0 || b.used < 0) {
+        return 0;
+    }
+    if (b.used >= b.limit) {
+        return 0;
+    }
+    return b.limit - b.used;
+}
+
+public bool function budget_ok(Budget b) {
+    return b.limit >= 0 && b.used >= 0 && b.used <= b.limit;
+}
+
+// Overflow-safe budget consumption. Negative amounts or additions that would
+// overflow saturate `used` to `limit` (or `limit + 1` when `limit` is below
+// INT64_MAX so `budget_ok` reports exhaustion).
+public Budget function budget_consume(Budget b, int amount) {
+    if (b.limit < 0) {
+        return Budget { limit: 0, used: 1, kind: b.kind };
+    }
+    if (amount < 0) {
+        return Budget { limit: b.limit, used: b.limit, kind: b.kind };
+    }
+    var rem = budget_remaining(b);
+    if (amount > rem) {
+        return Budget { limit: b.limit, used: b.limit, kind: b.kind };
+    }
+    return Budget { limit: b.limit, used: b.used + amount, kind: b.kind };
+}
+
+public bool function budget_require(Budget b) {
+    return budget_ok(b);
+}
+
+// ---------------------------------------------------------------------------
+// Deadline constructors and helpers
+// ---------------------------------------------------------------------------
+
+public Deadline function deadline_ms(int ms) {
+    var clamped = ms;
+    if (clamped < 0) {
+        clamped = 0;
+    }
+    var now = nrq_nve_monotonic_ms() as int;
+    return Deadline { budget_ms: clamped, start_ms: now };
+}
+
+public int function deadline_remaining_ms(Deadline d) {
+    if (d.budget_ms <= 0 || d.start_ms < 0) {
+        return 0;
+    }
+    var now = nrq_nve_monotonic_ms() as int;
+    var elapsed = 0;
+    if (now > d.start_ms) {
+        elapsed = now - d.start_ms;
+    }
+    if (elapsed >= d.budget_ms) {
+        return 0;
+    }
+    return d.budget_ms - elapsed;
+}
+
+public bool function deadline_expired(Deadline d) {
+    return nrq_nve_resource_deadline_ok(d.start_ms as int64, d.budget_ms as int64) == (0 as int32);
+}
+
+public bool function deadline_ok(Deadline d) {
+    return nrq_nve_resource_deadline_ok(d.start_ms as int64, d.budget_ms as int64) != (0 as int32);
+}
+
+public Deadline function deadline_narrow(Deadline d, int max_ms) {
+    var clamped = max_ms;
+    if (clamped < 0) {
+        clamped = 0;
+    }
+    var rem = deadline_remaining_ms(d);
+    if (clamped < rem) {
+        return Deadline { budget_ms: clamped, start_ms: nrq_nve_monotonic_ms() as int };
+    }
+    return d;
+}
+
+public bool function deadline_require(Deadline d) {
+    return deadline_ok(d);
+}
+
+// ---------------------------------------------------------------------------
+// Terminated / typed resource result helpers
+// ---------------------------------------------------------------------------
+
+public tmr<T> function tmr_ok<T>(T value) {
+    return tmr<T> { value: value, ok: true, status: 0 };
+}
+
+public tmr<T> function tmr_exhausted<T>(int status) {
+    return tmr<T> { value: 0 as T, ok: false, status: status };
+}
+
+public bool function tmr_is_ok<T>(tmr<T> r) {
+    return r.ok;
+}
+
+public int function tmr_status<T>(tmr<T> r) {
+    return r.status;
+}
+
+public T function tmr_unwrap_or<T>(tmr<T> r, T fallback) {
+    if (r.ok) {
+        return r.value;
+    }
+    return fallback;
+}
+
+// ---------------------------------------------------------------------------
+// Runtime bridge functions
+// ---------------------------------------------------------------------------
+
+public bool function runtime_alloc_charge(int bytes) {
+    return nrq_nve_alloc_charge(bytes as int64) != (0 as int32);
+}
+
+public void function runtime_alloc_release(int bytes) {
+    nrq_nve_alloc_release(bytes as int64);
+}
+
+public bool function runtime_alloc_budget_ok() {
+    return nrq_nve_alloc_budget_ok() != (0 as int32);
+}
+
+public int function runtime_remaining_alloc_bytes() {
+    return nrq_nve_remaining_alloc_bytes() as int;
+}
+
+public bool function runtime_exec_charge(int ops) {
+    return nrq_nve_exec_charge(ops as int64) != (0 as int32);
+}
+
+public bool function runtime_exec_budget_ok() {
+    return nrq_nve_exec_budget_ok() != (0 as int32);
+}
+
+public int function runtime_remaining_exec_ops() {
+    return nrq_nve_remaining_exec_ops() as int;
+}
+
+public bool function runtime_recursion_enter(int max_depth) {
+    return nrq_nve_recursion_enter(max_depth as int64) != (0 as int32);
+}
+
+public void function runtime_recursion_leave() {
+    nrq_nve_recursion_leave();
+}
+
+public int function runtime_recursion_depth() {
+    return nrq_nve_recursion_depth() as int;
+}
+
+public int function runtime_monotonic_ms() {
+    return nrq_nve_monotonic_ms() as int;
+}
+
+public bool function runtime_deadline_ok(int start_ms, int budget_ms) {
+    return nrq_nve_resource_deadline_ok(start_ms as int64, budget_ms as int64) != (0 as int32);
+}
+
+public bool function runtime_lock_acquire(int lock_id) {
+    return nrq_nve_lock_acquire(lock_id as int64) != (0 as int32);
+}
+
+public void function runtime_lock_release(int lock_id) {
+    nrq_nve_lock_release(lock_id as int64);
+}
