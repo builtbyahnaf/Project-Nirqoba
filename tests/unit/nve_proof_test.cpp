@@ -1513,3 +1513,72 @@ TEST(NveProofCache, DeepDependencyGraphCycleDetectionIsIterative) {
   ASSERT_EQ(cycle.front(), std::string("node-0"));
 }
 
+TEST(NveProofCache, DependencyFingerprintChangeInvalidatesReuse) {
+  DependencyGraph graph;
+  graph.upsert({"base", sha256_hex("base-v1"), {}});
+  graph.upsert({"derived", sha256_hex("derived-v1"), {"base"}});
+  graph.upsert({"independent", sha256_hex("independent-v1"), {}});
+
+  const std::string base_before = graph.dependency_fingerprint("base");
+  const std::string derived_before = graph.dependency_fingerprint("derived");
+  const std::string indep_before = graph.dependency_fingerprint("independent");
+  ASSERT_TRUE(base_before != derived_before);
+
+  ProofCache cache;
+  const ProofCacheKey k_base{"base", sha256_hex("p-base"), sha256_hex("c-base"),
+                             base_before};
+  const ProofCacheKey k_derived{"derived", sha256_hex("p-derived"),
+                                sha256_hex("c-derived"), derived_before};
+  const ProofCacheKey k_indep{"independent", sha256_hex("p-independent"),
+                              sha256_hex("c-independent"), indep_before};
+  cache.store(k_base, ProofStatus::Proven, ProofChecker::kCheckerId);
+  cache.store(k_derived, ProofStatus::Proven, ProofChecker::kCheckerId);
+  cache.store(k_indep, ProofStatus::Proven, ProofChecker::kCheckerId);
+
+  ProofStatus status = ProofStatus::Unproven;
+  ASSERT_TRUE(cache.lookup(k_derived, status));
+  ASSERT_TRUE(status == ProofStatus::Proven);
+
+  // Change only the dependency artifact fingerprint.
+  graph.upsert({"base", sha256_hex("base-v2"), {}});
+  const std::string derived_after = graph.dependency_fingerprint("derived");
+  ASSERT_TRUE(derived_after != derived_before);
+  ASSERT_TRUE(graph.dependency_fingerprint("independent") == indep_before);
+
+  // The affected proof's old key no longer matches the current dependency
+  // fingerprint, so reuse is rejected until re-verification.
+  const ProofCacheKey k_derived_new{"derived", sha256_hex("p-derived"),
+                                     sha256_hex("c-derived"), derived_after};
+  ASSERT_TRUE(!cache.lookup(k_derived_new, status));
+  ASSERT_TRUE(cache.lookup(k_indep, status));
+
+  // Selective invalidation removes the changed node and its dependents while
+  // preserving the unaffected verified result.
+  ASSERT_EQ(cache.invalidate_with_dependents(graph, "base"),
+            static_cast<std::size_t>(2));
+  ASSERT_TRUE(!cache.lookup(k_base, status));
+  ASSERT_TRUE(!cache.lookup(k_derived, status));
+  ASSERT_TRUE(cache.lookup(k_indep, status));
+}
+
+TEST(NveProofSerializer, RejectsUnknownProofRuleAfterResign) {
+  Proposition prop = Proposition::make_bool(true);
+  ProofCertificate cert =
+      make_cert("obl-unknown-rule", {make_step(1, ProofRule::TrueIntro, prop)}, 1);
+  std::string serialized = serialize_certificate(cert);
+  const std::string old_rule = "TrueIntro";
+  const std::size_t rule_pos = serialized.find("step=1 " + old_rule + " ");
+  ASSERT_TRUE(rule_pos != std::string::npos);
+  serialized.replace(rule_pos + 7, old_rule.size(), "FakeRule!"); // same length
+  const std::size_t footer_pos = serialized.rfind("integrity_sha256=");
+  ASSERT_TRUE(footer_pos != std::string::npos);
+  const std::string body = serialized.substr(0, footer_pos);
+  serialized = body + "integrity_sha256=" + sha256_hex(body) + "\n";
+
+  ProofCertificate parsed;
+  std::string err;
+  ASSERT_TRUE(deserialize_certificate(serialized, parsed, {}, err) ==
+              ProofStatus::InvalidCertificate);
+}
+
+
