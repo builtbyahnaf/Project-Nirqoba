@@ -389,7 +389,7 @@ struct FfiTrustVerifier::Impl {
         return;
       case Stmt::Kind::VariableDeclaration: {
         const auto& v = static_cast<const VariableDeclarationStmt&>(*stmt);
-        if (v.has_initializer()) scan_expr(&v.initializer());
+        scan_expr(&v.initializer());
         return;
       }
       case Stmt::Kind::Assignment: {

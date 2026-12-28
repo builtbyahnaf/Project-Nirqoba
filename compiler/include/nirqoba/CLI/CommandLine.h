@@ -5,6 +5,7 @@
 
 #include "nirqoba/Backend/Optimization.h"
 #include "nirqoba/Driver/CompilationPipeline.h"
+#include "nirqoba/NVE/FfiTrust.h"
 #include "nirqoba/NVE/Policy.h"
 
 namespace nirq {
@@ -88,6 +89,8 @@ struct CommandLineOptions {
   // overrides a project manifest's `[nve] policy`. It never changes explicit
   // source verification clauses or adds runtime guards.
   nve::NvePolicy nve_policy;
+  // Compiler-only NVE Phase 12 FFI and dependency trust policy.
+  nve::ffi::TrustPolicy nve_trust_policy;
   // `--debug` enables LLVM debug metadata translation (DICompileUnit,
   // DISubprogram, and !dbg locations) along with relocatable TIR/MLIR locations
   // and Rust-style diagnostics. Omitting it leaves the production path pristine.
