@@ -223,6 +223,65 @@ set_target_properties(nirqoba-proof-check PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ---------------------------------------------------------------------------
+# Independent Translation-Validation Kernel (NVE Phase 10, zero LLVM/MLIR/AI)
+# ---------------------------------------------------------------------------
+add_library(nirqoba_tv_kernel STATIC
+  lib/NVE/TVEvidence.cpp
+  lib/NVE/TVSerializer.cpp
+  lib/NVE/TVArtifacts.cpp
+  lib/NVE/TVChecker.cpp
+)
+target_include_directories(nirqoba_tv_kernel PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_link_libraries(nirqoba_tv_kernel PUBLIC nirqoba_proof_kernel)
+set_property(TARGET nirqoba_tv_kernel PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba_tv_kernel PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba_tv_kernel PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
+nirqoba_set_target_warnings(nirqoba_tv_kernel)
+
+# Untrusted producer-side bundle builder (kept separate from the checker).
+add_library(nirqoba_tv_generator STATIC
+  lib/NVE/TVGenerator.cpp
+)
+target_include_directories(nirqoba_tv_generator PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_link_libraries(nirqoba_tv_generator PUBLIC nirqoba_tv_kernel)
+set_property(TARGET nirqoba_tv_generator PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba_tv_generator PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba_tv_generator PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
+nirqoba_set_target_warnings(nirqoba_tv_generator)
+
+add_executable(nirqoba-tv-check tools/nirqoba-tv-check/main.cpp)
+target_link_libraries(nirqoba-tv-check PRIVATE nirqoba_tv_kernel)
+set_property(TARGET nirqoba-tv-check PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba-tv-check PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba-tv-check PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
+nirqoba_set_target_warnings(nirqoba-tv-check)
+set_target_properties(nirqoba-tv-check PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+add_executable(nirqoba-tv-gen tools/nirqoba-tv-gen/main.cpp)
+target_link_libraries(nirqoba-tv-gen PRIVATE nirqoba_tv_generator)
+set_property(TARGET nirqoba-tv-gen PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba-tv-gen PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba-tv-gen PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
+nirqoba_set_target_warnings(nirqoba-tv-gen)
+set_target_properties(nirqoba-tv-gen PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Reproducible Phase 9 benchmark harness (untrusted tooling, not in TCB).
 add_executable(nirqoba-proof-bench
   tools/nirqoba-proof-bench/main.cpp
