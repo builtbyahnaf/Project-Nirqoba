@@ -336,6 +336,13 @@ struct ProgressVerifier::Impl {
   std::unordered_map<const FunctionDecl*, std::string> declaration_symbols;
   std::unordered_map<const FunctionDecl*, FunctionInfo> infos;
   std::vector<const FunctionDecl*> functions_with_bodies;
+  // Async functions are lowered by the frontend into a state-machine factory
+  // (the user-visible function) plus generated resume/step/drop functions.
+  // Generated helpers are not user obligations; annotated factories are
+  // reported as unproven because scheduling is not modeled here.
+  std::unordered_set<const FunctionDecl*> async_factories;
+  std::unordered_map<const Program*, std::unordered_set<std::string>>
+      async_generated_by_program;
   NvePolicy policy;
 
   const FunctionDecl* current_fn = nullptr;
@@ -458,6 +465,32 @@ struct ProgressVerifier::Impl {
     if (current == nullptr) return;
     current->has_dynamic_delay = true;
     current->dynamic_delay.push_back({loc, msg});
+  }
+
+  void collect_async_metadata(const Program& program) {
+    auto& generated = async_generated_by_program[&program];
+    for (const auto& link : program.async_links()) {
+      generated.insert(link.machine_name + "_resume");
+      if (!link.step_function_name.empty()) {
+        generated.insert(link.step_function_name);
+      }
+      if (!link.drop_function_name.empty()) {
+        generated.insert(link.drop_function_name);
+      }
+      for (const auto& fn : program.functions()) {
+        if (!fn || fn->name() != link.function_name) continue;
+        if (fn->has_body() && !fn->is_external()) {
+          async_factories.insert(fn.get());
+        }
+      }
+    }
+  }
+
+  bool is_async_generated(const Program& program,
+                          const FunctionDecl& fn) const {
+    const auto it = async_generated_by_program.find(&program);
+    if (it == async_generated_by_program.end()) return false;
+    return it->second.count(fn.name()) != 0;
   }
 
   // ----------------------------------------------------------- AST walking
@@ -1305,6 +1338,11 @@ struct ProgressVerifier::Impl {
       }
       if (call.receiver() != nullptr)
         scan_expr(call.receiver(), env, depth + 1);
+      add_dynamic_delay(
+          launch->location(),
+          "launch of an async task in '" +
+              (current_fn ? current_fn->name() : std::string()) +
+              "' has unmodeled scheduling and completion timing");
       return;
     }
     if (const auto* closure = dynamic_cast<const ClosureExpr*>(expr)) {
@@ -1493,6 +1531,18 @@ struct ProgressVerifier::Impl {
                        "' calls unmodeled or external function '" +
                        (sym.empty() ? std::string("<unknown>") : sym) +
                        "'; termination is unproven");
+      return;
+    }
+    if (async_factories.count(callee) != 0) {
+      add_unproven(call.location(),
+                   "function '" +
+                       (current_fn ? current_fn->name() : std::string()) +
+                       "' calls async function '" + callee->name() +
+                       "' directly; its state-machine scheduling and progress "
+                       "are unproven");
+      add_dynamic_delay(call.location(),
+                        "call to async function '" + callee->name() +
+                            "' has unmodeled scheduling timing");
       return;
     }
     if (current != nullptr) {
@@ -2059,6 +2109,17 @@ struct ProgressVerifier::Impl {
       has_deadline = true;
     }
     if (!has_deadline) return;
+    if (async_factories.count(&fn) != 0) {
+      emit_unproven(
+          deadline_loc,
+          "timing under @deadline(" + std::to_string(deadline_ms) +
+              ") for async function '" + fn.name() +
+              "' is unproven: state-machine resume scheduling and await timing "
+              "are not modeled",
+          "Move the deadline obligation to a synchronous driver and bound it "
+          "with modeled waits, or add runtime deadline enforcement.");
+      return;
+    }
     std::unordered_set<const FunctionDecl*> active;
     TimingSummary summary = collect_timing(&fn, active);
     const std::uint64_t limit_us =
@@ -2243,11 +2304,17 @@ std::size_t ProgressVerifier::run(std::vector<Program*> programs) {
     return 0;
   }
 
+  for (Program* program : programs) {
+    if (program == nullptr) continue;
+    impl_->collect_async_metadata(*program);
+  }
+
   std::vector<const FunctionDecl*> all_functions;
   for (Program* program : programs) {
     if (program == nullptr) continue;
     for (const auto& fn : program->functions()) {
       if (!fn || !fn->has_body() || fn->is_external()) continue;
+      if (impl_->is_async_generated(*program, *fn)) continue;
       impl_->infos[fn.get()].program = program;
       impl_->functions_with_bodies.push_back(fn.get());
       all_functions.push_back(fn.get());
@@ -2277,20 +2344,44 @@ std::size_t ProgressVerifier::run(std::vector<Program*> programs) {
     for (const auto& fn_ptr : program->functions()) {
       if (!fn_ptr || !fn_ptr->has_body() || fn_ptr->is_external()) continue;
       const FunctionDecl& fn = *fn_ptr;
+      if (impl_->is_async_generated(*program, fn)) continue;
       const auto it = impl_->infos.find(&fn);
       if (it == impl_->infos.end()) continue;
       const FunctionInfo& info = it->second;
+      const bool is_async_factory =
+          impl_->async_factories.count(&fn) != 0;
 
       if (impl_->function_annotated_terminates(fn, *program)) {
         const SourceLocation loc =
             fn.has_terminates_annotation()
                 ? fn.terminates_location()
                 : program->terminates_location();
-        impl_->report_termination_obligation(
-            fn, "termination guarantee (@terminates)", loc);
+        if (is_async_factory) {
+          impl_->emit_unproven(
+              loc,
+              "termination guarantee (@terminates) for async function '" +
+                  fn.name() +
+                  "' is unproven: lowered state-machine progress depends on "
+                  "runtime scheduling",
+              "Provide a synchronous driver with modeled termination, or rely "
+              "on runtime task cancellation and scheduling guarantees.");
+        } else {
+          impl_->report_termination_obligation(
+              fn, "termination guarantee (@terminates)", loc);
+        }
       }
 
       for (const auto& liveness : fn.liveness_annotations()) {
+        if (is_async_factory) {
+          impl_->emit_unproven(
+              liveness.location,
+              "liveness obligation '" + liveness.property +
+                  "' for async function '" + fn.name() +
+                  "' is unproven: state-machine scheduling is not modeled",
+              "Move the liveness obligation to a synchronous driver or add "
+              "runtime deadline/cancellation enforcement.");
+          continue;
+        }
         ++impl_->liveness_proven_count;
         const std::string context =
             "liveness obligation '" + liveness.property + "'";
