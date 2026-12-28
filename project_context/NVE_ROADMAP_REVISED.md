@@ -786,19 +786,20 @@ Functions may declare the effects and permissions they require. Prevent unauthor
 
 Capability analysis may produce NCA recommendations for ordinary code. Mandatory capability enforcement applies only under an explicit policy.
 
-## 8.4 Resource guarantees — future opt-in capability
+## 8.4 Resource guarantees — implemented in `1.207-beta` (Windows x64 qualified)
 
-Integrate `budget`, `deadline`, and `tmr<T>` with:
+**Status:** Implemented and qualified on Windows x64 (`RelWithDebInfo`) in `1.207-beta`. Report: `reports/nve-1.207-beta.md`; design: `docs/nve/RESOURCE_GUARANTEES_DESIGN.md`.
 
-- Allocation limits.
-- Stack and heap usage.
+Integrated `Budget`, `Deadline`, and `tmr<T>` (`lib/std/resource.nrqba`), declaration annotations (`@budget`, `@deadline`, `@lock_order`), `nve::ResourceGuaranteesVerifier`, and additive `extern "C"` runtime enforcement hooks (`nrq_nve_alloc_*`, `nrq_nve_exec_*`, `nrq_nve_recursion_*`, `nrq_nve_monotonic_ms`, `nrq_nve_resource_deadline_ok`, `nrq_nve_lock_*`) covering:
+
+- Allocation, heap, and stack limits.
 - Execution budgets.
-- Time constraints.
-- Recursion.
-- Resource exhaustion.
-- Deadlock-related obligations.
+- Time constraints and deadline propagation.
+- Direct and mutual recursion cycle detection and depth limits.
+- Deterministic resource exhaustion handling (`tmr<T>` / fail-closed `NRQ3064`).
+- Strict `@lock_order` and non-reentrant duplicate-lock checks.
 
-Do not claim termination or liveness from ordinary bounds analysis alone. Resource guards must be explicitly enabled and their runtime costs measured.
+Do not claim general termination, liveness, universal deadlock freedom, or OS scheduling guarantees from ordinary resource-bound analysis. Ordinary unannotated code pays zero resource verification work (`NVE-RESOURCE-STATS functions=0 elapsed_ms=0.000`). Native Linux qualification remains deferred in `TODO_FOR_LINUX.md` and Debug is unsupported by design.
 
 ## 8.5 Integration and acceptance criteria
 
