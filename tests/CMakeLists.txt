@@ -29,6 +29,7 @@ add_executable(nirqoba_unit_tests
   unit/nve_concurrency_test.cpp
   unit/nve_progress_test.cpp
   unit/nve_constant_time_test.cpp
+  unit/nve_ffi_trust_test.cpp
   unit/nve_proof_test.cpp
   unit/nve_tv_test.cpp
   unit/gc_test.cpp
@@ -152,6 +153,7 @@ endif()
 target_link_libraries(nirqoba_unit_tests
   PRIVATE
     nirqoba_compiler_lib
+    nirqoba_dep_trust_kernel
     nirqoba_proof_kernel
     nirqoba_tv_kernel
     nirqoba_tv_generator
