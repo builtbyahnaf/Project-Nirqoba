@@ -968,3 +968,40 @@ producer used by tests and tools. Design and limits:
 subset, not a fully verified compiler; Windows x64 `RelWithDebInfo` remains
 the only qualified platform, native Linux is deferred and Debug is unsupported
 by design.
+
+## Phase 11 concurrency, termination and advanced guarantees (`1.221-beta`)
+
+Phase 11 adds three opt-in compile-time analyzers on top of the existing NVE
+pipeline. None of them emits guards, IR attributes, metadata or runtime calls,
+and unannotated code performs no Phase 11 analysis.
+
+- `ConcurrencyVerifier` (`compiler/include/nirqoba/NVE/ConcurrencyVerifier.h`,
+  `compiler/lib/NVE/ConcurrencyVerifier.cpp`) models `thread.spawn` closures
+  and direct targets, `launch`/async state machines and `task_scope`
+  contexts, pointer/shared aliases and ownership transfer across frames,
+  modeled locks (mutex, rwlock, semaphore, condvar), atomics with validated
+  memory orders, and interprocedural lock-order graphs checked against
+  `@lock_order`.
+- `ProgressVerifier` (`ProgressVerifier.h/.cpp`) attempts structural
+  termination arguments for bounded loops and decreasing direct recursion,
+  liveness obligations under documented timer/scheduler assumptions, and
+  lower-bound timing checks against `@deadline`. It reuses Phase 8.4
+  `@budget`/`@deadline`/`@lock_order` annotations and reports at the
+  obligation location.
+- `ConstantTimeVerifier` (`ConstantTimeVerifier.h/.cpp`) performs
+  context-sensitive taint tracking from the Phase 8.2 secret classification API
+  through branches, indexes, loop bounds, timing-sensitive sinks and direct
+  calls.
+
+Frontend support lives in `Ast.h` and `Parser.cpp` (`@concurrency`,
+`@terminates`, `@liveness("prop")`, `@constant_time`), with diagnostics and
+security-catalog entries in `Diagnostic.h`/`DiagnosticEngine.cpp`
+(`NRQ3065`-`NRQ3067`, `NRQ4113`-`NRQ4115`).
+`TypeChecker::run_static_verification` runs the three verifiers after
+`ResourceGuaranteesVerifier`, honoring CLI > manifest > default policy and
+skipping later stages once an earlier stage reports errors. Optional statistics
+output is gated by the `NIRQOBA_CONCURRENCY_STATS`, `NIRQOBA_PROGRESS_STATS`
+and `NIRQOBA_CONSTANT_TIME_STATS` environment variables. Design, semantics
+and limits are in `docs/nve/ADVANCED_GUARANTEES_DESIGN.md` and
+`docs/nve/SEMANTICS.md`; qualification evidence is in
+`reports/nve-1.221-beta.md`.
