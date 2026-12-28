@@ -1,0 +1,8 @@
+module main;
+
+import resource;
+
+int function main() {
+    var Budget b = budget_alloc(-1);
+    return b.limit;
+}
