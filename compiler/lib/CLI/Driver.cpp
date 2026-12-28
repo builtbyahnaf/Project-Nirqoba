@@ -52,6 +52,10 @@ static void print_general_help() {
             << "  --no-warnings        Disable all warnings\n"
             << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
             << "  --nve-policy=<mode>  NVE provenance reporting: advisory (default), enforce\n"
+            << "  --nve-trust-policy=<mode>  NVE FFI/dep trust: advisory (default), strict\n"
+            << "  --nve-strict-trust   Shorthand for --nve-trust-policy=strict\n"
+            << "  --nve-trust-min=<level>    Minimum required trust level under strict policy\n"
+            << "  --nve-ffi-metadata=<path>  Load NVE-FFI-CONTRACT-V1 or NVE-DEP-META-V1 file\n"
             << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
             << "  --dep-info <path>    Write the source files read to <path>\n";
 }
@@ -586,6 +590,7 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   pipe_opts.warning_confirmation = options.warning_confirmation;
   pipe_opts.ignore_warnings = options.ignore_warnings;
   pipe_opts.nve_policy = options.nve_policy;
+  pipe_opts.nve_trust_policy = options.nve_trust_policy;
   pipe_opts.emit_debug_info = options.emit_debug_info;
   pipe_opts.link_libs = options.link_libs;
   pipe_opts.link_search_paths = options.link_search_paths;
@@ -1195,6 +1200,65 @@ bool parse_command_line(int argc, const char* const* argv,
       }
       continue;
     }
+    if (arg == "--nve-strict-trust") {
+      options.nve_trust_policy.mode = nve::ffi::TrustPolicyMode::Strict;
+      options.nve_trust_policy.source = nve::NvePolicySource::CommandLine;
+      continue;
+    }
+    if (arg == "--nve-trust-policy" ||
+        arg.rfind("--nve-trust-policy=", 0) == 0) {
+      string mode_text;
+      if (arg == "--nve-trust-policy") {
+        if (idx >= argc) {
+          error_message = "missing mode after '--nve-trust-policy'";
+          return false;
+        }
+        mode_text = argv[idx++];
+      } else {
+        mode_text = arg.substr(19);
+      }
+      string trust_error;
+      if (!nve::ffi::parse_trust_policy_flag(
+              mode_text, options.nve_trust_policy, trust_error)) {
+        error_message = trust_error;
+        return false;
+      }
+      continue;
+    }
+    if (arg == "--nve-trust-min" || arg.rfind("--nve-trust-min=", 0) == 0) {
+      string level_text;
+      if (arg == "--nve-trust-min") {
+        if (idx >= argc) {
+          error_message = "missing level after '--nve-trust-min'";
+          return false;
+        }
+        level_text = argv[idx++];
+      } else {
+        level_text = arg.substr(16);
+      }
+      string trust_error;
+      if (!nve::ffi::parse_trust_min_flag(level_text, options.nve_trust_policy,
+                                          trust_error)) {
+        error_message = trust_error;
+        return false;
+      }
+      continue;
+    }
+    if (arg == "--nve-ffi-metadata" ||
+        arg.rfind("--nve-ffi-metadata=", 0) == 0) {
+      string meta_path;
+      if (arg == "--nve-ffi-metadata") {
+        if (idx >= argc) {
+          error_message = "missing path after '--nve-ffi-metadata'";
+          return false;
+        }
+        meta_path = argv[idx++];
+      } else {
+        meta_path = arg.substr(19);
+      }
+      options.nve_trust_policy.metadata_paths.push_back(std::move(meta_path));
+      continue;
+    }
     if (arg == "--remarks") {
       options.emit_remarks = true;
       continue;
@@ -1523,6 +1587,31 @@ int run_driver(int argc, const char* const* argv) {
         project.manifest.has_nve_policy) {
       options.nve_policy.mode = project.manifest.nve_policy;
       options.nve_policy.source = nve::NvePolicySource::Manifest;
+    }
+    if (options.nve_trust_policy.source == nve::NvePolicySource::Default &&
+        project.manifest.has_nve_trust_policy) {
+      options.nve_trust_policy.mode = project.manifest.nve_trust_mode;
+      options.nve_trust_policy.source = nve::NvePolicySource::Manifest;
+    }
+    if (options.nve_trust_policy.min_level_source ==
+            nve::NvePolicySource::Default &&
+        project.manifest.has_nve_trust_min) {
+      options.nve_trust_policy.min_level = project.manifest.nve_trust_min;
+      options.nve_trust_policy.min_level_source =
+          nve::NvePolicySource::Manifest;
+    }
+    for (const auto& mp : project.manifest.nve_trust_metadata) {
+      options.nve_trust_policy.metadata_paths.push_back(mp);
+    }
+    for (const auto& dep : project.manifest.dependencies) {
+      if (dep.has_trust) {
+        options.nve_trust_policy.dependency_overrides.push_back(
+            nve::ffi::TrustOverride{dep.name, dep.trust,
+                                    nve::NvePolicySource::Manifest, ""});
+      }
+      if (!dep.metadata_path.empty()) {
+        options.nve_trust_policy.metadata_paths.push_back(dep.metadata_path);
+      }
     }
     if (options.command != CommandKind::Check &&
         options.command != CommandKind::Test && !project.has_bin) {
