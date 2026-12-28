@@ -1,0 +1,16 @@
+@deadline(500)
+module main;
+
+@deadline(100)
+int function leaf(int x) {
+    return x + 1;
+}
+
+@deadline(200)
+int function parent_fn(int x) {
+    return leaf(x) + 2;
+}
+
+int function main() {
+    return parent_fn(0) - 3;
+}
