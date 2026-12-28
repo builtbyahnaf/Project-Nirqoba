@@ -106,6 +106,7 @@ add_library(nirqoba_compiler_lib STATIC
   lib/NVE/ConcurrencyVerifier.cpp
   lib/NVE/ProgressVerifier.cpp
   lib/NVE/ConstantTimeVerifier.cpp
+  lib/NVE/FfiTrustVerifier.cpp
   lib/NVE/Policy.cpp
   lib/NVE/ProofCache.cpp
   lib/NVE/ProofGenerator.cpp
@@ -308,6 +309,40 @@ set_target_properties(nirqoba-proof-bench PROPERTIES
 )
 
 # ---------------------------------------------------------------------------
+# Phase 12 standalone dependency & FFI trust kernel + CLI verifier
+# ---------------------------------------------------------------------------
+add_library(nirqoba_dep_trust_kernel STATIC
+  lib/NVE/FfiTrust.cpp
+  lib/NVE/FfiContract.cpp
+  lib/NVE/DependencyMetadata.cpp
+)
+target_include_directories(nirqoba_dep_trust_kernel
+  PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_link_libraries(nirqoba_dep_trust_kernel PUBLIC nirqoba_proof_kernel)
+set_property(TARGET nirqoba_dep_trust_kernel PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba_dep_trust_kernel PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba_dep_trust_kernel PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
+nirqoba_set_target_warnings(nirqoba_dep_trust_kernel)
+
+add_executable(nirqoba-dep-check tools/nirqoba-dep-check/main.cpp)
+target_include_directories(nirqoba-dep-check PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_link_libraries(nirqoba-dep-check PRIVATE nirqoba_dep_trust_kernel nirqoba_proof_kernel)
+set_property(TARGET nirqoba-dep-check PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba-dep-check PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba-dep-check PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
+nirqoba_set_target_warnings(nirqoba-dep-check)
+set_target_properties(nirqoba-dep-check PROPERTIES
+  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# ---------------------------------------------------------------------------
 # Driver executable
 # ---------------------------------------------------------------------------
 
@@ -323,6 +358,7 @@ nirqoba_set_target_warnings(nirqoba)
 target_link_libraries(nirqoba
   PRIVATE
     nirqoba_compiler_lib
+    nirqoba_dep_trust_kernel
     nirqoba_proof_kernel
     nirqoba_runtime
 )
