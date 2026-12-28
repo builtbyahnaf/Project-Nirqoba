@@ -38,6 +38,23 @@ python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe
 python tests/tv/run_tv_tests.py --bin-dir build/msvc-dev/bin
 ```
 
+### Run Phase 11 concurrency, progress and constant-time unit suites:
+```powershell
+build/msvc-dev/tests/nirqoba_unit_tests.exe NveConcurrency
+build/msvc-dev/tests/nirqoba_unit_tests.exe NveProgress
+build/msvc-dev/tests/nirqoba_unit_tests.exe NveConstantTime
+```
+
+### Run Phase 11 integration fixtures:
+```powershell
+python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe --skip-memory-model --filter "nve_(concurrency|progress|constant_time|policy_manifest_phase11)"
+```
+
+These fixtures cover `@concurrency`, `@terminates`, `@liveness("prop")`,
+`@constant_time`, the `NRQ3065`-`NRQ3067`/`NRQ4113`-`NRQ4115`
+diagnostics, policy precedence (CLI over root manifest over default advisory),
+and `--ignore-warnings` presentation-only behavior.
+
 ## Adding an Integration Test Case
 
 Create a directory under `tests/integration/<category>/<case_name>/` containing:
