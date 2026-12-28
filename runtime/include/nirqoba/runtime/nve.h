@@ -14,9 +14,12 @@
 //   NIRQOBA_NVE_PROVENANCE         comma-separated accepted provenance labels
 //   NIRQOBA_NVE_MAX_GUARDS         non-negative integer guard budget
 //   NIRQOBA_NVE_DEADLINE_MS        non-negative integer deadline in milliseconds
+//   NIRQOBA_NVE_MAX_ALLOC_BYTES    non-negative integer allocation byte budget
+//   NIRQOBA_NVE_MAX_EXEC_OPS       non-negative integer execution op budget
+//   NIRQOBA_NVE_MAX_RECURSION_DEPTH non-negative integer recursion depth limit
 //
 // The deadline clock starts at the first NVE call in the process. Missing
-// variables mean "no limit configured" for the two resource variables and
+// variables mean "no limit configured" for the resource variables and
 // "empty allow-list" for the four named policy variables.
 #pragma once
 
@@ -65,5 +68,41 @@ std::int32_t nrq_nve_guard_budget_ok(void);
 // 0 when exhausted or invalid.
 std::int64_t nrq_nve_remaining_guards(void);
 std::int64_t nrq_nve_remaining_ms(void);
+
+// Phase 8.4: Resource Guarantees runtime API.
+//
+// Allocation budget helpers. Counters are process-global std::atomic with
+// overflow-safe CAS updates. Charge returns 0 on negative, config_error,
+// overflow, or budget exceeded; returns 1 on success. Release saturates at 0
+// and ignores negative values.
+std::int32_t nrq_nve_alloc_budget_ok(void);
+std::int32_t nrq_nve_alloc_charge(std::int64_t bytes);
+void nrq_nve_alloc_release(std::int64_t bytes);
+std::int64_t nrq_nve_remaining_alloc_bytes(void);
+
+// Execution operation budget helpers.
+std::int32_t nrq_nve_exec_budget_ok(void);
+std::int32_t nrq_nve_exec_charge(std::int64_t ops);
+std::int64_t nrq_nve_remaining_exec_ops(void);
+
+// Per-thread recursion depth tracking. When max_depth >= 0 it is enforced in
+// addition to any configured NIRQOBA_NVE_MAX_RECURSION_DEPTH env limit.
+std::int32_t nrq_nve_recursion_enter(std::int64_t max_depth);
+void nrq_nve_recursion_leave(void);
+std::int64_t nrq_nve_recursion_depth(void);
+
+// Monotonic milliseconds elapsed since the first NVE call in the process (>= 0).
+std::int64_t nrq_nve_monotonic_ms(void);
+// Checks a local deadline window [start_ms, start_ms + budget_ms) against the
+// monotonic clock, also respecting NIRQOBA_NVE_DEADLINE_MS when configured.
+std::int32_t nrq_nve_resource_deadline_ok(std::int64_t start_ms,
+                                          std::int64_t budget_ms);
+
+// Per-thread strict ascending lock-acquisition ordering stack.
+// Acquire rejects negative, duplicate, or lock_id <= top of stack (returns 0
+// without pushing); pushes and returns 1 otherwise. Release removes a matching
+// lock_id if present on the current thread's stack, ignoring unknown IDs.
+std::int32_t nrq_nve_lock_acquire(std::int64_t lock_id);
+void nrq_nve_lock_release(std::int64_t lock_id);
 
 }  // extern "C"
