@@ -187,39 +187,57 @@ For each annotated function, the verifier attempts a structural argument:
   unproven (advisory `NRQ4114`, error `NRQ3066` under `enforce`). A literal
   infinite loop with no `break`/`return` and no non-returning call is a
   detected termination contradiction.
-- **Recursion**: direct/mutual recursion with a decreasing natural-number
-  parameter or a structurally smaller argument toward a base case is bounded;
-  recursion without such a measure or with unbounded depth is unproven (or a
-  contradiction when `@budget("recursion", 0)` is declared).
+- **Recursion**: direct recursion with a decreasing natural-number parameter
+  or a structurally smaller argument toward a base case is proven bounded.
+  Mutual recursion is conservatively unproven even when arguments decrease;
+  recursion without a recognized measure or with unbounded depth is unproven
+  (or a contradiction when `@budget("recursion", 0)` is declared).
 - **Calls**: direct calls inherit proofs; unknown indirect calls, FFI calls or
   non-returning primitives are conservatively unproven. Bounded tests and
   `with_timeout` cancellation do not establish termination.
+- **Async functions**: an annotated async declaration is the frontend-lowered
+  state-machine factory. Termination, liveness and deadline obligations on it
+  are reported unproven (advisory `NRQ4114`, error `NRQ3066` under
+  `enforce`) because resumption and scheduling are not modeled; generated
+  resume/step/drop helpers are skipped, and direct calls to async factories or
+  `launch` expressions contribute unmodeled scheduling timing.
 
 ### 4.2 Resource bounds
 
 Phase 8.4 `@budget("alloc"/"heap"/"stack"/"exec"/"recursion", N)` remains
 the single resource-bound system. Phase 11 reuses its ceilings and adds
 structural loop/recursion bounds where it can establish a definite static
-execution or recursion bound. A known lower bound exceeding a declared budget is
-a contradiction (`NRQ3066`); dynamic or unsupported bounds remain unproven
-under the existing Phase 8.4 rules.
+execution or recursion bound. A known loop trip count exceeding a declared
+`@budget("exec", N)` is a contradiction (`NRQ3066`); dynamic or unsupported
+bounds remain unproven under the existing Phase 8.4 rules. In the unified Sema
+pipeline the existing Phase 8.4 resource verifier runs before the Phase 11
+verifiers, so static operation-count, deadline, recursion and lock-order
+findings already reported as `NRQ3064` stop later verifiers for that program.
 
 ### 4.3 Liveness and timing
 
-`@liveness("prop")` requires: (a) a modeled terminating path,` and (b) no
-unbounded blocking wait on `mutex.lock`, `semaphore.acquire`,
-`condvar.wait` or `channel.receive`. Timed variants (`*_for`,
-`with_timeout`, timed receive) are modeled as bounded **under the explicit
-assumption** that the timer/clock and scheduler make progress. Untimed blocking
-waits leave liveness unproven (advisory/error). The property string is an
-obligation name, not an LTL formula; no temporal model checking is claimed.
+`@liveness("prop")` requires: (a) a modeled terminating path, and (b) no
+unbounded blocking wait on `mutex.lock`, `rwlock.read_lock`,
+`rwlock.write_lock`, `semaphore.acquire`, `condvar.wait`, `channel.receive`
+or `thread.join`. Timed variants (`*_for`, `with_timeout`, timed receive)
+are modeled as bounded **under the explicit assumption** that the timer/clock
+and scheduler make progress. Untimed blocking waits leave liveness unproven
+(advisory `NRQ4114`, error `NRQ3066` under `enforce`). Non-blocking
+synchronization management and release operations (`mutex.create/destroy/
+unlock/is_locked`, `rwlock.create/destroy/*_unlock`, `sem.create/destroy/
+count/release`, `condvar.create/destroy/notify_*`, `channel.create/close`,
+`barrier.create/destroy/parties`, `once.create/destroy/is_done/enter/finish`)
+and `atomic.*` are modeled as known non-blocking primitives. The property
+string is an obligation name, not an LTL formula; no temporal model checking is
+claimed.
 
 Timing constraints reuse `@deadline(ms)`. Constant modeled sleeps
 (`time.sleep_ms`/`thread.sleep_ms`, `time.sleep_us`) and constant timeout
 bounds are accumulated as a lower bound. A known lower bound greater than the
-effective deadline is a detected contradiction (`NRQ3066`). Dynamic durations
-and unmodeled blocking calls are unproven. Deadlines are static bounds, not a
-real-time scheduling guarantee.
+effective deadline is a detected contradiction (`NRQ3066`). Dynamic durations,
+unmodeled blocking calls, `launch` scheduling and direct calls to async
+factories are unproven (advisory `NRQ4114`, error `NRQ3066` under
+`enforce`). Deadlines are static bounds, not a real-time scheduling guarantee.
 
 ## 5. Constant-time model
 
