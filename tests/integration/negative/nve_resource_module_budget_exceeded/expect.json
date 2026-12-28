@@ -1,0 +1,10 @@
+{
+  "mode": "check",
+  "args": [],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3064",
+  "expect_stderr_contains": [
+    "error[NRQ3064]",
+    "function 'work' @budget(\"exec\", 20) exceeds module ceiling 10"
+  ]
+}

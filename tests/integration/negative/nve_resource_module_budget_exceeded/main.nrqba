@@ -1,0 +1,11 @@
+@budget("exec", 10)
+module main;
+
+@budget("exec", 20)
+int function work() {
+    return 0;
+}
+
+int function main() {
+    return work();
+}
