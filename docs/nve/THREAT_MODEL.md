@@ -506,3 +506,48 @@ MLIR SDK). NCA and Altair remain integration-contract documentation only.
   temporal/concurrency, SMT, real arithmetic) fails closed and is not
   approximated. Windows x64 `RelWithDebInfo` is the only qualified platform
   for Phase 9; Linux qualification is deferred and Debug is unsupported.
+
+## Phase 10 translation-validation threats (`1.217-beta`)
+
+- **Untrusted evidence producer:** `nirqoba-tv-gen`, the compiler, and any
+  other bundle producer are outside the TCB. A bundle is only a claim; the
+  checker re-parses supplied artifact bytes and re-verifies every declared
+  dependency. `generator_trusted` is always reported `false`.
+- **Stale or substituted artifacts:** evidence is bound to exact SHA-256 and
+  size. Supplying bytes with a different digest leaves the descriptor
+  unresolved (`Unproven`); claiming an expected digest for mismatched bytes is
+  `InvalidCertificate`; a dependency whose output descriptor does not equal
+  the consumer's input descriptor is `InvalidCertificate`.
+- **Malformed or non-canonical bundles:** strict `NVE-TRANSFORM-V1` parsing
+  (UTF-8, canonical percent-encoding, exact field/order/count checks,
+  canonical check lists and sorted dependency digests, trailing newline,
+  integrity SHA-256 footer, bounded sizes/depth/counts) rejects malformed or
+  tampered input as `InvalidCertificate` or `ResourceLimit`; missing evidence
+  is `Unproven`. A single-byte flip anywhere in a canonical bundle is
+  rejected.
+- **Behavior-altering compiler output:** removing or downgrading runtime
+  guards/obligations, dropping or hiding exported symbols or the entry point,
+  altering manifests/call graphs, retargeting the ABI or writing a foreign
+  COFF/PE machine is `Disproven`; constructs outside the supported subset
+  (e.g. `fastcc`, unmodeled types) are `Unsupported` and fail closed.
+- **Bounded checking:** deterministic limits on bundle/artifact bytes,
+  artifact/dependency counts and dependency depth apply to top and dependency
+  bundles; exceeding any limit is `ResourceLimit`, never `Proven`. Output is
+  deterministic; verification runs in a separate process with no compiler,
+  generator or network dependency.
+- **Trusted computing base:** only `nirqoba_tv_kernel` (plus reused Phase 9
+  proof-kernel crypto/status vocabulary), the `nirqoba-tv-check` CLI argument
+  and file handling, and the supported-subset semantics/mandatory check table
+  are trusted. Bugs in the checker, OS/compiler toolchain, LLVM/MLIR/linker,
+  runtime, hardware, or the validity of the target model remain outside the
+  guarantee.
+- **Residual risk and non-claims:** manifest header hashes are not recomputed
+  for `tir-to-mlir` (decoded obligation records and stage-to-stage manifest
+  equality are the contract); the dead-slot-clear helper is not validated in
+  isolation; programs outside the strict subset (aggregates/drop-heavy
+  helpers, generic/import constructs) fail closed; there is no separately
+  serialized Sema artifact. TV proves neither compiler implementation
+  correctness, nor source-semantics conformance, nor LLVM/OS/hardware
+  correctness; it is not a fully verified compiler. Windows x64
+  `RelWithDebInfo` is the only qualified platform; native Linux qualification
+  is deferred and Debug is unsupported by design.
