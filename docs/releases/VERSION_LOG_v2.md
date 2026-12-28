@@ -12,6 +12,21 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.226-beta
+
+### Summary of Changes (since `1.221-beta`)
+
+Release label `1.221-beta` -> `1.226-beta`. This is **NVE Phase 12: FFI, Dependencies & Ecosystem Trust**. It adds a standalone trust kernel (`nirqoba_dep_trust_kernel`: `FfiTrust`, `FfiContract`, `DependencyMetadata`), a standalone CLI verifier (`nirqoba-dep-check` linked only to `nirqoba_dep_trust_kernel` and `nirqoba_proof_kernel`), explicit versioned `NVE-FFI-CONTRACT-V1` foreign-function contracts with ABI/calling-convention/layout/alignment/platform/ownership/pointer/aliasing/lifetime/release/callback/effect validation, deterministic integrity-bound `NVE-DEP-META-V1` dependency verification metadata with strict canonical parsing and transitive cache invalidation, all five project-selectable trust levels (`independently_verified`, `contract_verified`, `runtime_enforced`, `explicitly_trusted`, `prohibited`) with strict non-escalation semantics, compiler integration via `FfiTrustVerifier` in the Sema pipeline (zero overhead for ordinary code), manifest `[nve.trust]` and optional dependency trust/pin fields, CLI flags (`--nve-trust-policy`, `--nve-strict-trust`, `--nve-trust-min`, `--nve-ffi-metadata`) preserving CLI > manifest > default precedence and `--ignore-warnings` as presentation-only, errors `NRQ3068`-`NRQ3070`, and High security advisories `NRQ4116`-`NRQ4117`. Non-proof evidence kinds (`checksum`, `signature`, `registry_claim`) never satisfy `independently_verified` and are rejected if forged with `verified_by_kernel=1`. External contracts do not prove the external implementation itself correct, and no universal FFI safety, dependency security, or supply-chain immunity is claimed. Windows x64 (`RelWithDebInfo`): 17/17 Phase 12 unit tests, 1487/1487 full unit tests, 14/14 standalone CLI tests, 8/8 adversarial mutation sweep checks, and 416/416 `nve_` integration regression cases. Native Linux qualification remains deferred and Debug remains unsupported by design. Numeric project version remains `0.431.0`.
+
+### Changes in the release
+
+- **Standalone trust kernel (`compiler/include/nirqoba/NVE/{FfiTrust,FfiContract,DependencyMetadata}.h`, `compiler/lib/NVE/{FfiTrust,FfiContract,DependencyMetadata}.cpp`):** implements the five trust levels, non-escalation transitions, external effect flags, canonical `NVE-FFI-CONTRACT-V1` contracts, ABI and ownership validation, canonical `NVE-DEP-META-V1` dependency metadata, non-proof claim rejection, and transitive invalidation (`compute_invalidation_set`).
+- **Compiler verifier and diagnostics (`compiler/include/nirqoba/NVE/FfiTrustVerifier.h`, `compiler/lib/NVE/FfiTrustVerifier.cpp`, `compiler/include/nirqoba/Diagnostics/Diagnostic.h`, `compiler/lib/Diagnostics/DiagnosticEngine.cpp`, `compiler/lib/Sema/TypeChecker.cpp`):** integrates `FfiTrustVerifier` after `ConstantTimeVerifier` (gated on strict mode, metadata paths, or explicit overrides) and adds `NRQ3068`-`NRQ3070` and `NRQ4116`-`NRQ4117`.
+- **Manifest, CLI and standalone tool (`compiler/include/nirqoba/Project/Manifest.h`, `compiler/lib/Project/Manifest.cpp`, `compiler/include/nirqoba/CLI/CommandLine.h`, `compiler/include/nirqoba/Driver/CompilationPipeline.h`, `compiler/lib/Driver/CompilationPipeline.cpp`, `compiler/lib/CLI/Driver.cpp`, `compiler/tools/nirqoba-dep-check/main.cpp`, `compiler/CMakeLists.txt`):** adds `[nve.trust]`, dependency trust/pin fields, CLI flags with CLI > manifest > default precedence, and `nirqoba-dep-check`.
+- **Tests and docs (`tests/unit/nve_ffi_trust_test.cpp`, `tests/dep/{run_dep_cli_tests.py,run_dep_adversarial_tests.py,run_dep_tests.py,README.md}`, `docs/nve/{FFI_TRUST_DESIGN,ARCHITECTURE,SEMANTICS,THREAT_MODEL,VERIFICATION_MATRIX,IMPLEMENTATION_STATUS,OPT_IN_POLICY}.md`, `docs/{nca,altair}/INTEGRATION.md`, `project_context/NVE_ROADMAP_REVISED.md`, `tests/README.md`, `reports/nve-1.226-beta.md`):** adds unit tests, CLI/adversarial suites, design/semantics/threat-model/matrix/integration docs, and qualification report.
+
+---
+
 ## Version 1.221-beta
 
 ### Summary of Changes (since `1.217-beta`)
