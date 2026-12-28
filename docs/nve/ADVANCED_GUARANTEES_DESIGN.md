@@ -246,7 +246,10 @@ factories are unproven (advisory `NRQ4114`, error `NRQ3066` under
 Under `@constant_time`, values produced by `secret.classify` (qualified or
 imported) are secret; taint propagates through assignments, expressions,
 fields, direct-call arguments and returns within the analyzed call graph.
-`secret.declassify` clears taint only at an explicit declassification point.
+Direct calls are analyzed context-sensitively: only arguments that are actually
+secret-tainted taint the matching parameters of each analyzed callee context.
+`secret.declassify` (and the other public-boundary intrinsics `redact` and
+`require_public`) clear taint only at an explicit declassification point.
 Secret confidentiality (Phase 8.2 disclosure rules) is distinct from timing
 independence and is not replaced by this analysis.
 
@@ -254,26 +257,43 @@ independence and is not replaced by this analysis.
 
 Detected risks (always error `NRQ3067`):
 
-- a secret-tainted condition in `if`, `while`, `for`, `match`/`switch`,
-  or conditional expression;
-- secret-tainted index in an `IndexExpr` or member/pointer offset;
-- a loop whose bound or step depends on a secret;
-- secret flow into a modeled timing-sensitive sink (sleep/timeout duration or
-  unknown/external call).
+- a secret-tainted condition in `if`, `while`, `for`, `switch`,
+  `match` or a conditional expression, including secret-tainted
+  short-circuit operands, match guards and error-propagation status;
+- secret-tainted index in an `IndexExpr`, secret-tainted pointer dereference
+  or pointer member access;
+- a loop whose bound or iteration depends on a secret;
+- secret flow into a modeled timing-sensitive sink: sleep duration
+  (`time.sleep_ms`, `thread.sleep_ms`, `time.sleep_us`), timed-wait
+  duration (`*_for` waits) or a `with_timeout(...)` duration.
 
-Unsupported operations, unknown external or indirect calls receiving secret
-data, and hardware-dependent instructions are conservatively reported as
-unproven advisory `NRQ4115` (error under `enforce`), never silently proven.
-Arithmetic and comparisons on non-secret operands are modeled as fixed-latency
-operations for this source-level model only.
+Unsupported or unproven cases are conservatively reported as advisory
+`NRQ4115` (error `NRQ3067` under `enforce`), never silently proven:
+
+- unknown, external, unmodeled or indirect calls that receive or are reachable
+  with secret data, and indirect calls with no constant-time summary;
+- calls into async functions with secret-tainted data, async spawn with
+  secret-tainted data, and `@constant_time` declared on an async factory
+  (whose lowered state-machine scheduling is unmodeled);
+- variable-latency arithmetic on secret-tainted operands (division,
+  remainder, exponentiation);
+- recursive calls (treated conservatively, result tainted) and analysis depth
+  limit exhaustion.
+
+Arithmetic and comparisons on non-secret operands, and fixed-latency
+operations such as addition, subtraction, bitwise and logical operations
+without short-circuiting on secrets, are modeled as timing-independent for
+this source-level model only.
 
 ### 5.3 Explicit non-claims
 
 Source-level checking does not prove constant-time machine execution. Compiler
 optimization, code generation, cache/microarchitecture, speculative execution,
-branch predictors, variable-latency instructions, interrupts, OS scheduling and
-hardware side channels are outside the verified model. No claim of universal
-constant-time execution or side-channel immunity is made.
+branch predictors, variable-latency instructions (multiplication, division,
+floating point, `memcmp`-style library routines), interrupts, OS scheduling
+and hardware side channels are outside the verified model. The analysis states
+its target and operation assumptions explicitly in each finding and makes no
+claim of universal constant-time execution or side-channel immunity.
 
 ## 6. Trusted computing base and limits
 
@@ -282,5 +302,10 @@ analyzers and their documented models. The analyses are conservative and
 intra-/interprocedural only through direct resolved calls. They do not model
 OS scheduling, dynamic dispatch, memory allocator timing, all weak-memory
 outcomes, arbitrary FFI effects, or real-time clocks. Unknown or unsupported
-constructs never silently pass. Adversarial and regression qualification is
-recorded in `reports/nve-1.221-beta.md`.
+constructs never silently pass. Each verifier runs in the Sema static
+verification pipeline in the order provenance, memory, resource, concurrency,
+progress, constant-time, and each stage is skipped once any earlier stage has
+reported an error. Optional statistics line output is enabled only through the
+`NIRQOBA_CONCURRENCY_STATS`, `NIRQOBA_PROGRESS_STATS` and
+`NIRQOBA_CONSTANT_TIME_STATS` environment variables. Adversarial and
+regression qualification is recorded in `reports/nve-1.221-beta.md`.
