@@ -1044,6 +1044,28 @@ implemented and qualified on Windows x64 `RelWithDebInfo`:
   negative, 2 policy-precedence project fixtures), and full regression
   results in `reports/nve-1.221-beta.md`.
 
+### 14.7 Remaining work and boundaries
+
+- Phase 11 is partial, model-relative analysis, not universal proof: absence of
+  a finding is not race freedom, deadlock freedom, termination, liveness,
+  timing or constant-time/side-channel immunity.
+- Unknown, dynamic or unsupported constructs (unknown/indirect/external calls,
+  unmodeled sync/atomics, non-constant memory orders/durations, dynamic lock
+  keys/bounds, mutual recursion, async factory scheduling, variable-latency
+  secret operations) are reported unproven (advisory by default, error under
+  `enforce`) and never silently proven; detected contradictions are always
+  errors.
+- Weak-memory outcomes beyond modeled atomic-vs-atomic classification,
+  general happens-before, scheduler/clock/timer behavior, weak-memory hardware
+  effects, FFI effects, OS latency, caches, branch predictors, speculative
+  execution and code-generation timing are outside the model.
+- No Phase 11 runtime detector, guard, IR attribute, metadata, runtime call,
+  manifest, guard ABI or proof-certificate change is added; unannotated code
+  has zero hidden overhead. No material Phase 11 benchmark is claimed.
+- Native Linux qualification remains deferred and Debug builds remain
+  unsupported by design; `nve_` integration evidence is targeted regression,
+  not a rerun of every test in the repository.
+
 # 15. Phase 12: FFI, dependencies, and ecosystem trust
 
 **Objective:** Extend NVE guarantees across real-world software boundaries.
