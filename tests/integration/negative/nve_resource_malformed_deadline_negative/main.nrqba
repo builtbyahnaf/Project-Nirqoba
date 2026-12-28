@@ -1,0 +1,10 @@
+module main;
+
+@deadline(-10)
+int function bad() {
+    return 0;
+}
+
+int function main() {
+    return bad();
+}
