@@ -388,12 +388,12 @@ struct FfiTrustVerifier::Impl {
         scan_expr(static_cast<const ReturnStmt&>(*stmt).value());
         return;
       case Stmt::Kind::VariableDeclaration: {
-        const auto& v = static_cast<const VarDeclStmt&>(*stmt);
+        const auto& v = static_cast<const VariableDeclarationStmt&>(*stmt);
         if (v.has_initializer()) scan_expr(&v.initializer());
         return;
       }
       case Stmt::Kind::Assignment: {
-        const auto& a = static_cast<const AssignStmt&>(*stmt);
+        const auto& a = static_cast<const AssignmentStmt&>(*stmt);
         scan_expr(&a.target());
         scan_expr(&a.value());
         return;
