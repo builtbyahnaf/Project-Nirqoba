@@ -27,6 +27,7 @@ add_executable(nirqoba_unit_tests
   unit/nve_capability_test.cpp
   unit/nve_resource_test.cpp
   unit/nve_proof_test.cpp
+  unit/nve_tv_test.cpp
   unit/gc_test.cpp
   unit/gc_representation_test.cpp
   unit/gc_representation_reuse_test.cpp
@@ -149,6 +150,8 @@ target_link_libraries(nirqoba_unit_tests
   PRIVATE
     nirqoba_compiler_lib
     nirqoba_proof_kernel
+    nirqoba_tv_kernel
+    nirqoba_tv_generator
     # The unit tests audit observation as well as behaviour, so they link the
     # development runtime. Its configuration definition is PUBLIC on that target,
     # so the test binary is compiled from the same macro the library was. The
