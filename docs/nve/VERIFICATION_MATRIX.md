@@ -385,3 +385,16 @@ advisory warning suppression rows `1.195-beta`, secret-handling rows
 | Performance | No material runtime paths added; compile-time analysis is opt-in and annotation-gated; no benchmark claimed without measurement | Verified by construction / no benchmark | Pipeline guards; statistics env vars; see report performance section |
 | Platform qualification | Windows x64 `RelWithDebInfo` only; native Linux deferred; Debug unsupported by design | Qualified locally; Linux deferred, Debug unsupported | `reports/nve-1.221-beta.md` |
 | Unsupported / explicit non-claims | No universal race, deadlock, termination, liveness, timing, constant-time or side-channel claim; unmodeled/unknown constructs are unproven or fail closed | Documented/tested | `docs/nve/ADVANCED_GUARANTEES_DESIGN.md` sections 1.1, 5.3, 6; `docs/nve/THREAT_MODEL.md` |
+
+## Phase 12 FFI, dependencies and ecosystem trust (`1.226-beta`)
+
+| Area | Requirement | Status | Evidence |
+|---|---|---|---|
+| Five trust levels | Distinct semantics, ranks, evidence requirements, and non-escalation transitions | Implemented/tested | `NveFfiTrust.*`, `FfiTrust.{h,cpp}` |
+| Policy precedence | CLI > manifest (`[nve.trust]`) > default; `--ignore-warnings` presentation-only | Implemented/tested | `Driver.cpp`, `Manifest.cpp`, `NveFfiTrust.PolicyPrecedenceCliOverManifest` |
+| FFI contracts | Canonical `NVE-FFI-CONTRACT-V1`, strict parser, ABI/layout/alignment/CC/ownership/aliasing/lifetime/callback validation | Implemented/tested | `NveFfiContract.*`, `run_dep_cli_tests.py` |
+| Dependency metadata | Canonical `NVE-DEP-META-V1`, integrity footer, stale/hash/ABI checks, non-proof claim rejection | Implemented/tested | `NveDependencyMetadata.*`, `run_dep_cli_tests.py` |
+| Transitive invalidation | Direct and transitive dependents invalidated on upstream change; unaffected siblings retained | Implemented/tested | `NveDependencyMetadata.TransitiveInvalidationPropagates`, `run_dep_cli_tests.py` |
+| Adversarial qualification | Byte-flip sweeps, truncations, forged `verified_by_kernel=1`, CRLF injection, unsorted transitive pins | Tested | `run_dep_adversarial_tests.py` (8/8 checks) |
+| Compiler integration | `FfiTrustVerifier` gated on strict mode/metadata/overrides; zero overhead for ordinary code | Implemented/tested | `NveFfiTrustVerifier.*`, `TypeChecker.cpp` |
+| Platform qualification | Windows x64 `RelWithDebInfo` only; native Linux deferred; Debug unsupported by design | Qualified locally | `reports/nve-1.226-beta.md` |
