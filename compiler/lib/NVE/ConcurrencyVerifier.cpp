@@ -119,6 +119,14 @@ struct Frame {
   std::unordered_map<std::string, std::string> pointer_pointee;
   std::unordered_set<std::string> pointer_bindings;
   std::unordered_set<std::string> shared_locals;
+  // Async state-machine fields (accessed as `self.<field>` in a lowered
+  // coroutine resume body). Storage keys are per-invocation; pointer-typed
+  // fields carry the pointee key passed to a launch call.
+  std::unordered_map<std::string, std::string> self_fields;
+  std::unordered_set<std::string> self_pointer_fields;
+  std::unordered_map<std::string, std::string> self_pointer_pointee;
+  bool async_machine = false;
+  std::string self_machine_prefix;
 };
 
 struct Analysis {
@@ -459,6 +467,22 @@ struct ConcurrencyVerifier::Impl {
     return "";
   }
 
+  bool self_field_of(const Expr* expr, const Frame& f,
+                     std::string& field) const {
+    const auto* mem = dynamic_cast<const MemberAccessExpr*>(expr);
+    if (mem == nullptr) return false;
+    const auto* base = dynamic_cast<const NameExpr*>(&mem->base());
+    if (base == nullptr || base->name() != "self") return false;
+    if (!f.async_machine &&
+        f.self_fields.count(mem->member()) == 0 &&
+        f.self_pointer_fields.count(mem->member()) == 0 &&
+        f.self_pointer_pointee.count(mem->member()) == 0) {
+      return false;
+    }
+    field = mem->member();
+    return true;
+  }
+
   std::string pointee_key_of_name(const Frame& f, const std::string& name) const {
     const auto pp = f.pointer_pointee.find(name);
     if (pp != f.pointer_pointee.end()) return pp->second;
@@ -484,6 +508,11 @@ struct ConcurrencyVerifier::Impl {
                 dynamic_cast<const NameExpr*>(&unary->operand())) {
           return pointee_key_of_name(f, name->name());
         }
+        std::string field;
+        if (self_field_of(&unary->operand(), f, field)) {
+          const auto it = f.self_pointer_pointee.find(field);
+          if (it != f.self_pointer_pointee.end()) return it->second;
+        }
         const std::string inner = storage_key(&unary->operand(), f);
         if (!inner.empty()) return "pointee:" + inner;
       }
@@ -505,6 +534,16 @@ struct ConcurrencyVerifier::Impl {
       return storage_key(&pr->operand(), f);
     }
     if (const auto* mem = dynamic_cast<const MemberAccessExpr*>(expr)) {
+      {
+        std::string field;
+        if (self_field_of(expr, f, field)) {
+          const auto it = f.self_fields.find(field);
+          if (it != f.self_fields.end()) return it->second;
+          if (f.async_machine) {
+            return "machine:" + f.self_machine_prefix + ":" + field;
+          }
+        }
+      }
       std::string base;
       if (const auto* base_name =
               dynamic_cast<const NameExpr*>(&mem->base())) {
@@ -560,6 +599,13 @@ struct ConcurrencyVerifier::Impl {
       if (f.pointer_bindings.count(name->name()) != 0 ||
           f.alias.count(name->name()) != 0) {
         return pointee_key_of_name(f, name->name());
+      }
+    }
+    {
+      std::string field;
+      if (self_field_of(expr, f, field)) {
+        const auto it = f.self_pointer_pointee.find(field);
+        if (it != f.self_pointer_pointee.end()) return it->second;
       }
     }
     const std::string key = storage_key(expr, f);
@@ -756,16 +802,44 @@ struct ConcurrencyVerifier::Impl {
     }
   }
 
+  std::string lock_key_for(const Expr* expr, const Frame& f) const {
+    if (expr == nullptr) return "";
+    std::string field;
+    if (self_field_of(expr, f, field)) {
+      const auto pointee = f.self_pointer_pointee.find(field);
+      if (pointee != f.self_pointer_pointee.end()) return pointee->second;
+      const auto storage = f.self_fields.find(field);
+      if (storage != f.self_fields.end()) return storage->second;
+    }
+    if (const auto* name = dynamic_cast<const NameExpr*>(expr)) {
+      const auto pp = f.pointer_pointee.find(name->name());
+      if (pp != f.pointer_pointee.end()) return pp->second;
+    }
+    if (const auto* unary = dynamic_cast<const UnaryExpr*>(expr)) {
+      if (unary->op() == UnaryOp::Dereference ||
+          unary->op() == UnaryOp::AddressOf) {
+        const std::string inner = lock_key_for(&unary->operand(), f);
+        if (!inner.empty()) return inner;
+      }
+    }
+    if (const auto* mem = dynamic_cast<const MemberAccessExpr*>(expr)) {
+      const std::string base = lock_key_for(&mem->base(), f);
+      if (!base.empty()) return base + "." + mem->member();
+    }
+    return lock_key_from_expr(expr);
+  }
+
   void handle_lock_acquire(const CallExpr& call, Frame& f, Analysis& ac,
                            bool exclusive, bool read_only, bool timed) {
     (void)timed;
     const std::string sym = call_sym(call);
     const std::string lock_key =
-        lock_key_from_expr(call.arguments().empty()
-                               ? nullptr
-                               : call.arguments()[0].get());
+        lock_key_for(call.arguments().empty()
+                         ? nullptr
+                         : call.arguments()[0].get(),
+                     f);
     const std::string key = lock_key.empty() && call.receiver() != nullptr
-                                ? lock_key_from_expr(call.receiver())
+                                ? lock_key_for(call.receiver(), f)
                                 : lock_key;
     if (key.empty()) {
       emit_unproven(call.location(),
@@ -809,11 +883,12 @@ struct ConcurrencyVerifier::Impl {
                            bool read_unlock) {
     const std::string sym = call_sym(call);
     const std::string lock_key =
-        lock_key_from_expr(call.arguments().empty()
-                               ? nullptr
-                               : call.arguments()[0].get());
+        lock_key_for(call.arguments().empty()
+                         ? nullptr
+                         : call.arguments()[0].get(),
+                     f);
     const std::string key = lock_key.empty() && call.receiver() != nullptr
-                                ? lock_key_from_expr(call.receiver())
+                                ? lock_key_for(call.receiver(), f)
                                 : lock_key;
     if (key.empty()) {
       emit_unproven(call.location(),
@@ -1019,14 +1094,134 @@ struct ConcurrencyVerifier::Impl {
     }
   }
 
-  void analyze_launch(const LaunchExpr& launch, Frame& f, Analysis& ac) {
+  const Program::AsyncLink* async_link_for(const FunctionDecl& fn,
+                                            const Program* program) const {
+    if (program == nullptr) return nullptr;
+    for (const auto& link : program->async_links()) {
+      if (link.function_name == fn.name()) return &link;
+    }
+    return nullptr;
+  }
+
+  const FunctionDecl* async_resume_function(const Program::AsyncLink& link,
+                                              const Program* program) const {
+    if (program == nullptr) return nullptr;
+    const std::string wanted = link.machine_name + "_resume";
+    for (const auto& candidate : program->functions()) {
+      if (candidate && candidate->name() == wanted && candidate->has_body() &&
+          !candidate->is_external()) {
+        return candidate.get();
+      }
+    }
+    return nullptr;
+  }
+
+  const ClassDecl* async_machine_class(const Program::AsyncLink& link,
+                                        const Program* program) const {
+    if (program == nullptr) return nullptr;
+    for (const auto& cls : program->classes()) {
+      if (cls && cls->name() == link.machine_name) return cls.get();
+    }
+    return nullptr;
+  }
+
+  Frame make_async_resume_frame(const FunctionDecl& resume_fn,
+                                const Program* program,
+                                const Program::AsyncLink& link,
+                                const std::string& ctx_id) {
+    Frame f;
+    f.fn = &resume_fn;
+    f.program = program;
+    f.fn_key = fn_key_of(resume_fn);
+    const auto shared_it = shared_locals_by_function.find(&resume_fn);
+    if (shared_it != shared_locals_by_function.end()) {
+      f.shared_locals = shared_it->second;
+    }
+    // The resume method receives `self` as a borrowed pointer to its machine.
+    f.pointer_bindings.insert("self");
+    f.async_machine = true;
+    f.self_machine_prefix = ctx_id;
+    const ClassDecl* machine = async_machine_class(link, program);
+    if (machine != nullptr) {
+      for (const auto& field : machine->fields()) {
+        f.self_fields[field.name] = "machine:" + ctx_id + ":" + field.name;
+        if (field.type.is_pointer()) {
+          f.self_pointer_fields.insert(field.name);
+          f.self_pointer_pointee[field.name] =
+              "machineptr:" + ctx_id + ":" + field.name;
+        }
+      }
+    }
+    return f;
+  }
+
+  void bind_async_launch_arguments(const FunctionDecl& original,
+                                   const CallExpr& spawn_call,
+                                   const Frame& caller, Frame& child) {
+    const auto& params = original.parameters();
+    const auto& args = spawn_call.arguments();
+    for (std::size_t i = 0; i < params.size(); ++i) {
+      const std::string& name = params[i].name;
+      if (name.empty() || child.self_pointer_fields.count(name) == 0) continue;
+      const Expr* arg = i < args.size() ? args[i].get() : nullptr;
+      if (arg == nullptr) continue;
+      const std::string target = address_target_key(arg, caller);
+      if (!target.empty()) {
+        child.self_pointer_pointee[name] = target;
+        continue;
+      }
+      if (const auto* arg_name = dynamic_cast<const NameExpr*>(arg)) {
+        if (caller.pointer_bindings.count(arg_name->name()) != 0 ||
+            caller.pointer_pointee.count(arg_name->name()) != 0) {
+          const std::string pointee =
+              pointee_key_of_name(caller, arg_name->name());
+          if (!pointee.empty()) child.self_pointer_pointee[name] = pointee;
+        }
+      }
+    }
+  }
+
+  void analyze_launch(const LaunchExpr& launch, Frame& f, Analysis& ac,
+                      const std::string* handle_name = nullptr) {
     const CallExpr& call = launch.call();
     for (const auto& arg : call.arguments()) {
       analyze_expr(arg.get(), f, ac, true);
     }
+    if (call.receiver() != nullptr) {
+      analyze_expr(call.receiver(), f, ac, true);
+    }
     const std::string child_ctx =
         new_context(ac.context, f.fn_key, launch.location(), contexts.size());
+    if (handle_name != nullptr && !handle_name->empty()) {
+      spawned_handles[f.fn_key + ":" + *handle_name] = child_ctx;
+    }
     const FunctionDecl* target = resolve_callee(call);
+    const Program* target_program =
+        target != nullptr && function_program.count(target) != 0
+            ? function_program[target]
+            : f.program;
+    const Program::AsyncLink* link =
+        target != nullptr ? async_link_for(*target, target_program) : nullptr;
+    if (link != nullptr) {
+      const FunctionDecl* resume = async_resume_function(*link, target_program);
+      if (target->has_body() && !target->is_external() && resume != nullptr) {
+        Analysis child_ac;
+        child_ac.context = child_ctx;
+        child_ac.depth = ac.depth + 1;
+        if (child_ac.depth > kMaxAnalysisDepth) return;
+        Frame child_frame =
+            make_async_resume_frame(*resume, target_program, *link, child_ctx);
+        bind_async_launch_arguments(*target, call, f, child_frame);
+        analyze_function_body(*resume, child_frame, child_ac);
+      } else {
+        emit_unproven(launch.location(),
+                      "launch target async state machine for '" +
+                          target->name() +
+                          "' is not modeled; concurrent access effects are "
+                          "unproven");
+      }
+      return;
+    }
     if (target != nullptr && target->has_body() && !target->is_external()) {
       Analysis child_ac;
       child_ac.context = child_ctx;
@@ -1306,6 +1501,17 @@ struct ConcurrencyVerifier::Impl {
       return;
     }
     if (const auto* aw = dynamic_cast<const AwaitExpr*>(expr)) {
+      if (const auto* name = dynamic_cast<const NameExpr*>(&aw->operand())) {
+        const auto it = spawned_handles.find(f.fn_key + ":" + name->name());
+        if (it != spawned_handles.end()) {
+          const auto ctx_it = contexts.find(it->second);
+          if (ctx_it != contexts.end() &&
+              ctx_it->second.join_offset ==
+                  std::numeric_limits<std::size_t>::max()) {
+            ctx_it->second.join_offset = aw->location().offset;
+          }
+        }
+      }
       analyze_expr(&aw->operand(), f, ac, as_read);
       return;
     }
@@ -1359,6 +1565,13 @@ struct ConcurrencyVerifier::Impl {
         f.pointer_pointee[entry.first] = entry.second;
       }
     }
+    for (const auto& entry : a.self_pointer_pointee) {
+      const auto it = b.self_pointer_pointee.find(entry.first);
+      if (it != b.self_pointer_pointee.end() &&
+          it->second == entry.second) {
+        f.self_pointer_pointee[entry.first] = entry.second;
+      }
+    }
   }
 
   void analyze_stmt(const Stmt* stmt, Frame& f, Analysis& ac) {
@@ -1375,6 +1588,11 @@ struct ConcurrencyVerifier::Impl {
           analyze_spawn(*call, f, ac, &handle);
           return;
         }
+      }
+      if (const auto* launch =
+              dynamic_cast<const LaunchExpr*>(&var->initializer())) {
+        analyze_launch(*launch, f, ac, &handle);
+        return;
       }
       analyze_expr(&var->initializer(), f, ac, true);
       const bool pointer_decl =
@@ -1456,6 +1674,15 @@ struct ConcurrencyVerifier::Impl {
             f.pointer_pointee[target_name->name()] = target;
           } else {
             f.pointer_pointee.erase(target_name->name());
+          }
+        }
+      } else {
+        std::string field;
+        if (self_field_of(&assign->target(), f, field) &&
+            f.self_pointer_fields.count(field) != 0) {
+          const std::string target = address_target_key(&assign->value(), f);
+          if (!target.empty()) {
+            f.self_pointer_pointee[field] = target;
           }
         }
       }
@@ -1658,6 +1885,18 @@ struct ConcurrencyVerifier::Impl {
     if (context_is_ancestor(b.context, a.context)) {
       return parent_child_overlap(b.context, a.context, b);
     }
+    // Two sibling tasks whose lifetimes are separated by an await/join do not
+    // overlap.
+    const auto ia = contexts.find(a.context);
+    const auto ib = contexts.find(b.context);
+    if (ia != contexts.end() && ib != contexts.end() &&
+        ia->second.spawner_fn_key == ib->second.spawner_fn_key &&
+        ia->second.file == ib->second.file) {
+      if (ia->second.join_offset <= ib->second.spawn_offset ||
+          ib->second.join_offset <= ia->second.spawn_offset) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -1850,10 +2089,27 @@ struct ConcurrencyVerifier::Impl {
     for (const FunctionDecl* fn : roots) {
       const Program* program =
           function_program.count(fn) != 0 ? function_program[fn] : nullptr;
-      Frame frame = make_root_frame(*fn, program);
+      const Program::AsyncLink* link = async_link_for(*fn, program);
+      Frame frame;
+      const FunctionDecl* body_fn = fn;
+      if (link != nullptr) {
+        const FunctionDecl* resume = async_resume_function(*link, program);
+        if (resume == nullptr) {
+          emit_unproven(fn->location(),
+                        "async state machine for '" + fn->name() +
+                            "' is not modeled under @concurrency; shared-state "
+                            "accesses are unproven");
+          ++functions_analyzed;
+          continue;
+        }
+        frame = make_async_resume_frame(*resume, program, *link, "root");
+        body_fn = resume;
+      } else {
+        frame = make_root_frame(*fn, program);
+      }
       Analysis ac;
       ac.context = "root";
-      analyze_function_body(*fn, frame, ac);
+      analyze_function_body(*body_fn, frame, ac);
       if (!ac.held_excl.empty() || !ac.held_read.empty()) {
         emit_unproven(fn->location(),
                       "function '" + fn->name() +
