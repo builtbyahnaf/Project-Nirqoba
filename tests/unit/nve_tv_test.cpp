@@ -1430,3 +1430,209 @@ TEST(NveTVChain, DuplicateDependenciesAndUnrelatedBundlesAreHandled) {
   ASSERT_TRUE(propagated.detail.find("dependency " + sha_of(weak)) !=
               std::string::npos);
 }
+
+namespace {
+
+void put16le(std::string& bytes, std::size_t off, std::uint16_t value) {
+  if (bytes.size() < off + 2) bytes.resize(off + 2, '\0');
+  bytes[off] = static_cast<char>(value & 0xff);
+  bytes[off + 1] = static_cast<char>((value >> 8) & 0xff);
+}
+
+void put32le(std::string& bytes, std::size_t off, std::uint32_t value) {
+  if (bytes.size() < off + 4) bytes.resize(off + 4, '\0');
+  bytes[off] = static_cast<char>(value & 0xff);
+  bytes[off + 1] = static_cast<char>((value >> 8) & 0xff);
+  bytes[off + 2] = static_cast<char>((value >> 16) & 0xff);
+  bytes[off + 3] = static_cast<char>((value >> 24) & 0xff);
+}
+
+std::string make_coff_header(std::uint16_t machine, std::uint16_t sections,
+                             std::uint32_t sym_ptr, std::uint32_t sym_count,
+                             std::uint16_t opt_size = 0) {
+  std::string bytes(20, '\0');
+  put16le(bytes, 0, machine);
+  put16le(bytes, 2, sections);
+  put32le(bytes, 8, sym_ptr);
+  put32le(bytes, 12, sym_count);
+  put16le(bytes, 16, opt_size);
+  return bytes;
+}
+
+void add_coff_symbol(std::string& bytes, std::size_t entry_off,
+                     const char* name, std::int16_t section,
+                     unsigned char storage_class, unsigned char aux = 0) {
+  for (std::size_t i = 0; i < 8 && name[i] != '\0'; ++i)
+    bytes[entry_off + i] = name[i];
+  put16le(bytes, entry_off + 12, static_cast<std::uint16_t>(section));
+  bytes[entry_off + 16] = static_cast<char>(storage_class);
+  bytes[entry_off + 17] = static_cast<char>(aux);
+}
+
+std::string make_pe_image() {
+  const std::size_t pe_off = 64;
+  const std::size_t opt_off = pe_off + 24;
+  const std::size_t sections_off = opt_off + 112;
+  std::string bytes(sections_off + 40, '\0');
+  bytes[0] = 'M';
+  bytes[1] = 'Z';
+  put32le(bytes, 0x3c, static_cast<std::uint32_t>(pe_off));
+  bytes[pe_off] = 'P';
+  bytes[pe_off + 1] = 'E';
+  put16le(bytes, pe_off + 4, 0x8664);  // machine
+  put16le(bytes, pe_off + 6, 1);       // section count
+  put16le(bytes, pe_off + 20, 112);    // optional header size
+  put16le(bytes, opt_off, 0x20b);      // PE32+
+  put32le(bytes, opt_off + 16, 0x1000);  // entry RVA
+  put32le(bytes, sections_off + 8, 0x100);   // virtual size
+  put32le(bytes, sections_off + 12, 0x1000); // virtual address
+  put32le(bytes, sections_off + 36, 0x60000020);  // executable code
+  return bytes;
+}
+
+}  // namespace
+
+TEST(NveTVArtifacts, ParsesMinimalCoffSectionsSymbolsAndMarkers) {
+  TVLimits limits;
+  ParsedArtifact parsed;
+
+  std::string base_coff = make_coff_header(0x8664, 0, 0, 0);
+  ASSERT_TRUE(parse_artifact(ArtifactKind::Object, base_coff, limits, parsed));
+  ASSERT_TRUE(parsed.well_formed);
+  ASSERT_TRUE(parsed.supported);
+  ASSERT_EQ(parsed.summary.machine, 0x8664);
+  ASSERT_TRUE(parsed.summary.defined_symbols.empty());
+  ASSERT_TRUE(parsed.summary.undefined_symbols.empty());
+  ASSERT_TRUE(parsed.summary.guard_markers.empty());
+
+  // Guard metadata marker embedded in raw object bytes is extracted.
+  std::string with_marker = base_coff;
+  with_marker.append("kind=runtime condition=x");
+  with_marker.push_back('\0');
+  ASSERT_TRUE(parse_artifact(ArtifactKind::Object, with_marker, limits, parsed));
+  ASSERT_EQ(parsed.summary.guard_markers.size(), 1u);
+  ASSERT_TRUE(parsed.summary.guard_markers[0] == "kind=runtime condition=x");
+
+  // Too small / implausible section count / out-of-bounds section table.
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Object, std::string(19, '\0'),
+                              limits, parsed));
+  ASSERT_FALSE(parsed.well_formed);
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Object,
+                              make_coff_header(0x8664, 4097, 0, 0), limits,
+                              parsed));
+  ASSERT_FALSE(parsed.well_formed);
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Object,
+                              make_coff_header(0x8664, 1, 0, 0), limits,
+                              parsed));
+  ASSERT_FALSE(parsed.well_formed);
+
+  // A section whose raw payload lies out of bounds is rejected.
+  std::string bad_section = make_coff_header(0x8664, 1, 0, 0);
+  bad_section.resize(60, '\0');
+  put32le(bad_section, 20 + 16, 16);   // raw size
+  put32le(bad_section, 20 + 20, 500);  // raw pointer beyond file
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Object, bad_section, limits,
+                              parsed));
+  ASSERT_FALSE(parsed.well_formed);
+  // Fixing the pointer inside the file yields a well-formed object.
+  put32le(bad_section, 20 + 20, 60);
+  bad_section.resize(76, '\0');
+  ASSERT_TRUE(parse_artifact(ArtifactKind::Object, bad_section, limits,
+                             parsed));
+  ASSERT_TRUE(parsed.well_formed);
+
+  // One defined external symbol and one undefined reference.
+  std::string sym_coff = make_coff_header(0x8664, 0, 20, 2);
+  sym_coff.resize(20 + 2 * 18, '\0');
+  add_coff_symbol(sym_coff, 20, "main", 1, 2);
+  add_coff_symbol(sym_coff, 38, "guard", 0, 2);
+  put32le(sym_coff, 20 + 2 * 18, 4);  // empty string table
+  ASSERT_TRUE(parse_artifact(ArtifactKind::Object, sym_coff, limits, parsed));
+  ASSERT_TRUE(parsed.well_formed);
+  ASSERT_EQ(parsed.summary.defined_symbols.count("main"), 1u);
+  ASSERT_EQ(parsed.summary.undefined_symbols.count("guard"), 1u);
+  ASSERT_EQ(parsed.summary.defined_symbols.size(), 1u);
+
+  // Auxiliary records that overflow the symbol count fail closed, and the
+  // symbol-count cap is reported as a resource limit rather than malformed.
+  std::string aux_bad = make_coff_header(0x8664, 0, 20, 1);
+  aux_bad.resize(20 + 18, '\0');
+  add_coff_symbol(aux_bad, 20, "main", 1, 2, 3);
+  put32le(aux_bad, 20 + 18, 4);
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Object, aux_bad, limits, parsed));
+  ASSERT_FALSE(parsed.well_formed);
+
+  TVLimits few_symbols;
+  few_symbols.max_symbols = 1;
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Object, sym_coff, few_symbols,
+                              parsed));
+  ASSERT_TRUE(parsed.resource_limit);
+}
+
+TEST(NveTVArtifacts, ParsesMinimalPeHeadersEntryAndRejectsCorruption) {
+  TVLimits limits;
+  ParsedArtifact parsed;
+
+  const std::string pe = make_pe_image();
+  ASSERT_TRUE(parse_artifact(ArtifactKind::Executable, pe, limits, parsed));
+  ASSERT_TRUE(parsed.well_formed);
+  ASSERT_EQ(parsed.summary.machine, 0x8664);
+  ASSERT_TRUE(parsed.summary.pe_entry_in_executable);
+
+  // Entry point outside any executable section is well-formed but flagged.
+  std::string bad_entry = pe;
+  put32le(bad_entry, 64 + 24 + 16, 0x2000);
+  ASSERT_TRUE(parse_artifact(ArtifactKind::Executable, bad_entry, limits,
+                             parsed));
+  ASSERT_TRUE(parsed.well_formed);
+  ASSERT_FALSE(parsed.summary.pe_entry_in_executable);
+
+  // A non-executable section containing the entry point does not count.
+  std::string non_exec = pe;
+  put32le(non_exec, 88 + 112 + 36, 0x40000040);
+  ASSERT_TRUE(parse_artifact(ArtifactKind::Executable, non_exec, limits,
+                             parsed));
+  ASSERT_TRUE(parsed.well_formed);
+  ASSERT_FALSE(parsed.summary.pe_entry_in_executable);
+
+  // Missing MZ/PE signature, non-PE32+ magic, zero sections, bad optional
+  // header size, and out-of-bounds raw section data all fail closed.
+  std::string no_mz = pe;
+  no_mz[0] = 'X';
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Executable, no_mz, limits, parsed));
+  ASSERT_FALSE(parsed.well_formed);
+
+  std::string no_sig = pe;
+  no_sig[64] = 'X';
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Executable, no_sig, limits,
+                              parsed));
+  ASSERT_FALSE(parsed.well_formed);
+
+  std::string pe32 = pe;
+  put16le(pe32, 88, 0x10b);
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Executable, pe32, limits, parsed));
+  ASSERT_FALSE(parsed.well_formed);
+
+  std::string no_sections = pe;
+  put16le(no_sections, 64 + 6, 0);
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Executable, no_sections, limits,
+                              parsed));
+  ASSERT_FALSE(parsed.well_formed);
+
+  std::string small_opt = pe;
+  put16le(small_opt, 64 + 20, 100);
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Executable, small_opt, limits,
+                              parsed));
+  ASSERT_FALSE(parsed.well_formed);
+
+  std::string raw_oob = pe;
+  put32le(raw_oob, 200 + 16, 16);   // raw size
+  put32le(raw_oob, 200 + 20, 500);  // raw pointer
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Executable, raw_oob, limits,
+                              parsed));
+  ASSERT_FALSE(parsed.well_formed);
+
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Executable, pe.substr(0, 63),
+                              limits, parsed));
+  ASSERT_FALSE(parsed.well_formed);
+}
