@@ -72,3 +72,8 @@ Supported `mode` values:
 - `build`: Compiles `main.nrqba` with given `args` (e.g. `--emit=mlir` or `--emit=obj`).
 - `check`: Runs `nirqoba check main.nrqba`.
 - `raw`: Invokes `nirqoba` directly with arbitrary `args`.
+
+## Standalone NVE Phase 12 suite
+
+- `tests/dep/run_dep_tests.py`: Runs `run_dep_cli_tests.py` and
+  `run_dep_adversarial_tests.py` against `nirqoba-dep-check`.
