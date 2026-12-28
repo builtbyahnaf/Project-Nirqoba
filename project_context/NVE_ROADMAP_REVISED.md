@@ -1009,6 +1009,41 @@ Distinguish static proofs, dynamic detection, testing, and environmental assumpt
 
 Do not advertise a property as guaranteed simply because the compiler has a detector for some of its failure cases.
 
+### 14.6 Implementation status (`1.221-beta`)
+
+Phase 11 concurrency, termination, timing and constant-time verification is
+implemented and qualified on Windows x64 `RelWithDebInfo`:
+
+- `docs/nve/ADVANCED_GUARANTEES_DESIGN.md` defines the opt-in model,
+  epistemic categories, supported constructs, assumptions and explicit
+  non-claims; `docs/nve/SEMANTICS.md` records the obligation semantics and
+  `docs/nve/THREAT_MODEL.md` records threats and limits.
+- `ConcurrencyVerifier` models spawned closures/direct targets, `launch`
+  and async state machines, frame-aware pointer/shared aliases and ownership
+  transfer, modeled mutex/rwlock/semaphore/condvar synchronization, atomic
+  operations with memory-order validation, and an interprocedural lock-order
+  graph checked against `@lock_order`.
+- `ProgressVerifier` attempts structural termination for counted/induction
+  loops and decreasing direct recursion, reuses Phase 8.4 `@budget`,
+  `@deadline` and `@lock_order`, checks `@liveness("prop")` for untimed
+  blocking waits, classifies non-blocking sync/atomic management operations as
+  modeled builtins, and checks constant sleeps/timeouts against deadlines.
+- `ConstantTimeVerifier` performs context-sensitive taint tracking from
+  Phase 8.2 `secret.classify`, clearing at `declassify`/`redact`/
+  `require_public`, and detects secret-dependent control flow, indexing,
+  loop bounds and timing-sensitive sinks while reporting variable-latency
+  arithmetic, unknown/external/indirect calls, async state machines and
+  recursion as unproven.
+- Frontend support adds `@concurrency`, `@terminates`,
+  `@liveness("prop")` and `@constant_time`, with diagnostics
+  `NRQ3065`-`NRQ3067` and advisories `NRQ4113`-`NRQ4115`; the
+  unified Sema pipeline runs the verifiers after Phase 8.4 in the order
+  provenance, memory, resource, concurrency, progress, constant-time.
+- Evidence: 62 Phase 11 unit tests (20 concurrency, 22 progress, 20
+  constant-time), 35/35 filtered integration fixtures (14 positive, 19
+  negative, 2 policy-precedence project fixtures), and full regression
+  results in `reports/nve-1.221-beta.md`.
+
 # 15. Phase 12: FFI, dependencies, and ecosystem trust
 
 **Objective:** Extend NVE guarantees across real-world software boundaries.
