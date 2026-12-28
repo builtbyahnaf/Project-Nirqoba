@@ -1,0 +1,14 @@
+@budget("recursion", 16)
+module main;
+
+@budget("recursion", 16)
+int function sum_to(int n) {
+    if (n <= 0) {
+        return 0;
+    }
+    return n + sum_to(n - 1);
+}
+
+int function main() {
+    return sum_to(4) - 10;
+}
