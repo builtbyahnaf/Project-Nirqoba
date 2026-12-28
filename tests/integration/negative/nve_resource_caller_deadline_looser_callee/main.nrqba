@@ -1,0 +1,15 @@
+module main;
+
+@deadline(200)
+int function callee() {
+    return 0;
+}
+
+@deadline(50)
+int function caller() {
+    return callee();
+}
+
+int function main() {
+    return caller();
+}
