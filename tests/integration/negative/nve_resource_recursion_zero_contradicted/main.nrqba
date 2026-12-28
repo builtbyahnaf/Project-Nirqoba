@@ -1,0 +1,13 @@
+module main;
+
+@budget("recursion", 0)
+int function countdown(int n) {
+    if (n <= 0) {
+        return 0;
+    }
+    return countdown(n - 1);
+}
+
+int function main() {
+    return countdown(3);
+}

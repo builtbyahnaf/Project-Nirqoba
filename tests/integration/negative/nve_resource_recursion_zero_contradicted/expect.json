@@ -1,0 +1,10 @@
+{
+  "mode": "check",
+  "args": [],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3064",
+  "expect_stderr_contains": [
+    "error[NRQ3064]",
+    "recursive function 'countdown' contradicts @budget(\"recursion\", 0)"
+  ]
+}
