@@ -1813,3 +1813,72 @@ TEST(NveTVArtifacts, ParsesLlvmMetadataCallingConventionsAndUnsupportedForms) {
   ASSERT_FALSE(bad_manifest.well_formed);
   ASSERT_TRUE(bad_manifest.error.find("manifest") != std::string::npos);
 }
+
+TEST(NveTVGenerator, BindsSortedDependencyDigestsAndRespectsExactLimits) {
+  TVGeneratorInput input;
+  input.transformation = TransformationKind::TirToMlir;
+  input.spec_id = "phase10-unit";
+  input.spec_sha256 = std::string(64, 'a');
+  input.producer_kind = "unit-test";
+  input.input_bytes = kTirMain;
+  input.output_bytes = kMlirMain;
+  input.dependency_bundle_bytes = {"dep-b", "dep-a", "dep-b"};
+
+  TVGeneratorResult first = generate_bundle(input);
+  ASSERT_TRUE(first.status == Status::Proven);
+  ASSERT_TRUE(first.error.empty());
+  TVGeneratorResult second = generate_bundle(input);
+  ASSERT_TRUE(second.status == Status::Proven);
+  ASSERT_EQ(first.bundle_bytes, second.bundle_bytes);
+
+  TVBundle parsed;
+  std::string error;
+  ASSERT_TRUE(deserialize_bundle(first.bundle_bytes, parsed, TVLimits{},
+                                 error) == Status::Proven);
+  ASSERT_EQ(parsed.dependencies.size(), 2u);
+  const std::string dep_a = sha_of("dep-a");
+  const std::string dep_b = sha_of("dep-b");
+  ASSERT_TRUE(parsed.dependencies[0] == (dep_a < dep_b ? dep_a : dep_b));
+  ASSERT_TRUE(parsed.dependencies[1] == (dep_a < dep_b ? dep_b : dep_a));
+
+  // Artifact descriptors bind the exact input and output bytes.
+  ASSERT_TRUE(parsed.input.kind == ArtifactKind::Tir);
+  ASSERT_TRUE(parsed.input.sha256 == sha_of(kTirMain));
+  ASSERT_EQ(parsed.input.size, std::string(kTirMain).size());
+  ASSERT_TRUE(parsed.output.kind == ArtifactKind::Mlir);
+  ASSERT_TRUE(parsed.output.sha256 == sha_of(kMlirMain));
+  ASSERT_EQ(parsed.output.size, std::string(kMlirMain).size());
+
+  // Exact bundle-size boundary: exact passes, one byte less is a limit hit.
+  TVGeneratorInput exact = input;
+  const std::size_t exact_size = first.bundle_bytes.size();
+  exact.limits.max_bundle_bytes = exact_size;
+  ASSERT_TRUE(generate_bundle(exact).status == Status::Proven);
+  exact.limits.max_bundle_bytes = exact_size - 1;
+  ASSERT_TRUE(generate_bundle(exact).status == Status::ResourceLimit);
+
+  // Field length limits are enforced at the documented boundaries.
+  TVGeneratorInput long_spec = input;
+  long_spec.spec_id = std::string(512, 's');
+  ASSERT_TRUE(generate_bundle(long_spec).status == Status::Proven);
+  long_spec.spec_id = std::string(513, 's');
+  ASSERT_TRUE(generate_bundle(long_spec).status ==
+              Status::InvalidCertificate);
+
+  TVGeneratorInput long_producer = input;
+  long_producer.producer_kind = std::string(128, 'p');
+  ASSERT_TRUE(generate_bundle(long_producer).status == Status::Proven);
+  long_producer.producer_kind = std::string(129, 'p');
+  ASSERT_TRUE(generate_bundle(long_producer).status ==
+              Status::InvalidCertificate);
+
+  // Artifacts at max_artifact_bytes pass; one byte less fails with a limit.
+  TVGeneratorInput artifact_bound = input;
+  artifact_bound.dependency_bundle_bytes.clear();
+  const std::size_t largest = std::string(kMlirMain).size();
+  artifact_bound.limits.max_artifact_bytes = largest;
+  ASSERT_TRUE(generate_bundle(artifact_bound).status == Status::Proven);
+  artifact_bound.limits.max_artifact_bytes = largest - 1;
+  ASSERT_TRUE(generate_bundle(artifact_bound).status ==
+              Status::ResourceLimit);
+}
