@@ -1,0 +1,8 @@
+import secret;
+import time;
+@constant_time
+int function main() {
+    int i = classify(2);
+    time.sleep_ms(i as int32);
+    return 0;
+}

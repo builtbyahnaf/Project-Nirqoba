@@ -1,0 +1,7 @@
+import secret;
+@constant_time
+int function main() {
+    int i = classify(2);
+    int q = 100 / i;
+    return q;
+}

@@ -1,0 +1,9 @@
+import secret;
+@constant_time
+int function main() {
+    int d = classify(2);
+    with_timeout(d + 1) {
+        print("x");
+    }
+    return 0;
+}

@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "warning[NRQ4115]",
+    "async function 'leaky'"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "NRQ3067"
+  ]
+}

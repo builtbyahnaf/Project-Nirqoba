@@ -1,0 +1,8 @@
+import secret;
+@constant_time
+int function main() {
+    int i = classify(2);
+    int p = declassify(i);
+    if (p > 0) { return 1; }
+    return 0;
+}

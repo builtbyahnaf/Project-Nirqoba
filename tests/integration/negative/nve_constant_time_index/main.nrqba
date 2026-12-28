@@ -1,0 +1,7 @@
+import secret;
+@constant_time
+int function main() {
+    var int[4] values = [1, 2, 3, 4];
+    int i = classify(2);
+    return values[i];
+}

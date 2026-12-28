@@ -1,0 +1,8 @@
+import secret;
+
+@constant_time
+int function main() {
+    int x = classify(7);
+    int y = x + 1;
+    return y;
+}
