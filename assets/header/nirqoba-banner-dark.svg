@@ -96,7 +96,7 @@
       <g transform="translate(446 0)"><g class="ltr" style="animation-delay:0.66s"><g clip-path="url(#cap)" fill="none" stroke="#FDFDFE" stroke-width="4" stroke-linecap="butt"><path d="M33.5 -5L1.1 76M32.5 -5L64.9 76" stroke-width="5"/></g></g></g>
   </g>
   <g class="t1"><text x="96" y="312" font-size="23" font-weight="300" fill="#EEF0F8" fill-opacity="0.78">A modern programming language built for</text></g>
-  <g class="t2"><text x="96" y="342" font-size="23" font-weight="300" fill="#EEF0F8" fill-opacity="0.78">computation, creativity, and control.</text></g>
+  <g class="t2"><text x="96" y="342" font-size="23" font-weight="300" fill="#EEF0F8" fill-opacity="0.78">computation, safety, creativity, and control.</text></g>
   <g class="feat" style="animation-delay:1.25s"><rect x="96" y="387" width="6" height="6" rx="1" transform="rotate(45 99 390)" fill="#62B6FF"/><text x="114" y="396" font-size="14.5" font-weight="500" fill="#FDFDFE">Compiler Directed Memory Management</text></g>
   <g class="feat" style="animation-delay:1.37s"><rect x="436" y="387" width="6" height="6" rx="1" transform="rotate(45 439 390)" fill="#62B6FF"/><text x="454" y="396" font-size="14.5" font-weight="500" fill="#FDFDFE">Ownership by Default, GC by Choice</text></g>
   <g class="feat" style="animation-delay:1.49s"><rect x="96" y="421" width="6" height="6" rx="1" transform="rotate(45 99 424)" fill="#62B6FF"/><text x="114" y="430" font-size="14.5" font-weight="500" fill="#FDFDFE">Escape Analysis and Stack Promotion</text></g>
