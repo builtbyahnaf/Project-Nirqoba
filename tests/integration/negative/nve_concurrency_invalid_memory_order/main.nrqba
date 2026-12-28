@@ -1,0 +1,6 @@
+@concurrency
+int function main() {
+    var int x = 0;
+    atomic.fetch_add(&x, 1, 9);
+    return x;
+}

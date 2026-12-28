@@ -1,0 +1,13 @@
+@lock_order("a", "b")
+@concurrency
+int function main() {
+    let a = mutex.create();
+    let b = mutex.create();
+    mutex.lock(a);
+    mutex.lock(b);
+    mutex.unlock(b);
+    mutex.unlock(a);
+    mutex.destroy(a);
+    mutex.destroy(b);
+    return 0;
+}

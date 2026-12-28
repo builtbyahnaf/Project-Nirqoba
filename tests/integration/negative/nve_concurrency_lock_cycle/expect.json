@@ -1,0 +1,9 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3065",
+  "expect_stderr_contains": [
+    "error[NRQ3065]",
+    "lock-order cycle"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "mode": "check",
+  "args": ["--nve-policy=enforce"],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3065",
+  "expect_stderr_contains": [
+    "error[NRQ3065]",
+    "still held"
+  ],
+  "expect_stderr_not_contains": [
+    "warning[NRQ4113]"
+  ]
+}

@@ -1,0 +1,28 @@
+void function ab() {
+    let a = mutex.create();
+    let b = mutex.create();
+    mutex.lock(a);
+    mutex.lock(b);
+    mutex.unlock(b);
+    mutex.unlock(a);
+    mutex.destroy(a);
+    mutex.destroy(b);
+}
+
+void function ba() {
+    let a = mutex.create();
+    let b = mutex.create();
+    mutex.lock(b);
+    mutex.lock(a);
+    mutex.unlock(a);
+    mutex.unlock(b);
+    mutex.destroy(a);
+    mutex.destroy(b);
+}
+
+@concurrency
+int function main() {
+    ab();
+    ba();
+    return 0;
+}

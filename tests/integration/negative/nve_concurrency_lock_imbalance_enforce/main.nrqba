@@ -1,0 +1,6 @@
+@concurrency
+int function main() {
+    let ptr byte lock = mutex.create();
+    mutex.lock(lock);
+    return 0;
+}
