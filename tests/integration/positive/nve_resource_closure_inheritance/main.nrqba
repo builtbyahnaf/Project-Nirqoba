@@ -1,0 +1,14 @@
+@budget("stack", 128)
+module main;
+
+@budget("stack", 64)
+int function run_with_closure(int base) {
+    let add_one = fn (int x) -> int {
+        return x + 1;
+    };
+    return add_one(base);
+}
+
+int function main() {
+    return run_with_closure(4) - 5;
+}
