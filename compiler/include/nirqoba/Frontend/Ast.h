@@ -2,6 +2,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -1695,6 +1696,24 @@ class StructDecl {
   std::vector<TypeBound> bounds_;
 };
 
+// NVE Phase 8.4 resource guarantee annotations.
+struct ResourceBudgetAnnotation {
+  std::string kind;  // "alloc", "heap", "stack", "exec", or "recursion"
+  std::uint64_t limit = 0;
+  bool has_limit = true;
+  SourceLocation location;
+};
+
+struct DeadlineAnnotation {
+  std::uint64_t budget_ms = 0;
+  SourceLocation location;
+};
+
+struct LockOrderAnnotation {
+  std::vector<std::string> locks;
+  SourceLocation location;
+};
+
 class FunctionDecl {
  public:
   FunctionDecl(Type return_type, std::string name, std::vector<Parameter> parameters,
@@ -1849,6 +1868,40 @@ class FunctionDecl {
   bool capability_exempt() const { return capability_exempt_; }
   void set_capability_exempt(bool exempt = true) { capability_exempt_ = exempt; }
 
+  // NVE Phase 8.4 resource guarantee annotations.
+  const std::vector<ResourceBudgetAnnotation>& resource_budgets() const {
+    return resource_budgets_;
+  }
+  void add_resource_budget(ResourceBudgetAnnotation budget) {
+    resource_budgets_.push_back(std::move(budget));
+  }
+  const DeadlineAnnotation& deadline_annotation() const {
+    return deadline_annotation_;
+  }
+  bool has_deadline_annotation() const { return has_deadline_annotation_; }
+  void set_deadline_annotation(DeadlineAnnotation deadline) {
+    deadline_annotation_ = std::move(deadline);
+    has_deadline_annotation_ = true;
+  }
+  const std::vector<LockOrderAnnotation>& lock_orders() const {
+    return lock_orders_;
+  }
+  bool has_lock_order_annotation() const { return !lock_orders_.empty(); }
+  void add_lock_order(LockOrderAnnotation order) {
+    lock_orders_.push_back(std::move(order));
+  }
+  bool has_resource_annotation() const {
+    return !resource_budgets_.empty() || has_deadline_annotation_ ||
+           !lock_orders_.empty();
+  }
+  void copy_resource_annotations_from(const FunctionDecl& other) {
+    if (!other.has_resource_annotation()) return;
+    resource_budgets_ = other.resource_budgets_;
+    deadline_annotation_ = other.deadline_annotation_;
+    has_deadline_annotation_ = other.has_deadline_annotation_;
+    lock_orders_ = other.lock_orders_;
+  }
+
  private:
   bool is_static_ = false;
   Type return_type_;
@@ -1878,6 +1931,10 @@ class FunctionDecl {
   bool has_requires_annotation_ = false;
   SourceLocation requires_location_;
   bool capability_exempt_ = false;
+  std::vector<ResourceBudgetAnnotation> resource_budgets_;
+  DeadlineAnnotation deadline_annotation_;
+  bool has_deadline_annotation_ = false;
+  std::vector<LockOrderAnnotation> lock_orders_;
 };
 
 // One enumerator of an `enum`: a name and either an explicit integer value
@@ -2293,12 +2350,46 @@ class Program {
   // not activate capability checking.
   bool uses_capability_token_api() const { return uses_capability_token_api_; }
   void set_uses_capability_token_api() { uses_capability_token_api_ = true; }
+  bool uses_resource_api() const { return uses_resource_api_; }
+  void set_uses_resource_api() { uses_resource_api_ = true; }
+
+  // NVE Phase 8.4 resource guarantee annotations.
+  const std::vector<ResourceBudgetAnnotation>& resource_budgets() const {
+    return resource_budgets_;
+  }
+  void add_resource_budget(ResourceBudgetAnnotation budget) {
+    resource_budgets_.push_back(std::move(budget));
+  }
+  const DeadlineAnnotation& deadline_annotation() const {
+    return deadline_annotation_;
+  }
+  bool has_deadline_annotation() const { return has_deadline_annotation_; }
+  void set_deadline_annotation(DeadlineAnnotation deadline) {
+    deadline_annotation_ = std::move(deadline);
+    has_deadline_annotation_ = true;
+  }
+  const std::vector<LockOrderAnnotation>& lock_orders() const {
+    return lock_orders_;
+  }
+  bool has_lock_order_annotation() const { return !lock_orders_.empty(); }
+  void add_lock_order(LockOrderAnnotation order) {
+    lock_orders_.push_back(std::move(order));
+  }
+  bool has_resource_annotation() const {
+    return !resource_budgets_.empty() || has_deadline_annotation_ ||
+           !lock_orders_.empty();
+  }
 
  private:
   std::vector<std::string> capability_ceiling_;
   bool has_capability_annotation_ = false;
   SourceLocation capability_location_;
   bool uses_capability_token_api_ = false;
+  bool uses_resource_api_ = false;
+  std::vector<ResourceBudgetAnnotation> resource_budgets_;
+  DeadlineAnnotation deadline_annotation_;
+  bool has_deadline_annotation_ = false;
+  std::vector<LockOrderAnnotation> lock_orders_;
 };
 
 // An anonymous function written where a value is expected:
