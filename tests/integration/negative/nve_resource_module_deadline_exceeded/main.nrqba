@@ -1,0 +1,11 @@
+@deadline(100)
+module main;
+
+@deadline(500)
+int function slow() {
+    return 0;
+}
+
+int function main() {
+    return slow();
+}
