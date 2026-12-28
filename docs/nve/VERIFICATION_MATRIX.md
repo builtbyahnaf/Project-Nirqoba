@@ -326,3 +326,21 @@ advisory warning suppression rows `1.195-beta`, secret-handling rows
 | Integration regression | Existing NVE integration behavior unchanged | Verified (targeted) | 381/381 `nve_` cases via `tests/run_tests.py` |
 | Unsupported areas | Aggregates/drop-heavy helper inventory, `fastcc`, generic/import constructs, dead-slot-clear helper isolation, missing Sema artifact | Explicitly unsupported/fail-closed | Design section 11; `Unsupported`/`Disproven` cases |
 | Platform qualification | Windows x64 `RelWithDebInfo` only | Qualified locally; Linux deferred, Debug unsupported | `reports/nve-1.217-beta.md` |
+
+## Phase 11 concurrency, termination and advanced guarantees (`1.221-beta`)
+
+### Concurrency verification rows
+
+| Area | Requirement | Status | Evidence |
+|---|---|---|---|
+| Annotations | `@concurrency` accepted on functions and modules; module declaration applies to non-external functions unless overridden | Implemented/tested | `Ast.h`, `Parser.cpp`, `NveParser.*`, `nve_concurrency_*` fixtures |
+| Concurrent contexts | `thread.spawn` closure/direct target, `launch`/`launch_io`, async/worker calls and `task_scope` compared with enclosing context | Implemented/tested | `ConcurrencyVerifier.cpp`, `NveConcurrency.*`, positive/negative fixtures |
+| Async state machines | Generated resume/step/drop helpers skipped; resume bodies analyzed with per-invocation field keys; `await` ends the current invocation interval and joins sibling launches | Implemented/tested | `ConcurrencyVerifier.cpp`, `NveConcurrency.*`, `nve_concurrency_atomic_async`, `nve_concurrency_async_data_race` |
+| Shared-state races | Conflicting accesses by overlapping contexts with at least one write detected even through pointer/shared aliases, address-taken locals, captures and interprocedural frame keys | Implemented/tested | `ConcurrencyVerifier.cpp`, `NveConcurrency.*`, `nve_concurrency_async_data_race` |
+| Ownership and aliasing | Exclusive ownership transfer does not create a race; escaped pointers/shared references and dynamic keys are unproven | Implemented/tested | `ConcurrencyVerifier.cpp`, `NveConcurrency.*` |
+| Locks and invariants | Mutex, rwlock and semaphore acquisitions protect modeled shared accesses; read locks protect read/read pairs; lock release is tracked | Implemented/tested | `ConcurrencyVerifier.cpp`, `NveConcurrency.*` |
+| Lock order and deadlock | Interprocedural acquisition graph plus `@lock_order` checked for cycles; inversion and callee reversal detected | Implemented/tested | `NveConcurrency.*`, `nve_concurrency_lock_cycle`, `nve_concurrency_lock_order_inversion` |
+| Lock imbalance and incomplete graph | Function exiting with modeled lock held, dynamic lock keys and unsupported synchronization are unproven (`NRQ4113`/`NRQ3065` enforce), never deadlock-free | Implemented/tested | `NveConcurrency.*`, `nve_concurrency_lock_imbalance_advisory`, `nve_concurrency_lock_imbalance_enforce` |
+| Atomics and memory order | Modeled `atomic.*` operations race-free among themselves; mixed atomic/non-atomic access detected; constant orders validated in `0..5`; `compare_exchange` failure-order rules enforced | Implemented/tested | `ConcurrencyVerifier.cpp`, `NveConcurrency.*`, `nve_concurrency_invalid_memory_order` |
+| Unknown/external/unsupported | Unknown or indirect calls during concurrency, unmodeled spawn targets, non-constant memory order, unsupported atomic operations and dynamic lock keys are unproven, never silently proven | Implemented/tested | `NveConcurrency.*`, advisory and enforce fixtures |
+| Diagnostics | Contradictions `NRQ3065`; unproven advisory `NRQ4113` (High security catalog) promoted to error under `enforce` | Implemented/tested | `Diagnostic.h`, `DiagnosticEngine.cpp`, unit and integration fixtures |
