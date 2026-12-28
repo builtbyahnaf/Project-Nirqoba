@@ -1,0 +1,10 @@
+module main;
+
+@lock_order("a", "a")
+int function bad() {
+    return 0;
+}
+
+int function main() {
+    return bad();
+}
