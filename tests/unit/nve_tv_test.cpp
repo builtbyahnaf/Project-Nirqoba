@@ -1368,3 +1368,65 @@ TEST(NveTVReport, EscapesFieldsAndNeverTrustsProducer) {
   ASSERT_EQ(report.format_text(), text);
   ASSERT_EQ(report.format_json(), json);
 }
+
+// ---------------------------------------------------------------------------
+// Dependency chains and supplied-bundle handling.
+// ---------------------------------------------------------------------------
+
+TEST(NveTVChain, DuplicateDependenciesAndUnrelatedBundlesAreHandled) {
+  const std::string b1 =
+      serialize_bundle(make_ast_tir_bundle(kAstMain, kTirMain));
+  const std::string b1_sha = sha_of(b1);
+  TVBundle second = make_tir_mlir_bundle(kTirMain, kMlirMain);
+  second.dependencies = {b1_sha};
+  const std::string b2 = serialize_bundle(second);
+  const std::vector<std::string> artifacts = {kAstMain, kTirMain, kMlirMain};
+
+  // Supplying the same dependency bundle twice is deduplicated.
+  TVReport duplicate = check_with(b2, artifacts, {b1, b1});
+  ASSERT_TRUE(duplicate.status == Status::Proven);
+  ASSERT_EQ(duplicate.dependencies_used.size(), 1u);
+  ASSERT_TRUE(duplicate.dependencies_used[0] == b1_sha);
+
+  // An unrelated bundle that is never referenced is ignored.
+  const std::string unrelated =
+      serialize_bundle(make_ast_tir_bundle("x", "y"));
+  TVReport ignored = check_with(b2, artifacts, {b1, unrelated});
+  ASSERT_TRUE(ignored.status == Status::Proven);
+  ASSERT_EQ(ignored.dependencies_used.size(), 1u);
+
+  // Supplying arbitrary bytes as an unreferenced dependency is harmless.
+  TVReport garbage = check_with(b2, artifacts, {b1, "not a bundle"});
+  ASSERT_TRUE(garbage.status == Status::Proven);
+
+  // Missing artifacts for a dependency surface as Unproven and list the
+  // unresolved artifact digest; the dependency is still recorded as used.
+  TVReport missing_child = check_with(b2, {kTirMain, kMlirMain}, {b1});
+  ASSERT_TRUE(missing_child.status == Status::Unproven);
+  ASSERT_EQ(missing_child.dependencies_used.size(), 1u);
+  bool artifact_unresolved = false;
+  for (const std::string& item : missing_child.unresolved) {
+    if (item == "artifact:" + sha_of(kAstMain)) artifact_unresolved = true;
+  }
+  ASSERT_TRUE(artifact_unresolved);
+  ASSERT_TRUE(missing_child.detail.find("missing artifact") !=
+              std::string::npos);
+  ASSERT_TRUE(missing_child.detail.find("Unproven") != std::string::npos);
+
+  // A dependency whose own evidence is invalid makes the parent invalid too.
+  // Drop a mandatory check from the child and fix its footer so the child is
+  // self-consistent but weak, then point the parent at the weakened child.
+  std::string weak = b1;
+  const std::string count_line = "required_check_count=5";
+  const std::string drop_line = "required_check=module-qualification\n";
+  weak.replace(weak.find(count_line), count_line.size(),
+               "required_check_count=4");
+  weak.erase(weak.find(drop_line), drop_line.size());
+  weak = resign(weak);
+  TVBundle parent = make_tir_mlir_bundle(kTirMain, kMlirMain);
+  parent.dependencies = {sha_of(weak)};
+  TVReport propagated = check_with(serialize_bundle(parent), artifacts, {weak});
+  ASSERT_TRUE(propagated.status == Status::InvalidCertificate);
+  ASSERT_TRUE(propagated.detail.find("dependency " + sha_of(weak)) !=
+              std::string::npos);
+}
