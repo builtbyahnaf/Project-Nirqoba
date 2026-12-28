@@ -188,13 +188,16 @@ bool run_malformed_benchmarks() {
 
     // Non-canonical percent-encoding is rejected fail-closed.
     Proposition bad_prop;
-    error.clear();
-    const bool bad_rejected =
-        !deserialize_proposition("(Var a%2Db)", bad_prop, 64, error);
-    if (!bad_rejected) {
-        ok = false;
-    }
-    std::cout << "noncanonical_percent_escape,10,0,"
+    bool bad_rejected = false;
+    elapsed_us = average_microseconds(100, [&] {
+        error.clear();
+        bad_rejected = !deserialize_proposition("(Var a%2Db)", bad_prop, 64, error);
+        if (!bad_rejected) {
+            ok = false;
+        }
+    });
+    std::cout << "noncanonical_percent_escape,10," << std::fixed
+              << std::setprecision(1) << elapsed_us << ","
               << (bad_rejected ? "InvalidCertificate(rejected)" : "UNEXPECTED")
               << "\n";
     return ok;
@@ -277,17 +280,27 @@ bool run_dependency_cache_benchmarks() {
               << std::setprecision(1) << lookup_us / static_cast<double>(kNodes)
               << ",per_entry_us\n";
 
-    const double invalidate_us = average_microseconds(10, [&] {
+    // Measure pure selective invalidation: repopulate the cache outside the
+    // timed region so store cost is not attributed to invalidation.
+    double invalidate_total_us = 0.0;
+    constexpr std::size_t kInvalidateIterations = 10;
+    for (std::size_t iteration = 0; iteration < kInvalidateIterations; ++iteration) {
         cache.clear();
         for (const ProofCacheKey& key : keys) {
             cache.store(key, ProofStatus::Proven, ProofChecker::kCheckerId);
         }
+        const auto start = Clock::now();
         const std::size_t removed =
             cache.invalidate_with_dependents(graph, "node-0");
+        const auto end = Clock::now();
+        invalidate_total_us +=
+            std::chrono::duration<double, std::micro>(end - start).count();
         if (removed != kNodes || cache.size() != 0) {
             ok = false;
         }
-    });
+    }
+    const double invalidate_us =
+        invalidate_total_us / static_cast<double>(kInvalidateIterations);
     std::cout << "cache_invalidate_chain," << kNodes << "," << std::fixed
               << std::setprecision(1) << invalidate_us << "," << kNodes
               << "_removed\n";
