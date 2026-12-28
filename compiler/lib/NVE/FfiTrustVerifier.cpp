@@ -64,7 +64,8 @@ struct FfiTrustVerifier::Impl {
         diag::kSecurityAdvisoryFfiBoundary, loc,
         "Security warning: NVE protection recommended: unverified FFI boundary '" +
             boundary + "': " + detail,
-        remediation, "provide an explicit NVE-FFI-CONTRACT-V1 contract");
+        remediation, "provide an explicit NVE-FFI-CONTRACT-V1 contract",
+        diag::kSecurityLimitsDisclosure);
   }
 
   void emit_dep_advisory(const SourceLocation& loc, const std::string& dep_id,
@@ -75,25 +76,27 @@ struct FfiTrustVerifier::Impl {
         diag::kSecurityAdvisoryDependencyTrust, loc,
         "Security warning: NVE protection recommended: dependency '" + dep_id +
             "': " + detail,
-        remediation, "attach verified NVE-DEP-META-V1 metadata");
+        remediation, "attach verified NVE-DEP-META-V1 metadata",
+        diag::kSecurityLimitsDisclosure);
   }
 
   void emit_abi_error(const SourceLocation& loc, const std::string& msg,
                       const std::string& help) {
     ++abi_errs;
-    diagnostics.error(diag::kFfiContractViolation, loc, msg, help);
+    diagnostics.error_with_fix(diag::kFfiContractViolation, loc, msg, help);
   }
 
   void emit_trust_error(const SourceLocation& loc, const std::string& msg,
                         const std::string& help) {
     ++trust_errs;
-    diagnostics.error(diag::kTrustBoundaryViolation, loc, msg, help);
+    diagnostics.error_with_fix(diag::kTrustBoundaryViolation, loc, msg, help);
   }
 
   void emit_meta_error(const SourceLocation& loc, const std::string& msg,
                        const std::string& help) {
     ++meta_errs;
-    diagnostics.error(diag::kDependencyMetadataViolation, loc, msg, help);
+    diagnostics.error_with_fix(diag::kDependencyMetadataViolation, loc, msg,
+                               help);
   }
 
   void load_configured_metadata_files() {
@@ -294,9 +297,10 @@ struct FfiTrustVerifier::Impl {
         const auto& call = static_cast<const CallExpr&>(*expr);
         if (call.is_external_call()) {
           ++extern_calls;
-          std::string sym;
-          if (call.callee() && call.callee()->kind() == Expr::Kind::Name) {
-            sym = static_cast<const NameExpr&>(*call.callee()).name();
+          std::string sym = call.callee();
+          if (sym.empty() && call.callee_expr() &&
+              call.callee_expr()->kind() == Expr::Kind::Name) {
+            sym = static_cast<const NameExpr&>(*call.callee_expr()).name();
           }
           if (!sym.empty()) {
             auto it = contracts.find(sym);
@@ -320,44 +324,44 @@ struct FfiTrustVerifier::Impl {
             }
           }
         }
-        scan_expr(call.callee());
+        scan_expr(call.callee_expr());
         scan_expr(call.receiver());
         for (const auto& arg : call.arguments()) scan_expr(arg.get());
         return;
       }
       case Expr::Kind::Unary:
-        scan_expr(static_cast<const UnaryExpr&>(*expr).operand());
+        scan_expr(&static_cast<const UnaryExpr&>(*expr).operand());
         return;
       case Expr::Kind::Binary: {
         const auto& bin = static_cast<const BinaryExpr&>(*expr);
-        scan_expr(bin.left());
-        scan_expr(bin.right());
+        scan_expr(&bin.lhs());
+        scan_expr(&bin.rhs());
         return;
       }
       case Expr::Kind::Cast:
-        scan_expr(static_cast<const CastExpr&>(*expr).operand());
+        scan_expr(&static_cast<const CastExpr&>(*expr).operand());
         return;
       case Expr::Kind::Conditional: {
         const auto& c = static_cast<const ConditionalExpr&>(*expr);
-        scan_expr(c.condition());
-        scan_expr(c.then_expr());
-        scan_expr(c.else_expr());
+        scan_expr(&c.condition());
+        scan_expr(&c.then_value());
+        scan_expr(&c.else_value());
         return;
       }
       case Expr::Kind::MemberAccess:
-        scan_expr(static_cast<const MemberAccessExpr&>(*expr).object());
+        scan_expr(&static_cast<const MemberAccessExpr&>(*expr).base());
         return;
       case Expr::Kind::Index: {
         const auto& ix = static_cast<const IndexExpr&>(*expr);
-        scan_expr(ix.object());
-        scan_expr(ix.index());
+        scan_expr(&ix.base());
+        scan_expr(&ix.index());
         return;
       }
       case Expr::Kind::Await:
-        scan_expr(static_cast<const AwaitExpr&>(*expr).operand());
+        scan_expr(&static_cast<const AwaitExpr&>(*expr).operand());
         return;
       case Expr::Kind::Propagate:
-        scan_expr(static_cast<const PropagateExpr&>(*expr).operand());
+        scan_expr(&static_cast<const PropagateExpr&>(*expr).operand());
         return;
       case Expr::Kind::Closure:
         scan_block(static_cast<const ClosureExpr&>(*expr).body());
@@ -377,38 +381,42 @@ struct FfiTrustVerifier::Impl {
       case Stmt::Kind::Block:
         scan_block(static_cast<const BlockStmt&>(*stmt));
         return;
-      case Stmt::Kind::Expr:
-        scan_expr(static_cast<const ExprStmt&>(*stmt).expression());
+      case Stmt::Kind::Expression:
+        scan_expr(&static_cast<const ExprStmt&>(*stmt).expr());
         return;
       case Stmt::Kind::Return:
         scan_expr(static_cast<const ReturnStmt&>(*stmt).value());
         return;
-      case Stmt::Kind::VarDecl:
-        scan_expr(static_cast<const VarDeclStmt&>(*stmt).initializer());
+      case Stmt::Kind::VariableDeclaration: {
+        const auto& v = static_cast<const VarDeclStmt&>(*stmt);
+        if (v.has_initializer()) scan_expr(&v.initializer());
         return;
-      case Stmt::Kind::Assign:
-        scan_expr(static_cast<const AssignStmt&>(*stmt).target());
-        scan_expr(static_cast<const AssignStmt&>(*stmt).value());
+      }
+      case Stmt::Kind::Assignment: {
+        const auto& a = static_cast<const AssignStmt&>(*stmt);
+        scan_expr(&a.target());
+        scan_expr(&a.value());
         return;
+      }
       case Stmt::Kind::If: {
         const auto& i = static_cast<const IfStmt&>(*stmt);
-        scan_expr(i.condition());
-        scan_stmt(i.then_branch());
+        scan_expr(&i.condition());
+        scan_block(i.then_branch());
         scan_stmt(i.else_branch());
         return;
       }
       case Stmt::Kind::While: {
         const auto& w = static_cast<const WhileStmt&>(*stmt);
-        scan_expr(w.condition());
-        scan_stmt(w.body());
+        scan_expr(&w.condition());
+        scan_block(w.body());
         return;
       }
       case Stmt::Kind::For: {
         const auto& f = static_cast<const ForStmt&>(*stmt);
-        scan_stmt(f.init());
+        scan_stmt(f.initializer());
         scan_expr(f.condition());
         scan_stmt(f.step());
-        scan_stmt(f.body());
+        scan_block(f.body());
         return;
       }
       default:
