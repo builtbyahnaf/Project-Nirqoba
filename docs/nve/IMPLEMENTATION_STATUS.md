@@ -1223,3 +1223,45 @@ verification or runtime enforcement paths:
   not validated in isolation; no separate Sema artifact; TV manifest header
   hash is not recomputed for `tir-to-mlir`. Native Linux qualification remains
   deferred and Debug remains unsupported by design.
+
+## Phase 11: concurrency, termination and advanced guarantees (`1.221-beta`)
+
+- **Concurrency verifier:** `compiler/include/nirqoba/NVE/ConcurrencyVerifier.h`
+  and `compiler/lib/NVE/ConcurrencyVerifier.cpp` model `thread.spawn`
+  closures/direct targets, `launch`/`launch_io`, async state machines and
+  `task_scope` contexts; frame-aware pointer/shared aliases, captures,
+  address-taken locals and ownership transfer; modeled mutex, rwlock, semaphore
+  and condvar synchronization; atomic operations with validated memory orders
+  and `compare_exchange` failure-order constraints; and an interprocedural
+  lock-order graph checked against `@lock_order`. Generated async
+  resume/step/drop helpers are skipped, resume bodies use per-invocation
+  `machine:`/`machineptr:` keys, `await` joins sibling launches, and
+  concurrent entries the verifier cannot model are unproven.
+- **Progress verifier:** `ProgressVerifier.h/.cpp` attempts structural
+  termination for counted/induction loops with constant bounds and decreasing
+  direct recursion, reports literal infinite loops and `@budget("exec", N)`
+  trip-count overruns as `NRQ3066`, checks `@liveness("prop")` for untimed
+  blocking waits against modeled blocking primitives (with non-blocking sync
+  and `atomic.*` management classified as known non-blocking builtins), and
+  accumulates constant sleeps/timeouts against `@deadline(ms)`. Async
+  factories, mutual recursion, dynamic bounds/durations, unmodeled calls and
+  `launch` scheduling are unproven.
+- **Constant-time verifier:** `ConstantTimeVerifier.h/.cpp` performs
+  context-sensitive taint tracking from `secret.classify`, clearing at
+  `declassify`/`redact`/`require_public`, detecting secret-dependent
+  branches, short-circuit/match/error conditions, indexes, pointer/member
+  accesses, loop bounds and sleep/timed-wait/`with_timeout` durations, and
+  reporting variable-latency arithmetic, unknown/indirect/external calls with
+  secret data, async factories/calls with secret data, recursion and depth
+  exhaustion as unproven.
+- **Frontend and diagnostics:** `Ast.h` and `Parser.cpp` add
+  `@concurrency`, `@terminates`, `@liveness("prop")` (function only,
+  non-empty; module use `NRQ2002`, malformed/empty `NRQ2021`) and
+  `@constant_time`. `Diagnostic.h`/`DiagnosticEngine.cpp` define errors
+  `NRQ3065`-`NRQ3067` and High security advisories `NRQ4113`-`NRQ4115`.
+  `TypeChecker::run_static_verification` runs the three verifiers after
+  `ResourceGuaranteesVerifier` in the order provenance, memory, resource,
+  concurrency, progress, constant-time, skipping later stages after an earlier
+  error, honoring CLI > root manifest `[nve] policy` > default precedence and
+  gating optional statistics on `NIRQOBA_CONCURRENCY_STATS`,
+  `NIRQOBA_PROGRESS_STATS` and `NIRQOBA_CONSTANT_TIME_STATS`.
