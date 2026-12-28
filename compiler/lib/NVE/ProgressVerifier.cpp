@@ -389,6 +389,29 @@ struct ProgressVerifier::Impl {
         limits);
   }
 
+  void emit_unproven_at_obligation(const SourceLocation& loc,
+                                   const std::string& message) {
+    if (policy.mode == NvePolicyMode::Enforce) {
+      emit_unproven(loc, message,
+                    "Use timed wait variants or remove the blocking wait.");
+      return;
+    }
+    const std::string key = "UO|" + loc.file + ":" +
+                            std::to_string(loc.offset) + "|" + message;
+    if (!emitted.insert(key).second) return;
+    ++advisories_reported;
+    const std::string limits =
+        std::string(diag::kSecurityLimitsDisclosure) +
+        " Ordinary progress analysis does not prove general termination, "
+        "temporal liveness, real-time deadlines, fairness, or OS scheduling.";
+    diagnostics.security_warning(
+        diag::kSecurityAdvisoryProgress, loc, message,
+        "Use timed wait variants or remove the blocking wait from the "
+        "liveness-critical path.",
+        "Add a structural termination argument or enforce the obligation.",
+        limits);
+  }
+
   const FunctionDecl* resolve_callee(const CallExpr& call) const {
     if (!call.resolved_symbol().empty()) {
       const auto it = symbol_declarations.find(call.resolved_symbol());
@@ -2295,14 +2318,11 @@ std::size_t ProgressVerifier::run(std::vector<Program*> programs) {
                                               wait_msg)) {
             failed = true;
             --impl_->liveness_proven_count;
-            impl_->emit_unproven(
+            impl_->emit_unproven_at_obligation(
                 wait_loc,
                 context + " for function '" + fn.name() +
                     "' is unproven: " + wait_msg +
-                    " (reachable untimed blocking wait)",
-                "Use timed wait variants (mutex.lock_for, condvar.wait_for, "
-                "semaphore.acquire_for, with_timeout) or remove the untimed "
-                "blocking wait from the liveness-critical path.");
+                    " (reachable untimed blocking wait)");
           }
         }
         (void)failed;
