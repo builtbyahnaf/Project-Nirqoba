@@ -1,6 +1,6 @@
 # NVE Phase 9 Proof System & Independent Verification Design (`1.212-beta`)
 
-Target baseline: `1.212-beta`. Target platform: Windows x64
+Target version: `1.212-beta`. Target platform: Windows x64
 (`x86_64-pc-windows-msvc`). This document defines the contracted proof model,
 certificate format, trusted computing base (TCB), trust-boundary reporting,
 standalone verification workflow, security hardening, and explicit limits for
