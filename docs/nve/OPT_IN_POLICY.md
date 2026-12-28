@@ -447,3 +447,21 @@ discarded, and only host-supplied allowlists can authorize premises. Proof
 validity remains conditional on reported assumptions/axioms and does not
 establish specification correctness. Design: `docs/nve/PROOF_SYSTEM_DESIGN.md`;
 qualification: `reports/nve-1.212-beta.md`.
+
+## Phase 11 concurrency, termination and advanced guarantees (`1.221-beta`)
+
+Phase 11's concurrency (`@concurrency`), termination/liveness
+(`@terminates`, `@liveness("prop")`) and constant-time
+(`@constant_time`) analyses are opt-in, compile-time only and follow the
+existing policy precedence unchanged: CLI `--nve-policy` > root manifest
+`[nve] policy` > default `advisory`. Detected contradictions
+(`NRQ3065`-`NRQ3067`) are always errors and cannot be hidden by policy or
+`--ignore-warnings`. Unproven/unsupported findings (`NRQ4113`-`NRQ4115`)
+are advisory under the default policy and become errors under `enforce`;
+`--ignore-warnings` suppresses only warning presentation and never converts
+an unproven result into a proven one. The analyses add no runtime guard, IR
+attribute, metadata, runtime call, manifest format change, guard ABI change or
+proof-certificate state change, and unannotated code is not analyzed by the
+Phase 11 verifiers. Design and explicit non-claims:
+`docs/nve/ADVANCED_GUARANTEES_DESIGN.md`; semantics:
+`docs/nve/SEMANTICS.md`; qualification: `reports/nve-1.221-beta.md`.
