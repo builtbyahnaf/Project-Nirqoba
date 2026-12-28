@@ -1,0 +1,12 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "-O2"
+  ],
+  "expect_exit": 0,
+  "expect_stderr_not_contains": [
+    "error[",
+    "NRQ3064",
+    "NRQ4112"
+  ]
+}

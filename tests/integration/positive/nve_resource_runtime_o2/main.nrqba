@@ -1,0 +1,36 @@
+module main;
+
+import resource;
+
+int function main() {
+    let rec_ok = runtime_recursion_enter(8);
+    if (!rec_ok) {
+        return 1;
+    }
+    runtime_recursion_leave();
+
+    let lock1 = runtime_lock_acquire(1);
+    let lock2 = runtime_lock_acquire(2);
+    runtime_lock_release(2);
+    runtime_lock_release(1);
+    if (!lock1 || !lock2) {
+        return 2;
+    }
+
+    let start = runtime_monotonic_ms();
+    let dl_ok = runtime_deadline_ok(start, 5000);
+    if (!dl_ok) {
+        return 3;
+    }
+
+    let ok_res = tmr_ok<int>(7);
+    let err_res = tmr_exhausted<int>(3);
+    if (!tmr_is_ok<int>(ok_res) || tmr_is_ok<int>(err_res)) {
+        return 4;
+    }
+    if (tmr_unwrap_or<int>(ok_res, 0) != 7 || tmr_status<int>(err_res) != 3) {
+        return 5;
+    }
+
+    return 0;
+}
