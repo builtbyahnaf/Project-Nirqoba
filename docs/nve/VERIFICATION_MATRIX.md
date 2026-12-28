@@ -310,3 +310,19 @@ advisory warning suppression rows `1.195-beta`, secret-handling rows
 | Hardening | Canonical encoding/UTF-8/integer checks, depth/size/count bounds, cycles, duplicates, overflow, malformed input | Implemented/tested | `NveProofChecker.UnsupportedQuantifiedAndMalformedPropositions`, serializer/cache adversarial tests, bench |
 | Unsupported classes | Quantifiers/`Iff`, general theorem proving, induction, concurrency, SMT, real arithmetic, FFI/OS | Explicitly unsupported/fail-closed | `ProofStatus::Unsupported`, design section 5.1/12, no unsound approximation |
 | Benchmarks | Certificate, parser, checker, malformed, dependency/cache, memory | Measured on Windows x64 | `nirqoba-proof-bench`; numbers in `reports/nve-1.212-beta.md` |
+
+## Phase 10 compiler correctness and translation validation (`1.217-beta`)
+
+| Area | Requirement | Status | Evidence |
+|---|---|---|---|
+| Supported subset | Precise subset, preservation contracts and explicit non-claims for six boundaries | Implemented | `docs/nve/COMPILER_CORRECTNESS_DESIGN.md` sections 1-5, 8, 11; `docs/nve/SEMANTICS.md` TV section |
+| Evidence format | Canonical `NVE-TRANSFORM-V1` bundle with exact byte descriptors, mandatory check table, sorted dependency digests and SHA-256 footer | Implemented/tested | `TVSerializer.cpp`, `NveTVSerializer.*`, CLI non-canonical/tamper fixtures |
+| Independent parsers | Separate AST/TIR text, two-section MLIR, LLVM IR, COFF/PE binary parsers | Implemented/tested | `TVArtifacts.cpp`, `NveTVArtifacts.*`, compiler-output tests on real artifacts |
+| Independent checker | Six transformations, mandatory checks, dependency chain verification, status precedence, deterministic bounded checking | Implemented/tested | `nirqoba_tv_kernel`, `nirqoba-tv-check` linked only to TV+proof kernels; 25 unit, 58 CLI, 69 compiler-output tests |
+| Actual compiler outputs | All six boundaries proven for four NVE fixtures | Tested (Windows x64) | `tests/tv/run_tv_compiler_tests.py` 69/69; `run_tv_adversarial_tests.py` 20/20 (648 invocations) |
+| Adversarial rejection | Stale source/artifacts, tampered bundles/deps, removed guards, manifest tamper, ABI/target mismatch, COFF/PE corruption, malformed, unsupported, limits | Implemented/tested | `tests/tv/run_tv_cli_tests.py`, `run_tv_compiler_tests.py`, `run_tv_adversarial_tests.py` |
+| Generator | Untrusted `nirqoba-tv-gen` validates inputs and produces byte-identical canonical bundles | Implemented/tested | `TVGenerator.cpp`, `NveTVGenerator.*`, CLI generator tests |
+| Phase 9 kernel preserved | Proof kernel unchanged, independently usable, regression clean | Verified | 61 `NveProof` unit tests, `tests/proof/run_proof_cli_tests.py` 15/15 |
+| Integration regression | Existing NVE integration behavior unchanged | Verified (targeted) | 381/381 `nve_` cases via `tests/run_tests.py` |
+| Unsupported areas | Aggregates/drop-heavy helper inventory, `fastcc`, generic/import constructs, dead-slot-clear helper isolation, missing Sema artifact | Explicitly unsupported/fail-closed | Design section 11; `Unsupported`/`Disproven` cases |
+| Platform qualification | Windows x64 `RelWithDebInfo` only | Qualified locally; Linux deferred, Debug unsupported | `reports/nve-1.217-beta.md` |
