@@ -1191,3 +1191,35 @@ verification or runtime enforcement paths:
   `reports/nve-1.212-beta.md`; design is
   `docs/nve/PROOF_SYSTEM_DESIGN.md`. Native Linux qualification remains
   deferred and Debug remains unsupported by design.
+
+## Phase 10: compiler correctness and translation validation (`1.217-beta`)
+
+- **Kernel:** `compiler/include/nirqoba/NVE/TVEvidence.h`,
+  `TVSerializer.{h,cpp}`, `TVArtifacts.{h,cpp}`, `TVChecker.{h,cpp}` build
+  into the independent `nirqoba_tv_kernel` library. It implements the
+  `NVE-TRANSFORM-V1` canonical format, independent parsers for AST/TIR text,
+  two-section MLIR, LLVM IR and COFF/PE binaries, the six-transformation
+  mandatory check table, dependency-chain verification, status precedence and
+  deterministic resource limits. It links the unchanged Phase 9 proof kernel
+  for SHA-256 and shared status/exit-code vocabulary.
+- **Tools:** `nirqoba-tv-check` is the separate-process checker (linked only
+  to TV and proof kernels) supporting `verify`, `hash`, text/JSON reports and
+  `--max-bytes`/`--max-artifact-bytes`/`--max-dependencies`/`--max-depth`.
+  `nirqoba-tv-gen` is an untrusted bundle producer outside the TCB.
+- **Validated boundaries:** `ast-to-tir`, `tir-to-mlir`,
+  `mlir-to-llvm-raw`, `llvm-optimize`, `llvm-to-object` and
+  `object-to-executable` over Windows x64 COFF/PE artifacts.
+- **Tightened ABI check:** for `llvm-optimize`, a pre-optimization module
+  that declares a target triple or `nrqoba.target.triple` metadata must agree
+  with the post-optimization target; disagreement is `Disproven`.
+- **Qualification:** 25 TV unit tests; 58 standalone CLI tests; 69
+  compiler-output tests across four fixtures and all six boundaries; 20
+  adversarial sweeps (648 checker invocations); 381/381 `nve_` integration
+  cases; 61 Phase 9 proof unit tests and 15 proof CLI tests. See
+  `reports/nve-1.217-beta.md` and `docs/nve/COMPILER_CORRECTNESS_DESIGN.md`.
+- **Limits / non-claims:** translation validation of the supported subset, not
+  a fully verified compiler; aggregate/drop-heavy helper inventories,
+  `fastcc` and generic/import constructs fail closed; dead-slot-clear helper
+  not validated in isolation; no separate Sema artifact; TV manifest header
+  hash is not recomputed for `tir-to-mlir`. Native Linux qualification remains
+  deferred and Debug remains unsupported by design.
