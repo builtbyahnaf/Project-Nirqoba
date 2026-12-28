@@ -6,6 +6,7 @@
 #include "nirqoba/NVE/ConcurrencyVerifier.h"
 #include "nirqoba/NVE/ProgressVerifier.h"
 #include "nirqoba/NVE/ConstantTimeVerifier.h"
+#include "nirqoba/NVE/FfiTrustVerifier.h"
 
 #include <algorithm>
 #include <functional>
@@ -4055,6 +4056,9 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
   auto constant_time_symbols = by_symbol;
   auto constant_time_declarations = by_declaration;
   auto constant_time_programs = programs;
+  auto ffi_trust_symbols = by_symbol;
+  auto ffi_trust_declarations = by_declaration;
+  auto ffi_trust_programs = programs;
   nve::StaticVerifier verifier(diagnostics_, std::move(by_symbol),
                                std::move(by_declaration));
   verifier.run(std::move(programs));
@@ -4170,6 +4174,32 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
                    constant_time.advisories_reported(),
                    constant_time.timing_risks_detected(),
                    constant_time.elapsed_milliseconds());
+    }
+  }
+  if (!diagnostics_.has_errors() &&
+      (nve_trust_policy_.mode == nve::ffi::TrustPolicyMode::Strict ||
+       !nve_trust_policy_.metadata_paths.empty() ||
+       !nve_trust_policy_.dependency_overrides.empty() ||
+       !nve_trust_policy_.symbol_overrides.empty())) {
+    nve::FfiTrustVerifier ffi_trust(
+        diagnostics_, std::move(ffi_trust_symbols),
+        std::move(ffi_trust_declarations));
+    ffi_trust.set_policy(nve_policy_);
+    ffi_trust.set_trust_policy(nve_trust_policy_);
+    ffi_trust.run(std::move(ffi_trust_programs));
+    if (const char* stats = std::getenv("NIRQOBA_FFI_TRUST_STATS");
+        stats != nullptr && stats[0] != '\0') {
+      std::fprintf(stderr,
+                   "NVE-FFI-TRUST-STATS extern_decls=%zu extern_calls=%zu "
+                   "contracts=%zu advisories=%zu trust_errors=%zu "
+                   "abi_errors=%zu meta_errors=%zu elapsed_ms=%.3f\n",
+                   ffi_trust.extern_declarations_seen(),
+                   ffi_trust.extern_calls_checked(),
+                   ffi_trust.contracts_validated(),
+                   ffi_trust.boundary_advisories(),
+                   ffi_trust.trust_errors(), ffi_trust.abi_errors(),
+                   ffi_trust.metadata_errors(),
+                   ffi_trust.elapsed_milliseconds());
     }
   }
 }

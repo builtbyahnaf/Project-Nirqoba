@@ -11,6 +11,7 @@
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Frontend/Ast.h"
+#include "nirqoba/NVE/FfiTrust.h"
 #include "nirqoba/NVE/Policy.h"
 #include "nirqoba/Platform/TargetPlatform.h"
 #include "nirqoba/Sema/GenericInstantiation.h"
@@ -295,6 +296,12 @@ class TypeChecker {
   // verification clauses or adds runtime guards.
   void set_nve_policy(nve::NvePolicy policy) { nve_policy_ = policy; }
   const nve::NvePolicy& nve_policy() const { return nve_policy_; }
+  void set_nve_trust_policy(nve::ffi::TrustPolicy policy) {
+    nve_trust_policy_ = std::move(policy);
+  }
+  const nve::ffi::TrustPolicy& nve_trust_policy() const {
+    return nve_trust_policy_;
+  }
 
   bool check(Program& program);
   bool check_modules(const std::vector<std::unique_ptr<ModuleUnit>>& modules);
@@ -914,6 +921,7 @@ class TypeChecker {
   // Target the platform builtins fold against. Defaults to the host platform.
   TargetPlatform target_platform_ = default_target_platform();
   nve::NvePolicy nve_policy_;
+  nve::ffi::TrustPolicy nve_trust_policy_;
   SymbolTable symbols_;
   Type current_return_type_;
   // Result types of the `attempt` expressions whose arms are being checked; a
