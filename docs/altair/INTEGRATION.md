@@ -138,3 +138,19 @@ be recorded separately without the fixed event being altered.
   Implementing Altair's test runner, report schema, dev/release build
   integration and any NCA passes remains Altair/NCA work and must be qualified
   in those repositories.
+
+## 7. Phase 12 FFI and dependency trust policy (`1.226-beta`)
+
+Altair invokes the compiler with the project's trust policy using the stable
+CLI interface (`--nve-trust-policy=<advisory|strict>`, `--nve-strict-trust`,
+`--nve-trust-min=<level>`, `--nve-ffi-metadata=<path>`) and may invoke the
+standalone `nirqoba-dep-check` verifier (`verify-contract`, `verify-dep`,
+`invalidate`, `hash`, `--json`).
+
+- `NRQ4116` and `NRQ4117` are advisory warnings (`affects_exit: false`) under
+  default advisory policy.
+- `NRQ3068`-`NRQ3070` are explicit enforcement failures (`affects_exit: true`)
+  and must never be downgraded to warnings.
+- Altair must preserve CLI > manifest (`[nve.trust]`) > default precedence and
+  must not introduce hidden runtime dependencies or equate NCA advisory
+  findings with compiler enforcement.
