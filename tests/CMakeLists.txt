@@ -26,6 +26,9 @@ add_executable(nirqoba_unit_tests
   unit/nve_memory_test.cpp
   unit/nve_capability_test.cpp
   unit/nve_resource_test.cpp
+  unit/nve_concurrency_test.cpp
+  unit/nve_progress_test.cpp
+  unit/nve_constant_time_test.cpp
   unit/nve_proof_test.cpp
   unit/nve_tv_test.cpp
   unit/gc_test.cpp
