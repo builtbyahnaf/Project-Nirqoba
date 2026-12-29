@@ -212,6 +212,16 @@ inline constexpr const char* kDependencyMetadataViolation = "NRQ3070";
 // partially initialized or aliased state, escaping a sealed address, or moving
 // sealed owning state across a boundary (S1 1.231-beta).
 inline constexpr const char* kSealedStateViolation = "NRQ3071";
+// Runtime capability enforcement was selected as required, but a protected
+// operation call is static-only or crosses an unmediated FFI boundary
+// (S2 1.234-beta).
+inline constexpr const char* kCapabilityRuntimeRequired = "NRQ3072";
+// A runtime capability operation or the selected target has no qualified
+// runtime implementation (S2 1.234-beta). Fails closed.
+inline constexpr const char* kCapabilityRuntimeUnsupported = "NRQ3073";
+// Malformed or unauthorized compile-time use of the runtime capability API,
+// including reserved runtime symbols outside shipped libraries (S2 1.234-beta).
+inline constexpr const char* kCapabilityRuntimeInvalid = "NRQ3074";
 // A `@cfg(...)` annotation uses a predicate the language does not define.
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.
