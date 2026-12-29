@@ -7381,6 +7381,18 @@ static bool has_cleanup_domain(const Expr& expr, const SymbolTable& symbols,
   return actual == expected;
 }
 
+// A secure allocation reached through a struct field, tuple element or
+// container member is rooted at the aggregate binding, which carries no
+// cleanup domain of its own; the account is kept per field. The owned secure
+// pointer type still names the resource precisely, so lifecycle calls accept
+// it as a secure target even when has_cleanup_domain cannot see through the
+// aggregate.
+static bool is_owned_secure_pointer(const Expr& expr) {
+  const Type& type = expr.type();
+  return type.is_pointer() && type.resource_domain() == "secure" &&
+         type.is_owned_pointer();
+}
+
 // A container's length and capacity are properties, not fields: they describe
 // the value's own words and cannot be assigned. Naming the rule once keeps the
 // write and compound-write paths from disagreeing about what is read-only.
@@ -22577,7 +22589,8 @@ Type TypeChecker::check_call(CallExpr& call) {
             "secure zero requires mutable access; borrowed secure pointer '" +
                 pointer_symbol->name + "' is read-only");
       } else if (!has_cleanup_domain(target, symbols_,
-                                     "memory.secure_release", true)) {
+                                     "memory.secure_release", true) &&
+                 !is_owned_secure_pointer(target)) {
         diagnostics_.error(
             diag::kSecureMemoryViolation, target.location(),
             "secure zero requires a secure allocation or borrowed secure pointer");
@@ -22614,7 +22627,8 @@ Type TypeChecker::check_call(CallExpr& call) {
         diagnostics_.error(diag::kTypeMismatch, target.location(),
                            "cannot release a resource while a borrow is live");
       } else if (!has_cleanup_domain(target, symbols_,
-                                     "memory.secure_release")) {
+                                     "memory.secure_release") &&
+                 !is_owned_secure_pointer(target)) {
         diagnostics_.error(diag::kTypeMismatch, target.location(),
                            "secure release cannot destroy a different resource type");
       } else if (!checking_deferred_cleanup_ && pointer_symbol &&
