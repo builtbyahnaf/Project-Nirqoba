@@ -1,0 +1,5 @@
+int function main() {
+    var int local = 7;
+    memory.secure_zero(&local, 8);
+    return 0;
+}

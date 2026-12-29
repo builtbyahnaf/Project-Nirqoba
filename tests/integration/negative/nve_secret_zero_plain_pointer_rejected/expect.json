@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3076",
+  "expect_stderr_contains": [
+    "secure zero requires a secure allocation or borrowed secure pointer"
+  ]
+}
