@@ -281,12 +281,12 @@ int32_t nrq_cap_bind(const char* operation, const char* resource,
   std::shared_ptr<Grant> grant;
   try {
     grant = std::make_shared<Grant>();
+    grant->root = std::make_shared<AuthorityRoot>();
+    grant->operation = operation != nullptr ? operation : "";
+    grant->resource = resource != nullptr ? resource : "";
   } catch (const std::bad_alloc&) {
     return kConfig;
   }
-  grant->root = std::make_shared<AuthorityRoot>();
-  grant->operation = operation != nullptr ? operation : "";
-  grant->resource = resource != nullptr ? resource : "";
 
   if (!runtime_supported()) {
     grant->state = GrantState::Unsupported;
