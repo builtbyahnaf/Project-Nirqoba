@@ -18211,6 +18211,12 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
         diagnostics_.error(diag::kUseAfterFree, expr.location(),
                            "use of an array element after it was moved");
       }
+      if (field_path(expr, root, path) &&
+          symbols_.field_is_released(root, path)) {
+        diagnostics_.error(
+            diag::kSecretLifecycleViolation, expr.location(),
+            "use of a secure memory field after its secure allocation was released");
+      }
     }
     Type element_type = base_type.element_type();
     if (element_type.is_struct() && element_type.struct_fields().empty()) {
@@ -18435,6 +18441,11 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
         symbols_.field_is_moved(root, path))
       diagnostics_.error(diag::kUseAfterFree, expr.location(),
                          "use of an aggregate field after it was moved");
+    if (!checking_lvalue_ && field_path(expr, root, path) &&
+        symbols_.field_is_released(root, path))
+      diagnostics_.error(
+          diag::kSecretLifecycleViolation, expr.location(),
+          "use of a secure memory field after its secure allocation was released");
     if (is_stored_element_view(expr.base()) &&
         view_ownership_representable(field_type)) {
       expr.set_ownership(stored_element_view_is_raw(field_type)
@@ -18497,6 +18508,12 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
             symbols_.field_is_moved(root, path)) {
           diagnostics_.error(diag::kUseAfterFree, expr.location(),
                              "use of an aggregate field after it was moved");
+        }
+        if (!checking_lvalue_ && field_path(expr, root, path) &&
+            symbols_.field_is_released(root, path)) {
+          diagnostics_.error(
+              diag::kSecretLifecycleViolation, expr.location(),
+              "use of a secure memory field after its secure allocation was released");
         }
         string uninitialized_root;
         string uninitialized_path;
@@ -22639,10 +22656,20 @@ Type TypeChecker::check_call(CallExpr& call) {
                  !is_owned_secure_pointer(target)) {
         diagnostics_.error(diag::kTypeMismatch, target.location(),
                            "secure release cannot destroy a different resource type");
-      } else if (!checking_deferred_cleanup_ && pointer_symbol &&
-                 pointer_symbol->type.is_pointer()) {
-        const_cast<Expr&>(target).set_transfers_ownership();
-        symbols_.mark_allocation_released(pointer_symbol->allocation_id);
+      } else if (!checking_deferred_cleanup_) {
+        std::string field_root;
+        std::string field_path_text;
+        if (target.kind() == Expr::Kind::MemberAccess &&
+            field_path(target, field_root, field_path_text)) {
+          // Releasing a field transfers the owned secure pointer out of the
+          // aggregate: lowering nulls the field so the aggregate's automatic
+          // drop sees nullptr instead of releasing the same storage twice.
+          const_cast<Expr&>(target).set_transfers_ownership();
+          symbols_.mark_field_released(field_root, field_path_text);
+        } else if (pointer_symbol && pointer_symbol->type.is_pointer()) {
+          const_cast<Expr&>(target).set_transfers_ownership();
+          symbols_.mark_allocation_released(pointer_symbol->allocation_id);
+        }
       }
     }
     return Type::void_type();
@@ -25908,6 +25935,7 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
       mirror.definitely_null = outer->definitely_null;
       mirror.moved_fields = outer->moved_fields;
       mirror.definitely_moved_fields = outer->definitely_moved_fields;
+      mirror.released_fields = outer->released_fields;
       mirror.uninitialized_fields = outer->uninitialized_fields;
       mirror.initialized_fields = outer->initialized_fields;
       mirror.partially_initialized_fields = outer->partially_initialized_fields;

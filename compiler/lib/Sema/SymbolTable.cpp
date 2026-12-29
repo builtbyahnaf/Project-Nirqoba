@@ -458,6 +458,30 @@ bool SymbolTable::field_is_moved(const string& name, const string& path) const {
   return false;
 }
 
+bool SymbolTable::field_is_released(const string& name,
+                                         const string& path) const {
+  const Symbol* symbol = lookup(name);
+  if (!symbol) return false;
+  if (symbol->released_fields.find(path) != symbol->released_fields.end())
+    return true;
+  for (const string& released : symbol->released_fields)
+    if (path.size() > released.size() &&
+        path.compare(0, released.size(), released) == 0 &&
+        path[released.size()] == '.')
+      return true;
+  return false;
+}
+
+void SymbolTable::mark_field_released(const string& name, const string& path) {
+  for (auto scope = scopes_.rbegin(); scope != scopes_.rend(); ++scope) {
+    auto found = scope->find(name);
+    if (found != scope->end()) {
+      found->second.released_fields.insert(path);
+      return;
+    }
+  }
+}
+
 bool SymbolTable::field_is_definitely_moved(const string& name,
                                             const string& path) const {
   const Symbol* symbol = lookup(name);
@@ -503,6 +527,7 @@ void SymbolTable::clear_field_moved(const string& name, const string& path) {
       };
       erase_subtree(found->second.moved_fields);
       erase_subtree(found->second.definitely_moved_fields);
+      erase_subtree(found->second.released_fields);
       return;
     }
   }
@@ -768,6 +793,9 @@ void SymbolTable::merge_conditional_ownership(const SymbolTable& then_state,
         if (else_symbol->definitely_moved_fields.find(path) !=
             else_symbol->definitely_moved_fields.end())
           destination.definitely_moved_fields.insert(path);
+      destination.released_fields = then_symbol->released_fields;
+      destination.released_fields.insert(else_symbol->released_fields.begin(),
+                                         else_symbol->released_fields.end());
     }
   }
 }

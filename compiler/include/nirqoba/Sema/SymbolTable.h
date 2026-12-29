@@ -170,6 +170,10 @@ struct Symbol {
   // path in semantic state so later reads and branch merges cannot resurrect it.
   std::unordered_set<std::string> moved_fields;
   std::unordered_set<std::string> definitely_moved_fields;
+  // Fields of an aggregate whose owned secure pointer was explicitly released.
+  // The release transfers the field out and nulls the slot, so the aggregate's
+  // automatic drop skips it; these paths keep stale field access rejected too.
+  std::unordered_set<std::string> released_fields;
   // Fields of an aggregate declared with `uninit` that have not been assigned
   // yet. Reads are rejected; destruction is safe because the slot is zeroed.
   std::unordered_set<std::string> uninitialized_fields;
@@ -306,6 +310,8 @@ class SymbolTable {
   void set_borrowed_resource_domain(const std::string& name,
                                     std::string cleanup_callee);
   bool field_is_moved(const std::string& name, const std::string& path) const;
+  bool field_is_released(const std::string& name, const std::string& path) const;
+  void mark_field_released(const std::string& name, const std::string& path);
   bool field_is_definitely_moved(const std::string& name,
                                  const std::string& path) const;
   bool field_has_moved_descendant(const std::string& name,
