@@ -1,0 +1,15 @@
+import secret;
+
+owned secure T* function pass_owner<T>(owned secure T* storage) {
+    return storage;
+}
+
+int function main() {
+    var first = acquire<byte>(8u64);
+    first[0] = 65 as byte;
+    var second = pass_owner<byte>(first);
+    zero<byte>(second, 8u64);
+    print(require_public(declassify(second[0] as int)));
+    release<byte>(second);
+    return 0;
+}
