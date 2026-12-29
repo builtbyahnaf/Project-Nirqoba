@@ -591,6 +591,7 @@ static PipelineOptions base_pipeline_options(const CommandLineOptions& options) 
   pipe_opts.ignore_warnings = options.ignore_warnings;
   pipe_opts.nve_policy = options.nve_policy;
   pipe_opts.nve_trust_policy = options.nve_trust_policy;
+  pipe_opts.capability_runtime = options.capability_runtime;
   pipe_opts.emit_debug_info = options.emit_debug_info;
   pipe_opts.link_libs = options.link_libs;
   pipe_opts.link_search_paths = options.link_search_paths;
