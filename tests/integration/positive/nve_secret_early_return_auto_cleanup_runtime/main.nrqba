@@ -1,0 +1,16 @@
+import secret;
+
+int function branch_cleanup(bool left) {
+    var first = acquire<byte>(8u64);
+    first[0] = 65 as byte;
+    if (left) {
+        return 1;
+    }
+    return 2;
+}
+
+int function main() {
+    print(branch_cleanup(true));
+    print(branch_cleanup(false));
+    return 0;
+}
