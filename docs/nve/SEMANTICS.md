@@ -1874,3 +1874,51 @@ Transitions obey strict non-escalation: no boundary or dependency is silently
 promoted to a stronger trust level without satisfying that level's evidence
 requirements. Missing, incomplete, incompatible, or ambiguous contracts are
 treated conservatively.
+## Phase S3 secret ownership, lifecycle and secure memory (`1.242-beta`)
+
+Phase S3 extends section 15 with explicit storage ownership without adding a
+second memory model: `lib/std/secret.nrqba` provides
+`acquire<T>(u64) -> owned secure T*`, `zero<T>(borrow mut secure T*, u64)`,
+`release<T>(owned secure T*)` and `duplicate<T>(borrow secure T*, u64) ->
+owned secure T*`. These wrappers call the existing
+`memory.secure_allocate`/`secure_zero`/`secure_release` runtime family. An
+acquired owner is zero-initialized and released explicitly or by lexical
+cleanup on scope exit/early return. `duplicate` is explicit, creates a second
+independent owner, and returns a null owner for a null source or failed
+allocation. Secure-domain borrows are `borrow mut secure T*` for zero/write and
+`borrow secure T*` for read-only duplication.
+
+Sema tracks explicit release and move state on the existing symbols and merge
+points, including aggregate fields. Use after release, secure use after move,
+double release, release through a borrow, release while a borrow is live,
+wrong-domain release, resizing, implicit duplication and access to a released
+secure field are rejected; field release transfers and nulls the slot so
+aggregate drop does not double-release. Secure storage cannot cross an
+FFI/variadic/external boundary, cannot remain owned across an `await`, and a
+capturing closure cannot be passed to `thread.spawn`. Direct secret actuals to
+a capture-free thread closure are tracked into its disclosure obligation;
+declassification at a reviewed boundary clears the obligation.
+
+`NRQ3075` reports secure lifecycle violations and `NRQ3076` reports secure
+memory boundary/domain violations; `NRQ3060` under enforce continues to report
+secret disclosure across acquired, duplicated, returned, aggregate, generic,
+container, closure and thread-closure paths. `secret.declassify` remains
+capability-gated (`NRQ3072` under runtime capability `require`). Runtime
+allocation failure returns null without a registry entry; `secure_zero`
+validates null/overflow/ownership/non-shared/non-racing ranges;
+`secure_release(nullptr)` is a no-op and release zeroes the full tracked
+allocation after partial prefix zeroing before deallocation. Invalid, shared,
+non-secure, double, racing and non-LIFO releases fail closed.
+
+S3 adds no secret runtime metadata or overhead to non-secret values and no
+parallel allocator or cleanup system. Optimized/LTO tests confirm secure-zero
+and secure-release calls remain for scope-exit, early-return and ownership
+transfer paths. Limits remain as in section 15.6: no universal erasure,
+encryption, constant-time execution, runtime taint tracking or side-channel
+protection; copies, registers, stack spills, temporaries, allocator caches,
+external libraries, OS and hardware are outside the erasure claim. Linux
+runtime code is unqualified; Windows x64 is the only qualified target. The
+parser does not accept a resource-domain qualifier on `borrow source` returns,
+and some generic/aggregate-field reinitialization cases fail closed with
+`NRQ3015`; direct thread closure payload tracking is confirmed while nested
+call propagation inside a thread closure is not.
