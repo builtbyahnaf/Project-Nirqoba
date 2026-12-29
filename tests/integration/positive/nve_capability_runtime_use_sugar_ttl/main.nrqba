@@ -1,0 +1,42 @@
+@capability("fs.read", "fs.write")
+module main;
+
+import capability;
+import fs;
+import path;
+import result;
+
+int function main() {
+    if (!runtime_supported()) {
+        print("unsupported");
+        return 2;
+    }
+    switch (create_temp_dir("nrqsugarttl-")) {
+        case Result.Ok(string_owned dir): {
+            let string_owned p = join(dir, "sugar.txt");
+            var Capability write_tok = acquire("fs.write");
+            let RuntimeCapability writer =
+                capability.use runtime(write_tok, "fs.write_text", p, 5000 as int64);
+            print(status(writer));
+            switch (write_text_runtime(writer, p, "explicit-ttl")) {
+                case Result.Ok(bool ok): { print("write_ok"); }
+                case Result.Err(int code): { print(code); }
+            }
+            var Capability read_tok = acquire("fs.read");
+            let RuntimeCapability reader =
+                capability.use runtime(read_tok, "fs.read_text", p);
+            print(status(reader));
+            switch (read_text_runtime(reader, p)) {
+                case Result.Ok(string_owned text): { print(text); }
+                case Result.Err(int code): { print(code); }
+            }
+            print(release(reader));
+            print(release(writer));
+            return 0;
+        }
+        case Result.Err(int code): {
+            print("tmp_err");
+            return 1;
+        }
+    }
+}
