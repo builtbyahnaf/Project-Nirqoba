@@ -5,6 +5,7 @@
 
 #include "nirqoba/Backend/Optimization.h"
 #include "nirqoba/Driver/CompilationPipeline.h"
+#include "nirqoba/NVE/CapabilityRuntime.h"
 #include "nirqoba/NVE/FfiTrust.h"
 #include "nirqoba/NVE/Policy.h"
 
@@ -91,6 +92,9 @@ struct CommandLineOptions {
   nve::NvePolicy nve_policy;
   // Compiler-only NVE Phase 12 FFI and dependency trust policy.
   nve::ffi::TrustPolicy nve_trust_policy;
+  // Explicit opt-in runtime capability enforcement selection. Default keeps
+  // static-only protected operations free of runtime checks.
+  nve::CapabilityRuntimePolicy capability_runtime;
   // `--debug` enables LLVM debug metadata translation (DICompileUnit,
   // DISubprogram, and !dbg locations) along with relocatable TIR/MLIR locations
   // and Rust-style diagnostics. Omitting it leaves the production path pristine.
