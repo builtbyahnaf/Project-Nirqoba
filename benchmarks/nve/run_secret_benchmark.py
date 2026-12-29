@@ -289,11 +289,10 @@ def measured_peak_run(command, timeout=180):
             if current is not None:
                 peak = current if peak is None else max(peak, current)
         finally:
-            if handle is not None:
-                try:
-                    ctypes.windll.kernel32.CloseHandle(handle)
-                except Exception:
-                    pass
+            # Popen owns the process handle and closes it when this object is
+            # released; closing it here made Python 3.12 report a duplicate-close
+            # exception and polluted the benchmark log.
+            pass
         return peak
 
 
