@@ -18147,8 +18147,16 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
               signature->return_resource_domain);
       }
     }
+    // A secure pointer field of an aggregate keeps its resource domain in the
+    // field type even though the root binding's cleanup domain is the owning
+    // aggregate's drop walk. Secure storage is ordinary readable/writable
+    // memory, so indexing through that field is allowed just like a local
+    // secure pointer; other resource handles stay opaque.
+    const bool secure_storage_pointer =
+        base_type.resource_domain() == "secure";
     if (!cleanup_callee.empty() && !is_plain_memory_cleanup(cleanup_callee) &&
-        cleanup_callee != "memory.secure_release") {
+        cleanup_callee != "memory.secure_release" &&
+        !secure_storage_pointer) {
       diagnostics_.error(diag::kTypeMismatch, expr.base().location(),
                          "opaque resource handles cannot be indexed; use the "
                          "resource API or checked mapped accessors");
