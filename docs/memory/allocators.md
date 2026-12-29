@@ -130,8 +130,14 @@ no-op; for a live tracked secure allocation it zeroes the full original
 allocation size even after a partial prefix zero, then deallocates. Invalid,
 shared, non-secure, double, racing and non-LIFO stack releases fail closed. The
 `secret.acquire`/`zero`/`release`/`duplicate` storage wrappers use this same
-allocator family rather than a separate secure allocator, and secure storage
-does not change ordinary allocation or release behavior. These checks are
+allocator family rather than a separate secure allocator. `secret.duplicate`
+delegates to `memory.secure_duplicate` / `nrq_memory_secure_duplicate`, which
+validates a live tracked secure source, rejects interior, untracked,
+non-secure, shared, released and oversized ranges, returns null for a null
+source, zero bytes or allocation failure (clearing source in-flight state),
+and copies into an independent tracked secure owner without changing the
+source. Secure storage does not change ordinary allocation or release
+behavior. These checks are
 implemented and qualified on Windows x86_64; the Linux source mirrors them but
 is not qualified, and release zeroization covers only tracked allocation bytes,
 not copies, registers, spills, caches, external libraries, the OS or hardware.

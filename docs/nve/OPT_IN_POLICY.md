@@ -528,9 +528,12 @@ precedence.
 
 - **Policy-independent lifecycle and boundary errors.** `NRQ3075` (secret
   lifecycle violation: use after release, distinct secure use-after-move,
-  double release, released aggregate-field access, invalid release/zero state)
-  and `NRQ3076` (secure memory crossing a forbidden boundary or violating its
-  domain: FFI/variadic/external escape, plain/immutable-borrow zero, resizing,
+  double release, released aggregate-field access including containing
+  subaggregates and moves, duplicate of a released/moved source, invalid
+  release/zero state) and `NRQ3076` (secure memory crossing a forbidden
+  boundary or violating its domain: FFI/variadic/external escape including
+  casts and both conditional branches, plain/immutable-borrow zero, resizing
+  or ordinary deallocation of secure owners, non-secure duplicate source,
   wrong-family release) are compile-time errors under every policy and are
   not suppressed or downgraded by `--nve-policy` or `--ignore-warnings`. They
   are ownership/safety rules, not advisories.
@@ -538,17 +541,20 @@ precedence.
   duplicated, returned, stored in aggregate fields/containers or passed into
   calls, closures and direct thread-closure payloads remains an explicit
   disclosure (`NRQ4110` advisory by default, `NRQ3060` under `enforce`);
-  reviewed `secret.declassify` clears it. `secret.declassify` remains
-  capability-gated and fails closed under `--capability-runtime=require`
-  (`NRQ3072`).
+  reviewed `secret.declassify` clears it. Clearing provenance by resetting
+  secure storage requires a literal byte count matching the allocation size
+  tracked from allocation or duplication; partial, zero-length, dynamic,
+  oversized and unknown resets preserve the secret classification. Reviewed
+  `secret.declassify` remains capability-gated and fails closed under
+  `--capability-runtime=require` (`NRQ3072`).
 - **Existing boundaries remain fail-closed.** Owned secure storage cannot
   remain live across `await` (`NRQ3039`), and capturing closures passed to
   `thread.spawn` are rejected (`NRQ3015`).
-- **Runtime validation is not policy-gated.** Secure allocation/zero/release
-  argument and ownership validation in the runtime runs whenever the API is
-  called; no secret metadata or guard is added to non-secret values, and S3
-  does not alter the Phase 8.2 no-extra-manifest/no-runtime-metadata rule for
-  classification.
+- **Runtime validation is not policy-gated.** Secure
+  allocation/duplicate/zero/release argument and ownership validation in the
+  runtime runs whenever the API is called; no secret metadata or guard is
+  added to non-secret values, and S3 does not alter the Phase 8.2
+  no-extra-manifest/no-runtime-metadata rule for classification.
 - **Scope:** qualified on Windows x86_64 only; Linux runtime source mirrors
   the validation but is unqualified; Debug is unsupported by design. S3
   provides no universal erasure, encryption, constant-time or side-channel

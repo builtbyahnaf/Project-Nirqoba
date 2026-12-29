@@ -478,15 +478,31 @@ instead of introducing a parallel storage class or allocator.
   overflowing requests with null and no registry entry; allocation callback
   failure leaves the allocator usable. `secure_zero` validates null, range
   overflow, tracked ownership, non-shared and non-racing state and supports
-  partial prefixes. `secure_release(nullptr)` is a no-op; release zeroes the full
+  partial prefixes. `secure_duplicate` validates a live tracked secure source,
+  rejects interior/non-secure/shared/released/oversized ranges, copies into an
+  independent tracked owner, leaves the source unchanged/classified and clears
+  source in-flight state after allocation failure; null source or zero bytes
+  return null. `secure_release(nullptr)` is a no-op; release zeroes the full
   tracked allocation after partial prefix zeroing, rejects invalid/shared/
-  non-secure/double/racing and non-LIFO stack release paths, and releases the
+  non-secure/double/racing/non-LIFO stack release paths, and releases the
   global allocator registry lock before the deallocation callback.
+- **Provenance and Sema hardening.** Literal allocation sizes are tracked
+  through provenance joins, summary instantiation and parameter-dependent
+  effects; only a full literal reset clears secure classification, while
+  partial/zero/dynamic/oversized resets preserve provenance and
+  `Origin::Secret`. Secure-source facts follow casts, both conditional
+  branches, secure pointer/pointee and cleanup domains, producers/returns,
+  symbol roots and released fields for FFI, `memory.reallocate` and
+  `memory.deallocate`; only non-pointee container mutations keep lvalue
+  fallback. Field release invalidates containing subaggregates, and moves of
+  aggregates or array elements containing a released secure field are
+  rejected.
 - **Optimization evidence.** Raw IR and `-O2 --ipo=aggressive` fixtures confirm
-  secure-zero/release calls remain for scope exit, early return, direct
-  lifecycle calls, stdlib ownership transfer and LTO builds. Non-secret values
-  carry no secret metadata or secret-specific guard overhead, and the existing
-  Phase 8.1 memory obligations and `NVE-MANIFEST-V5` are unchanged.
+  secure-zero, secure-duplicate and secure-release calls remain for scope exit,
+  early return, direct lifecycle calls, stdlib ownership transfer and LTO
+  builds. Non-secret values carry no secret metadata or secret-specific guard
+  overhead, and the existing Phase 8.1 memory obligations and
+  `NVE-MANIFEST-V5` are unchanged.
 - **Limits.** No new erasure proof ABI, erasure obligation kind or manifest
   field is added. Zeroization covers only bytes in the tracked allocation;
   copies, registers, stack spills, temporaries, allocator caches, external

@@ -139,9 +139,14 @@ resource-domain forms `owned secure T*`, `borrow mut secure T*` and
 explicitly or by lexical cleanup on scope exit/early return, cannot be
 implicitly copied, cannot cross FFI or stay owned across `await`, and is
 checked for use-after-release, use-after-move, double release and
-wrong-domain release. `duplicate` is explicit and returns a second independent
-owner. Runtime release zeroes the full tracked allocation, including after a
-partial `secret.zero` prefix. These guarantees cover only the tracked
+wrong-domain release. `duplicate` is explicit, delegates to
+`memory.secure_duplicate` for validated bounded copying and returns a second
+independent owner; the runtime rejects non-secure, released, shared, interior
+or oversized sources and keeps the source unchanged. Partial, zero-length,
+dynamic or oversized `secret.zero` counts do not clear a secret value's
+compile-time classification; only a full literal count matching the tracked
+allocation clears it. Runtime release zeroes the full tracked allocation,
+including after a partial `secret.zero` prefix. These guarantees cover only the tracked
 allocation: copies, registers, stack spills, temporaries, allocator caches,
 external libraries, the OS and hardware are outside any erasure claim. See
 `docs/nve/SECRET_HANDLING_DESIGN.md` for the full contract and limits.

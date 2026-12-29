@@ -1881,23 +1881,34 @@ second memory model: `lib/std/secret.nrqba` provides
 `acquire<T>(u64) -> owned secure T*`, `zero<T>(borrow mut secure T*, u64)`,
 `release<T>(owned secure T*)` and `duplicate<T>(borrow secure T*, u64) ->
 owned secure T*`. These wrappers call the existing
-`memory.secure_allocate`/`secure_zero`/`secure_release` runtime family. An
-acquired owner is zero-initialized and released explicitly or by lexical
-cleanup on scope exit/early return. `duplicate` is explicit, creates a second
-independent owner, and returns a null owner for a null source or failed
-allocation. Secure-domain borrows are `borrow mut secure T*` for zero/write and
-`borrow secure T*` for read-only duplication.
+`memory.secure_allocate`/`secure_duplicate`/`secure_zero`/`secure_release`
+runtime family. An acquired owner is zero-initialized and released explicitly
+or by lexical cleanup on scope exit/early return. `duplicate` is explicit,
+delegates to `memory.secure_duplicate<T>`, creates a second independent owner
+for the requested bytes, and returns a null owner for a null source, zero byte
+count or failed allocation; the runtime validates the live secure source and
+rejects an oversized count. Secure-domain borrows are `borrow mut secure T*`
+for zero/write and `borrow secure T*` for read-only duplication.
 
 Sema tracks explicit release and move state on the existing symbols and merge
 points, including aggregate fields. Use after release, secure use after move,
 double release, release through a borrow, release while a borrow is live,
 wrong-domain release, resizing, implicit duplication and access to a released
-secure field are rejected; field release transfers and nulls the slot so
-aggregate drop does not double-release. Secure storage cannot cross an
-FFI/variadic/external boundary, cannot remain owned across an `await`, and a
-capturing closure cannot be passed to `thread.spawn`. Direct secret actuals to
-a capture-free thread closure are tracked into its disclosure obligation;
-declassification at a reviewed boundary clears the obligation.
+secure field are rejected; releasing a field also invalidates containing
+subaggregates and moving an aggregate or array containing a released field is
+rejected, while field release transfers and nulls the slot so aggregate drop
+does not double-release. Secure storage cannot cross an FFI/variadic/external
+boundary, cannot be resized or freed through ordinary
+`memory.reallocate`/`memory.deallocate`, cannot remain owned across an `await`,
+and a capturing closure cannot be passed to `thread.spawn`; these checks follow
+casts, both conditional branches, secure pointer/pointee and cleanup domains,
+secure producers/returns, symbol roots and released fields. Direct secret
+actuals to a capture-free thread closure are tracked into its disclosure
+obligation; declassification at a reviewed boundary clears the obligation.
+Clearing provenance by resetting secure storage requires a literal byte count
+equal to the allocation size tracked from allocation or duplication; partial,
+zero-length, dynamic, unknown and oversized counts preserve the secret
+classification, while full literal clearing continues to declassify.
 
 `NRQ3075` reports secure lifecycle violations and `NRQ3076` reports secure
 memory boundary/domain violations; `NRQ3060` under enforce continues to report
@@ -1906,9 +1917,12 @@ container, closure and thread-closure paths. `secret.declassify` remains
 capability-gated (`NRQ3072` under runtime capability `require`). Runtime
 allocation failure returns null without a registry entry; `secure_zero`
 validates null/overflow/ownership/non-shared/non-racing ranges;
-`secure_release(nullptr)` is a no-op and release zeroes the full tracked
-allocation after partial prefix zeroing before deallocation. Invalid, shared,
-non-secure, double, racing and non-LIFO releases fail closed.
+`secure_duplicate` validates a live tracked secure source, rejects
+interior/non-secure/shared/released/oversized ranges, copies into an
+independent tracked owner and clears source in-flight state after allocation
+failure; `secure_release(nullptr)` is a no-op and release zeroes the full
+tracked allocation after partial prefix zeroing before deallocation. Invalid,
+shared, non-secure, double, racing and non-LIFO releases fail closed.
 
 S3 adds no secret runtime metadata or overhead to non-secret values and no
 parallel allocator or cleanup system. Optimized/LTO tests confirm secure-zero

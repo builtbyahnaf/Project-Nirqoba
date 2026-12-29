@@ -321,9 +321,11 @@ single implementation.
   the full tracked allocation before deallocating it. Local owners also receive
   automatic lexical cleanup on scope exit and early return.
 - `duplicate` is always explicit. It takes a read-only secure borrow and an
-  exact byte count, allocates a second independent owner, and returns null for
-  a null source or failed destination allocation. Zeroing or releasing one
-  owner never affects the other.
+  exact byte count, delegates to `memory.secure_duplicate<T>`, allocates a
+  second independent owner for the requested bytes, and returns null for a
+  null source, zero byte count or failed destination allocation. The runtime
+  validates the source allocation and rejects a byte count larger than the
+  source; zeroing or releasing one owner never affects the other.
 
 ### 10.2 Domains, ownership and lifecycle rules
 
@@ -339,14 +341,26 @@ release/move facts that hold on every path. Rules include:
   secure pointer; `memory.secure_release` is the only release family for secure
   allocations and rejects plain, shared or borrowed pointers;
 - aggregate fields keep their secure resource domain. Indexing or reading a
-  released field is rejected, explicit field release transfers the pointer out
-  and nulls the slot, and automatic aggregate drop therefore does not release
-  the same storage twice;
+  released field is rejected, releasing a field also invalidates containing
+  subaggregates, moving an aggregate or array that contains a released secure
+  field is rejected, explicit field release transfers the pointer out and
+  nulls the slot, and automatic aggregate drop therefore does not release the
+  same storage twice;
+- a reset of secure storage clears provenance only when the literal byte count
+  matches the allocation size tracked from the allocation or duplication call.
+  Partial, zero-length, oversized, dynamic and unknown counts preserve the
+  prior secret classification; full-literal clearing continues to declassify
+  the allocation for reviewed output;
 - ownership transfers through `owned secure` parameters/returns, generics,
   struct/aggregate fields, containers and closures follow the existing move,
   borrow and escape checks; secure storage cannot cross FFI/unsafe/external
-  boundaries (`NRQ3076`), and an owned secure pointer cannot be kept across an
-  `await` (`NRQ3039`);
+  boundaries (`NRQ3076`), cannot be resized or freed through ordinary
+  `memory.reallocate`/`memory.deallocate`, and an owned secure pointer cannot
+  be kept across an `await` (`NRQ3039`). Secure-source detection follows cast
+  and conditional expressions, both conditional branches, secure pointer and
+  pointee domains, cleanup domains, secure producers/returns, symbol roots and
+  released fields, so these restrictions are not bypassed by a cast, a
+  conditional or an untracked pointee;
 - a capturing closure passed to `thread.spawn` is rejected (`NRQ3015`).
   Direct secret arguments to a capture-free thread closure are tracked as
   actuals into the closure obligation; passing a declassified value is clean,
@@ -372,12 +386,23 @@ mirrored Linux source perform the following checks:
   Invalid, shared, non-secure, double, racing and non-LIFO stack release paths
   fail closed through the runtime fatal path. The global allocator registry
   lock is not held during the deallocation callback.
+- `nrq_memory_secure_duplicate` returns null for a null source, zero byte count
+  or failed destination allocation; after allocation failure the source
+  in-flight state is cleared so the source remains usable and releasable.
+  It validates a live tracked secure source, rejects interior, untracked,
+  non-secure, shared, released, racing and oversized ranges through the runtime
+  fatal path, copies bytes with a volatile loop plus a `seq_cst` fence into an
+  independent tracked owner, and leaves the source unchanged and classified.
+  Compiler lowering marks the call `nounwind`, `return_noalias`, read-only
+  source with `nocapture` on the source argument; the call and the matching
+  release calls survive `-O2 --ipo=aggressive` lowering.
 
 Zeroization remains an external runtime call with observable side effects.
 Focused raw and LTO fixtures (`-O2 --ipo=aggressive`) retain
-`nrq_memory_secure_zero` and `nrq_memory_secure_release` for scope-exit
-cleanup, early-return cleanup and stdlib ownership transfer. Non-secret values
-receive no secret runtime metadata or overhead.
+`nrq_memory_secure_zero`, `nrq_memory_secure_duplicate` and
+`nrq_memory_secure_release` for explicit lifecycle calls, scope-exit cleanup,
+early-return cleanup and stdlib ownership transfer. Non-secret values receive
+no secret runtime metadata or overhead.
 
 ### 10.4 Diagnostics added by S3
 
@@ -399,7 +424,44 @@ receive no secret runtime metadata or overhead.
   **`NRQ3072`** (runtime capability require-mode failure) remain fail-closed
   where they apply.
 
-### 10.5 Limits and non-claims
+### 10.5 S3 gap-review remediation (`1.242-beta`)
+
+An independent S3 gap review confirmed five defects; each is fixed with focused
+regression coverage in the same `1.242-beta` milestone:
+
+1. Literal allocation sizes are tracked through provenance joins, summary
+   instantiation and parameter-dependent effects; only a full literal reset
+   clears secure classification. Partial, zero-length, dynamic, unknown and
+   oversized resets preserve provenance and `Origin::Secret` (`NRQ3060` under
+   enforce). Full-zero clearing remains unchanged.
+2. Secure-source facts follow casts, both conditional branches, secure
+   pointer/pointee domains, cleanup domains, producers/returns, symbol roots
+   and released fields. `memory.reallocate` and `memory.deallocate` reject
+   secure pointer types, roots, call-produced owners, released targets and
+   both conditional branches; FFI argument checks use the same recursive facts.
+3. Pointee operations (`secure_zero`/`secure_release`) no longer fall back to
+   the pointer variable's own lvalue slot when the tracked pointee is unknown;
+   non-pointee container mutations such as `list.list_clear` keep their
+   existing fallback behavior.
+4. Explicit duplication is a runtime primitive: `nrq_memory_secure_duplicate`
+   in Windows/Linux allocator sources with compiler `memory.secure_duplicate<T>`
+   Sema/verifier/lowering integration, runtime-attribute policy, memory-safety
+   and provenance tracking, and a thin `secret.duplicate` wrapper. Non-secure
+   sources are rejected with `NRQ3076`, released/moved sources with `NRQ3075`,
+   and managed/deterministic-cleanup payloads with `NRQ3015`/type errors.
+5. Releasing a secure field invalidates containing subaggregates for reads and
+   moves; tuple/member release checks ignore aggregate-base probing, and
+   whole-aggregate and aggregate/array field moves containing a released secure
+   field fail with `NRQ3075`.
+
+Validation on the Windows x64 MSVC developer build: `nve_secret_*` **85/85**
+(45 positive, 40 negative; 20 new remediation fixtures), focused
+`nve_secret_|nve_capability_runtime|resource_fields|secure_allocation|collections_list`
+**124/124**, `AllocatorTest` **74/74** (three new duplication tests) and
+`SymbolTableTest` **4/4**. See `reports/nve-1.242-beta.md` for commands and
+counts.
+
+### 10.6 Limits and non-claims
 
 - **No universal erasure.** Zeroing and release cover only bytes in the tracked
   secure allocation. Copies made before/during its life, aliases, compiler

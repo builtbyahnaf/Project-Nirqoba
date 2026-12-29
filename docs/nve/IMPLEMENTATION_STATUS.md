@@ -57,7 +57,7 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
 | 1.195 | Per-invocation `--ignore-warnings` human warning presentation suppression for `build`, `run`, `check` and `test`; no analysis, warning-recording, JSON, error, enforcement or persistence change | Implemented and documented in `docs/nve/WARNING_SUPPRESSION.md`, `docs/nve/OPT_IN_POLICY.md`, `docs/compiler/cli.md` and `reports/nve-1.195-beta.md`; covered by CLI/renderer unit tests and `ignore_warnings` integration fixtures |
 | 8.2 | Secret handling: `lib/std/secret.nrqba` (`classify<T>`, `declassify<T>`, `require_public<T>`, `redact`), `Origin::Secret`, `Context::SecretDisclosure`, deep aggregate/container/alias propagation, reviewed disclosure boundaries, `NRQ4110` advisory (`NRQ3060` under enforce), policy-independent `NRQ3062` guarantee, and qualification of existing `memory.secure_allocate`/`secure_zero`/`secure_release` lifecycle and optimized zeroization survival | Implemented and documented in `docs/nve/SECRET_HANDLING_DESIGN.md`, `docs/nve/SEMANTICS.md` section 15 and `reports/nve-1.197-beta.md`; 32 `nve_secret_*` fixtures (27 positive, 5 negative) pass. Compile-time only: no keyword, runtime metadata/guard, encryption or universal erasure; Linux deferred |
 | 8.3 | Capability security: opt-in `@capability` module ceilings, `@requires` function/method requirements, reviewed operation catalog, compile-time `Capability` tokens (`acquire`/`use`/`attenuate`/`revoke`) with delegation, attenuation, revocation and propagation through parameters/returns/aggregates/containers/closures/generics/cross-module calls, conservative FFI/indirect calls, `NRQ4111` advisory / `NRQ3063` enforce | Implemented and documented in `docs/nve/CAPABILITY_SECURITY_DESIGN.md`, `docs/nve/SEMANTICS.md` section 16 and `reports/nve-1.202-beta.md`; 6 `NveCapability` unit tests and 37 `nve_capability_*` fixtures (11 positive, 26 negative) pass. Compile-time only: no keyword, runtime metadata/guard, sandbox or universal security claim; Linux deferred |
-| S3 | Secret ownership, lifecycle and secure memory completion: explicit `secret.acquire`/`zero`/`release`/`duplicate` wrappers, `owned secure`/`borrow [mut] secure` resource domains, `NRQ3075`/`NRQ3076` lifecycle/boundary diagnostics, validated Windows/Linux-mirrored secure allocation/zero/release runtime checks, optimized/LTO zeroization retention | Implemented on Windows x86_64 only and documented in `docs/nve/SECRET_HANDLING_DESIGN.md` section 10, `docs/nve/SEMANTICS.md` and `reports/nve-1.242-beta.md`; 65 `nve_secret_*` fixtures (40 positive, 25 negative) and `AllocatorTest` 71/71 pass. No parallel ownership or allocator system; no universal erasure, encryption, constant-time execution or runtime taint tracking; Linux runtime source mirrored but unqualified |
+| S3 | Secret ownership, lifecycle and secure memory completion: explicit `secret.acquire`/`zero`/`release`/`duplicate` wrappers, `owned secure`/`borrow [mut] secure` resource domains, `NRQ3075`/`NRQ3076` lifecycle/boundary diagnostics, validated Windows/Linux-mirrored secure allocation/zero/release runtime checks, optimized/LTO zeroization retention | Implemented on Windows x86_64 only and documented in `docs/nve/SECRET_HANDLING_DESIGN.md` section 10, `docs/nve/SEMANTICS.md` and `reports/nve-1.242-beta.md`; 85 `nve_secret_*` fixtures (45 positive, 40 negative), focused filter 124/124, `AllocatorTest` 74/74 and `SymbolTableTest` 4/4 pass. Includes S3 gap-review fixes for full-count-only provenance clear, recursive secure-source facts, pointee-only reset/invalidate, validated `memory.secure_duplicate`/`secret.duplicate`, and descendant-aware released secure-field aggregate checks. No parallel ownership or allocator system; no universal erasure, encryption, constant-time execution or runtime taint tracking; Linux runtime source mirrored but unqualified |
 | 8.4+ | Resources/`budget`/`deadline`/`tmr<T>`, full resource lifetime accounting, proof certificates | Not implemented; deliberately absent; exact prerequisites and integration points documented in `docs/nve/MEMORY_SAFETY_INTEGRATION.md` and `docs/nve/ARCHITECTURE.md` |
 
 ## What is implemented
@@ -1443,9 +1443,12 @@ verification or runtime enforcement paths:
   `secret.zero<T>(borrow mut secure T*, bytes)` clears a prefix through the
   validated runtime entry point; `secret.release<T>(owned secure T*)` consumes
   the owner through `memory.secure_release`; and
-  `secret.duplicate<T>(borrow secure T*, bytes) -> owned secure T*` creates an
-  explicit independent second owner (null source or failed destination returns
-  null). Zeroing or releasing one owner never affects the other.
+  `secret.duplicate<T>(borrow secure T*, bytes) -> owned secure T*` delegates
+  to `memory.secure_duplicate<T>` and creates an explicit independent second
+  owner for the requested bytes (null source, zero bytes or failed destination
+  allocation returns null; the runtime validates the live secure source and
+  rejects oversized counts). Zeroing or releasing one owner never affects the
+  other.
 - **Domains, ownership and lifecycle:** resource-domain forms are
   `owned secure T*`, `borrow mut secure T*` and `borrow secure T*`. Sema
   tracks explicit release and move state on existing symbols and aggregate
@@ -1470,25 +1473,52 @@ verification or runtime enforcement paths:
   lifecycle misuse; `NRQ3076` (`kSecureMemoryViolation`) reports secure
   memory crossing a forbidden boundary or violating its domain. Existing
   `NRQ3060`, `NRQ3039`, `NRQ3015` and `NRQ3072` remain as above.
+- **Gap-review remediation:** five confirmed S3 review findings are fixed with
+  regression coverage: (1) provenance tracks literal allocation sizes through
+  joins, summaries and parameter-dependent effects and clears secure
+  classification only for a full literal reset matching the tracked size
+  (partial, zero-length, dynamic, oversized and unknown resets preserve
+  `Origin::Secret`); (2) secure-source facts recurse through casts, both
+  conditional branches, secure pointer/pointee and cleanup domains, producers,
+  returns, roots and released fields for FFI/`memory.reallocate`/
+  `memory.deallocate`; (3) pointee reset/invalidate no longer fall back to the
+  pointer variable slot while non-pointee container mutations such as
+  `list.list_clear` keep fallback; (4) duplication uses the validated
+  `nrq_memory_secure_duplicate` runtime primitive with compiler
+  `memory.secure_duplicate<T>` Sema/verifier/lowering/attribute/memory-safety/
+  provenance integration and runtime tests; (5) releasing a secure field
+  invalidates containing subaggregates, aggregate-base probing is ignored, and
+  moving aggregates or array elements containing a released secure field is
+  rejected. Validation: `nve_secret_*` 85/85 (45 positive, 40 negative; 20 new
+  fixtures), focused filter 124/124, `AllocatorTest` 74/74, `SymbolTableTest`
+  4/4.
 - **Runtime validation (`runtime/src/allocator_windows.cpp`, mirrored in
   `runtime/src/allocator_linux.cpp`):** secure allocation rejects
   zero-length, zero/unaligned/overflowing requests with null, leaves no
   registry entry and leaves a selected allocator usable after callback failure.
   `secure_zero` rejects null, overflow, untracked/interior, non-secure,
   shared and concurrently racing pointers or oversized ranges and supports
-  partial prefixes. `secure_release(nullptr)` is a no-op; release validates
+  partial prefixes. `secure_duplicate` returns null for null source, zero
+  bytes or allocation failure (clearing source in-flight state), validates a
+  live tracked secure source, rejects interior/non-secure/shared/released/
+  oversized sources, copies into an independent tracked owner and leaves the
+  source unchanged. `secure_release(nullptr)` is a no-op; release validates
   a live tracked secure allocation, zeroes the full original allocation size
   after partial prefix zeroing, then deallocates. Invalid, shared, non-secure,
   double, racing and non-LIFO stack releases fail closed. The global allocator
   registry lock is not held during the deallocation callback.
 - **Validation (`1.242-beta`, Windows x64):** `nve_secret_*` integration
-  fixtures: **65/65** (40 positive, 25 negative) passing; new S3 unit tests in
-  `tests/unit/allocator_test.cpp`: `AllocatorTest` **71/71** passing
-  (including zero/bad-alignment/overflow rejection with empty registry,
-  callback failure leaving the allocator usable, and release zeroing the full
-  buffer after partial prefix zero). Raw and `-O2 --ipo=aggressive` IR retain
-  `nrq_memory_secure_zero`/`nrq_memory_secure_release` for explicit
-  lifecycle, scope-exit, early-return and stdlib ownership-transfer paths.
+  fixtures: **85/85** (45 positive, 40 negative) passing; focused
+  `nve_secret_|nve_capability_runtime|resource_fields|secure_allocation|collections_list`
+  filter **124/124**; `tests/unit/allocator_test.cpp`: `AllocatorTest`
+  **74/74** passing (including zero/bad-alignment/overflow rejection with
+  empty registry, callback failure leaving the allocator usable, release
+  zeroing the full buffer after partial prefix zero and secure-duplicate
+  bounded/invalid-source/failure tests); `SymbolTableTest` **4/4** including
+  released-subaggregate invalidation. Raw and `-O2 --ipo=aggressive` IR retain
+  `nrq_memory_secure_zero`/`nrq_memory_secure_duplicate`/
+  `nrq_memory_secure_release` for explicit lifecycle, scope-exit,
+  early-return and stdlib ownership-transfer paths.
   Reproducible benchmark record:
   `benchmarks/nve/results-secret-1.242-beta.json` (methodology in
   `benchmarks/nve/README.md`); full qualification details are in
