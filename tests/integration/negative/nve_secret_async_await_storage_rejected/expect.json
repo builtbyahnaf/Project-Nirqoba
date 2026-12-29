@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3039",
+  "expect_stderr_contains": [
+    "cannot keep 'first' across an 'await'"
+  ]
+}

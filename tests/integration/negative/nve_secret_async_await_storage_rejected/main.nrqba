@@ -1,0 +1,17 @@
+import secret;
+
+async int function task_uses_storage() {
+    var first = acquire<byte>(8u64);
+    first[0] = 65 as byte;
+    await task.sleep(1);
+    release<byte>(first);
+    return 0;
+}
+
+int function main() {
+    task_scope {
+        Task<int> job = launch task_uses_storage();
+        print(await job);
+    }
+    return 0;
+}
