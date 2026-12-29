@@ -58,6 +58,13 @@ int32_t nrq_cap_bind(const char* operation, const char* resource,
 // denied, revoked, expired, invalid, unsupported or released.
 int32_t nrq_cap_status(void* handle);
 
+// Encodes and decodes an opaque handle for APIs that can only transport a
+// machine-word integer, such as the payload of a thread entry function. The
+// token is not authority: decoding an arbitrary or stale token yields a handle
+// that the registry rejects like any other forged handle.
+int64_t nrq_cap_handle_to_token(void* handle);
+void* nrq_cap_handle_from_token(int64_t token);
+
 // Revokes an authority root and every attenuated child derived from it.
 int32_t nrq_cap_revoke(void* handle);
 

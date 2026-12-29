@@ -329,6 +329,14 @@ int32_t nrq_cap_bind(const char* operation, const char* resource,
   return create_handle(std::move(grant), out_handle);
 }
 
+int64_t nrq_cap_handle_to_token(void* handle) {
+  return static_cast<int64_t>(reinterpret_cast<intptr_t>(handle));
+}
+
+void* nrq_cap_handle_from_token(int64_t token) {
+  return reinterpret_cast<void*>(static_cast<intptr_t>(token));
+}
+
 int32_t nrq_cap_status(void* handle) {
   std::shared_ptr<Grant> grant = lookup(handle);
   if (!grant) return kInvalid;
