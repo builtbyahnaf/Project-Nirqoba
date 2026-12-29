@@ -1,0 +1,6 @@
+int function main() {
+    var p = memory.secure_allocate<byte>(8);
+    memory.secure_release(p);
+    memory.secure_release(p);
+    return 0;
+}
