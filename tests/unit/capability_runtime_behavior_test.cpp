@@ -586,6 +586,49 @@ TEST(CapabilityRuntimeTest, ReleaseLeavesNonReusableTombstone) {
   nrq_env_remove(name.c_str());
 }
 
+TEST(CapabilityRuntimeTest, TokenRoundTripPreservesGrantAndRejectsForgery) {
+  const std::string name = unique_suffix("NRQ_CAP_TOKEN");
+  ASSERT_EQ(nrq_env_set(name.c_str(), "token-value"), int32_t{0});
+
+  void* handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("env.var", name.c_str(), -1, &handle), int32_t{0});
+  ASSERT_EQ(nrq_cap_status(handle), int32_t{0});
+
+  const int64_t token = nrq_cap_handle_to_token(handle);
+  ASSERT_TRUE(token != 0);
+  void* decoded = nrq_cap_handle_from_token(token);
+  ASSERT_EQ(decoded, handle);
+  ASSERT_EQ(nrq_cap_status(decoded), int32_t{0});
+
+  void* raw = nullptr;
+  ASSERT_EQ(nrq_cap_env_read(decoded, name.c_str(), &raw), int32_t{0});
+  ASSERT_TRUE(raw != nullptr);
+  ASSERT_EQ(std::string(static_cast<const char*>(raw)), std::string("token-value"));
+  nrq_env_free(raw);
+
+  // A token is not authority: arbitrary or null tokens decode to handles the
+  // registry rejects exactly like any other forged handle.
+  void* forged = nrq_cap_handle_from_token(0x1234);
+  ASSERT_EQ(nrq_cap_status(forged), -NRQ_CAP_ERR_INVALID);
+  void* forged_out = nullptr;
+  ASSERT_EQ(nrq_cap_env_read(forged, name.c_str(), &forged_out),
+            -NRQ_CAP_ERR_INVALID);
+  ASSERT_EQ(forged_out, nullptr);
+  ASSERT_EQ(nrq_cap_handle_from_token(0), nullptr);
+  ASSERT_EQ(nrq_cap_status(nullptr), -NRQ_CAP_ERR_INVALID);
+
+  // Recovery aliases the same grant: revoke through the original is visible
+  // through the recovered handle, and release through either is one tombstone.
+  ASSERT_EQ(nrq_cap_revoke(handle), int32_t{0});
+  ASSERT_EQ(nrq_cap_status(decoded), -NRQ_CAP_ERR_REVOKED);
+  ASSERT_EQ(nrq_cap_env_read(decoded, name.c_str(), &forged_out),
+            -NRQ_CAP_ERR_REVOKED);
+  ASSERT_EQ(nrq_cap_release(decoded), int32_t{0});
+  ASSERT_EQ(nrq_cap_status(handle), -NRQ_CAP_ERR_RELEASED);
+  ASSERT_EQ(nrq_cap_handle_from_token(token), handle);
+  nrq_env_remove(name.c_str());
+}
+
 TEST(CapabilityRuntimeTest, ConcurrentUseVersusRevokeIsDeterministic) {
   const std::string name = unique_suffix("NRQ_CAP_CONC");
   nrq_env_set(name.c_str(), "value");
