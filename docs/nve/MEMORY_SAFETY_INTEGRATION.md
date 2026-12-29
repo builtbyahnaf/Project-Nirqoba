@@ -445,6 +445,57 @@ secret-classified. Optimized/LTO fixtures confirm explicit
 `verify runtime { assert capability(...); }` guards survive and compile-time
 capability programs emit zero `nrq_nve` IR.
 
+## S3 secret ownership and secure memory completion (`1.242-beta`)
+
+S3 keeps the single HMMM/CDMM ownership model and secure-allocation family. It
+adds explicit `secret.acquire`/`zero`/`release`/`duplicate` wrappers over
+`memory.secure_allocate`/`secure_zero`/`secure_release` and resource-domain
+pointer types (`owned secure T*`, `borrow mut secure T*`, `borrow secure T*`)
+instead of introducing a parallel storage class or allocator.
+
+- **Lifecycle and domains.** Sema tracks release and move state on symbols and
+  aggregate fields, merges only facts that hold on every branch, and rejects
+  use after release, secure use after move, double release, release through a
+  borrow, release while a borrow is live, wrong-domain release, resizing and
+  implicit duplication. Reading or writing a released secure field is rejected;
+  explicit field release transfers and nulls the slot so aggregate automatic
+  drop does not release it twice. Local owned secure pointers receive automatic
+  lexical cleanup on scope exit and early return, using the existing cleanup
+  machinery.
+- **Boundaries.** Secure storage cannot cross FFI/variadic/external boundaries
+  (`NRQ3076`) or remain owned across an `await` (`NRQ3039`); capturing closures
+  passed to `thread.spawn` are rejected (`NRQ3015`). Direct secret actuals into
+  capture-free thread closures are propagated to the closure's disclosure
+  obligation and are clean only after explicit declassification; `declassify`
+  remains subject to the `secret.declassify` capability and fails closed under
+  `--capability-runtime=require` (`NRQ3072`).
+- **Diagnostics.** `NRQ3075` reports secure lifecycle violations and
+  `NRQ3076` reports secure-memory boundary/domain violations. `NRQ3060` under
+  enforce remains the disclosure diagnostic and now covers acquired, duplicated,
+  returned, aggregate-field, wrapper, generic, container, closure and direct
+  thread-closure flows.
+- **Runtime validation.** Secure allocation rejects zero/bad-alignment/
+  overflowing requests with null and no registry entry; allocation callback
+  failure leaves the allocator usable. `secure_zero` validates null, range
+  overflow, tracked ownership, non-shared and non-racing state and supports
+  partial prefixes. `secure_release(nullptr)` is a no-op; release zeroes the full
+  tracked allocation after partial prefix zeroing, rejects invalid/shared/
+  non-secure/double/racing and non-LIFO stack release paths, and releases the
+  global allocator registry lock before the deallocation callback.
+- **Optimization evidence.** Raw IR and `-O2 --ipo=aggressive` fixtures confirm
+  secure-zero/release calls remain for scope exit, early return, direct
+  lifecycle calls, stdlib ownership transfer and LTO builds. Non-secret values
+  carry no secret metadata or secret-specific guard overhead, and the existing
+  Phase 8.1 memory obligations and `NVE-MANIFEST-V5` are unchanged.
+- **Limits.** No new erasure proof ABI, erasure obligation kind or manifest
+  field is added. Zeroization covers only bytes in the tracked allocation;
+  copies, registers, stack spills, temporaries, allocator caches, external
+  libraries, OS and hardware remain outside the claim. Linux runtime source is
+  structurally mirrored but unqualified; Windows x64 is the only qualified
+  target. Parser resource-domain qualifiers on `borrow source` returns and some
+  generic/aggregate-field reinitialization cases remain clear-failure
+  limitations (`NRQ3015`). No threat-related document was created, copied,
+  staged or committed in this repository.
 ## Phase 8 boundary and prerequisites for later milestones
 
 Phase 8.1 provides memory-safety verification integrated with HMMM/CDMM
@@ -456,7 +507,7 @@ implemented here and are only identified by their integration points:
 
 | Later Phase 8 area | Required prerequisite and exact integration point |
 |---|---|
-| Secrets / erasure | **Partially implemented in `1.197-beta` (Phase 8.2)**: explicit compile-time `secret.classify`/`declassify`/`require_public`/`redact` provenance, disclosure advisories/enforcement and documentation/qualification of the existing `memory.secure_allocate`/`secure_zero`/`secure_release` lifecycle. Still absent: a dedicated secret storage type or secret ownership category in `Common/Type.h`/Sema, automatic erasure of ordinary values, compiler-proved erasure obligations or memory obligation kinds for erasure, runtime zeroization proof ABI, encryption, constant-time execution and universal erasure. |
+| Secrets / erasure | **Implemented for storage ownership/lifecycle in `1.242-beta` (S3) on the existing memory family:** explicit `secret.acquire`/`zero`/`release`/`duplicate`, `owned secure`/`borrow [mut] secure` pointer domains, lifecycle diagnostics `NRQ3075`/`NRQ3076`, validated runtime allocation/zero/release checks and optimized-IR evidence. Phase 8.2 (`1.197-beta`) supplies compile-time classification/disclosure. Still absent: automatic erasure of ordinary values, compiler-proved erasure obligations or memory obligation kinds for erasure, runtime zeroization proof ABI, encryption, constant-time execution and universal erasure. |
 | Capabilities | **Partially implemented in `1.202-beta` (Phase 8.3)**: opt-in compile-time `@capability` ceilings, `@requires` function requirements, a reviewed operation catalog, compile-time capability tokens (`acquire`/`use`/`attenuate`/`revoke`) with delegation, narrowing and revocation analysis across functions, returns, aggregates, containers, closures, generics, cross-module calls and FFI, plus `NRQ4111`/`NRQ3063` findings. Still absent: unforgeable runtime tokens, capability memory protection or hardware enforcement, Sema-level capability types/ownership categories, a global permission registry, OS sandboxing and broad effect inference beyond the catalog. Runtime enforcement remains explicit `verify` clauses with the existing fail-closed allow-list. |
 | Resources | Resource handles with deterministic close/lease semantics in HMMM/CDMM and Sema's destruction rules; NVE obligations for acquire/release pairing, double close, use-after-close and cleanup on early exit, plus a runtime close-guard contract. Phase 8.1 only checks generic allocation/deallocation families; arena/pool region lifetimes are left to the existing HMMM checks. |
 | Full secrecy / threat guarantees | Constant-time or side-channel guarantees, hardware enclaves, encrypted memory and universal erasure are outside this milestone and are not claimed. |
