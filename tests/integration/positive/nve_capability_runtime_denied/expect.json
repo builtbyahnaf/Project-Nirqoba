@@ -1,0 +1,21 @@
+{
+  "mode": "build_and_run",
+  "platforms": [
+    "win32"
+  ],
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "env": {
+    "NIRQOBA_NVE_CAPABILITIES": "fs.write"
+  },
+  "expect_stdout": "-1\n-1\n-1\n-4\nstatic_ok\n0\n0\n0\n-4\n0\n",
+  "expect_stderr_contains": [
+    "nve-policy: mode=enforce"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning["
+  ]
+}

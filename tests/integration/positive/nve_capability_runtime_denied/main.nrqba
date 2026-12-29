@@ -1,0 +1,41 @@
+@capability("env.read", "fs.write")
+module main;
+
+import capability;
+import env;
+import result;
+
+int function main() {
+    if (!runtime_supported()) {
+        print("unsupported");
+        return 2;
+    }
+    // Deployment allows only fs.write, so the env.read authority is denied.
+    let string name = "NRQ_CAP_RUNTIME_DENIED";
+    let RuntimeCapability denied = bind("env.var", name, -1 as int64);
+    print(status(denied));
+    switch (var_runtime(denied, name)) {
+        case Result.Ok(string_owned value): { print("unexpected"); }
+        case Result.Err(int code): { print(code); }
+    }
+    switch (exists_runtime(denied, name)) {
+        case Result.Ok(bool present): { print("unexpected"); }
+        case Result.Err(int code): { print(code); }
+    }
+    let RuntimeCapability child = attenuate_runtime(denied, "env.var", name, -1 as int64);
+    print(status(child));
+
+    // Static-only capability paths stay compile-time and unaffected by the
+    // runtime deployment list.
+    if (exists("PATH")) { print("static_ok"); } else { print("static_missing"); }
+
+    // fs.write is allowed by the deployment list. Binding a fresh absent path
+    // yields an active grant without creating the file.
+    let RuntimeCapability allowed = bind("fs.write_text", "NRQ_CAP_RUNTIME_ALLOWED.tmp", -1 as int64);
+    print(status(allowed));
+    print(revoke_runtime(denied));
+    print(release(denied));
+    print(release(child));
+    print(release(allowed));
+    return 0;
+}
