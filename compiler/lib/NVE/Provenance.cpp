@@ -675,6 +675,11 @@ struct Contract {
     CapabilityUse,
     CapabilityAttenuate,
     CapabilityRevoke,
+    // S2 explicit runtime capability API.
+    CapabilityRuntimeBind,
+    CapabilityRuntimeUse,
+    CapabilityRuntimeAttenuate,
+    CapabilityRuntimeRevoke,
   };
   ResultKind result = ResultKind::Constant;
   int pass_arg = 0;
@@ -799,6 +804,41 @@ std::string last_segment(const std::string& symbol) {
   return dot == std::string::npos ? symbol : symbol.substr(dot + 1);
 }
 
+// S2 explicit runtime operation catalog. These names are the exact grant
+// operation identities understood by runtime/src/capability_runtime.cpp.
+const char* capability_for_runtime_operation(const std::string& operation) {
+  static const std::pair<const char*, const char*> kOperations[] = {
+      {"fs.read_text", "fs.read"},
+      {"fs.write_text", "fs.write"},
+      {"env.var", "env.read"},
+      {"env.exists", "env.read"},
+      {"env.set", "env.write"},
+      {"env.remove", "env.write"},
+      {"net.tcp_connect", "net.connect"},
+      {"process.run", "process.exec"},
+  };
+  for (const auto& entry : kOperations) {
+    if (operation == entry.first) return entry.second;
+  }
+  return nullptr;
+}
+
+// Standard-library entry points that carry an explicit runtime authority
+// handle. Under capability runtime mode require these are the only protected
+// catalog operations permitted; static-only variants fail closed.
+bool is_runtime_mediated_call(const std::string& name) {
+  static const char* const kMediated[] = {
+      "fs.read_text_runtime",   "fs.write_text_runtime",
+      "env.var_runtime",        "env.exists_runtime",
+      "env.set_runtime",        "env.remove_runtime",
+      "net.tcp_connect_runtime", "process.run_runtime",
+  };
+  for (const char* entry : kMediated) {
+    if (name == entry) return true;
+  }
+  return false;
+}
+
 // Fixed capability catalog (NVE Phase 8.3, design section 2). Maps an
 // operation name in the provenance contract catalog to the authority it
 // consumes. Operations not listed here are pure with respect to capabilities
@@ -812,7 +852,8 @@ std::vector<std::string> capabilities_for_operation(const std::string& name) {
   };
   if (name.rfind("sqlite.", 0) == 0) add("db.access");
   static const char* const kFsRead[] = {
-      "fs.read_text", "fs.read_bytes", "fs.list_dir", "fs.walk",
+      "fs.read_text", "fs.read_text_runtime", "fs.read_bytes", "fs.list_dir",
+      "fs.walk",
       "fs.read_dir", "fs.File_read_chunk", "fs.open_file", "fs.File_open",
       "fs.File_open_existing", "fs.exists", "fs.is_file", "fs.is_dir",
       "fs.link_count", "fs.metadata", "fs.modified_time_ms",
@@ -826,7 +867,8 @@ std::vector<std::string> capabilities_for_operation(const std::string& name) {
       "hash.sha512_file_with_buffer", "gpu_shader.load_shader_module_file",
       "gpu_shader.read_shader_cache_file"};
   static const char* const kFsWrite[] = {
-      "fs.write_text", "fs.write_bytes", "fs.write_atomic",
+      "fs.write_text", "fs.write_text_runtime", "fs.write_bytes",
+      "fs.write_atomic",
       "fs.write_text_atomic", "fs.append_text", "fs.append_bytes",
       "fs.remove_file", "fs.remove_dir", "fs.remove_dir_all",
       "fs.create_dir", "fs.create_dir_all", "fs.create_temp_file",
@@ -841,6 +883,7 @@ std::vector<std::string> capabilities_for_operation(const std::string& name) {
       "gpu_shader.write_shader_source", "gpu_shader.write_shader_cache_file"};
   static const char* const kNetConnect[] = {
       "net.TcpStream_connect", "net.tcp_connect", "net.tcp_connect_timeout",
+      "net.tcp_connect_runtime",
       "net.UdpSocket_send_to", "net.UdpSocket_send_text_to", "net.resolve",
       "net.resolve_family", "tls.connect", "tls.connect_with_config",
       "tls.TlsStream_connect", "tls.TlsStream_connect_default", "http.get",
@@ -850,12 +893,16 @@ std::vector<std::string> capabilities_for_operation(const std::string& name) {
   static const char* const kNetListen[] = {
       "net.TcpListener_bind", "net.UdpSocket_bind", "net.TcpListener_accept"};
   static const char* const kProcessExec[] = {
-      "process.run", "process.Command_new", "process.Command_run",
+      "process.run", "process.run_runtime", "process.Command_new",
+      "process.Command_run",
       "process.Command_spawn", "process.Process_terminate",
       "process.Process_terminate_tree"};
   static const char* const kEnvRead[] = {
-      "env.args", "env.entries", "env.var", "env.get", "env.exists"};
-  static const char* const kEnvWrite[] = {"env.set", "env.remove", "env.exit"};
+      "env.args", "env.entries", "env.var", "env.var_runtime", "env.get",
+      "env.exists", "env.exists_runtime"};
+  static const char* const kEnvWrite[] = {
+      "env.set", "env.set_runtime", "env.remove", "env.remove_runtime",
+      "env.exit"};
   static const char* const kDynamicCode[] = {
       "gpu_shader.compile_glsl_file", "gpu_shader.compile_glsl_to_module"};
   for (const char* op : kFsRead) {
@@ -1017,6 +1064,11 @@ std::unordered_map<std::string, Contract> build_contracts() {
     add("process.Command_redirect_stderr", c);
   }
   add("process.run", source_contract(Origin::ProcessOutput));
+  {
+    Contract c = source_contract(Origin::ProcessOutput);
+    sink(c, 1, Context::ProcessProgram | Context::SecretDisclosure);
+    add("process.run_runtime", c);
+  }
   add("process_contract_dummy", constant_contract());
   for (const char* name : {
            "process.Process_stdout_text", "process.Process_stderr_text",
@@ -1057,6 +1109,17 @@ std::unordered_map<std::string, Contract> build_contracts() {
       sink(c, 0, Context::FilesystemPath);
     }
     add(name, c);
+  }
+  {
+    Contract c = source_contract(Origin::FilesystemInput);
+    sink(c, 1, Context::FilesystemPath);
+    add("fs.read_text_runtime", c);
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 1, Context::FilesystemPath);
+    sink(c, 2, Context::SecretDisclosure);
+    add("fs.write_text_runtime", c);
   }
   add_constant("fs.current_dir");
   add_constant("fs.temp_dir");
@@ -1102,15 +1165,24 @@ std::unordered_map<std::string, Contract> build_contracts() {
   add("env.args", source_contract(Origin::Environment));
   add("env.entries", source_contract(Origin::Environment));
   add("env.var", source_contract(Origin::Environment));
+  add("env.var_runtime", source_contract(Origin::Environment));
   add("env.get", source_contract(Origin::Environment));
   add_constant("env.exists");
+  add_constant("env.exists_runtime");
   {
     Contract c = constant_contract();
     sink(c, 0, Context::SecretDisclosure);
     sink(c, 1, Context::SecretDisclosure);
     add("env.set", c);
   }
+  {
+    Contract c = constant_contract();
+    sink(c, 1, Context::SecretDisclosure);
+    sink(c, 2, Context::SecretDisclosure);
+    add("env.set_runtime", c);
+  }
   add_constant("env.remove");
+  add_constant("env.remove_runtime");
   add_constant("env.exit");
 
   // HTTP client and server.
@@ -1216,6 +1288,12 @@ std::unordered_map<std::string, Contract> build_contracts() {
     sink(c, 0, Context::NetworkDestination);
     sink(c, 1, Context::NetworkDestination);
     add(name, c);
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 1, Context::NetworkDestination);
+    sink(c, 2, Context::NetworkDestination);
+    add("net.tcp_connect_runtime", c);
   }
   for (const char* name : {"net.UdpSocket_send_to",
                            "net.UdpSocket_send_text_to"}) {
@@ -1654,6 +1732,33 @@ std::unordered_map<std::string, Contract> build_contracts() {
     c.result = Contract::ResultKind::CapabilityRevoke;
     add("capability.revoke", c);
   }
+  // S2 explicit runtime capability API. Literal validation and token
+  // provenance checks happen in apply_contract; the contracts add no runtime
+  // metadata.
+  {
+    Contract c;
+    c.result = Contract::ResultKind::CapabilityRuntimeBind;
+    add("capability.bind", c);
+  }
+  {
+    Contract c;
+    c.result = Contract::ResultKind::CapabilityRuntimeUse;
+    add("capability.use_runtime", c);
+  }
+  {
+    Contract c;
+    c.result = Contract::ResultKind::CapabilityRuntimeAttenuate;
+    add("capability.attenuate_runtime", c);
+  }
+  {
+    Contract c;
+    c.result = Contract::ResultKind::CapabilityRuntimeRevoke;
+    add("capability.revoke_runtime", c);
+  }
+  add_constant("capability.runtime_supported");
+  add_constant("capability.status");
+  add_constant("capability.release");
+  add_constant("capability.runtime_handle");
   for (auto& entry : table) {
     entry.second.capabilities = capabilities_for_operation(entry.first);
   }
@@ -1732,6 +1837,10 @@ struct ProvenanceEngine::Impl {
   NvePolicy policy;
   // NVE Phase 8.3: capability checking is skipped entirely for ordinary code.
   bool capability_active = false;
+  // S2 deployment selection for explicit runtime capability enforcement.
+  CapabilityRuntimePolicy capability_runtime_policy;
+  bool capability_runtime_target_available = false;
+  std::string capability_runtime_target_name;
   std::unordered_map<const FunctionDecl*, const Program*> decl_programs;
   std::unordered_map<std::string, const Program*> module_programs;
 
@@ -1775,6 +1884,12 @@ struct ProvenanceEngine::Impl {
                                   const SourceLocation& location,
                                   const std::string& operation,
                                   const std::string& capability);
+  void report_runtime_capability_error(const char* code,
+                                       const SourceLocation& location,
+                                       const std::string& detail);
+  void check_runtime_require_policy(const SourceLocation& location,
+                                    const std::string& operation,
+                                    const std::string& capability_list);
   void run(std::vector<Program*> programs);
   void fill_obligation_metadata(SinkObligation& obligation,
                                 const Provenance& value,
@@ -2124,6 +2239,28 @@ void ProvenanceEngine::Impl::check_capability_operation(
                         recommendation, suggestion);
     }
   }
+}
+
+void ProvenanceEngine::Impl::report_runtime_capability_error(
+    const char* code, const SourceLocation& location,
+    const std::string& detail) {
+  ++diagnostics_checked;
+  diagnostics.error(code, location, "runtime capability violation: " + detail);
+}
+
+void ProvenanceEngine::Impl::check_runtime_require_policy(
+    const SourceLocation& location, const std::string& operation,
+    const std::string& capability_list) {
+  if (capability_runtime_policy.mode != CapabilityRuntimeMode::Require) return;
+  if (operation.empty() || is_runtime_mediated_call(operation)) return;
+  report_runtime_capability_error(
+      diag::kCapabilityRuntimeRequired, location,
+      "protected operation '" + operation + "' requires capability [" +
+          capability_list +
+          "] but has no runtime-mediated variant; capability runtime mode "
+          "'require' fails closed instead of silently using a static-only "
+          "path. Use the runtime-mediated operation with an authority handle "
+          "or select mode 'optional'.");
 }
 
 void ProvenanceEngine::Impl::fill_obligation_metadata(
@@ -3559,10 +3696,54 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
   };
   (void)arg_lvalue;
 
+  const std::string capability_operation = normalize_symbol_suffix(display);
+  if (!contract.capabilities.empty()) {
+    owner.check_runtime_require_policy(
+        call.location(), capability_operation,
+        join_names(contract.capabilities, ", "));
+  }
+
+  auto require_runtime_target = [&](const char* api) -> bool {
+    if (owner.capability_runtime_target_available) return true;
+    owner.report_runtime_capability_error(
+        diag::kCapabilityRuntimeUnsupported, call.location(),
+        std::string("capability.") + api +
+            " requires explicit runtime capability enforcement, but target '" +
+            owner.capability_runtime_target_name +
+            "' has no qualified runtime capability implementation; only "
+            "Windows x86_64 is qualified");
+    return false;
+  };
+  auto check_runtime_literal = [&](const char* api, std::size_t index,
+                                   std::string& operation,
+                                   std::string& capability) -> bool {
+    if (!require_runtime_target(api)) return false;
+    if (index >= call.arguments().size() ||
+        !literal_string(*call.arguments()[index], operation)) {
+      owner.report_runtime_capability_error(
+          diag::kCapabilityRuntimeInvalid, call.location(),
+          std::string("capability.") + api +
+              " requires a string literal operation name; a computed operation "
+              "cannot be enforced at run time");
+      return false;
+    }
+    const char* mapped = capability_for_runtime_operation(operation);
+    if (mapped == nullptr) {
+      owner.report_runtime_capability_error(
+          diag::kCapabilityRuntimeInvalid, call.location(),
+          std::string("capability.") + api + " names unknown runtime operation '" +
+              operation +
+              "'; expected one of fs.read_text, fs.write_text, env.var, "
+              "env.exists, env.set, env.remove, net.tcp_connect, process.run");
+      return false;
+    }
+    capability = mapped;
+    return true;
+  };
+
   if (owner.capability_active) {
     // Report the base operation name (strip generic-instance mangling) so the
     // diagnostic names e.g. 'secret.declassify' rather than an instance symbol.
-    const std::string capability_operation = normalize_symbol_suffix(display);
     for (const std::string& capability : contract.capabilities) {
       owner.check_capability_operation(decl, call.location(),
                                        capability_operation, capability);
@@ -3775,6 +3956,46 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
       result.capability_unknown = false;
       result.capability_param_deps = 0;
       result.capabilities.clear();
+      break;
+    }
+    case Contract::ResultKind::CapabilityRuntimeBind: {
+      result = Provenance::constant("runtime capability");
+      std::string operation;
+      std::string capability;
+      if (check_runtime_literal("bind", 0, operation, capability)) {
+        owner.check_capability_operation(
+            decl, call.location(), "capability.bind(" + operation + ")",
+            capability);
+      }
+      break;
+    }
+    case Contract::ResultKind::CapabilityRuntimeUse: {
+      result = Provenance::constant("runtime capability");
+      std::string operation;
+      std::string capability;
+      if (check_runtime_literal("use_runtime", 1, operation, capability)) {
+        Provenance token = arg_prov(0);
+        const std::string context =
+            token.trace.empty() ? std::string("token") : token.trace;
+        check_token_authority(token, capability, call.location(), context);
+        owner.check_capability_operation(
+            decl, call.location(),
+            "capability.use_runtime(" + operation + ")", capability);
+      }
+      break;
+    }
+    case Contract::ResultKind::CapabilityRuntimeAttenuate: {
+      result = Provenance::constant("runtime capability");
+      std::string operation;
+      std::string capability;
+      // Attenuation may only narrow the parent grant. The runtime enforces
+      // same-operation/resource and no expiry extension; the compiler still
+      // rejects computed or unknown operation literals fail-closed.
+      check_runtime_literal("attenuate_runtime", 1, operation, capability);
+      break;
+    }
+    case Contract::ResultKind::CapabilityRuntimeRevoke: {
+      result = Provenance::constant("0");
       break;
     }
   }
@@ -4464,6 +4685,32 @@ Provenance ProvenanceEngine::Impl::Analyzer::eval_call(const CallExpr& call,
                                            "'",
                                        "call.unknown");
     }
+    if (owner.capability_runtime_policy.mode ==
+        CapabilityRuntimeMode::Require) {
+      if (closure_decl != nullptr && closure_decl->is_external()) {
+        owner.report_runtime_capability_error(
+            diag::kCapabilityRuntimeRequired, call.location(),
+            "indirect FFI call '" + spelling +
+                "' bypasses runtime capability mediation; capability runtime "
+                "mode 'require' fails closed");
+      } else if (closure_decl != nullptr &&
+                 Impl::is_library_decl(closure_decl)) {
+        if (const Contract* indirect_contract =
+                owner.find_contract(closure_symbol, closure_symbol)) {
+          if (!indirect_contract->capabilities.empty()) {
+            owner.check_runtime_require_policy(
+                call.location(), normalize_symbol_suffix(closure_symbol),
+                join_names(indirect_contract->capabilities, ", "));
+          }
+        }
+      } else if (closure_decl == nullptr || !closure_decl->has_body()) {
+        owner.report_runtime_capability_error(
+            diag::kCapabilityRuntimeRequired, call.location(),
+            "unresolved indirect call '" + spelling +
+                "' cannot be verified as runtime-mediated; capability runtime "
+                "mode 'require' fails closed");
+      }
+    }
     std::vector<Provenance> values{callee_value};
     for (const Provenance& value : explicit_args) values.push_back(value);
     Provenance unknown = Provenance::unknown_value("indirect call");
@@ -4481,6 +4728,14 @@ Provenance ProvenanceEngine::Impl::Analyzer::eval_call(const CallExpr& call,
   const bool external =
       call.is_external_call() || (target != nullptr && target->is_external());
   if (external) {
+    if (owner.capability_runtime_policy.mode ==
+        CapabilityRuntimeMode::Require) {
+      owner.report_runtime_capability_error(
+          diag::kCapabilityRuntimeRequired, call.location(),
+          "FFI call '" + spelling +
+              "' bypasses runtime capability mediation; capability runtime "
+              "mode 'require' fails closed");
+    }
     // NVE Phase 8.3: crossing into native code requires 'ffi.call'.
     owner.check_capability_operation(decl, call.location(),
                                      "FFI call '" + spelling + "'",
@@ -5473,6 +5728,15 @@ ProvenanceEngine::ProvenanceEngine(
 
 void ProvenanceEngine::set_policy(NvePolicy policy) {
   if (impl_) impl_->policy = policy;
+}
+
+void ProvenanceEngine::set_capability_runtime(
+    CapabilityRuntimePolicy policy, bool target_available,
+    const std::string& target_name) {
+  if (!impl_) return;
+  impl_->capability_runtime_policy = policy;
+  impl_->capability_runtime_target_available = target_available;
+  impl_->capability_runtime_target_name = target_name;
 }
 
 std::size_t ProvenanceEngine::advisory_warnings_reported() const {
