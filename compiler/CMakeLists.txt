@@ -108,6 +108,7 @@ add_library(nirqoba_compiler_lib STATIC
   lib/NVE/ConstantTimeVerifier.cpp
   lib/NVE/FfiTrustVerifier.cpp
   lib/NVE/Policy.cpp
+  lib/NVE/CapabilityRuntime.cpp
   lib/NVE/ProofCache.cpp
   lib/NVE/ProofGenerator.cpp
 
