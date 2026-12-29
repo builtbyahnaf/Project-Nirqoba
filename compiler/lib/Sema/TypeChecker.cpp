@@ -4105,6 +4105,23 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
   auto ffi_trust_symbols = by_symbol;
   auto ffi_trust_declarations = by_declaration;
   auto ffi_trust_programs = programs;
+  const bool runtime_capability_target =
+      target_platform_.os == TargetOs::Windows &&
+      target_platform_.arch == TargetArch::X86_64 &&
+      target_platform_.pointer_bits == 64;
+  const std::string runtime_capability_target_name =
+      target_platform_.triple.empty() ? std::string("<host>")
+                                      : target_platform_.triple;
+  if (capability_runtime_policy_.mode == nve::CapabilityRuntimeMode::Require &&
+      !runtime_capability_target) {
+    diagnostics_.error(
+        diag::kCapabilityRuntimeUnsupported, SourceLocation{},
+        "runtime capability enforcement is required, but target '" +
+            runtime_capability_target_name +
+            "' has no qualified runtime capability implementation; "
+            "only Windows x86_64 is qualified");
+    return;
+  }
   nve::StaticVerifier verifier(diagnostics_, std::move(by_symbol),
                                std::move(by_declaration));
   verifier.run(std::move(programs));
@@ -4113,6 +4130,9 @@ void TypeChecker::run_static_verification(std::vector<Program*> programs) {
         diagnostics_, std::move(provenance_symbols),
         std::move(provenance_declarations));
     provenance.set_policy(nve_policy_);
+    provenance.set_capability_runtime(capability_runtime_policy_,
+                                      runtime_capability_target,
+                                      runtime_capability_target_name);
     provenance.run(std::move(provenance_programs));
     if (const char* stats = std::getenv("NIRQOBA_PROVENANCE_STATS");
         stats != nullptr && stats[0] != '\0') {
