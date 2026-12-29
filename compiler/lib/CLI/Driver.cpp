@@ -1608,6 +1608,13 @@ int run_driver(int argc, const char* const* argv) {
       options.nve_policy.mode = project.manifest.nve_policy;
       options.nve_policy.source = nve::NvePolicySource::Manifest;
     }
+    if (options.capability_runtime.source ==
+            nve::CapabilityRuntimeSource::Default &&
+        project.manifest.has_capability_runtime) {
+      options.capability_runtime.mode = project.manifest.capability_runtime;
+      options.capability_runtime.source =
+          nve::CapabilityRuntimeSource::Manifest;
+    }
     if (options.nve_trust_policy.source == nve::NvePolicySource::Default &&
         project.manifest.has_nve_trust_policy) {
       options.nve_trust_policy.mode = project.manifest.nve_trust_mode;
