@@ -3,6 +3,7 @@ module process;
 import list;
 import result;
 import string;
+import capability;
 
 // Process execution backed by the Windows runtime.
 //
@@ -150,6 +151,13 @@ extern "C" __cdecl int32 function nrq_process_stream_truncated(
 extern "C" __cdecl uint8 function nrq_process_byte_at(ptr void data, int64 index);
 extern "C" __cdecl string function nrq_process_cstr_view(ptr void buf);
 extern "C" __cdecl void function nrq_process_free_bytes(ptr void data);
+extern "C" __cdecl int32 function nrq_cap_process_run(
+    ptr void handle,
+    ptr byte program,
+    ptr int32 out_exit_code,
+    ptr ptr void out_stdout,
+    ptr ptr void out_stderr
+);
 extern "C" __cdecl int32 function nrq_process_close(ptr void process);
 extern "C" __cdecl void function nrq_process_free(ptr void process);
 extern "C" __cdecl int32 function nrq_process_current_executable(ptr ptr void out_path);
@@ -465,6 +473,51 @@ public class Command {
 // stdout/stderr. Equivalent to calling `command.run()` on the builder.
 public result.Result<Output, SpawnError> function run(borrow ptr Command command) {
     return command.run();
+}
+
+// Runtime-mediated execution of a bare `program` (no arguments, no shell)
+// with captured stdout/stderr. The authority must be bound to operation
+// `process.run` and the exact program string. Authority failures surface as
+// `IoError(negative NRQ_CAP_ERR_* code)`; startup failures use the ordinary
+// SpawnError classification. Authority covers this launch only.
+public result.Result<Output, SpawnError> function run_runtime(
+    capability.RuntimeCapability authority,
+    string program
+) {
+    var int32 exit_code = 0 as int32;
+    @Nullable var ptr void raw_stdout = nullptr;
+    @Nullable var ptr void raw_stderr = nullptr;
+    let int32 status = nrq_cap_process_run(
+        runtime_handle(authority),
+        program,
+        &exit_code,
+        &raw_stdout,
+        &raw_stderr
+    );
+    if (status < (0 as int32)) {
+        return result.err(SpawnError.IoError(status as int));
+    }
+    if (status != (0 as int32)) {
+        return result.err(classify_spawn_error(status));
+    }
+    if (raw_stdout == nullptr || raw_stderr == nullptr) {
+        if (raw_stdout != nullptr) {
+            nrq_process_free_bytes(raw_stdout);
+        }
+        if (raw_stderr != nullptr) {
+            nrq_process_free_bytes(raw_stderr);
+        }
+        return result.err(SpawnError.IoError(-4));
+    }
+    let string_owned captured_out = "" + nrq_process_cstr_view(raw_stdout);
+    let string_owned captured_err = "" + nrq_process_cstr_view(raw_stderr);
+    nrq_process_free_bytes(raw_stdout);
+    nrq_process_free_bytes(raw_stderr);
+    return result.ok(Output {
+        exit_code: exit_code as int,
+        stdout: captured_out,
+        stderr: captured_err
+    });
 }
 
 impl Drop for Command {
