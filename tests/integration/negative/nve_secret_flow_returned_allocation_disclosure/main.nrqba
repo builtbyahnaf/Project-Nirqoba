@@ -1,0 +1,14 @@
+import secret;
+
+owned secure byte* function make_storage() {
+    var storage = acquire<byte>(8u64);
+    storage[0] = 65 as byte;
+    return storage;
+}
+
+int function main() {
+    var storage = make_storage();
+    print(storage[0] as int);
+    release<byte>(storage);
+    return 0;
+}
