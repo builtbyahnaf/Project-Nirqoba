@@ -1,0 +1,13 @@
+import secret;
+
+int function main() {
+    var first = acquire<byte>(8u64);
+    first[0] = 65 as byte;
+    let secret_byte = first[0];
+    let show = fn () -> void {
+        print(secret_byte as int);
+    };
+    show();
+    release<byte>(first);
+    return 0;
+}
