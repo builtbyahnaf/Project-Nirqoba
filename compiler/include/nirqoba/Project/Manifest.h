@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
+#include "nirqoba/NVE/CapabilityRuntime.h"
 #include "nirqoba/NVE/FfiTrust.h"
 #include "nirqoba/NVE/Policy.h"
 
@@ -58,6 +59,11 @@ struct Manifest {
   // (advisory) applies; a command-line flag overrides this value.
   bool has_nve_policy = false;
   nve::NvePolicyMode nve_policy = nve::NvePolicyMode::Advisory;
+  // `[capability] runtime = "optional" | "require"`. When absent, optional
+  // runtime enforcement is the default; a command-line flag overrides this.
+  bool has_capability_runtime = false;
+  nve::CapabilityRuntimeMode capability_runtime =
+      nve::CapabilityRuntimeMode::Optional;
   // `[nve.trust]` section (NVE Phase 12): policy mode, minimum trust level, and
   // optional metadata files.
   bool has_nve_trust_policy = false;
