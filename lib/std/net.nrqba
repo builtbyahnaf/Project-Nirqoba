@@ -4,6 +4,7 @@ import list;
 import result;
 import string;
 import text_codec;
+import capability;
 
 // Network addressing, DNS resolution, TCP and UDP sockets.
 //
@@ -26,6 +27,14 @@ extern "C" __cdecl int32 function nrq_net_resolve(
 extern "C" __cdecl string function nrq_net_cstr_view(ptr void buffer);
 extern "C" __cdecl void function nrq_net_free_text(ptr void buffer);
 extern "C" __cdecl int32 function nrq_net_tcp_connect(
+    ptr byte host,
+    uint16 port,
+    int32 timeout_ms,
+    ptr ptr void out_handle,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_cap_net_tcp_connect(
+    ptr void handle,
     ptr byte host,
     uint16 port,
     int32 timeout_ms,
@@ -794,6 +803,41 @@ impl Drop for TcpStream {
             self.handle = nullptr;
         }
     }
+}
+
+// Runtime-mediated TCP connect. The authority must be bound to operation
+// `net.tcp_connect` and the exact `host:port` destination. Authority failures
+// are returned as `IoError(negative NRQ_CAP_ERR_* code)`; platform failures use
+// the ordinary `NetError` mapping. The returned stream is an ordinary runtime
+// socket; authority covers connection establishment only.
+public result.Result<TcpStream, NetError> function tcp_connect_runtime(
+    capability.RuntimeCapability authority,
+    string host,
+    int port,
+    int timeout_ms
+) {
+    if (port < 1 || port > 65535) { return result.err(NetError.InvalidPort); }
+    @Nullable var ptr void raw = nullptr;
+    var int32 detail = 0 as int32;
+    let int32 status = nrq_cap_net_tcp_connect(
+        runtime_handle(authority),
+        host,
+        port as uint16,
+        timeout_ms as int32,
+        &raw,
+        &detail
+    );
+    if (status < (0 as int32)) {
+        return result.err(NetError.IoError(status as int));
+    }
+    if (status != (0 as int32) || raw == nullptr) {
+        return result.err(error_from_status(status, detail));
+    }
+    return result.ok(TcpStream {
+        handle: raw,
+        read_timeout_ms: timeout_ms,
+        write_timeout_ms: timeout_ms
+    });
 }
 
 // Minimal TCP listener for local servers and tests.
