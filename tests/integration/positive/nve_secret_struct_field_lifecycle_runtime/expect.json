@@ -1,0 +1,13 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "0\nok\n",
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning[",
+    "invalid pointer"
+  ]
+}
