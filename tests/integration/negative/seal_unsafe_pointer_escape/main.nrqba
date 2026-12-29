@@ -1,0 +1,14 @@
+struct Point { int x; int y; }
+
+borrow source Point* function alias(borrow Point* source) {
+    return source;
+}
+
+int function main() {
+    seal Point p = Point { x: 1, y: 2 };
+    let q = alias(&p);
+    q.x = 9;
+    let r = &q[0];
+    r.x = 9;
+    return 0;
+}

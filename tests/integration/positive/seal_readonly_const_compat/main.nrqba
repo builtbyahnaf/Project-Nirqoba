@@ -1,0 +1,21 @@
+struct Point { int x; int y; }
+
+int function main() {
+    const int limit = 5;
+
+    var Point source = Point { x: 1, y: 2 };
+    Point working = readonly source;
+    working.x = 7;
+    print(source.x);
+    print(working.x);
+    print(working.hasChanges());
+
+    var Point other = Point { x: 3, y: 4 };
+    readonly Point& view = other;
+    print(view.y);
+
+    var Point target = Point { x: 3, y: 4 };
+    seal target;
+    print(target.x + limit);
+    return 0;
+}

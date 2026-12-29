@@ -1,0 +1,8 @@
+import geom_seal;
+
+int function main() {
+    seal geom_seal.Point p = geom_seal.make(3, 4);
+    print(geom_seal.sum(&p));
+    print(p.x);
+    return 0;
+}

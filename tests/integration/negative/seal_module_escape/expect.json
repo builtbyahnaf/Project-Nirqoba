@@ -1,0 +1,10 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ3015",
+    "NRQ3071",
+    "returned immutable borrow",
+    "cannot use the address of sealed value 'p' in argument 1 of 'geom_seal_neg.bump'"
+  ]
+}

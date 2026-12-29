@@ -1,0 +1,44 @@
+struct Point { int x; int y; }
+
+int function seal_parameter(int x) {
+    seal x;
+    return x;
+}
+
+int function main() {
+    seal Point uninitialized = uninit;
+
+    var Point partial = uninit;
+    partial.x = 1;
+    seal partial;
+
+    let int fixed_value = 1;
+    seal fixed_value;
+
+    var int loop_value = 0;
+    while (loop_value < 1) {
+        seal loop_value;
+        loop_value = loop_value + 1;
+    }
+
+    var int twice = 1;
+    seal twice;
+    seal twice;
+
+    var Point aliased = Point { x: 1, y: 2 };
+    ptr Point pointer_alias = &aliased;
+    seal aliased;
+
+    var int branch_value = 1;
+    if (branch_value == 1) {
+        seal branch_value;
+    }
+    branch_value = 2;
+
+    seal string text = "hello";
+
+    var int local = 1;
+    seal ptr int bad_pointer = &local;
+    seal fn(int) -> int bad_closure = fn (x: int) -> int { return x; };
+    return seal_parameter(3);
+}

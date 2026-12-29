@@ -1,0 +1,11 @@
+int function main() {
+    var int total = 0;
+    var int i = 1;
+    while (i <= 5) {
+        seal int step = i;
+        total = total + step;
+        i = i + 1;
+    }
+    print(total);
+    return 0;
+}

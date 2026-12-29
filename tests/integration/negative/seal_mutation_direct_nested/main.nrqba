@@ -1,0 +1,22 @@
+struct Inner { int a; int b; }
+struct Outer { Inner inner; int[2] arr; }
+class Counter {
+    public int value;
+    public void function bump() { self.value = self.value + 1; }
+}
+
+int function main() {
+    seal Outer o = Outer { inner: Inner { a: 1, b: 2 }, arr: [3, 4] };
+    o.inner.a = 9;
+    o.arr[0] = 9;
+
+    seal pair = (1, 2);
+    pair.0 = 9;
+
+    seal Counter c = Counter { value: 1 };
+    c.bump();
+
+    seal int x = 1;
+    x = 2;
+    return 0;
+}

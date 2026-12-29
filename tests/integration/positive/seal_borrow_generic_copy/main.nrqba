@@ -1,0 +1,42 @@
+struct Point { int x; int y; }
+
+int function read_borrow(borrow Point* p) {
+    return p.x + p.y;
+}
+
+int function read_readonly(readonly Point& p) {
+    return p.x;
+}
+
+T function copy_value<T>(T value) {
+    return value;
+}
+
+Point function get_point() {
+    seal Point p = Point { x: 5, y: 6 };
+    return p;
+}
+
+int function main() {
+    seal Point p = Point { x: 3, y: 4 };
+    print(read_borrow(&p));
+    print(read_readonly(&p));
+
+    var Point copy = p;
+    copy.x = 9;
+    print(copy.x);
+    print(p.x);
+
+    let Point returned = copy_value<Point>(p);
+    print(returned.x + returned.y);
+
+    let f = fn () -> int {
+        seal int value = 21;
+        return value * 2;
+    };
+    print(f());
+
+    let Point from_function = get_point();
+    print(from_function.x + from_function.y);
+    return 0;
+}

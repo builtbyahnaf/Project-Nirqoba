@@ -1,0 +1,14 @@
+module geom_seal;
+
+public struct Point {
+    public int x;
+    public int y;
+}
+
+public Point function make(int x, int y) {
+    return Point { x: x, y: y };
+}
+
+public int function sum(borrow Point* p) {
+    return p.x + p.y;
+}

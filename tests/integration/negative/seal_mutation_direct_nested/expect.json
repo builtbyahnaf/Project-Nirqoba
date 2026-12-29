@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3071",
+  "expect_stderr_contains": [
+    "cannot assign to sealed value 'o' through path 'o.inner.a'",
+    "cannot assign to sealed value 'o' through path 'o.arr[...]'",
+    "cannot assign to sealed value 'pair' through path 'pair.0'",
+    "sealed value 'c'",
+    "sealed state is immutable after initialization"
+  ]
+}

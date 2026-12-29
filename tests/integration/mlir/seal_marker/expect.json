@@ -1,0 +1,10 @@
+{
+  "mode": "build",
+  "args": ["--emit=mlir", "-O2"],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "nirqoba.sealed_slots = \"p\"",
+    "func.func @main"
+  ],
+  "expect_stdout_not_contains": ["tir.seal"]
+}

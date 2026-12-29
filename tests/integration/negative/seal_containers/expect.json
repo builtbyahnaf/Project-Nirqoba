@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3071",
+  "expect_stderr_contains": [
+    "cannot use the address of sealed value 'l' in argument 1 of 'list.list_push'",
+    "cannot use the address of sealed value 'l' in argument 1 of 'list.list_set'",
+    "cannot append to sealed value 'values'",
+    "cannot assign to sealed value 'values' through path 'values[...]'",
+    "cannot create an array view of sealed value 'values'"
+  ]
+}

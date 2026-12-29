@@ -1,0 +1,21 @@
+import list;
+
+int function main() {
+    var list.List<int> l = list.List<int> {
+        items: memory.allocate<int>(sizeof(int) * 3),
+        len: 0,
+        cap: 3
+    };
+    list.list_push<int>(&l, 1);
+    seal l;
+    list.list_push<int>(&l, 2);
+    list.list_set<int>(&l, 0, 9);
+
+    var dynamic_array<int> values = memory.dynamic_array<int>();
+    memory.array_append(values, 1);
+    seal values;
+    memory.array_append(values, 2);
+    values[0] = 5;
+    let view = memory.array_view<int>(values, 0, 1);
+    return 0;
+}

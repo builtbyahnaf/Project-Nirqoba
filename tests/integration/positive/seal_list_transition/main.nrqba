@@ -1,0 +1,20 @@
+import list;
+
+int function count<T>(borrow list.List<T>* l) {
+    return list.list_len<T>(l);
+}
+
+int function main() {
+    var list.List<int> l = list.List<int> {
+        items: memory.allocate<int>(sizeof(int) * 3),
+        len: 0,
+        cap: 3
+    };
+    list.list_push<int>(&l, 4);
+    list.list_push<int>(&l, 8);
+    seal l;
+    print(l.len);
+    print(list.list_get<int>(&l, 1));
+    print(count<int>(&l));
+    return 0;
+}

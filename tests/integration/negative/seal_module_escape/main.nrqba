@@ -1,0 +1,8 @@
+import geom_seal_neg;
+
+int function main() {
+    seal geom_seal_neg.Point p = geom_seal_neg.make(3, 4);
+    geom_seal_neg.alias(&p).x = 9;
+    geom_seal_neg.bump(&p);
+    return 0;
+}

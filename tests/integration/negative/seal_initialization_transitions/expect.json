@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3071",
+  "expect_stderr_contains": [
+    "must be fully initialized at declaration",
+    "cannot seal",
+    "sealed value",
+    "immutable after initialization"
+  ]
+}

@@ -1184,3 +1184,132 @@ TEST(TirTest, LowersReadonlyReferencePatternSubject) {
     if (op.kind == tir::OpKind::Load) ++loads;
   ASSERT_TRUE(loads >= 1);
 }
+
+TEST(TirTest, LowersSealMarkerAfterInitialization) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_seal_marker.nrqba",
+                 "struct Point { int x; int y; }\n"
+                 "int function main() {\n"
+                 "  seal Point p = Point { x: 1, y: 2 };\n"
+                 "  return p.x;\n"
+                 "}");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_TRUE(verify_tir_module(*module, diag));
+  const tir::Function* main_fn = find_function(*module, "main");
+  ASSERT_TRUE(main_fn != nullptr);
+  int init_store = -1;
+  int seal_index = -1;
+  int slot = -1;
+  for (std::size_t i = 0; i < main_fn->operations().size(); ++i) {
+    const tir::Op& op = main_fn->operations()[i];
+    if (op.kind == tir::OpKind::Alloca && op.slot_name == "p")
+      slot = op.result.id;
+    if (op.kind == tir::OpKind::Store && slot >= 0 &&
+        op.lhs.id == slot)
+      init_store = static_cast<int>(i);
+    if (op.kind == tir::OpKind::Seal && op.slot_name == "p")
+      seal_index = static_cast<int>(i);
+  }
+  ASSERT_TRUE(seal_index >= 0);
+  ASSERT_TRUE(init_store >= 0);
+  ASSERT_TRUE(init_store < seal_index);
+  ASSERT_TRUE(print_tir(*module).find("tir.seal") != std::string::npos);
+}
+
+TEST(TirTest, VerifierRejectsWriteToSealedSlot) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_seal_write.nrqba",
+                 "struct Point { int x; int y; }\n"
+                 "int function main() {\n"
+                 "  seal Point p = Point { x: 1, y: 2 };\n"
+                 "  return p.x;\n"
+                 "}");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  tir::Function* main_fn = nullptr;
+  for (auto& function : module->functions())
+    if (function->name() == "main") main_fn = function.get();
+  ASSERT_TRUE(main_fn != nullptr);
+  std::vector<tir::Op>& ops = main_fn->operations();
+  int slot = -1;
+  for (const tir::Op& op : ops)
+    if (op.kind == tir::OpKind::Alloca && op.slot_name == "p")
+      slot = op.result.id;
+  std::size_t seal_index = ops.size();
+  tir::Op init_store;
+  for (std::size_t i = 0; i < ops.size(); ++i) {
+    if (ops[i].kind == tir::OpKind::Seal && ops[i].slot_name == "p")
+      seal_index = i;
+    if (ops[i].kind == tir::OpKind::Store && slot >= 0 &&
+        ops[i].lhs.id == slot)
+      init_store = ops[i];
+  }
+  ASSERT_TRUE(seal_index < ops.size());
+  ASSERT_TRUE(init_store.lhs.is_valid());
+  tir::Op forbidden_store = init_store;
+  forbidden_store.compiler_generated = false;
+  ops.insert(ops.begin() + static_cast<std::ptrdiff_t>(seal_index + 1),
+             forbidden_store);
+  ASSERT_FALSE(verify_tir_module(*module, diag));
+  ASSERT_TRUE(diag.has_errors());
+}
+
+TEST(TirTest, VerifierRejectsGeneratedNonNullWriteToSealedSlot) {
+  DiagnosticEngine diag;
+  SourceFile src("tir_seal_generated_write.nrqba",
+                 "struct Point { int x; int y; }\n"
+                 "int function main() {\n"
+                 "  seal Point p = Point { x: 1, y: 2 };\n"
+                 "  return p.x;\n"
+                 "}");
+  Lexer lexer(src, diag);
+  Parser parser(lexer.tokenize(), diag);
+  auto prog = parser.parse_program();
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+  TirBuilder builder(diag);
+  auto module = builder.lower(*prog);
+  ASSERT_TRUE(module != nullptr);
+  tir::Function* main_fn = nullptr;
+  for (auto& function : module->functions())
+    if (function->name() == "main") main_fn = function.get();
+  ASSERT_TRUE(main_fn != nullptr);
+  std::vector<tir::Op>& ops = main_fn->operations();
+  int slot = -1;
+  for (const tir::Op& op : ops)
+    if (op.kind == tir::OpKind::Alloca && op.slot_name == "p")
+      slot = op.result.id;
+  std::size_t seal_index = ops.size();
+  tir::Op init_store;
+  for (std::size_t i = 0; i < ops.size(); ++i) {
+    if (ops[i].kind == tir::OpKind::Seal && ops[i].slot_name == "p")
+      seal_index = i;
+    if (ops[i].kind == tir::OpKind::Store && slot >= 0 &&
+        ops[i].lhs.id == slot)
+      init_store = ops[i];
+  }
+  ASSERT_TRUE(seal_index < ops.size());
+  ASSERT_TRUE(init_store.lhs.is_valid());
+  tir::Op forbidden_store = init_store;
+  forbidden_store.compiler_generated = true;
+  ops.insert(ops.begin() + static_cast<std::ptrdiff_t>(seal_index + 1),
+             forbidden_store);
+  ASSERT_FALSE(verify_tir_module(*module, diag));
+  ASSERT_TRUE(diag.has_errors());
+}

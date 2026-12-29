@@ -1,0 +1,23 @@
+import list;
+
+T function take<T>(T value) {
+    return value;
+}
+
+struct Box<T> { T value; }
+
+Box<list.List<int>> function make_box(list.List<int> value) {
+    seal Box<list.List<int>> boxed = Box<list.List<int>> { value: value };
+    return boxed;
+}
+
+int function main() {
+    var list.List<int> l = list.List<int> {
+        items: memory.allocate<int>(sizeof(int) * 3),
+        len: 0,
+        cap: 3
+    };
+    seal l;
+    let copied = take<list.List<int>>(l);
+    return 0;
+}

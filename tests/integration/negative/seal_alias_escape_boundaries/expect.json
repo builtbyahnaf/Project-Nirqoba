@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_stderr_contains": [
+    "NRQ3015",
+    "NRQ3071",
+    "cannot use the address of sealed value 'p' in argument 1 of 'alias'",
+    "returned immutable borrow",
+    "cannot pass immutable borrow result to argument 1 of 'bump'",
+    "across an extern boundary"
+  ]
+}

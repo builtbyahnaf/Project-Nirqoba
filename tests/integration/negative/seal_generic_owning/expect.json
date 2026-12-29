@@ -1,0 +1,9 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3071",
+  "expect_stderr_contains": [
+    "cannot move, copy or coerce sealed value 'l' in argument 1 of 'take'",
+    "cannot move, copy or coerce sealed value 'boxed' in return value"
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3071",
+  "expect_stderr_contains": [
+    "NRQ3043",
+    "cannot use the address of sealed value 'p' in argument 1 of indirect call",
+    "cannot destroy sealed value 'p' with 'drop.in_place'",
+    "cannot send the address of sealed value 'p' through 'channel.send'",
+    "cannot use the address of sealed value 'p' as an output slot for 'channel.receive'"
+  ]
+}

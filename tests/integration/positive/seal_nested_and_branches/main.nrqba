@@ -1,0 +1,77 @@
+struct Inner { int a; int b; }
+struct Outer { Inner inner; int[2] arr; }
+
+int function early_exit(int flag) {
+    var int value = 1;
+    if (flag != 0) {
+        value = 2;
+        seal value;
+        return value;
+    }
+    value = 3;
+    seal value;
+    return value;
+}
+
+int function sum_loop() {
+    var int total = 0;
+    var int i = 0;
+    while (i < 3) {
+        seal int step = i + 1;
+        total = total + step;
+        i = i + 1;
+    }
+    return total;
+}
+
+int function classify(int n) {
+    var int out = 0;
+    switch (n) {
+        case 0: { out = 10; seal out; }
+        default: { out = 20; seal out; }
+    }
+    return out;
+}
+
+int function pick(int n) {
+    var int out = 0;
+    match n {
+        0 => { out = 100; seal out; }
+        _ => { out = 200; seal out; }
+    }
+    return out;
+}
+
+int function main() {
+    seal Outer o = Outer { inner: Inner { a: 1, b: 2 }, arr: [3, 4] };
+    print(o.inner.a + o.inner.b);
+    print(o.arr[1]);
+
+    seal pair = (7, 8);
+    print(pair.0 + pair.1);
+
+    var dynamic_array<int> values = memory.dynamic_array<int>();
+    memory.array_append(values, 9);
+    seal values;
+    print(values.length);
+    print(values[0]);
+
+    var int x = 0;
+    if (x == 0) {
+        x = 4;
+        seal x;
+        print(x);
+    } else {
+        x = 5;
+        seal x;
+        print(x);
+    }
+
+    print(early_exit(1));
+    print(early_exit(0));
+    print(sum_loop());
+    print(pick(0));
+    print(pick(9));
+    print(classify(0));
+    return 0;
+}

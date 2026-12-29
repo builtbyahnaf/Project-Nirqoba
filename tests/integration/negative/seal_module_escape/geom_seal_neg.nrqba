@@ -1,0 +1,18 @@
+module geom_seal_neg;
+
+public struct Point {
+    public int x;
+    public int y;
+}
+
+public Point function make(int x, int y) {
+    return Point { x: x, y: y };
+}
+
+public borrow source Point* function alias(borrow Point* source) {
+    return source;
+}
+
+public void function bump(borrow mut Point* p) {
+    p.x = p.x + 1;
+}

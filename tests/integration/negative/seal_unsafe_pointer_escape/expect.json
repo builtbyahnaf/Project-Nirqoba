@@ -1,0 +1,10 @@
+{
+  "mode": "check",
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3071",
+  "expect_stderr_contains": [
+    "cannot use the address of sealed value 'p' in argument 1 of 'alias'",
+    "cannot use pointer or owning state derived from sealed immutable borrow",
+    "sealed state cannot escape through a mutable alias"
+  ]
+}
