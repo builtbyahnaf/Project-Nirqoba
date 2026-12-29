@@ -1,0 +1,56 @@
+@capability("env.read", "env.write")
+module main;
+
+import capability;
+import env;
+import result;
+
+int function main() {
+    if (!runtime_supported()) {
+        print("unsupported");
+        return 2;
+    }
+    let string name = "NRQ_CAP_RUNTIME_THREAD";
+    switch (set(name, "shared")) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(int code): { print("prep_failed"); return 1; }
+    }
+    let RuntimeCapability auth = bind("env.var", name, -1 as int64);
+    print(status(auth));
+
+    // Closure/callback handoff: the callback captures the authority and uses
+    // it after revocation through the same handle.
+    let fn() -> void callback = fn() -> void {
+        switch (var_runtime(auth, name)) {
+            case Result.Ok(string_owned value): { print("closure_read"); }
+            case Result.Err(int code): { print(code); }
+        }
+    };
+    callback();
+
+    // Thread handoff: the token crosses the integer-payload boundary and is
+    // rewrapped; the runtime registry still validates it against the grant.
+    let int token = runtime_token(auth);
+    let ptr byte worker = thread.spawn(fn(raw: int) -> void {
+        let RuntimeCapability handed = from_token(raw as int64);
+        switch (var_runtime(handed, "NRQ_CAP_RUNTIME_THREAD")) {
+            case Result.Ok(string_owned value): { print("thread_read"); }
+            case Result.Err(int code): { print(code); }
+        }
+    }, token);
+    thread.join(worker);
+
+    print(revoke_runtime(auth));
+    callback();
+    let ptr byte worker2 = thread.spawn(fn(raw: int) -> void {
+        let RuntimeCapability handed = from_token(raw as int64);
+        switch (var_runtime(handed, "NRQ_CAP_RUNTIME_THREAD")) {
+            case Result.Ok(string_owned value): { print("unexpected"); }
+            case Result.Err(int code): { print(code); }
+        }
+    }, token);
+    thread.join(worker2);
+    print(status(auth));
+    print(release(auth));
+    return 0;
+}
