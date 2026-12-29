@@ -118,6 +118,45 @@ TEST(NveCapability, ClassMethodRequiresAnnotation) {
   ASSERT_EQ(method->requires_capabilities()[0], std::string("db.access"));
 }
 
+TEST(NveCapability, RuntimeSugarDefaultsTtlAndMarksSyntheticCallee) {
+  DiagnosticEngine diag;
+  auto program = parse_source(
+      "@capability(\"fs.read\")\n"
+      "module main;\n"
+      "int function main() {\n"
+      "    var Capability tok = acquire(\"fs.read\");\n"
+      "    let RuntimeCapability auth = capability.use runtime(tok, \"fs.read_text\", \"target.txt\");\n"
+      "    return 0;\n"
+      "}\n",
+      diag);
+  ASSERT_TRUE(!diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  const FunctionDecl* main_function = find_function(*program, "main");
+  ASSERT_TRUE(main_function != nullptr);
+  const BlockStmt& body = main_function->body();
+  ASSERT_EQ(body.statements().size(), std::size_t{3});
+  const auto& declaration =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[1]);
+  ASSERT_EQ(declaration.initializer().kind(), Expr::Kind::Call);
+  const auto& call = static_cast<const CallExpr&>(declaration.initializer());
+  ASSERT_EQ(call.callee(), std::string("capability.use_runtime"));
+  ASSERT_TRUE(call.is_synthesized());
+  ASSERT_EQ(call.arguments().size(), std::size_t{4});
+  ASSERT_EQ(call.arguments()[0]->kind(), Expr::Kind::Name);
+  ASSERT_EQ(static_cast<const NameExpr&>(*call.arguments()[0]).name(), "tok");
+  ASSERT_EQ(static_cast<const StringLiteralExpr&>(*call.arguments()[1]).value(),
+            std::string("fs.read_text"));
+  ASSERT_EQ(static_cast<const StringLiteralExpr&>(*call.arguments()[2]).value(),
+            std::string("target.txt"));
+  ASSERT_EQ(call.arguments()[3]->kind(), Expr::Kind::Unary);
+  const auto& negate = static_cast<const UnaryExpr&>(*call.arguments()[3]);
+  ASSERT_EQ(negate.op(), UnaryOp::Negate);
+  ASSERT_EQ(negate.operand().kind(), Expr::Kind::IntegerLiteral);
+  const auto& one = static_cast<const IntegerLiteralExpr&>(negate.operand());
+  ASSERT_EQ(one.value(), 1LL);
+  ASSERT_EQ(one.suffix(), std::string("int64"));
+}
+
 TEST(NveCapability, RejectsMalformedCapabilityAnnotations) {
   {
     DiagnosticEngine diag;
