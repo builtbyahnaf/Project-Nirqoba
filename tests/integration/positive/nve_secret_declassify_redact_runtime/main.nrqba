@@ -1,0 +1,11 @@
+import secret;
+
+int function main() {
+    var string_owned token = classify("redact-me" + "-now");
+    print(redact(token));
+    var first = acquire<byte>(8u64);
+    first[0] = 7 as byte;
+    print(require_public(declassify(first[0] as int)));
+    release<byte>(first);
+    return 0;
+}
