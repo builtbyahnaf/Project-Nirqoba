@@ -297,7 +297,132 @@ bytes to memory it controls or bypasses the modeled standard-library catalog.
   with methodology in `benchmarks/nve/README.md`; full qualification commands
   and results are in `reports/nve-1.197-beta.md`.
 
-## 10. References
+## 10. Phase S3 secret ownership and lifecycle completion (`1.242-beta`)
+
+Starting baseline: `5babc090` (`1.234-beta`). Phase S3 completes the secret
+storage ownership, lifecycle and secure-memory boundary work on top of Phase
+8.2 without introducing a parallel ownership system or allocator. The existing
+HMMM/CDMM owned-pointer model, `memory.secure_allocate`/`secure_zero`/
+`secure_release` runtime family, and Phase 8.2 provenance engine remain the
+single implementation.
+
+### 10.1 Explicit storage API
+
+`lib/std/secret.nrqba` now exposes the explicit storage wrappers
+`secret.acquire<T>(bytes)`, `secret.zero<T>(storage, bytes)`,
+`secret.release<T>(storage)` and `secret.duplicate<T>(source, bytes)`:
+
+- `acquire` returns an `owned secure T*` zero-initialized through
+  `memory.secure_allocate`; runtime allocation failure returns a null owner.
+- `zero` takes a mutable borrow (`borrow mut secure T*`) and clears the
+  requested prefix through the validated runtime entry point; the borrow ends
+  before a later release.
+- `release` consumes the owner through `memory.secure_release`, which zeroes
+  the full tracked allocation before deallocating it. Local owners also receive
+  automatic lexical cleanup on scope exit and early return.
+- `duplicate` is always explicit. It takes a read-only secure borrow and an
+  exact byte count, allocates a second independent owner, and returns null for
+  a null source or failed destination allocation. Zeroing or releasing one
+  owner never affects the other.
+
+### 10.2 Domains, ownership and lifecycle rules
+
+Secure allocations use the resource-domain forms `owned secure T*`,
+`borrow mut secure T*` and `borrow secure T*`. Sema tracks explicit release
+state and moves on the existing symbol allocations; branch joins keep only
+release/move facts that hold on every path. Rules include:
+
+- real use after release, use after move, double release, release through a
+  borrow, release while a borrow is live, wrong-domain release, resizing, and
+  implicit duplication are rejected;
+- `memory.secure_zero` requires a live secure allocation or a mutable borrowed
+  secure pointer; `memory.secure_release` is the only release family for secure
+  allocations and rejects plain, shared or borrowed pointers;
+- aggregate fields keep their secure resource domain. Indexing or reading a
+  released field is rejected, explicit field release transfers the pointer out
+  and nulls the slot, and automatic aggregate drop therefore does not release
+  the same storage twice;
+- ownership transfers through `owned secure` parameters/returns, generics,
+  struct/aggregate fields, containers and closures follow the existing move,
+  borrow and escape checks; secure storage cannot cross FFI/unsafe/external
+  boundaries (`NRQ3076`), and an owned secure pointer cannot be kept across an
+  `await` (`NRQ3039`);
+- a capturing closure passed to `thread.spawn` is rejected (`NRQ3015`).
+  Direct secret arguments to a capture-free thread closure are tracked as
+  actuals into the closure obligation; passing a declassified value is clean,
+  while passing a secret value directly to a disclosure sink is rejected with
+  `NRQ3060`. `secret.declassify` remains capability-gated and fails closed
+  under `--capability-runtime=require` (`NRQ3072`).
+
+### 10.3 Runtime validation and zeroization
+
+The Windows runtime (`runtime/src/allocator_windows.cpp`) and structurally
+mirrored Linux source perform the following checks:
+
+- `nrq_memory_secure_allocate` rejects zero-length, zero/unaligned/overflowing
+  requests with null, leaves no registry entry and leaves a selected allocator
+  usable after callback failure.
+- `nrq_memory_secure_zero` rejects null, overflowing, untracked/interior,
+  non-secure, shared and concurrently racing pointers or oversized ranges;
+  zero-byte requests are accepted after validation. Partial prefix zeroing is
+  supported.
+- `nrq_memory_secure_release` accepts null as a harmless no-op, validates the
+  pointer is a live tracked secure allocation, zeroes the full original
+  allocation size even after a partial prefix zero, and then deallocates it.
+  Invalid, shared, non-secure, double, racing and non-LIFO stack release paths
+  fail closed through the runtime fatal path. The global allocator registry
+  lock is not held during the deallocation callback.
+
+Zeroization remains an external runtime call with observable side effects.
+Focused raw and LTO fixtures (`-O2 --ipo=aggressive`) retain
+`nrq_memory_secure_zero` and `nrq_memory_secure_release` for scope-exit
+cleanup, early-return cleanup and stdlib ownership transfer. Non-secret values
+receive no secret runtime metadata or overhead.
+
+### 10.4 Diagnostics added by S3
+
+- **`NRQ3075`** (`kSecretLifecycleViolation`) reports secure lifecycle misuse:
+  use/double use after release, distinct secure use-after-move, released
+  aggregate-field access, double release, and release/zero violations expressed
+  in terms of the secure allocation's state.
+- **`NRQ3076`** (`kSecureMemoryViolation`) reports secure memory crossing a
+  forbidden boundary or violating its secure domain: FFI/variadic/external
+  escape, `secure_zero` on a plain pointer or immutable borrow, resizing, and
+  release through the wrong memory family.
+- **`NRQ3060`** remains the existing provenance disclosure error under
+  `--nve-policy=enforce`; S3 extends it through acquired/duplicated storage,
+  wrapper and generic calls, returned allocations, aggregate fields, list
+  containers, closure captures and direct thread-closure payloads. Declassify
+  or redact at a reviewed boundary to clear it.
+- Existing **`NRQ3039`** (async storage across await), **`NRQ3015`**
+  (capturing closure to C function pointer / owned-field reinitialization) and
+  **`NRQ3072`** (runtime capability require-mode failure) remain fail-closed
+  where they apply.
+
+### 10.5 Limits and non-claims
+
+- **No universal erasure.** Zeroing and release cover only bytes in the tracked
+  secure allocation. Copies made before/during its life, aliases, compiler
+  values, registers, stack spills, temporary buffers, allocator caches, external
+  libraries, OS/syscall behavior and hardware remain outside the claim.
+- There is no encryption, constant-time execution, side-channel protection,
+  memory encryption or runtime taint tracking. Classification remains an
+  explicit compile-time property; `classify` does not move ordinary values into
+  secure storage or inject cleanup.
+- Linux runtime source mirrors the checks but is not compiled or qualified in
+  this milestone; Windows x86_64 remains the only qualified target. Debug is
+  unsupported by design.
+- Known clear-failure limitations: the parser does not accept a resource-domain
+  qualifier on a `borrow source` return type; generic `secret.*` wrappers over
+  aggregate-owned secure pointer fields can fail with a borrow/lifetime
+  `NRQ3015` mismatch; and reinitializing an owned field after explicit release
+  is rejected by `NRQ3015` rather than accepted. These fail closed and do not
+  silently weaken ownership. Direct secret payload flow into a capture-free
+  thread closure is tracked, but propagation through a nested call inside that
+  closure was not confirmed in this milestone; capturing thread closures are
+  rejected outright.
+
+## 11. References
 
 - NVE roadmap: `project_context/NVE_ROADMAP_REVISED.md`
 - Semantics: `docs/nve/SEMANTICS.md`
