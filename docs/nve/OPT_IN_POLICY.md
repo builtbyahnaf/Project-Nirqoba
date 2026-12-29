@@ -1,7 +1,7 @@
 # NVE Opt-In Policy, Precedence and Advisory Contract (`1.197-beta`)
 
 This document is the normative description of the compiler-only NVE policy
-introduced in `1.193-beta` and maintained through `1.197-beta`. It covers
+introduced in `1.193-beta` and maintained through `1.234-beta`. It covers
 defaults, flags, manifest settings, precedence, security warning output, the
 runtime rejection event, presentation-only warning suppression and explicit
 guarantee boundaries, including Phase 8.2 secret handling. It does not expand
@@ -485,3 +485,34 @@ precedence:
   or strict-policy rejections.
 - Design and explicit non-claims: `docs/nve/FFI_TRUST_DESIGN.md`;
   qualification: `reports/nve-1.226-beta.md`.
+
+## Phase S2 explicit runtime capability enforcement (`1.234-beta`)
+
+Phase S2 extends the compile-time capability model with an explicit,
+opt-in runtime authority path and keeps the existing provenance policy
+precedence unchanged (CLI `--nve-policy` > root manifest `[nve] policy` >
+default `advisory`). Capability runtime selection is a separate explicit
+policy with its own precedence: CLI `--capability-runtime` > root manifest
+`[capability] runtime` > default `optional`.
+
+- `optional` (default) preserves static-only capability semantics and zero
+  runtime capability overhead. Source may explicitly choose runtime mediation
+  by obtaining a `capability.RuntimeCapability` handle and calling a mediated
+  standard-library operation.
+- `require` mandates runtime mediation for every protected catalog operation
+  in the compilation. Static-only catalog calls, FFI boundaries and unresolved
+  indirect calls fail closed (`NRQ3072`) rather than silently downgrading;
+  targets without a qualified runtime implementation fail closed
+  (`NRQ3073`).
+- The explicit sugar `capability.use runtime(token, "op", resource[, ttl])`
+  desugars to `capability.use_runtime` and requires an exact reviewed runtime
+  operation name (`fs.read_text`, `fs.write_text`, `env.var`, `env.exists`,
+  `env.set`, `env.remove`, `net.tcp_connect`, `process.run`) whose mapped
+  static capability is covered by the token. Compiler policy, advisories and
+  `--ignore-warnings` never weaken explicit runtime authority failures.
+- Deployment authorization remains the fail-closed per-process
+  `NIRQOBA_NVE_CAPABILITIES` allow-list; compiler policy does not bypass it.
+- Runtime enforcement is qualified on Windows x86_64 only and is not a
+  sandbox. See `docs/nve/RUNTIME_CAPABILITY_API.md` for the API, operation
+  catalog, error codes, semantics and limits; qualification and measurements
+  are in `reports/nve-1.234-beta.md`.
