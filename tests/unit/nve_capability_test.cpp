@@ -157,6 +157,38 @@ TEST(NveCapability, RuntimeSugarDefaultsTtlAndMarksSyntheticCallee) {
   ASSERT_EQ(one.suffix(), std::string("int64"));
 }
 
+TEST(NveCapability, RuntimeSugarPreservesExplicitTtl) {
+  DiagnosticEngine diag;
+  auto program = parse_source(
+      "@capability(\"fs.read\")\n"
+      "module main;\n"
+      "int function main() {\n"
+      "    var Capability tok = acquire(\"fs.read\");\n"
+      "    let RuntimeCapability auth = capability.use runtime(tok, \"fs.read_text\", \"target.txt\", 250 as int64);\n"
+      "    return 0;\n"
+      "}\n",
+      diag);
+  ASSERT_TRUE(!diag.has_errors());
+  ASSERT_TRUE(program != nullptr);
+  const FunctionDecl* main_function = find_function(*program, "main");
+  ASSERT_TRUE(main_function != nullptr);
+  const BlockStmt& body = main_function->body();
+  ASSERT_EQ(body.statements().size(), std::size_t{3});
+  const auto& declaration =
+      static_cast<const VariableDeclarationStmt&>(*body.statements()[1]);
+  ASSERT_EQ(declaration.initializer().kind(), Expr::Kind::Call);
+  const auto& call = static_cast<const CallExpr&>(declaration.initializer());
+  ASSERT_EQ(call.callee(), std::string("capability.use_runtime"));
+  ASSERT_TRUE(call.is_synthesized());
+  ASSERT_EQ(call.arguments().size(), std::size_t{4});
+  ASSERT_EQ(call.arguments()[3]->kind(), Expr::Kind::Cast);
+  const auto& cast = static_cast<const CastExpr&>(*call.arguments()[3]);
+  ASSERT_TRUE(cast.target_type().is_signed_integer());
+  ASSERT_EQ(cast.target_type().bit_width(), 64);
+  ASSERT_EQ(cast.operand().kind(), Expr::Kind::IntegerLiteral);
+  ASSERT_EQ(static_cast<const IntegerLiteralExpr&>(cast.operand()).value(), 250LL);
+}
+
 TEST(NveCapability, RejectsMalformedCapabilityAnnotations) {
   {
     DiagnosticEngine diag;
