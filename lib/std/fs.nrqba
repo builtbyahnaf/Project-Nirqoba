@@ -4,6 +4,7 @@ import list;
 import result;
 import string;
 import path;
+import capability;
 
 // Filesystem APIs backed by the Windows runtime.
 //
@@ -342,6 +343,17 @@ public Result<int64, int> function file_size(string path) {
     return result.ok(size);
 }
 
+extern "C" __cdecl int32 function nrq_cap_fs_read_text(
+    ptr void handle,
+    ptr byte path,
+    ptr ptr void out_str
+);
+extern "C" __cdecl int32 function nrq_cap_fs_write_text(
+    ptr void handle,
+    ptr byte path,
+    ptr byte text
+);
+
 // Reads a UTF-8 text file into a CDMM-owned `string_owned`.
 public Result<string_owned, int> function read_text(string path) {
     @Nullable var ptr void raw = nullptr;
@@ -357,6 +369,50 @@ public Result<string_owned, int> function read_text(string path) {
 // Writes UTF-8 text to `path`, creating or truncating the file.
 public Result<bool, int> function write_text(string path, string content) {
     let int32 status = nrq_file_write_text(path, content);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Runtime-mediated read of a UTF-8 text file. The authority must be bound to
+// operation `fs.read_text` and the exact path; the runtime verifies the grant
+// and file identity at the OS boundary. Errors are negative NRQ_CAP_ERR_*
+// authority codes or positive platform error codes.
+public Result<string_owned, int> function read_text_runtime(
+    capability.RuntimeCapability authority,
+    string path
+) {
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_cap_fs_read_text(
+        runtime_handle(authority),
+        path,
+        &raw
+    );
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    if (raw == nullptr) {
+        return result.err(-4 as int);
+    }
+    let string_owned out = "" + nrq_fs_cstr_view(raw);
+    nrq_fs_free_bytes(raw);
+    return result.ok(out);
+}
+
+// Runtime-mediated write of UTF-8 text, creating or truncating the file bound
+// at acquisition. Subject to the same authority, expiry and file-identity
+// checks as `read_text_runtime`.
+public Result<bool, int> function write_text_runtime(
+    capability.RuntimeCapability authority,
+    string path,
+    string content
+) {
+    let int32 status = nrq_cap_fs_write_text(
+        runtime_handle(authority),
+        path,
+        content
+    );
     if (status != (0 as int32)) {
         return result.err(status as int);
     }
