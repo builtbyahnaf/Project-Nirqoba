@@ -145,6 +145,19 @@ struct Symbol {
   int working_decl_loop_depth = 0;
   bool readonly_detached = false;
   bool readonly_address_taken = false;
+  // Permanent immutable-after-initialization state. `sealed` is may-sealed state
+  // merged conservatively across control flow; `definitely_sealed` is true only
+  // when every live path completed a seal transition. Mutations are forbidden
+  // whenever `sealed` holds.
+  bool sealed = false;
+  bool definitely_sealed = false;
+  // True when this binding aliases storage derived from a sealed value through
+  // an immutable borrow or returned borrow. Such aliases stay read-only even
+  // where legacy raw address extraction from ordinary borrows remains allowed.
+  bool sealed_derived = false;
+  // Loop nesting depth at the binding's declaration, used to reject sealing a
+  // binding declared outside a loop from inside that loop.
+  int decl_loop_depth = 0;
   // The current path proves this pointer is nullptr. Used only to make sure a
   // non-null guard turns a conditional borrow into a definite borrow when the
   // absent path is null; unknown and non-null both remain false.
@@ -235,6 +248,10 @@ class SymbolTable {
   // True when a tracked working binding for `source_name` is still visible in
   // this scope chain. Address-taking on the source is refused while it holds.
   bool has_readonly_working_for(const std::string& source_name) const;
+  // Returns a human-readable reason when a visible binding still aliases,
+  // borrows, tracks, or captures the storage of `target`; empty when sealing
+  // the target has no live alias in this scope chain.
+  std::string find_seal_alias(const Symbol& target) const;
   void mark_allocation_moved(uint64_t allocation_id);
   bool allocation_is_moved(uint64_t allocation_id) const;
   // True when an arena-bound value or borrow belonging to `arena_id` is still

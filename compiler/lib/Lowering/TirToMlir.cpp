@@ -11927,6 +11927,11 @@ class FunctionTranslator {
         return true;
       }
 
+      case tir::OpKind::Seal:
+        // Sealed storage is a compile-time guarantee carried by TIR verification
+        // and the function's sealed_slots attribute. It emits no runtime code.
+        return true;
+
       case tir::OpKind::VerifyObligation:
         // Static verification obligations are carried in TIR metadata and
         // markers; they never emit runtime code or evaluate their condition.
@@ -13198,6 +13203,17 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
     if (!tir_fn->return_borrow_parameter().empty())
       func_op->setAttr("nirqoba.return_borrow_parameter",
                        builder.getStringAttr(tir_fn->return_borrow_parameter()));
+    {
+      std::string sealed_slots;
+      for (const tir::Op& op : tir_fn->operations()) {
+        if (op.kind != tir::OpKind::Seal) continue;
+        if (!sealed_slots.empty()) sealed_slots += ",";
+        sealed_slots += op.slot_name;
+      }
+      if (!sealed_slots.empty())
+        func_op->setAttr("nirqoba.sealed_slots",
+                         builder.getStringAttr(sealed_slots));
+    }
     if (tir_fn->return_type().is_pointer() &&
         tir_fn->return_ownership() == ValueOwnership::Owned) {
       func_op.setResultAttr(0, mlir::LLVM::LLVMDialect::getNoAliasAttrName(),

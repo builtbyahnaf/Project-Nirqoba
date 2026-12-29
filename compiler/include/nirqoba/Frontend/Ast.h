@@ -893,6 +893,7 @@ class Stmt {
   enum class Kind {
     Block,
     VariableDeclaration,
+    Seal,
     Assignment,
     CompoundAssignment,
     Destructuring,
@@ -1061,6 +1062,11 @@ class VariableDeclarationStmt : public Stmt {
   // (a `list_get` copy or a field/element of one). It installs no cleanup.
   bool is_stored_element_view() const { return stored_element_view_; }
   void set_stored_element_view(bool view = true) { stored_element_view_ = view; }
+  // `seal T name = value;` / `seal name = value;`: the binding enters permanent
+  // sealed state after its complete initializer is stored. Sema and TIR carry
+  // the marker; lowering adds no runtime representation.
+  bool is_sealed() const { return sealed_; }
+  void set_sealed(bool sealed = true) { sealed_ = sealed; }
 
  private:
   BindingKind binding_;
@@ -1076,6 +1082,19 @@ class VariableDeclarationStmt : public Stmt {
   ReadonlyDeclarationKind readonly_kind_ = ReadonlyDeclarationKind::None;
   std::string readonly_source_name_;
   bool stored_element_view_ = false;
+  bool sealed_ = false;
+};
+
+// `seal name;`: explicit transition of an already fully initialized mutable
+// local binding into permanent sealed state. No runtime action is emitted.
+class SealStmt : public Stmt {
+ public:
+  SealStmt(SourceLocation location, std::string name)
+      : Stmt(Kind::Seal, std::move(location)), name_(std::move(name)) {}
+  const std::string& name() const { return name_; }
+
+ private:
+  std::string name_;
 };
 
 class DestructuringStmt : public Stmt {

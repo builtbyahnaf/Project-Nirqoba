@@ -535,6 +535,8 @@ void collect_address_taken(const Stmt& stmt, std::set<std::string>& names) {
       collect_address_taken_expr(
           static_cast<const VariableDeclarationStmt&>(stmt).initializer(), names);
       return;
+    case Stmt::Kind::Seal:
+      return;
     case Stmt::Kind::Destructuring:
       collect_address_taken_expr(
           static_cast<const DestructuringStmt&>(stmt).value(), names);
@@ -772,10 +774,14 @@ std::uint64_t hash_statement(std::uint64_t hash, const Stmt& stmt) {
           static_cast<const VariableDeclarationStmt&>(stmt);
       hash = hash_text(hash, declaration.name());
       hash = hash_mix(hash, static_cast<std::uint64_t>(declaration.binding()));
+      hash = hash_mix(hash, declaration.is_sealed() ? 1 : 0);
       hash = hash_mix(hash, declaration.is_nullable() ? 1 : 0);
       if (declaration.has_annotation())
         hash = hash_text(hash, declaration.annotation().to_string());
       return hash_expression(hash, declaration.initializer());
+    }
+    case Stmt::Kind::Seal: {
+      return hash_text(hash, static_cast<const SealStmt&>(stmt).name());
     }
     case Stmt::Kind::Assignment: {
       const auto& assignment = static_cast<const AssignmentStmt&>(stmt);
@@ -4562,6 +4568,8 @@ struct StaticVerifier::Impl {
              static_cast<const BlockStmt&>(stmt).statements())
           if (child) collect_modified_statement(*child, result);
         return;
+      case Stmt::Kind::Seal:
+        return;
       case Stmt::Kind::VariableDeclaration:
         result.names.insert(
             static_cast<const VariableDeclarationStmt&>(stmt).name());
@@ -5159,6 +5167,12 @@ struct StaticVerifier::Impl {
         analyze_variable_declaration(
             static_cast<const VariableDeclarationStmt&>(statement), state, ctx);
         return;
+      case Stmt::Kind::Seal: {
+        const auto found = state.vars.find(
+            static_cast<const SealStmt&>(statement).name());
+        if (found != state.vars.end()) found->second.mutable_binding = false;
+        return;
+      }
       case Stmt::Kind::Assignment:
         analyze_assignment(static_cast<const AssignmentStmt&>(statement), state,
                            ctx);

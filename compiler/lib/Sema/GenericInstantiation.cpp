@@ -587,7 +587,13 @@ StmtPtr clone_statement(const Stmt& source, const Substitution& substitution) {
                                        : Type{},
           clone_expression(declaration.initializer(), substitution),
           declaration.is_nullable());
+      if (declaration.is_sealed()) copy->set_sealed(true);
+      if (declaration.is_register()) copy->set_register(true);
       return copy;
+    }
+    case Stmt::Kind::Seal: {
+      return std::make_unique<SealStmt>(
+          location, static_cast<const SealStmt&>(source).name());
     }
     case Stmt::Kind::Destructuring: {
       const auto& destructuring = static_cast<const DestructuringStmt&>(source);

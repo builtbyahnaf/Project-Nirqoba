@@ -208,6 +208,10 @@ inline constexpr const char* kTrustBoundaryViolation = "NRQ3069";
 // Malformed, stale, mismatched, or integrity-invalid dependency verification
 // metadata (NVE Phase 12).
 inline constexpr const char* kDependencyMetadataViolation = "NRQ3070";
+// A sealed-state guarantee violation: mutating a `seal`ed value, sealing
+// partially initialized or aliased state, escaping a sealed address, or moving
+// sealed owning state across a boundary (S1 1.231-beta).
+inline constexpr const char* kSealedStateViolation = "NRQ3071";
 // A `@cfg(...)` annotation uses a predicate the language does not define.
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.

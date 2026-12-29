@@ -125,6 +125,45 @@ bool SymbolTable::has_readonly_working_for(const string& source_name) const {
   return false;
 }
 
+string SymbolTable::find_seal_alias(const Symbol& target) const {
+  for (const auto& scope : scopes_) {
+    for (const auto& entry : scope) {
+      const Symbol& symbol = entry.second;
+      if (&symbol == &target || symbol.moved) continue;
+      bool same_allocation = target.allocation_id != 0 &&
+                             symbol.allocation_id == target.allocation_id;
+      for (const BorrowTarget& borrow : symbol.borrow_targets) {
+        if (target.allocation_id != 0 &&
+            borrow.allocation_id == target.allocation_id)
+          same_allocation = true;
+      }
+      for (const BorrowTarget& borrow : symbol.field_borrows) {
+        if (target.allocation_id != 0 &&
+            borrow.allocation_id == target.allocation_id)
+          same_allocation = true;
+        if (borrow.owner == target.name)
+          return "binding '" + symbol.name +
+                 "' holds a borrowed field of it; release that borrow first";
+      }
+      if (same_allocation)
+        return "binding '" + symbol.name +
+               "' still shares its storage (pointer or borrow alias); end that alias before sealing";
+      if (symbol.borrowed && symbol.borrow_owner == target.name)
+        return "binding '" + symbol.name +
+               "' is a live borrow of it; end that borrow before sealing";
+      if (symbol.tracked_working && symbol.readonly_source_name == target.name)
+        return "working value '" + symbol.name +
+               "' tracks it; detach or scope the working value before sealing";
+      if (symbol.borrowed && symbol.name != target.name &&
+          symbol.type.is_readonly_reference() &&
+          symbol.borrow_owner == target.name)
+        return "readonly reference '" + symbol.name +
+               "' borrows it; end that reference before sealing";
+    }
+  }
+  return {};
+}
+
 void SymbolTable::mark_allocation_moved(uint64_t allocation_id) {
   if (allocation_id == 0) return;
   for (auto& scope : scopes_)
@@ -578,6 +617,9 @@ void SymbolTable::merge_conditional_ownership(const SymbolTable& then_state,
       destination.readonly_address_taken =
           then_symbol->readonly_address_taken ||
           else_symbol->readonly_address_taken;
+      destination.sealed = then_symbol->sealed || else_symbol->sealed;
+      destination.definitely_sealed = then_symbol->definitely_sealed &&
+                                      else_symbol->definitely_sealed;
       destination.owns_allocation = then_symbol->owns_allocation &&
                                     else_symbol->owns_allocation;
       destination.manual_allocation = then_symbol->manual_allocation &&

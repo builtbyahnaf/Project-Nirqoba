@@ -139,6 +139,11 @@ enum class OpKind {
   AdtConstruct,      // result = variant tag (integer_value) with aggregate_elements
   AdtTag,            // result = discriminator tag (i32) of operand
   AdtProject,        // result = field_index payload of variant integer_value from operand
+  // Sealed immutable state marker. `operand` names the storage slot and
+  // `slot_name` carries its source name. It produces no runtime code; TIR
+  // verification forbids later writes and unsupported escapes through the slot
+  // or any address derived from it.
+  Seal,
   // NVE static verification obligation marker. It carries no operands, produces
   // no runtime code, and is validated against Function::verification().
   VerifyObligation,

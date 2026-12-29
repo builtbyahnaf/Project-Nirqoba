@@ -620,6 +620,28 @@ class TypeChecker {
   void check_block(BlockStmt& block,
                    VerifyBlockRole role = VerifyBlockRole::Ordinary);
   void check_variable_declaration(VariableDeclarationStmt& declaration);
+  void check_seal_statement(SealStmt& statement);
+  // Sealed-state helpers shared by declaration, mutation, call, return, FFI,
+  // closure and aggregate boundaries.
+  const Symbol* sealed_expr_root(const Expr& expr) const;
+  const Symbol* sealed_value_root(const Expr& expr) const;
+  const Symbol* sealed_address_root(const Expr& expr) const;
+  bool is_sealed_address_expr(const Expr& expr) const;
+  bool contains_unvalidated_sealed_address(const Expr& expr) const;
+  const Symbol* expr_root_symbol(const Expr& expr) const;
+  const Symbol* immutable_root_symbol_of_expr(const Expr& expr) const;
+  bool is_immutable_borrow_symbol(const Symbol* symbol) const;
+  bool expr_is_immutable_borrow(const Expr& expr) const;
+  bool expr_originates_from_sealed_borrow(const Expr& expr) const;
+  bool immutable_borrow_extraction_violation(const Expr& expr);
+  bool sealed_type_recursive(const Type& raw, bool allow_owned_pointer,
+                             std::unordered_set<std::string>& active);
+  bool sealable_type(const Type& raw, bool allow_owned_pointer = false);
+  bool sealed_value_copyable(const Type& raw);
+  bool pointer_like_field_type(const Type& raw);
+  std::string mutation_target_path(const Expr& expr) const;
+  bool check_sealed_value_escape(const Expr& expr, const Type& expected_type,
+                                 const std::string& context);
   // Source-aware readonly: `readonly T&` borrows and `T w = readonly src`
   // creates a tracked working value. Returns false when the declaration is not
   // a supported readonly form (a diagnostic has then been emitted).

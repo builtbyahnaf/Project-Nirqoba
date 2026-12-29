@@ -4629,6 +4629,10 @@ void ProvenanceEngine::Impl::Analyzer::exec_stmt(const Stmt& stmt, State& s) {
     case Stmt::Kind::Block:
       exec_block(static_cast<const BlockStmt&>(stmt), s);
       return;
+    case Stmt::Kind::Seal:
+      // Sealing changes mutability, not the value's provenance; the binding
+      // keeps the provenance recorded for its initialization.
+      return;
     case Stmt::Kind::VariableDeclaration: {
       const auto& decl_stmt = static_cast<const VariableDeclarationStmt&>(stmt);
       const Expr& init = decl_stmt.initializer();

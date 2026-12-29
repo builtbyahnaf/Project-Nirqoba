@@ -3706,6 +3706,23 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       }
       return;
     }
+    case Stmt::Kind::Seal: {
+      const auto& seal = static_cast<const SealStmt&>(statement);
+      const tir::Value slot = lookup_slot(seal.name());
+      if (!slot.is_valid()) {
+        diagnostics_.error(kUnresolvedSymbol, seal.location(),
+                           "internal: sealed binding '" + seal.name() +
+                               "' has no TIR slot");
+        return;
+      }
+      tir::Op op;
+      op.kind = tir::OpKind::Seal;
+      op.location = seal.location();
+      op.operand = slot;
+      op.slot_name = seal.name();
+      function.add_operation(std::move(op));
+      return;
+    }
     case Stmt::Kind::VariableDeclaration: {
       const auto& declaration = static_cast<const VariableDeclarationStmt&>(statement);
       if (declaration.readonly_kind() ==
@@ -3930,6 +3947,17 @@ void TirBuilder::lower_statement(const Stmt& statement, tir::Function& function)
       function.add_operation(std::move(store));
 
       scopes_.back().emplace(declaration.name(), slot);
+      if (declaration.is_sealed()) {
+        // The declaration's initialization store has already been emitted; the
+        // marker follows it so TIR verification rejects every later write or
+        // unsupported escape. The marker emits no runtime code.
+        tir::Op seal;
+        seal.kind = tir::OpKind::Seal;
+        seal.location = declaration.location();
+        seal.operand = slot;
+        seal.slot_name = declaration.name();
+        function.add_operation(std::move(seal));
+      }
       // A stored-element view names storage the list or aggregate still owns:
       // registering an automatic cleanup here would destroy the element a second
       // time. The slot holds the view value; later assignments decide whether it

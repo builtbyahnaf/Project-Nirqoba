@@ -212,7 +212,11 @@ class Parser {
   // C-style declarations: `Point p = {1, 2};`, `ptr int g = NULL;`, and the
   // `var <type> <name> = value;` alternative.
   StmtPtr parse_type_first_declaration(bool nullable, BindingKind binding);
+  // Contextual `seal`: declaration `seal T name = value;` / `seal name = value;`
+  // or transition `seal name;`.
+  StmtPtr parse_seal_statement();
   bool starts_type_first_declaration() const;
+  bool starts_type_first_declaration_at(std::size_t offset) const;
   // Token-level mirror of parse_type_annotation, used only to decide whether a
   // statement begins with a type. Answers the offset just past the type's tokens.
   std::size_t skip_type_tokens(std::size_t offset) const;

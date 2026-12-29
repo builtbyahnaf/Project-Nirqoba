@@ -675,6 +675,7 @@ class AsyncBindingRewriter {
       case Stmt::Kind::Break:
       case Stmt::Kind::Continue:
       case Stmt::Kind::Goto:
+      case Stmt::Kind::Seal:
         return;
     }
   }
@@ -1160,6 +1161,7 @@ void collect_async_locals(
       case Stmt::Kind::Break:
       case Stmt::Kind::Continue:
       case Stmt::Kind::Goto:
+      case Stmt::Kind::Seal:
         return;
     }
   };
@@ -5962,6 +5964,19 @@ StmtPtr Parser::parse_statement() {
   if (check(TokenKind::Identifier) && peek().text == "resolve" &&
       peek(1).kind != TokenKind::LParen)
     return parse_resolve();
+  // Contextual `seal`: a sealed declaration or an explicit transition. Plain
+  // uses of an identifier named `seal` (`seal = 1;`, `seal();`, `seal.x`) stay
+  // ordinary expressions.
+  if (check(TokenKind::Identifier) && token.text == "seal") {
+    const Token& next = peek(1);
+    const bool transition_form =
+        next.kind == TokenKind::Identifier && peek(2).kind == TokenKind::Semicolon;
+    const bool inferred_form =
+        next.kind == TokenKind::Identifier && peek(2).kind == TokenKind::Equal;
+    if (transition_form || inferred_form ||
+        starts_type_first_declaration_at(1))
+      return parse_seal_statement();
+  }
 
   if (check(TokenKind::LBrace)) return parse_block();
   // `register let x = ...` / `register var x = ...`: the binding lives in a
@@ -6532,33 +6547,43 @@ StmtPtr Parser::parse_destructuring() {
 }
 
 bool Parser::starts_type_first_declaration() const {
-  if (is_type_keyword(peek().kind)) return true;
-  if (peek().kind == TokenKind::KwFn && peek(1).kind == TokenKind::LParen) {
-    const std::size_t after_type = skip_type_tokens(0);
-    if (after_type > 0 && peek(after_type).kind == TokenKind::Identifier) {
+  return starts_type_first_declaration_at(0);
+}
+
+bool Parser::starts_type_first_declaration_at(std::size_t offset) const {
+  if (is_type_keyword(peek(offset).kind)) return true;
+  if (peek(offset).kind == TokenKind::KwFn && peek(offset + 1).kind == TokenKind::LParen) {
+    const std::size_t after_type = skip_type_tokens(offset);
+    if (after_type > offset && peek(after_type).kind == TokenKind::Identifier) {
       const TokenKind after_name = peek(after_type + 1).kind;
       return after_name == TokenKind::Equal || after_name == TokenKind::Semicolon;
     }
     return false;
   }
-  if (!check(TokenKind::Identifier) && peek().kind != TokenKind::LParen) return false;
-  if (peek().text == "ptr" &&
-      (is_type_keyword(peek(1).kind) || peek(1).kind == TokenKind::Identifier ||
-       peek(1).kind == TokenKind::KwFn || peek(1).kind == TokenKind::KwFunction))
+  if (!((peek(offset).kind == TokenKind::Identifier) ||
+        peek(offset).kind == TokenKind::LParen))
+    return false;
+  if (peek(offset).text == "ptr" &&
+      (is_type_keyword(peek(offset + 1).kind) ||
+       peek(offset + 1).kind == TokenKind::Identifier ||
+       peek(offset + 1).kind == TokenKind::KwFn ||
+       peek(offset + 1).kind == TokenKind::KwFunction))
     return true;
-  if (peek().text == "managed" && peek(1).kind == TokenKind::Less) return true;
-  if ((peek().text == "owned_array" || peek().text == "array_view" ||
-       peek().text == "soa" || peek().text == "Result" ||
-       peek().text == "Task") &&
-      peek(1).kind == TokenKind::Less)
+  if (peek(offset).text == "managed" && peek(offset + 1).kind == TokenKind::Less)
+    return true;
+  if ((peek(offset).text == "owned_array" || peek(offset).text == "array_view" ||
+       peek(offset).text == "soa" || peek(offset).text == "Result" ||
+       peek(offset).text == "Task") &&
+      peek(offset + 1).kind == TokenKind::Less)
     return true;
   // Every other shape - a tuple, an array of a named type, `dynamic_array<T>`, a
   // qualified name - begins with a token an expression statement can also begin
   // with, so the declaration is confirmed by scanning the whole type and asking
   // whether a name and an initializer follow it. `values[0] = 5;` scans as a type
   // followed by `=`, which fails the name test and stays an expression.
-  const std::size_t after_type = skip_type_tokens(0);
-  if (after_type > 0 && peek(after_type).kind == TokenKind::Identifier) {
+  const std::size_t after_type = skip_type_tokens(offset);
+  if (after_type > offset &&
+      peek(after_type).kind == TokenKind::Identifier) {
     const TokenKind after_name = peek(after_type + 1).kind;
     return after_name == TokenKind::Equal || after_name == TokenKind::Semicolon;
   }
@@ -6745,6 +6770,41 @@ StmtPtr Parser::parse_type_first_declaration(bool nullable, BindingKind binding)
   expect(TokenKind::Semicolon, "after the variable initializer");
   return make_unique<VariableDeclarationStmt>(start.location, binding, name.text, true,
                                               annotation, move(initializer), nullable);
+}
+
+StmtPtr Parser::parse_seal_statement() {
+  const Token keyword = advance();  // contextual 'seal'
+  // `seal name;`: transition an existing, fully initialized local binding.
+  if (check(TokenKind::Identifier) && peek(1).kind == TokenKind::Semicolon) {
+    const Token name = advance();
+    advance();  // ';'
+    return make_unique<SealStmt>(keyword.location, name.text);
+  }
+  // `seal name = value;`: sealed declaration with an inferred type.
+  if (check(TokenKind::Identifier) && peek(1).kind == TokenKind::Equal) {
+    const Token name = advance();
+    advance();  // '='
+    ExprPtr initializer = parse_expression();
+    expect(TokenKind::Semicolon, "after the sealed initializer");
+    auto declaration = make_unique<VariableDeclarationStmt>(
+        keyword.location, BindingKind::Let, name.text, false, Type{},
+        move(initializer), false);
+    declaration->set_sealed(true);
+    return declaration;
+  }
+  // `seal T name = value;`: type-first sealed declaration.
+  if (starts_type_first_declaration()) {
+    StmtPtr declaration = parse_type_first_declaration(false, BindingKind::Let);
+    if (declaration != nullptr &&
+        declaration->kind() == Stmt::Kind::VariableDeclaration)
+      static_cast<VariableDeclarationStmt&>(*declaration).set_sealed(true);
+    return declaration;
+  }
+  error_at(peek(), diag::kExpectedToken,
+           "expected 'seal name;', 'seal name = value;', or "
+           "'seal Type name = value;'");
+  synchronize();
+  return nullptr;
 }
 
 StmtPtr Parser::parse_variable_declaration(bool nullable) {

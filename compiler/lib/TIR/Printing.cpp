@@ -259,6 +259,10 @@ string print_tir(const tir::Module& module, bool include_locations) {
           out << " " << value_name(op.operand) << " tag=" << op.integer_value
               << " field=" << op.field_index << " : " << op.result.type.mangle();
           break;
+        case tir::OpKind::Seal:
+          out << " " << value_name(op.operand) << " \"" << op.slot_name
+              << "\"";
+          break;
         case tir::OpKind::VerifyObligation:
           out << " #" << op.verification_id << " kind=" << op.verification_kind
               << " state=" << op.verification_state

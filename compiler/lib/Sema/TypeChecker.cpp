@@ -2705,6 +2705,43 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
     return Type::error();
   }
   const Expr* receiver = call.receiver();
+  if (receiver != nullptr) {
+    if (is_sealed_address_expr(*receiver) ||
+        contains_unvalidated_sealed_address(*receiver)) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, receiver->location(),
+          "cannot call method '" + call.callee() +
+              "' through the address of sealed state; sealed state is "
+              "immutable after initialization");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::error();
+    }
+    if (const Symbol* sealed_root = sealed_expr_root(*receiver)) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, receiver->location(),
+          "cannot call method '" + call.callee() + "' on sealed value '" +
+              sealed_root->name + "' through path '" +
+              mutation_target_path(*receiver) +
+              "'; sealed state is immutable after initialization");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::error();
+    }
+    if (expr_originates_from_sealed_borrow(*receiver)) {
+      const Symbol* immutable_root = immutable_root_symbol_of_expr(*receiver);
+      diagnostics_.error(
+          diag::kSealedStateViolation, receiver->location(),
+          "cannot call method '" + call.callee() +
+              "' through an immutable borrow derived from sealed state '" +
+              (immutable_root != nullptr ? immutable_root->name
+                                         : std::string("returned borrow")) +
+              "'; sealed state is immutable after initialization");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::error();
+    }
+  }
   // A pointer receiver is already the address the method needs.
   const bool receiver_is_addressable =
       receiver != nullptr &&
@@ -2732,6 +2769,7 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
                            (expected == 1 ? "" : "s") + ", found " +
                            std::to_string(actual));
   }
+  bool sealed_argument_invalid = false;
   vector<Type> resolved_parameter_types;
   vector<Type> argument_types;
   resolved_parameter_types.reserve(actual);
@@ -2751,6 +2789,13 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
       current_module_ = saved_module;
     } else {
       parameter_type = resolve_aggregate_type(parameter_type);
+    }
+    if (check_sealed_value_escape(
+            argument, parameter_type,
+            "argument " + std::to_string(index + 1) + " of method '" +
+                call.callee() + "'")) {
+      sealed_argument_invalid = true;
+      continue;
     }
     resolved_parameter_types.push_back(parameter_type);
     argument_types.push_back(argument_type);
@@ -2782,6 +2827,7 @@ Type TypeChecker::check_method_call(CallExpr& call, const Type& receiver_type,
                              "expects '" + parameter_type.to_string() + "'");
     }
   }
+  if (sealed_argument_invalid) return Type::error();
   transfer_method_arguments(call, parameters, resolved_parameter_types,
                             argument_types, /*parameter_offset=*/1);
   const std::string written = declaring == nullptr || declaring->module_name.empty()
@@ -4510,6 +4556,9 @@ void TypeChecker::check_statement(Stmt& statement) {
     case Stmt::Kind::VariableDeclaration:
       check_variable_declaration(static_cast<VariableDeclarationStmt&>(statement));
       return;
+    case Stmt::Kind::Seal:
+      check_seal_statement(static_cast<SealStmt&>(statement));
+      return;
     case Stmt::Kind::Destructuring:
       check_destructuring(static_cast<DestructuringStmt&>(statement));
       return;
@@ -4573,6 +4622,7 @@ void TypeChecker::check_statement(Stmt& statement) {
     case Stmt::Kind::Expression: {
       Expr& expr = const_cast<Expr&>(static_cast<ExprStmt&>(statement).expr());
       const Type statement_type = check_expression(expr);
+      check_sealed_value_escape(expr, Type{}, "expression statement");
       if (attempt_group_depth_ > 0 && type_is_fallible_result(statement_type) &&
           expr.kind() == Expr::Kind::Call) {
         ++missing_attempt_prefix_count_;
@@ -5101,6 +5151,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
   Symbol symbol{declaration.name(), binding_type, declaration.binding(),
                 declaration.location()};
   symbol.decl_node = &declaration;
+  symbol.decl_loop_depth = loop_depth_;
   symbol.stored_element_view = stored_element_view_decl;
   if (readonly_reference_binding) {
     symbol.borrowed = true;
@@ -5512,7 +5563,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       declaration.initializer().kind() == Expr::Kind::StructInit &&
       static_cast<const StructInitExpr&>(declaration.initializer()).is_uninitialized();
   if (uninitialized_declaration) {
-    if (declaration.binding() != BindingKind::Var)
+    if (declaration.binding() != BindingKind::Var && !declaration.is_sealed())
       diagnostics_.error(diag::kImmutableAssignment, declaration.location(),
                          "'uninit' requires a mutable 'var' binding");
     if (binding_type.is_struct() &&
@@ -5521,6 +5572,59 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       symbol.cleanup_callee = "aggregate.owned_drop";
       symbol.owns_allocation = true;
     }
+  }
+  bool sealed_declaration_valid = declaration.is_sealed();
+  if (declaration.is_sealed()) {
+    if (checking_comptime_function_) {
+      diagnostics_.error(diag::kSealedStateViolation, declaration.location(),
+                         "'seal' is not supported in compile-time functions");
+      sealed_declaration_valid = false;
+    }
+    if (declaration.binding() != BindingKind::Let) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, declaration.location(),
+          "a sealed declaration must be an immutable 'seal' binding");
+      sealed_declaration_valid = false;
+    }
+    if (uninitialized_declaration) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, declaration.location(),
+          "cannot seal '" + declaration.name() +
+              "': a sealed value must be fully initialized at declaration; "
+              "partially initialized state can never be observed as sealed");
+      sealed_declaration_valid = false;
+    }
+    if (readonly_reference_binding || tracked_working_binding ||
+        stored_element_view_decl || binding_type.is_readonly_reference() ||
+        binding_type.is_array_view()) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, declaration.location(),
+          "cannot seal '" + declaration.name() +
+              "': borrowed references, array views and tracked working values "
+              "cannot become sealed state");
+      sealed_declaration_valid = false;
+    }
+    if (binding_type.is_valid() && !sealable_type(binding_type, false)) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, declaration.location(),
+          "cannot seal '" + declaration.name() + "': type '" +
+              binding_type.to_string() +
+              "' is not sealable; seal supports plain scalars, enums, fixed "
+              "arrays, tuples, structs, and dynamic containers without borrowed, "
+              "raw/shared/managed, task, channel, closure, view or text storage");
+      sealed_declaration_valid = false;
+    }
+  }
+  if (check_sealed_value_escape(declaration.initializer(), binding_type,
+                                "initializer of '" + declaration.name() + "'"))
+    sealed_declaration_valid = false;
+  if ((pointer_like_field_type(binding_type) ||
+       binding_type.is_readonly_reference()) &&
+      expr_originates_from_sealed_borrow(declaration.initializer()))
+    symbol.sealed_derived = true;
+  if (sealed_declaration_valid) {
+    symbol.sealed = true;
+    symbol.definitely_sealed = true;
   }
   // A `register` binding lives in a register, so it holds a scalar: an address
   // would be stack storage, and the rest of this phase's rules depend on the
@@ -5596,6 +5700,7 @@ void TypeChecker::check_destructuring(DestructuringStmt& statement) {
       value_type.is_valid() && value_type.is_readonly_reference();
   if (reference_subject)
     value_type = resolve_aggregate_type(value_type.element_type());
+  check_sealed_value_escape(statement.value(), value_type, "destructuring");
   PatternPtr& pattern_ptr = statement.pattern_ref();
   if (!pattern_ptr) {
     // A hand-built statement with only legacy names behaves like a tuple
@@ -5727,6 +5832,21 @@ bool TypeChecker::field_path(const Expr& expression, string& root,
 bool TypeChecker::write_through_immutable_borrow(const Expr& target,
                                                  string& subject,
                                                  bool& is_field) const {
+  // Any mutation target rooted in an explicit immutable borrow or a readonly
+  // reference is a write to borrowed read-only storage, including nested owned
+  // pointer fields reached through the borrow (for example `(*l).items[0]`).
+  // The old local pointer inspection below only recognized an immediate
+  // dereference or borrowed field and missed these transitive paths.
+  if (const Symbol* immutable = immutable_root_symbol_of_expr(target)) {
+    subject = immutable->name;
+    is_field = false;
+    return true;
+  }
+  if (expr_is_immutable_borrow(target)) {
+    subject = "returned immutable borrow";
+    is_field = false;
+    return true;
+  }
   const Expr* pointer = nullptr;
   if (target.kind() == Expr::Kind::Unary) {
     const auto& unary = static_cast<const UnaryExpr&>(target);
@@ -5826,6 +5946,520 @@ bool TypeChecker::write_through_immutable_pointer(const Expr& target,
   if (symbol == nullptr || !symbol->pointee_immutable) return false;
   subject = symbol->borrow_owner.empty() ? symbol->name : symbol->borrow_owner;
   return true;
+}
+
+const Symbol* TypeChecker::expr_root_symbol(const Expr& expr) const {
+  const Expr* current = &expr;
+  while (current != nullptr) {
+    switch (current->kind()) {
+      case Expr::Kind::Name:
+        return symbols_.lookup(static_cast<const NameExpr&>(*current).name());
+      case Expr::Kind::MemberAccess:
+        current = &static_cast<const MemberAccessExpr&>(*current).base();
+        break;
+      case Expr::Kind::Index:
+        current = &static_cast<const IndexExpr&>(*current).base();
+        break;
+      case Expr::Kind::Unary: {
+        const auto& unary = static_cast<const UnaryExpr&>(*current);
+        if (unary.op() != UnaryOp::Dereference) return nullptr;
+        current = &unary.operand();
+        break;
+      }
+      default:
+        return nullptr;
+    }
+  }
+  return nullptr;
+}
+
+bool TypeChecker::is_immutable_borrow_symbol(const Symbol* symbol) const {
+  if (symbol == nullptr) return false;
+  return symbol->type.is_readonly_reference() ||
+         (symbol->explicit_borrow && !symbol->mutable_borrow);
+}
+
+const Symbol* TypeChecker::immutable_root_symbol_of_expr(const Expr& expr) const {
+  const Symbol* root = expr_root_symbol(expr);
+  return is_immutable_borrow_symbol(root) ? root : nullptr;
+}
+
+bool TypeChecker::expr_originates_from_sealed_borrow(const Expr& expr) const {
+  if (is_sealed_address_expr(expr) ||
+      contains_unvalidated_sealed_address(expr))
+    return true;
+  switch (expr.kind()) {
+    case Expr::Kind::Name: {
+      const Symbol* symbol = symbols_.lookup(
+          static_cast<const NameExpr&>(expr).name());
+      return symbol != nullptr && symbol->sealed_derived;
+    }
+    case Expr::Kind::MemberAccess:
+      return expr_originates_from_sealed_borrow(
+          static_cast<const MemberAccessExpr&>(expr).base());
+    case Expr::Kind::Index: {
+      const auto& index = static_cast<const IndexExpr&>(expr);
+      return expr_originates_from_sealed_borrow(index.base()) ||
+             expr_originates_from_sealed_borrow(index.index());
+    }
+    case Expr::Kind::Unary:
+      return expr_originates_from_sealed_borrow(
+          static_cast<const UnaryExpr&>(expr).operand());
+    case Expr::Kind::Cast:
+      return expr_originates_from_sealed_borrow(
+          static_cast<const CastExpr&>(expr).operand());
+    case Expr::Kind::Conditional: {
+      const auto& conditional =
+          static_cast<const ConditionalExpr&>(expr);
+      return expr_originates_from_sealed_borrow(conditional.condition()) ||
+             expr_originates_from_sealed_borrow(conditional.then_value()) ||
+             expr_originates_from_sealed_borrow(conditional.else_value());
+    }
+    case Expr::Kind::Call: {
+      const auto& call = static_cast<const CallExpr&>(expr);
+      for (const ExprPtr& argument : call.arguments())
+        if (argument && expr_originates_from_sealed_borrow(*argument))
+          return true;
+      return false;
+    }
+    default:
+      return false;
+  }
+}
+
+bool TypeChecker::expr_is_immutable_borrow(const Expr& expr) const {
+  if (immutable_root_symbol_of_expr(expr) != nullptr) return true;
+  switch (expr.kind()) {
+    case Expr::Kind::MemberAccess:
+      return expr_is_immutable_borrow(
+          static_cast<const MemberAccessExpr&>(expr).base());
+    case Expr::Kind::Index:
+      return expr_is_immutable_borrow(
+          static_cast<const IndexExpr&>(expr).base());
+    case Expr::Kind::Unary: {
+      const auto& unary = static_cast<const UnaryExpr&>(expr);
+      return unary.op() == UnaryOp::Dereference &&
+             expr_is_immutable_borrow(unary.operand());
+    }
+    case Expr::Kind::Call: {
+      const auto& call = static_cast<const CallExpr&>(expr);
+      const FunctionSignature* signature = nullptr;
+      if (call.has_resolved_symbol())
+        signature = find_function(call.resolved_symbol());
+      if (signature == nullptr) signature = find_function(call.callee());
+      return signature != nullptr && signature->returns_borrowed &&
+             !signature->returns_mutable_borrow;
+    }
+    default:
+      return false;
+  }
+}
+
+const Symbol* TypeChecker::sealed_expr_root(const Expr& expr) const {
+  const Symbol* root = expr_root_symbol(expr);
+  return root != nullptr && root->sealed ? root : nullptr;
+}
+
+const Symbol* TypeChecker::sealed_value_root(const Expr& expr) const {
+  if (const Symbol* root = sealed_expr_root(expr)) return root;
+  if (expr.kind() == Expr::Kind::Conditional) {
+    const auto& conditional = static_cast<const ConditionalExpr&>(expr);
+    if (const Symbol* root = sealed_value_root(conditional.then_value()))
+      return root;
+    return sealed_value_root(conditional.else_value());
+  }
+  return nullptr;
+}
+
+const Symbol* TypeChecker::sealed_address_root(const Expr& expr) const {
+  if (expr.kind() != Expr::Kind::Unary) return nullptr;
+  const auto& unary = static_cast<const UnaryExpr&>(expr);
+  if (unary.op() != UnaryOp::AddressOf) return nullptr;
+  return sealed_expr_root(unary.operand());
+}
+
+bool TypeChecker::is_sealed_address_expr(const Expr& expr) const {
+  return sealed_address_root(expr) != nullptr;
+}
+
+bool TypeChecker::contains_unvalidated_sealed_address(const Expr& expr) const {
+  if (is_sealed_address_expr(expr)) return true;
+  switch (expr.kind()) {
+    case Expr::Kind::Unary:
+      return contains_unvalidated_sealed_address(
+          static_cast<const UnaryExpr&>(expr).operand());
+    case Expr::Kind::Binary: {
+      const auto& binary = static_cast<const BinaryExpr&>(expr);
+      return contains_unvalidated_sealed_address(binary.lhs()) ||
+             contains_unvalidated_sealed_address(binary.rhs());
+    }
+    case Expr::Kind::Cast:
+      return contains_unvalidated_sealed_address(
+          static_cast<const CastExpr&>(expr).operand());
+    case Expr::Kind::Conditional: {
+      const auto& conditional = static_cast<const ConditionalExpr&>(expr);
+      return contains_unvalidated_sealed_address(conditional.condition()) ||
+             contains_unvalidated_sealed_address(conditional.then_value()) ||
+             contains_unvalidated_sealed_address(conditional.else_value());
+    }
+    case Expr::Kind::Index: {
+      const auto& index = static_cast<const IndexExpr&>(expr);
+      return contains_unvalidated_sealed_address(index.base()) ||
+             contains_unvalidated_sealed_address(index.index());
+    }
+    case Expr::Kind::MemberAccess:
+      return contains_unvalidated_sealed_address(
+          static_cast<const MemberAccessExpr&>(expr).base());
+    case Expr::Kind::ArrayLiteral: {
+      for (const ExprPtr& element :
+           static_cast<const ArrayLiteralExpr&>(expr).elements())
+        if (element && contains_unvalidated_sealed_address(*element)) return true;
+      return false;
+    }
+    case Expr::Kind::TupleLiteral: {
+      for (const ExprPtr& element :
+           static_cast<const TupleLiteralExpr&>(expr).elements())
+        if (element && contains_unvalidated_sealed_address(*element)) return true;
+      return false;
+    }
+    case Expr::Kind::StructInit: {
+      const auto& init = static_cast<const StructInitExpr&>(expr);
+      for (const auto& field : init.field_inits())
+        if (field.second && contains_unvalidated_sealed_address(*field.second))
+          return true;
+      for (const ExprPtr& value : init.positional_inits())
+        if (value && contains_unvalidated_sealed_address(*value)) return true;
+      return false;
+    }
+    case Expr::Kind::Readonly:
+      return contains_unvalidated_sealed_address(
+          static_cast<const ReadonlyExpr&>(expr).operand());
+    // Call/Launch argument lists are validated by their own call-site rule;
+    // Closure bodies are checked in their generated function context.
+    case Expr::Kind::Call:
+    case Expr::Kind::Launch:
+    case Expr::Kind::Closure:
+      return false;
+    default:
+      return false;
+  }
+}
+
+bool TypeChecker::sealed_type_recursive(
+    const Type& raw, bool allow_owned_pointer,
+    std::unordered_set<std::string>& active) {
+  const Type type = resolve_aggregate_type(raw);
+  if (!type.is_valid()) return false;
+  if (type.is_numeric() || type.is_bool() || type.is_char() ||
+      type.is_ternary() || type.is_enum())
+    return true;
+  if (type.is_array())
+    return sealed_type_recursive(type.element_type(), false, active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (!sealed_type_recursive(element, false, active)) return false;
+    return true;
+  }
+  if (type.is_dynamic_array())
+    return sealed_type_recursive(type.element_type(), false, active);
+  if (type.is_owned_pointer()) {
+    return allow_owned_pointer && !type.is_resource_pointer() &&
+           sealed_type_recursive(type.element_type(), false, active);
+  }
+  if (!type.is_struct()) return false;
+  const std::string name = type.struct_name();
+  if (!active.insert(name).second) return false;
+  bool ok = true;
+  if (const StructInfo* info = find_struct(name)) {
+    for (const Parameter& field : info->fields) {
+      if (field.borrowed || field.mutable_borrow) {
+        ok = false;
+        break;
+      }
+      const Type field_type = resolve_aggregate_type(field.type);
+      if (field_type.is_owned_pointer()) {
+        if (field_type.is_resource_pointer() ||
+            !sealed_type_recursive(field_type.element_type(), false, active)) {
+          ok = false;
+          break;
+        }
+      } else if (field_type.is_dynamic_array()) {
+        // A dynamic-array field is a header alias into external storage; seal
+        // supports dynamic containers at the top level, not as exposed fields.
+        ok = false;
+        break;
+      } else if (!sealed_type_recursive(field_type, false, active)) {
+        ok = false;
+        break;
+      }
+    }
+  } else {
+    for (const auto& field : type.struct_fields()) {
+      const Type field_type = resolve_aggregate_type(field.second);
+      if (field_type.is_owned_pointer()) {
+        if (field_type.is_resource_pointer() ||
+            !sealed_type_recursive(field_type.element_type(), false, active)) {
+          ok = false;
+          break;
+        }
+      } else if (field_type.is_dynamic_array()) {
+        ok = false;
+        break;
+      } else if (!sealed_type_recursive(field_type, false, active)) {
+        ok = false;
+        break;
+      }
+    }
+  }
+  active.erase(name);
+  return ok;
+}
+
+bool TypeChecker::sealable_type(const Type& raw, bool allow_owned_pointer) {
+  std::unordered_set<std::string> active;
+  return sealed_type_recursive(raw, allow_owned_pointer, active);
+}
+
+bool TypeChecker::sealed_value_copyable(const Type& raw) {
+  const Type type = resolve_aggregate_type(raw);
+  if (!type.is_valid()) return false;
+  if (type.is_numeric() || type.is_bool() || type.is_char() ||
+      type.is_ternary() || type.is_enum())
+    return true;
+  if (type.is_array()) return sealed_value_copyable(type.element_type());
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (!sealed_value_copyable(element)) return false;
+    return true;
+  }
+  if (!type.is_struct()) return false;
+  const std::string name = type.struct_name();
+  if (const StructInfo* info = find_struct(name)) {
+    for (const Parameter& field : info->fields) {
+      if (field.borrowed || field.mutable_borrow) return false;
+      const Type field_type = resolve_aggregate_type(field.type);
+      if (field_type.is_pointer() || field_type.is_owned_pointer() ||
+          field_type.is_shared_pointer() || field_type.is_managed_pointer() ||
+          field_type.is_array_view() || field_type.is_dynamic_array() ||
+          field_type.is_owned_array() || field_type.is_string() ||
+          field_type.is_owned_string() || field_type.is_function() ||
+          field_type.is_c_function_pointer() || field_type.is_task() ||
+          field_type.is_channel() || field_type.is_stream() ||
+          field_type.is_async_mutex() || field_type.is_async_semaphore() ||
+          field_type.is_soa() || field_type.is_adt())
+        return false;
+      if (!sealed_value_copyable(field_type)) return false;
+    }
+    return true;
+  }
+  for (const auto& field : type.struct_fields()) {
+    const Type field_type = resolve_aggregate_type(field.second);
+    if (!sealed_value_copyable(field_type)) return false;
+  }
+  return true;
+}
+
+bool TypeChecker::pointer_like_field_type(const Type& raw) {
+  const Type type = resolve_aggregate_type(raw);
+  if (!type.is_valid()) return false;
+  return type.is_pointer() || type.is_owned_pointer() ||
+         type.is_shared_pointer() || type.is_managed_pointer() ||
+         type.is_array_view() || type.is_dynamic_array() ||
+         type.is_owned_array() || type.is_string() || type.is_owned_string() ||
+         type.is_function() || type.is_c_function_pointer() ||
+         type.is_task() || type.is_channel() || type.is_stream() ||
+         type.is_async_mutex() || type.is_async_semaphore() || type.is_soa();
+}
+
+bool TypeChecker::immutable_borrow_extraction_violation(const Expr& expr) {
+  if (expr.kind() == Expr::Kind::Name || expr.kind() == Expr::Kind::Call)
+    return false;
+  if (!expr_originates_from_sealed_borrow(expr)) return false;
+  const Type type = resolve_aggregate_type(expr.type());
+  if (!type.is_valid()) return false;
+  if (pointer_like_field_type(type)) return true;
+  // Copying an owning aggregate through an immutable borrow would duplicate its
+  // owning header; only scalar and plain-value copies are permitted.
+  return !sealed_value_copyable(type);
+}
+
+std::string TypeChecker::mutation_target_path(const Expr& expr) const {
+  switch (expr.kind()) {
+    case Expr::Kind::Name:
+      return static_cast<const NameExpr&>(expr).name();
+    case Expr::Kind::MemberAccess: {
+      const auto& member = static_cast<const MemberAccessExpr&>(expr);
+      return mutation_target_path(member.base()) + "." +
+             (member.is_tuple_access() ? std::to_string(member.tuple_index())
+                                       : member.member());
+    }
+    case Expr::Kind::Index:
+      return mutation_target_path(static_cast<const IndexExpr&>(expr).base()) +
+             "[...]";
+    case Expr::Kind::Unary: {
+      const auto& unary = static_cast<const UnaryExpr&>(expr);
+      if (unary.op() == UnaryOp::Dereference)
+        return "*" + mutation_target_path(unary.operand());
+      return "<expression>";
+    }
+    default:
+      return "<expression>";
+  }
+}
+
+bool TypeChecker::check_sealed_value_escape(const Expr& expr,
+                                            const Type& expected_type,
+                                            const std::string& context) {
+  if (is_sealed_address_expr(expr)) {
+    const Symbol* root = sealed_address_root(expr);
+    diagnostics_.error(
+        diag::kSealedStateViolation, expr.location(),
+        "cannot use the address of sealed value '" +
+            (root != nullptr ? root->name : std::string("<value>")) +
+            "' in " + context +
+            "; only a direct immutable borrow argument may reference sealed state");
+    return true;
+  }
+  if (contains_unvalidated_sealed_address(expr)) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, expr.location(),
+        "sealed address is not allowed in " + context +
+            "; only a direct immutable borrow argument may reference sealed state");
+    return true;
+  }
+  if (const Symbol* root = sealed_value_root(expr)) {
+    const Type expected = expected_type.is_valid()
+                              ? resolve_aggregate_type(expected_type)
+                              : Type{};
+    const Type actual = resolve_aggregate_type(expr.type());
+    const bool copyable = expected.is_valid() ? sealed_value_copyable(expected)
+                                              : sealed_value_copyable(actual);
+    if (!copyable ||
+        (expected.is_valid() && actual.is_valid() && expected != actual)) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, expr.location(),
+          "cannot move, copy or coerce sealed value '" + root->name + "' in " +
+              context +
+              "; sealed owning or alias-bearing state must be passed as an "
+              "immutable borrow");
+      return true;
+    }
+  }
+  if (immutable_borrow_extraction_violation(expr)) {
+    const Symbol* root = expr_root_symbol(expr);
+    diagnostics_.error(
+        diag::kSealedStateViolation, expr.location(),
+        "cannot use pointer or owning state derived from sealed immutable "
+        "borrow '" +
+            (root != nullptr && root->sealed_derived ? root->name
+                                                     : std::string("<sealed borrow>")) +
+            "' in " + context +
+            "; sealed state cannot escape through a mutable alias");
+    return true;
+  }
+  return false;
+}
+
+void TypeChecker::check_seal_statement(SealStmt& statement) {
+  if (checking_comptime_function_) {
+    diagnostics_.error(diag::kSealedStateViolation, statement.location(),
+                       "'seal' is not supported in compile-time functions");
+    return;
+  }
+  Symbol* symbol = symbols_.lookup_mut(statement.name());
+  if (symbol == nullptr) {
+    diagnostics_.error(
+        diag::kUndefinedName, statement.location(),
+        "cannot seal '" + statement.name() + "': no such local binding");
+    return;
+  }
+  const std::string& name = symbol->name;
+  if (symbol->sealed) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, statement.location(),
+        "'" + name + "' is already sealed" +
+            (symbol->definitely_sealed
+                 ? std::string()
+                 : std::string(" or may be sealed on another path")) +
+            "; sealing is a one-time transition");
+    return;
+  }
+  if (symbol->param_node != nullptr) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, statement.location(),
+        "cannot seal parameter '" + name +
+            "': callers may still hold aliases; seal a local copy instead");
+    return;
+  }
+  if (symbol->binding != BindingKind::Var) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, statement.location(),
+        "cannot seal '" + name +
+            "': sealing an existing binding requires a mutable 'var' binding "
+            "that is fully initialized");
+    return;
+  }
+  if (symbol->borrowed || symbol->type.is_readonly_reference() ||
+      symbol->tracked_working || symbol->stored_element_view) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, statement.location(),
+        "cannot seal '" + name +
+            "': borrowed references, array views and tracked working values "
+            "cannot become sealed state");
+    return;
+  }
+  if (symbol->moved) {
+    diagnostics_.error(
+        diag::kUseAfterFree, statement.location(),
+        "cannot seal '" + name + "' after its value was moved");
+    return;
+  }
+  if (symbol->decl_loop_depth < loop_depth_) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, statement.location(),
+        "cannot seal '" + name +
+            "' inside a loop because it was declared outside the loop; seal "
+            "it before the loop or declare it inside the loop body");
+    return;
+  }
+  if (symbol->decl_node != nullptr && symbol->decl_node->is_boxed_capture()) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, statement.location(),
+        "cannot seal '" + name +
+            "': it is captured by a closure through a shared cell; sealed state "
+            "cannot be captured or mutated by closures");
+    return;
+  }
+  if (!symbol->uninitialized_fields.empty() ||
+      !symbol->partially_initialized_fields.empty()) {
+    std::string path = !symbol->uninitialized_fields.empty()
+                           ? *symbol->uninitialized_fields.begin()
+                           : *symbol->partially_initialized_fields.begin();
+    if (!path.empty() && path.front() == '.') path.erase(path.begin());
+    diagnostics_.error(
+        diag::kSealedStateViolation, statement.location(),
+        "cannot seal '" + name + "': field path '" + path +
+            "' is not fully initialized; initialize every field before sealing");
+    return;
+  }
+  if (const std::string alias = symbols_.find_seal_alias(*symbol);
+      !alias.empty()) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, statement.location(),
+        "cannot seal '" + name + "': " + alias);
+    return;
+  }
+  if (!sealable_type(symbol->type, false)) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, statement.location(),
+        "cannot seal '" + name + "': type '" + symbol->type.to_string() +
+            "' is not sealable; seal supports plain scalars, enums, fixed "
+            "arrays, tuples, structs, and dynamic containers without borrowed, "
+            "raw/shared/managed, task, channel, closure, view or text storage");
+    return;
+  }
+  symbol->sealed = true;
+  symbol->definitely_sealed = true;
 }
 
 bool TypeChecker::borrowed_field_pointer(const Expr& expression,
@@ -6732,6 +7366,18 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
   if (target_type.is_valid()) expected_value_type_ = target_type;
   const Type value_type = check_expression(const_cast<Expr&>(assignment.value()));
   expected_value_type_ = outer_expected_value;
+  if (const Symbol* sealed_root = sealed_expr_root(assignment.target())) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, assignment.target().location(),
+        "cannot assign to sealed value '" + sealed_root->name +
+            "' through path '" + mutation_target_path(assignment.target()) +
+            "'; sealed state is immutable after initialization");
+    return;
+  }
+  if (check_sealed_value_escape(
+          assignment.value(), target_type,
+          "assignment to '" + mutation_target_path(assignment.target()) + "'"))
+    return;
   const bool value_is_stored_view =
       value_type.is_valid() && view_ownership_representable(value_type) &&
       is_stored_element_view(assignment.value());
@@ -7649,6 +8295,18 @@ void TypeChecker::check_compound_assignment(CompoundAssignmentStmt& assignment) 
       return;
     }
   }
+  if (const Symbol* sealed_root = sealed_expr_root(assignment.target())) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, assignment.target().location(),
+        "cannot modify sealed value '" + sealed_root->name +
+            "' through path '" + mutation_target_path(assignment.target()) +
+            "'; sealed state is immutable after initialization");
+    return;
+  }
+  if (check_sealed_value_escape(
+          assignment.value(), target_type,
+          "compound assignment to '" + mutation_target_path(assignment.target()) + "'"))
+    return;
 
   // `arr.length += 1` is the same mutation as `arr.length = ...`, so it gets the
   // same rule rather than falling through to a missing-lvalue failure in code
@@ -11356,6 +12014,12 @@ void TypeChecker::check_return(ReturnStmt& statement) {
     expected_result_type_ = outer_expected_result;
     expected_value_type_ = outer_expected_value;
   }
+  if (value_type.is_valid()) {
+    check_sealed_value_escape(*statement.value(),
+                              current_return_type_.is_valid()
+                                  ? current_return_type_ : value_type,
+                              "return value");
+  }
   if (statement.value()->ownership() == ValueOwnership::ArenaBound) {
     diagnostics_.error(diag::kTypeMismatch, statement.value()->location(),
                        "arena-bound storage cannot escape through a return value");
@@ -12517,6 +13181,15 @@ Type TypeChecker::check_expression(Expr& expr) {
                                    "' requires a numeric operand, not '" +
                                    operand_type.to_string() + "'");
             type = Type::error();
+          } else if (const Symbol* sealed_root =
+                         sealed_expr_root(unary.operand())) {
+            diagnostics_.error(
+                diag::kSealedStateViolation, unary.location(),
+                "cannot apply '" + spelling + "' to sealed value '" +
+                    sealed_root->name + "' through path '" +
+                    mutation_target_path(unary.operand()) +
+                    "'; sealed state is immutable after initialization");
+            type = Type::error();
           } else if (write_through_immutable_borrow(
                          unary.operand(), immutable_subject,
                          immutable_is_field)) {
@@ -12635,6 +13308,18 @@ Type TypeChecker::check_expression(Expr& expr) {
               break;
             }
           }
+          if (const Symbol* sealed_root = sealed_expr_root(unary.operand());
+              sealed_root != nullptr && operand_kind != Expr::Kind::Name) {
+            diagnostics_.error(
+                diag::kSealedStateViolation, unary.location(),
+                "cannot take the address of subobject '" +
+                    mutation_target_path(unary.operand()) +
+                    "' of sealed value '" + sealed_root->name +
+                    "'; only a direct whole-value immutable borrow may "
+                    "reference sealed state");
+            type = Type::error();
+            break;
+          }
           // A packed array element is a bit field inside a byte: it has no byte
           // of its own to address, so the address is refused rather than formed
           // at an offset that points into the neighbouring element.
@@ -12667,21 +13352,24 @@ Type TypeChecker::check_expression(Expr& expr) {
           } else {
             string immutable_subject;
             bool immutable_is_field = false;
-            if (operand_kind == Expr::Kind::Unary &&
-                static_cast<const UnaryExpr&>(unary.operand()).op() ==
-                    UnaryOp::Dereference &&
-                write_through_immutable_borrow(unary.operand(),
+            if (write_through_immutable_borrow(unary.operand(),
                                                immutable_subject,
-                                               immutable_is_field)) {
-              diagnostics_.error(
-                  diag::kTypeMismatch, unary.location(),
-                  immutable_is_field
-                      ? "cannot take an address through immutable borrowed field '" +
-                            immutable_subject + "'"
-                      : "cannot take an address through immutable borrowed pointer '" +
-                            immutable_subject + "'");
-              type = Type::error();
-              break;
+                                               immutable_is_field) &&
+                expr_originates_from_sealed_borrow(unary.operand())) {
+              const Symbol* immutable_root =
+                  immutable_root_symbol_of_expr(unary.operand());
+              if (immutable_root == nullptr ||
+                  immutable_root->sealed_derived ||
+                  expr_originates_from_sealed_borrow(unary.operand())) {
+                diagnostics_.error(
+                    diag::kSealedStateViolation, unary.location(),
+                    "cannot take the address of state borrowed from sealed "
+                    "value through immutable borrow '" +
+                        immutable_subject +
+                        "'; sealed state cannot escape as a mutable alias");
+                type = Type::error();
+                break;
+              }
             }
             const Symbol* origin = find_borrow_origin(unary.operand());
             const BorrowPathSet paths = find_borrow_paths(unary);
@@ -17214,6 +17902,8 @@ Type TypeChecker::check_array_literal(ArrayLiteralExpr& expr) {
                            "owned, shared, and borrowed pointers cannot be embedded in arrays");
     }
   }
+  for (const ExprPtr& element : elements)
+    check_sealed_value_escape(*element, elem_type, "array literal element");
 
   if (!ok) return Type::error();
   if (contains_array_view(elem_type)) {
@@ -17277,6 +17967,8 @@ Type TypeChecker::check_tuple_literal(TupleLiteralExpr& expr) {
     }
     Type t = check_expression(const_cast<Expr&>(*elem));
     element_types.push_back(t);
+    if (t.is_valid())
+      check_sealed_value_escape(*elem, t, "tuple element");
     if (!t.is_valid()) ok = false;
     if (contains_array_view(t))
       diagnostics_.error(diag::kTypeMismatch, elem->location(),
@@ -17320,6 +18012,13 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
   const Type index_type = check_expression(const_cast<Expr&>(expr.index()));
 
   if (!base_type.is_valid() || !index_type.is_valid()) return Type::error();
+  if (is_sealed_address_expr(expr.base())) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, expr.location(),
+        "cannot index into the address of sealed state; sealed state is "
+        "immutable after initialization");
+    return Type::error();
+  }
 
   // A container element has no array-of-structs address: its fields live in separate
   // columns. The type is still the element struct so a member access can name a
@@ -17569,6 +18268,13 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
   checking_aggregate_base_ = enclosing_aggregate_base;
   checking_soa_column_base_ = enclosing_soa_column;
   if (!base_type.is_valid()) return Type::error();
+  if (is_sealed_address_expr(expr.base())) {
+    diagnostics_.error(
+        diag::kSealedStateViolation, expr.location(),
+        "cannot access a field through the address of sealed state; sealed "
+        "state is immutable after initialization");
+    return Type::error();
+  }
   // A pointer to an aggregate answers field access through its pointee: `self.x`
   // inside a method is the field of the instance the method was handed, so the one
   // dereference the pointer implies is part of the access.
@@ -17617,6 +18323,15 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
       return Type::error();
     }
     const Type field_type = elems[static_cast<size_t>(idx)];
+    if (const Symbol* sealed_root = sealed_expr_root(expr.base());
+        sealed_root != nullptr && pointer_like_field_type(field_type)) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, expr.location(),
+          "cannot access pointer or owning field '" + mutation_target_path(expr) +
+              "' of sealed value '" + sealed_root->name +
+              "'; sealed state cannot expose aliasable storage");
+      return Type::error();
+    }
     check_mutable_read(expr);
     string root;
     string path;
@@ -17700,6 +18415,16 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
           diagnostics_.error(diag::kUseAfterFree, expr.location(),
                              "read of uninitialized aggregate field '" +
                                  field_display + "'");
+        }
+        if (const Symbol* sealed_root = sealed_expr_root(expr.base());
+            sealed_root != nullptr && pointer_like_field_type(field_type)) {
+          diagnostics_.error(
+              diag::kSealedStateViolation, expr.location(),
+              "cannot access pointer or owning field '" +
+                  mutation_target_path(expr) + "' of sealed value '" +
+                  sealed_root->name +
+                  "'; sealed state cannot expose aliasable storage");
+          return Type::error();
         }
         if (field.borrowed)
           expr.set_ownership(field.mutable_borrow
@@ -18027,6 +18752,9 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       expected_value_type_ = field_type;
       const Type init_type = check_expression(const_cast<Expr&>(*expr.positional_inits()[i]));
       expected_value_type_ = outer_expected;
+      check_sealed_value_escape(*expr.positional_inits()[i], field_type,
+                                "field '" + fields[i].name + "' of struct '" +
+                                    expr.struct_name() + "'");
       consume_field_move(const_cast<Expr&>(*expr.positional_inits()[i]), field_type);
       if (is_null_pointer_literal(*expr.positional_inits()[i]) &&
           (field_type.is_pointer() || field_type.is_managed_pointer() ||
@@ -18122,6 +18850,10 @@ Type TypeChecker::check_struct_init(StructInitExpr& expr) {
       if (field_def) expected_value_type_ = expected_field_type;
       const Type init_type = check_expression(const_cast<Expr&>(*kv.second));
       expected_value_type_ = outer_expected;
+      if (field_def != nullptr)
+        check_sealed_value_escape(*kv.second, expected_field_type,
+                                  "field '" + field_name + "' of struct '" +
+                                      expr.struct_name() + "'");
       if (field_def == nullptr) {
         if (!report_excluded_declaration(
                 {expr.struct_name() + "." + field_name,
@@ -18280,6 +19012,27 @@ Type TypeChecker::check_external_call(CallExpr& call,
         out_parameters.push_back(false);
         continue;
       }
+      Expr& variadic_argument = const_cast<Expr&>(*call.arguments()[i]);
+      if (check_sealed_value_escape(
+              variadic_argument, argument_type,
+              "variadic argument of extern function '" + call.callee() + "'")) {
+        abi_parameter_types.push_back(Type::error());
+        out_parameters.push_back(false);
+        continue;
+      }
+      if (expr_originates_from_sealed_borrow(variadic_argument)) {
+        const Symbol* immutable =
+            immutable_root_symbol_of_expr(variadic_argument);
+        diagnostics_.error(
+            diag::kTypeMismatch, variadic_argument.location(),
+            "cannot pass state reached through immutable borrow '" +
+                (immutable != nullptr ? immutable->name
+                                      : std::string("from sealed value")) +
+                "' across an extern boundary");
+        abi_parameter_types.push_back(Type::error());
+        out_parameters.push_back(false);
+        continue;
+      }
       if (!is_variadic_argument_type(argument_type)) {
         diagnostics_.error(diag::kTypeMismatch, call.arguments()[i]->location(),
                            "a variadic argument of '" + call.callee() +
@@ -18301,6 +19054,21 @@ Type TypeChecker::check_external_call(CallExpr& call,
     const Type argument_type = check_expression(argument);
     const Type& parameter_type = signature.parameter_types[i];
     if (!argument_type.is_valid()) continue;
+    if (check_sealed_value_escape(
+            argument, parameter_type,
+            "argument " + to_string(i + 1) + " of extern function '" +
+                call.callee() + "'"))
+      continue;
+    if (expr_originates_from_sealed_borrow(argument)) {
+      const Symbol* immutable = immutable_root_symbol_of_expr(argument);
+      diagnostics_.error(
+          diag::kTypeMismatch, argument.location(),
+          "cannot pass state reached through immutable borrow '" +
+              (immutable != nullptr ? immutable->name
+                                    : std::string("from sealed value")) +
+              "' across an extern boundary");
+      continue;
+    }
 
     // C-FFI callback parameter: degrade capture-free closures or named functions
     // to raw C function pointers; reject capturing closures.
@@ -18708,6 +19476,11 @@ Type TypeChecker::check_adt_constructor(CallExpr& call,
     Expr& arg = const_cast<Expr&>(*call.arguments()[i]);
     const Type& param_ty = variant->payload_types[i];
     const Type& arg_ty = arg_types[i];
+    if (check_sealed_value_escape(
+            arg, param_ty,
+            "argument " + to_string(i + 1) + " of '" + adt_info->name +
+                "." + variant_name + "'"))
+      continue;
     if (is_null_pointer_literal(arg) &&
         (param_ty.is_pointer() || param_ty.is_managed_pointer() ||
          param_ty.is_task())) {
@@ -19137,6 +19910,42 @@ Type TypeChecker::check_call(CallExpr& call) {
     const Type receiver_type =
         check_expression(const_cast<Expr&>(*call.receiver()));
     if (!receiver_type.is_valid()) return Type::error();
+    if (is_sealed_address_expr(*call.receiver()) ||
+        contains_unvalidated_sealed_address(*call.receiver())) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, call.receiver()->location(),
+          "cannot call method '" + call.callee() +
+              "' through the address of sealed state; sealed state is "
+              "immutable after initialization");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::error();
+    }
+    if (const Symbol* sealed_root = sealed_expr_root(*call.receiver())) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, call.receiver()->location(),
+          "cannot call method '" + call.callee() + "' on sealed value '" +
+              sealed_root->name + "' through path '" +
+              mutation_target_path(*call.receiver()) +
+              "'; sealed state is immutable after initialization");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::error();
+    }
+    if (expr_originates_from_sealed_borrow(*call.receiver())) {
+      const Symbol* immutable_root =
+          immutable_root_symbol_of_expr(*call.receiver());
+      diagnostics_.error(
+          diag::kSealedStateViolation, call.receiver()->location(),
+          "cannot call method '" + call.callee() +
+              "' through an immutable borrow derived from sealed state '" +
+              (immutable_root != nullptr ? immutable_root->name
+                                         : std::string("returned borrow")) +
+              "'; sealed state is immutable after initialization");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::error();
+    }
     if (call.receiver()->kind() == Expr::Kind::Name) {
       Symbol* working = symbols_.lookup_mut(
           static_cast<const NameExpr&>(*call.receiver()).name());
@@ -19599,6 +20408,29 @@ Type TypeChecker::check_call(CallExpr& call) {
     const Expr& argument = *call.arguments()[index];
     const Type slot_type = check_expression(const_cast<Expr&>(argument));
     if (!slot_type.is_valid()) return false;
+    if (is_sealed_address_expr(argument) ||
+        contains_unvalidated_sealed_address(argument) ||
+        sealed_value_root(argument) != nullptr) {
+      const Symbol* root = sealed_address_root(argument) != nullptr
+                               ? sealed_address_root(argument)
+                               : sealed_value_root(argument);
+      diagnostics_.error(
+          diag::kSealedStateViolation, argument.location(),
+          "cannot use the address of sealed value '" +
+              (root != nullptr ? root->name : std::string("<value>")) +
+              "' as an output slot for '" + call.callee() +
+              "'; sealed state is immutable after initialization");
+      return false;
+    }
+    if (immutable_root_symbol_of_expr(argument) != nullptr ||
+        expr_is_immutable_borrow(argument) ||
+        immutable_borrow_extraction_violation(argument)) {
+      diagnostics_.error(
+          diag::kTypeMismatch, argument.location(),
+          "'" + call.callee() +
+              "' cannot write through an address of immutable borrowed state");
+      return false;
+    }
     const bool is_address_of =
         argument.kind() == Expr::Kind::Unary &&
         static_cast<const UnaryExpr&>(argument).op() == UnaryOp::AddressOf;
@@ -19625,9 +20457,34 @@ Type TypeChecker::check_call(CallExpr& call) {
     }
     const Type handle = check_handle_argument(0, channel_kind, !channel_kind,
                                               false, false);
-    const Type message =
-        check_expression(const_cast<Expr&>(*call.arguments()[1]));
+    const Expr& sent = *call.arguments()[1];
+    const Type message = check_expression(const_cast<Expr&>(sent));
     const Type element = handle.message_type();
+    if (sealed_address_root(sent) != nullptr ||
+        is_sealed_address_expr(sent) ||
+        contains_unvalidated_sealed_address(sent)) {
+      const Symbol* root = sealed_address_root(sent);
+      diagnostics_.error(
+          diag::kSealedStateViolation, sent.location(),
+          "cannot send the address of sealed value '" +
+              (root != nullptr ? root->name : std::string("<value>")) +
+              "' through '" + call.callee() +
+              "'; sealed state cannot escape as a mutable alias");
+      return Type::task_type(Type::bool_type());
+    }
+    if (check_sealed_value_escape(
+            sent, element,
+            "message of '" + call.callee() + "'"))
+      return Type::task_type(Type::bool_type());
+    if (immutable_root_symbol_of_expr(sent) != nullptr ||
+        expr_is_immutable_borrow(sent) ||
+        immutable_borrow_extraction_violation(sent)) {
+      diagnostics_.error(
+          diag::kTypeMismatch, sent.location(),
+          "cannot send an alias of immutable borrowed state through '" +
+              call.callee() + "'");
+      return Type::task_type(Type::bool_type());
+    }
     if (message.is_valid() && element.is_valid() && message != element) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
                          "'" + call.callee() + "' sends a '" +
@@ -19697,9 +20554,33 @@ Type TypeChecker::check_call(CallExpr& call) {
       return Type::int_type();
     }
     const Type handle = check_handle_argument(0, true, false, false, false);
-    const Type message =
-        check_expression(const_cast<Expr&>(*call.arguments()[1]));
+    const Expr& sent = *call.arguments()[1];
+    const Type message = check_expression(const_cast<Expr&>(sent));
     const Type element = handle.message_type();
+    if (sealed_address_root(sent) != nullptr ||
+        is_sealed_address_expr(sent) ||
+        contains_unvalidated_sealed_address(sent)) {
+      const Symbol* root = sealed_address_root(sent);
+      diagnostics_.error(
+          diag::kSealedStateViolation, sent.location(),
+          "cannot send the address of sealed value '" +
+              (root != nullptr ? root->name : std::string("<value>")) +
+              "' through 'channel.try_send'; sealed state cannot escape as a "
+              "mutable alias");
+      return Type::int_type();
+    }
+    if (check_sealed_value_escape(sent, element,
+                                  "message of 'channel.try_send'"))
+      return Type::int_type();
+    if (immutable_root_symbol_of_expr(sent) != nullptr ||
+        expr_is_immutable_borrow(sent) ||
+        immutable_borrow_extraction_violation(sent)) {
+      diagnostics_.error(
+          diag::kTypeMismatch, sent.location(),
+          "cannot send an alias of immutable borrowed state through "
+          "'channel.try_send'");
+      return Type::int_type();
+    }
     if (message.is_valid() && element.is_valid() && message != element) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
                          "'channel.try_send' sends a '" + element.to_string() +
@@ -20128,6 +21009,30 @@ Type TypeChecker::check_call(CallExpr& call) {
     }
     Expr& argument = const_cast<Expr&>(*call.arguments().front());
     const Type actual = check_expression(argument);
+    if (is_sealed_address_expr(argument) ||
+        contains_unvalidated_sealed_address(argument) ||
+        sealed_value_root(argument) != nullptr) {
+      const Symbol* root =
+          sealed_address_root(argument) != nullptr
+              ? sealed_address_root(argument)
+              : sealed_value_root(argument);
+      diagnostics_.error(
+          diag::kSealedStateViolation, argument.location(),
+          "cannot destroy sealed value '" +
+              (root != nullptr ? root->name : std::string("<value>")) +
+              "' with 'drop.in_place'; sealed state cannot be mutated after "
+              "initialization");
+      return Type::error();
+    }
+    if (immutable_root_symbol_of_expr(argument) != nullptr ||
+        expr_is_immutable_borrow(argument) ||
+        immutable_borrow_extraction_violation(argument)) {
+      diagnostics_.error(
+          diag::kTypeMismatch, argument.location(),
+          "cannot destroy state reached through an immutable borrow with "
+          "'drop.in_place'");
+      return Type::error();
+    }
     const Type actual_pointee =
         actual.is_pointer() ? resolve_aggregate_type(actual.element_type())
                             : Type::error();
@@ -20222,7 +21127,12 @@ Type TypeChecker::check_call(CallExpr& call) {
     const std::string& array_name =
         static_cast<const NameExpr&>(*call.arguments()[0]).name();
     if (const Symbol* symbol = symbols_.lookup(array_name)) {
-      if (!symbol->is_mutable()) {
+      if (symbol->sealed) {
+        diagnostics_.error(
+            diag::kSealedStateViolation, call.arguments()[0]->location(),
+            "cannot append to sealed value '" + array_name +
+                "'; sealed state is immutable after initialization");
+      } else if (!symbol->is_mutable()) {
         diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                            "cannot append to '" + array_name +
                                "': the binding is not mutable");
@@ -20289,6 +21199,21 @@ Type TypeChecker::check_call(CallExpr& call) {
       diagnostics_.error(diag::kPrintArity, call.location(),
                          "array view constructor takes a source and a length, or "
                          "a source, a start and a length");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+      return Type::error();
+    }
+    const Symbol* sealed_source =
+        sealed_address_root(*call.arguments()[0]);
+    if (sealed_source == nullptr)
+      sealed_source = sealed_expr_root(*call.arguments()[0]);
+    if (sealed_source != nullptr) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, call.arguments()[0]->location(),
+          "cannot create an array view of sealed value '" +
+              sealed_source->name +
+              "'; array views alias the backing storage and sealed state "
+              "cannot be exposed through a view");
       for (const ExprPtr& argument : call.arguments())
         check_expression(const_cast<Expr&>(*argument));
       return Type::error();
@@ -23419,6 +24344,81 @@ Type TypeChecker::check_call(CallExpr& call) {
             ? prechecked_arguments[i]
             : check_expression(const_cast<Expr&>(*call.arguments()[i]));
     expected_value_type_ = outer_expected;
+    {
+      const Expr& argument = *call.arguments()[i];
+      bool allowed_sealed_address = false;
+      if (is_sealed_address_expr(argument)) {
+        const auto& unary = static_cast<const UnaryExpr&>(argument);
+        const bool whole_name =
+            unary.op() == UnaryOp::AddressOf &&
+            unary.operand().kind() == Expr::Kind::Name;
+        const bool parameter_borrowed =
+            i < sig.parameter_borrowed.size() && sig.parameter_borrowed[i];
+        const bool parameter_mutable =
+            (i < sig.parameter_mutable_borrow.size() &&
+             sig.parameter_mutable_borrow[i]) ||
+            (i < sig.parameter_effects.size() &&
+             (sig.parameter_effects[i] &
+              (BorrowEffectWrite | BorrowEffectEscape)) != 0);
+        const bool readonly_parameter =
+            sig.parameter_types[i].is_readonly_reference();
+        allowed_sealed_address =
+            whole_name &&
+            ((parameter_borrowed && !parameter_mutable) || readonly_parameter);
+      }
+      if (!allowed_sealed_address &&
+          check_sealed_value_escape(
+              argument, sig.parameter_types[i],
+              "argument " + to_string(i + 1) + " of '" + call.callee() + "'"))
+        continue;
+      if (!allowed_sealed_address &&
+          (argument.kind() == Expr::Kind::Call ||
+           expr_originates_from_sealed_borrow(argument)) &&
+          expr_is_immutable_borrow(argument)) {
+        const bool parameter_borrowed =
+            i < sig.parameter_borrowed.size() && sig.parameter_borrowed[i];
+        const bool parameter_mutable =
+            (i < sig.parameter_mutable_borrow.size() &&
+             sig.parameter_mutable_borrow[i]) ||
+            (i < sig.parameter_effects.size() &&
+             (sig.parameter_effects[i] & BorrowEffectWrite) != 0);
+        const bool readonly_parameter =
+            sig.parameter_types[i].is_readonly_reference();
+        if (!((parameter_borrowed && !parameter_mutable) ||
+              readonly_parameter)) {
+          diagnostics_.error(
+              diag::kTypeMismatch, argument.location(),
+              "cannot pass immutable borrow result to argument " +
+                  to_string(i + 1) + " of '" + call.callee() +
+                  "'; only an immutable borrow or readonly reference parameter "
+                  "may receive it");
+          continue;
+        }
+      }
+      if (!allowed_sealed_address &&
+          expr_originates_from_sealed_borrow(argument)) {
+        const bool parameter_borrowed =
+            i < sig.parameter_borrowed.size() && sig.parameter_borrowed[i];
+        const bool parameter_mutable =
+            (i < sig.parameter_mutable_borrow.size() &&
+             sig.parameter_mutable_borrow[i]) ||
+            (i < sig.parameter_effects.size() &&
+             (sig.parameter_effects[i] &
+              (BorrowEffectWrite | BorrowEffectEscape)) != 0);
+        const bool readonly_parameter =
+            sig.parameter_types[i].is_readonly_reference();
+        if (!((parameter_borrowed && !parameter_mutable) ||
+              readonly_parameter)) {
+          diagnostics_.error(
+              diag::kSealedStateViolation, argument.location(),
+              "cannot pass state derived from sealed value to argument " +
+                  to_string(i + 1) + " of '" + call.callee() +
+                  "'; only an immutable borrow or readonly reference parameter "
+                  "may receive it");
+          continue;
+        }
+      }
+    }
     merge_callee_effects(sig, i, *call.arguments()[i]);
     if (sig.parameter_types[i].is_function()) {
       const std::string capture_reason =
@@ -24544,6 +25544,15 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
       mirror.is_captured = true;
       return symbols_.declare_in_base_scope(move(mirror));
     }
+    if (outer->sealed) {
+      diagnostics_.error(
+          diag::kClosureCaptureMode, outer->location,
+          "cannot capture sealed value '" + name +
+              "'; sealed state cannot cross a closure or callback boundary");
+      Symbol mirror{name, Type::error(), outer->binding, outer->location};
+      mirror.is_captured = true;
+      return symbols_.declare_in_base_scope(move(mirror));
+    }
 
     ClosureExpr::Capture cap;
     cap.name = name;
@@ -24643,6 +25652,9 @@ const Symbol* TypeChecker::lookup_symbol_or_capture(const string& name) {
       mirror.initialized_fields = outer->initialized_fields;
       mirror.partially_initialized_fields = outer->partially_initialized_fields;
       mirror.closure_escape_reason = outer->closure_escape_reason;
+      mirror.sealed = outer->sealed;
+      mirror.definitely_sealed = outer->definitely_sealed;
+      mirror.decl_loop_depth = outer->decl_loop_depth;
       mirror.capture_owned_storage =
           !cap.by_cell && (cap.transfers_ownership || cap.retains_shared);
     };
@@ -24795,6 +25807,28 @@ Type TypeChecker::check_indirect_call(CallExpr& call) {
     expected_value_type_ = expected_params[i];
     const Type arg_type = check_expression(const_cast<Expr&>(*call.arguments()[i]));
     expected_value_type_ = outer_expected;
+    if (check_sealed_value_escape(
+            *call.arguments()[i], expected_params[i],
+            "argument " + to_string(i + 1) + " of indirect call"))
+      continue;
+    if (call.arguments()[i]->kind() != Expr::Kind::Name &&
+        expr_is_immutable_borrow(*call.arguments()[i])) {
+      diagnostics_.error(
+          diag::kTypeMismatch, call.arguments()[i]->location(),
+          "cannot pass an immutable borrow result to indirect call argument " +
+              to_string(i + 1) + "; callback parameters cannot borrow read-only "
+              "state");
+      continue;
+    }
+    if (expr_originates_from_sealed_borrow(*call.arguments()[i])) {
+      diagnostics_.error(
+          diag::kSealedStateViolation, call.arguments()[i]->location(),
+          "cannot pass state derived from sealed value to indirect call "
+          "argument " +
+              to_string(i + 1) +
+              "; sealed state cannot escape through a callback");
+      continue;
+    }
     if (arg_type.is_valid() && arg_type != expected_params[i]) {
       if (is_null_pointer_literal(*call.arguments()[i]) &&
           expected_params[i].is_pointer()) {

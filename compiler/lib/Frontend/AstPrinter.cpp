@@ -338,11 +338,22 @@ class Printer {
       case Stmt::Kind::VariableDeclaration: {
         const auto& declaration = static_cast<const VariableDeclarationStmt&>(statement);
         indent();
-        out_ << binding_kind_spelling(declaration.binding()) << " " << declaration.name();
+        if (declaration.is_sealed()) {
+          out_ << "seal ";
+        } else {
+          out_ << binding_kind_spelling(declaration.binding()) << " ";
+        }
+        out_ << declaration.name();
         if (declaration.has_annotation()) {
           out_ << " : " << declaration.annotation().to_string();
         }
         out_ << " = " << expression(declaration.initializer()) << "\n";
+        return;
+      }
+      case Stmt::Kind::Seal: {
+        const auto& seal = static_cast<const SealStmt&>(statement);
+        indent();
+        out_ << "seal " << seal.name() << "\n";
         return;
       }
       case Stmt::Kind::Destructuring: {

@@ -493,6 +493,8 @@ bool stmt_has_memory_op(const Stmt& stmt) {
     case Stmt::Kind::VariableDeclaration:
       return expr_has_memory_op(
           static_cast<const VariableDeclarationStmt&>(stmt).initializer());
+    case Stmt::Kind::Seal:
+      return false;
     case Stmt::Kind::Assignment: {
       const auto& assignment = static_cast<const AssignmentStmt&>(stmt);
       return expr_has_memory_op(assignment.target()) ||
@@ -1088,6 +1090,9 @@ void FunctionAnalyzer::analyze_stmt(const Stmt& statement) {
       return;
     case Stmt::Kind::Verify:
     case Stmt::Kind::DeferredCleanup:
+      return;
+    case Stmt::Kind::Seal:
+      analyze_unsupported(statement, "sealed state transition");
       return;
     case Stmt::Kind::Label: {
       const auto& label = static_cast<const LabelStmt&>(statement);

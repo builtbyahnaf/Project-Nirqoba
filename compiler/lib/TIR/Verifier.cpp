@@ -44,6 +44,45 @@ bool is_aggregate_type(const Type& type) {
          type.is_struct() || type.is_adt();
 }
 
+// A sealed value may be copied only when its representation is plain data:
+// pointer, owning, borrowed, shared, managed, view, task and ADT storage can
+// expose mutable state or a second owner and is never copyable out of sealed
+// state. Struct fields are inspected recursively.
+bool sealed_type_has_alias_storage(const Type& type,
+                                   std::unordered_set<std::string>& active) {
+  if (!type.is_valid()) return true;
+  if (type.is_pointer() || type.is_owned_pointer() ||
+      type.is_shared_pointer() || type.is_managed_pointer() ||
+      type.is_array_view() || type.is_dynamic_array() ||
+      type.is_owned_array() || type.is_string() || type.is_owned_string() ||
+      type.is_function() || type.is_c_function_pointer() ||
+      type.is_task() || type.is_channel() || type.is_stream() ||
+      type.is_async_mutex() || type.is_async_semaphore() || type.is_soa() ||
+      type.is_adt())
+    return true;
+  if (type.is_array())
+    return sealed_type_has_alias_storage(type.element_type(), active);
+  if (type.is_tuple()) {
+    for (const Type& element : type.tuple_elements())
+      if (sealed_type_has_alias_storage(element, active)) return true;
+    return false;
+  }
+  if (type.is_struct()) {
+    const std::string& name = type.struct_name();
+    if (!active.insert(name).second) return true;
+    bool alias = false;
+    for (const auto& field : type.struct_fields()) {
+      if (sealed_type_has_alias_storage(field.second, active)) {
+        alias = true;
+        break;
+      }
+    }
+    active.erase(name);
+    return alias;
+  }
+  return false;
+}
+
 // A TIR allocation contract must reject a tracked arena/pool block whose
 // payload needs collector roots, because bulk reset/destroy has no root
 // unregistration. This mirrors the Sema rule and keeps a malformed or
@@ -410,6 +449,144 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
         }
       }
     }
+    // ---- Sealed immutable state verification -------------------------------
+    // Track the storage slot behind every address/derived pointer value. A
+    // pointer field, GEP result or cast inherits its root storage slot so a
+    // write or escape through any alias is attributed to the sealed slot.
+    std::unordered_map<int, int> storage_root;
+    std::unordered_map<int, std::string> slot_names;
+    std::unordered_set<int> storage_slot_values;
+    std::unordered_set<int> constant_null_values;
+    for (const tir::Op& op : operations) {
+      if (op.kind == tir::OpKind::ConstantNull && op.result.is_valid())
+        constant_null_values.insert(op.result.id);
+      if ((op.kind == tir::OpKind::Alloca ||
+           op.kind == tir::OpKind::ArrayAlloca) &&
+          op.result.is_valid()) {
+        storage_root[op.result.id] = op.result.id;
+        storage_slot_values.insert(op.result.id);
+        slot_names[op.result.id] = op.slot_name;
+      } else if (op.kind == tir::OpKind::Seal && op.operand.is_valid() &&
+                 !op.slot_name.empty()) {
+        const auto root = storage_root.find(op.operand.id);
+        if (root != storage_root.end()) slot_names[root->second] = op.slot_name;
+      }
+    }
+    for (const tir::Op& op : operations) {
+      if (!op.result.is_valid()) continue;
+      auto inherit = [&](const tir::Value& source) {
+        if (!source.is_valid()) return;
+        const auto found = storage_root.find(source.id);
+        if (found != storage_root.end())
+          storage_root[op.result.id] = found->second;
+      };
+      switch (op.kind) {
+        case tir::OpKind::GetElementPtr:
+        case tir::OpKind::AddressOf:
+        case tir::OpKind::SoaColumnPtr:
+          inherit(op.kind == tir::OpKind::AddressOf ? op.operand : op.lhs);
+          break;
+        case tir::OpKind::Cast:
+          inherit(op.operand);
+          break;
+        default:
+          break;
+      }
+    }
+    const std::size_t sealed_block_count = cfg_blocks.size();
+    std::vector<std::unordered_set<int>> sealed_entry(sealed_block_count);
+    std::vector<std::unordered_set<int>> sealed_exit(sealed_block_count);
+    if (sealed_block_count > 0) {
+      bool changed = true;
+      std::size_t guard = 0;
+      const std::size_t max_rounds =
+          sealed_block_count * (storage_slot_values.size() + 1) + 4;
+      while (changed && guard++ < max_rounds) {
+        changed = false;
+        for (std::size_t b = 0; b < sealed_block_count; ++b) {
+          std::unordered_set<int> in;
+          for (std::size_t pred : cfg_blocks[b].preds)
+            in.insert(sealed_exit[pred].begin(), sealed_exit[pred].end());
+          std::unordered_set<int> cur = in;
+          for (std::size_t idx = cfg_blocks[b].begin;
+               idx < cfg_blocks[b].end; ++idx) {
+            const tir::Op& op = operations[idx];
+            if ((op.kind == tir::OpKind::Alloca ||
+                 op.kind == tir::OpKind::ArrayAlloca) &&
+                op.result.is_valid())
+              cur.erase(op.result.id);
+            if (op.kind == tir::OpKind::Seal && op.operand.is_valid()) {
+              const auto root = storage_root.find(op.operand.id);
+              if (root != storage_root.end()) cur.insert(root->second);
+            }
+          }
+          if (in != sealed_entry[b] || cur != sealed_exit[b]) {
+            sealed_entry[b] = std::move(in);
+            sealed_exit[b] = std::move(cur);
+            changed = true;
+          }
+        }
+      }
+    }
+    // Must-initialization dataflow: a slot becomes initialized by a Store into
+    // it (or a derived field pointer). A Seal is accepted only when its slot is
+    // initialized on every path that reaches the marker, so partial or missing
+    // initialization can never be observed as sealed.
+    std::vector<std::unordered_set<int>> initialized_entry(sealed_block_count);
+    std::vector<std::unordered_set<int>> initialized_exit(sealed_block_count);
+    if (sealed_block_count > 0) {
+      bool changed = true;
+      std::size_t guard = 0;
+      const std::size_t max_rounds =
+          sealed_block_count * (storage_slot_values.size() + 1) + 4;
+      while (changed && guard++ < max_rounds) {
+        changed = false;
+        for (std::size_t b = 0; b < sealed_block_count; ++b) {
+          std::unordered_set<int> in;
+          if (!cfg_blocks[b].preds.empty()) {
+            in = initialized_exit[cfg_blocks[b].preds.front()];
+            for (std::size_t p = 1; p < cfg_blocks[b].preds.size(); ++p) {
+              const auto& pred = initialized_exit[cfg_blocks[b].preds[p]];
+              for (auto it = in.begin(); it != in.end();) {
+                if (pred.count(*it) == 0)
+                  it = in.erase(it);
+                else
+                  ++it;
+              }
+            }
+          }
+          std::unordered_set<int> cur = in;
+          for (std::size_t idx = cfg_blocks[b].begin;
+               idx < cfg_blocks[b].end; ++idx) {
+            const tir::Op& op = operations[idx];
+            if ((op.kind == tir::OpKind::Alloca ||
+                 op.kind == tir::OpKind::ArrayAlloca) &&
+                op.result.is_valid())
+              cur.erase(op.result.id);
+            if (op.kind == tir::OpKind::Store && op.lhs.is_valid()) {
+              const auto root = storage_root.find(op.lhs.id);
+              if (root != storage_root.end()) cur.insert(root->second);
+            }
+          }
+          if (in != initialized_entry[b] || cur != initialized_exit[b]) {
+            initialized_entry[b] = std::move(in);
+            initialized_exit[b] = std::move(cur);
+            changed = true;
+          }
+        }
+      }
+    }
+    std::unordered_map<int, int> sealed_loaded_root;
+    std::unordered_set<int> current_sealed =
+        sealed_entry.empty() ? std::unordered_set<int>{} : sealed_entry[0];
+    std::unordered_set<int> current_initialized =
+        initialized_entry.empty() ? std::unordered_set<int>{}
+                                  : initialized_entry[0];
+    // Sealed roots that have already entered compiler-generated destruction in
+    // the current basic block. A generated null store may clear such a slot only
+    // after its destructor/release ran; generated writes cannot alter sealed
+    // storage at any other point.
+    std::unordered_set<int> sealed_cleanup_roots;
     std::vector<std::unordered_set<int>> block_ended_out(cfg_blocks.size());
     std::size_t current_cfg_block = 0;
     std::unordered_set<int> discharged_obligations;
@@ -490,6 +667,9 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
              op_index >= cfg_blocks[current_cfg_block].end) {
         block_ended_out[current_cfg_block] = ended_borrows;
         ++current_cfg_block;
+        current_sealed = sealed_entry[current_cfg_block];
+        current_initialized = initialized_entry[current_cfg_block];
+        sealed_cleanup_roots.clear();
         ended_borrows.clear();
         for (std::size_t pred : cfg_blocks[current_cfg_block].preds) {
           if (pred < current_cfg_block) {
@@ -541,6 +721,15 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
       }
       if (references_undefined) continue;
 
+      if ((op.kind == tir::OpKind::Alloca ||
+           op.kind == tir::OpKind::ArrayAlloca) &&
+          op.result.is_valid()) {
+        // Entering a fresh lifetime for a stack slot clears any sealed state
+        // carried on a loop backedge; only the new object's own Seal applies.
+        current_sealed.erase(op.result.id);
+        current_initialized.erase(op.result.id);
+      }
+
       if (op.result.is_valid() && value_in_range(*function, op.result) &&
           op.result.ownership != function->value_ownership(op.result.id)) {
         diagnostics.error(kType, op.location,
@@ -570,6 +759,283 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
         check_value(argument, op.location, "argument");
       for (const tir::Value element : op.aggregate_elements)
         check_value(element, op.location, "aggregate element");
+
+      {
+        auto root_of = [&](const tir::Value& value) -> int {
+          if (!value.is_valid()) return -1;
+          const auto found = storage_root.find(value.id);
+          return found != storage_root.end() ? found->second : -1;
+        };
+        auto sealed_root_of = [&](const tir::Value& value) -> int {
+          const int root = root_of(value);
+          return root >= 0 && current_sealed.count(root) != 0 ? root : -1;
+        };
+        auto loaded_root_of = [&](const tir::Value& value) -> int {
+          if (!value.is_valid()) return -1;
+          const auto found = sealed_loaded_root.find(value.id);
+          return found != sealed_loaded_root.end() ? found->second : -1;
+        };
+        auto slot_display = [&](int root) -> std::string {
+          const auto found = slot_names.find(root);
+          return found != slot_names.end() && !found->second.empty()
+                     ? "'" + found->second + "' (slot %" +
+                           std::to_string(root) + ")"
+                     : "slot %" + std::to_string(root);
+        };
+        auto has_alias_storage = [&](const Type& type) {
+          std::unordered_set<std::string> active;
+          return sealed_type_has_alias_storage(type, active);
+        };
+
+        if (op.compiler_generated) {
+          auto mark_cleanup = [&](const tir::Value& value) {
+            if (!value.is_valid()) return;
+            int root = sealed_root_of(value);
+            if (root < 0) root = loaded_root_of(value);
+            if (root >= 0) sealed_cleanup_roots.insert(root);
+          };
+          if (op.kind == tir::OpKind::Drop ||
+              op.kind == tir::OpKind::AggregateFieldDestroy)
+            mark_cleanup(op.operand);
+          if (op.kind == tir::OpKind::Call ||
+              op.kind == tir::OpKind::CallIndirect)
+            for (const tir::Value argument : op.arguments)
+              mark_cleanup(argument);
+        }
+        switch (op.kind) {
+          case tir::OpKind::Store: {
+            const int lhs_root = root_of(op.lhs);
+            const bool cleanup_null_store =
+                op.compiler_generated && op.operand.is_valid() &&
+                constant_null_values.count(op.operand.id) != 0 &&
+                sealed_cleanup_roots.count(lhs_root) != 0;
+            if (lhs_root >= 0 && current_sealed.count(lhs_root) != 0 &&
+                !cleanup_null_store) {
+              diagnostics.error(
+                  kOwnership, op.location,
+                  "cannot write to sealed storage " + slot_display(lhs_root) +
+                      " after its seal transition");
+              ok = false;
+            }
+            const int operand_address_root = sealed_root_of(op.operand);
+            if (operand_address_root >= 0) {
+              diagnostics.error(
+                  kOwnership, op.location,
+                  "cannot store an address or alias derived from sealed storage " +
+                      slot_display(operand_address_root));
+              ok = false;
+            }
+            const int operand_loaded_root = loaded_root_of(op.operand);
+            if (operand_loaded_root >= 0 &&
+                (has_alias_storage(op.operand.type) ||
+                 op.operand.ownership == ValueOwnership::Owned ||
+                 op.operand.ownership == ValueOwnership::Shared ||
+                 op.operand.ownership == ValueOwnership::MutableBorrowed)) {
+              diagnostics.error(
+                  kOwnership, op.location,
+                  "cannot copy pointer, owning or mutable state out of sealed "
+                  "storage " + slot_display(operand_loaded_root));
+              ok = false;
+            }
+            if (lhs_root >= 0 && current_sealed.count(lhs_root) == 0)
+              current_initialized.insert(lhs_root);
+            break;
+          }
+          case tir::OpKind::Seal: {
+            const int root = root_of(op.operand);
+            if (!op.operand.is_valid() || root < 0 ||
+                root != op.operand.id ||
+                storage_slot_values.count(op.operand.id) == 0) {
+              diagnostics.error(
+                  kOwnership, op.location,
+                  "sealed marker must name a storage slot allocated by the "
+                  "function");
+              ok = false;
+              break;
+            }
+            if (current_sealed.count(root) != 0) {
+              diagnostics.error(
+                  kOwnership, op.location,
+                  "storage " + slot_display(root) +
+                      " is already sealed; sealing is a one-time transition");
+              ok = false;
+              break;
+            }
+            if (current_initialized.count(root) == 0) {
+              diagnostics.error(
+                  kOwnership, op.location,
+                  "cannot seal uninitialized storage " + slot_display(root) +
+                      "; initialize the complete value before sealing");
+              ok = false;
+              break;
+            }
+            current_sealed.insert(root);
+            break;
+          }
+          case tir::OpKind::ArrayAppend:
+          case tir::OpKind::PackedArrayStore: {
+            const int root = root_of(op.lhs);
+            if (root >= 0 && current_sealed.count(root) != 0) {
+              diagnostics.error(
+                  kOwnership, op.location,
+                  "cannot append or write elements in sealed storage " +
+                      slot_display(root));
+              ok = false;
+            }
+            break;
+          }
+          case tir::OpKind::Move: {
+            const int address_root = sealed_root_of(op.operand);
+            const int loaded_root = loaded_root_of(op.operand);
+            if (address_root >= 0 || loaded_root >= 0) {
+              diagnostics.error(
+                  kOwnership, op.location,
+                  "cannot move sealed state " +
+                      slot_display(address_root >= 0 ? address_root
+                                                     : loaded_root));
+              ok = false;
+            }
+            break;
+          }
+          case tir::OpKind::Load: {
+            const int root = sealed_root_of(op.lhs);
+            if (root >= 0 && op.result.is_valid()) {
+              sealed_loaded_root[op.result.id] = root;
+              if (op.result.type.is_pointer() ||
+                  op.result.type.is_owned_pointer() ||
+                  op.result.type.is_shared_pointer() ||
+                  op.result.type.is_managed_pointer() ||
+                  op.result.type.is_array_view() ||
+                  op.result.type.is_string() ||
+                  op.result.type.is_owned_string() ||
+                  op.result.type.is_function() ||
+                  op.result.type.is_c_function_pointer())
+                storage_root[op.result.id] = root;
+            }
+            break;
+          }
+          case tir::OpKind::GetElementPtr:
+          case tir::OpKind::SoaColumnPtr:
+          case tir::OpKind::Cast: {
+            const tir::Value source =
+                op.kind == tir::OpKind::Cast ? op.operand : op.lhs;
+            if (source.is_valid() && op.result.is_valid()) {
+              const int root = root_of(source);
+              if (root >= 0) storage_root[op.result.id] = root;
+              const int loaded = loaded_root_of(source);
+              if (loaded >= 0) sealed_loaded_root[op.result.id] = loaded;
+            }
+            break;
+          }
+          case tir::OpKind::AggregateExtract:
+          case tir::OpKind::AdtProject: {
+            const int root = loaded_root_of(op.operand);
+            if (root >= 0 && op.result.is_valid()) {
+              if (has_alias_storage(op.result.type)) {
+                diagnostics.error(
+                    kOwnership, op.location,
+                    "cannot extract pointer or owning field from sealed storage " +
+                        slot_display(root));
+                ok = false;
+              } else {
+                sealed_loaded_root[op.result.id] = root;
+              }
+            }
+            break;
+          }
+          case tir::OpKind::Borrow: {
+            const int root = sealed_root_of(op.operand);
+            if (root >= 0) {
+              if (op.mutable_borrow ||
+                  op.operand.ownership == ValueOwnership::MutableBorrowed) {
+                diagnostics.error(
+                    kOwnership, op.location,
+                    "cannot create a mutable borrow of sealed storage " +
+                        slot_display(root));
+                ok = false;
+              } else if (op.result.is_valid()) {
+                storage_root[op.result.id] = root;
+              }
+            }
+            break;
+          }
+          case tir::OpKind::Call:
+          case tir::OpKind::CallIndirect: {
+            for (std::size_t ai = 0; ai < op.arguments.size(); ++ai) {
+              const tir::Value& argument = op.arguments[ai];
+              if (!argument.is_valid()) continue;
+              const int address_root = sealed_root_of(argument);
+              const int loaded_root = loaded_root_of(argument);
+              if (address_root >= 0) {
+                bool allowed = false;
+                if (op.kind == tir::OpKind::Call && !op.external_call) {
+                  const auto callee = functions.find(op.callee);
+                  if (callee != functions.end()) {
+                    const auto& parameters = callee->second->parameters();
+                    if (ai < parameters.size()) {
+                      const ValueOwnership parameter_ownership =
+                          parameters[ai].ownership;
+                      allowed =
+                          (parameter_ownership == ValueOwnership::Borrowed &&
+                           argument.ownership != ValueOwnership::MutableBorrowed) ||
+                          // Compiler-generated scope-exit destruction runs the
+                          // value's own destructor at the end of its lifetime;
+                          // it is not a source-level mutation of sealed state.
+                          (op.compiler_generated &&
+                           is_borrowed(parameter_ownership));
+                    }
+                  }
+                }
+                if (!allowed) {
+                  diagnostics.error(
+                      kOwnership, op.location,
+                      "cannot pass an address or alias of sealed storage " +
+                          slot_display(address_root) + " to call '" + op.callee +
+                          "'; calls may only receive it as an immutable borrow");
+                  ok = false;
+                }
+              } else if (loaded_root >= 0) {
+                if (has_alias_storage(argument.type) ||
+                    argument.ownership == ValueOwnership::Owned ||
+                    argument.ownership == ValueOwnership::Shared ||
+                    argument.ownership == ValueOwnership::MutableBorrowed) {
+                  diagnostics.error(
+                      kOwnership, op.location,
+                      "cannot pass pointer, owning or mutable state copied "
+                      "from sealed storage " + slot_display(loaded_root) +
+                          " to call '" + op.callee + "'");
+                  ok = false;
+                }
+              }
+            }
+            break;
+          }
+          case tir::OpKind::Return: {
+            if (!op.operand.is_valid()) break;
+            const int address_root = sealed_root_of(op.operand);
+            const int loaded_root = loaded_root_of(op.operand);
+            if (address_root >= 0) {
+              diagnostics.error(
+                  kOwnership, op.location,
+                  "cannot return an address or alias of sealed storage " +
+                      slot_display(address_root));
+              ok = false;
+            } else if (loaded_root >= 0 &&
+                       (has_alias_storage(op.operand.type) ||
+                        (op.operand.ownership != ValueOwnership::Trivial &&
+                         op.operand.ownership != ValueOwnership::Borrowed))) {
+              diagnostics.error(
+                  kOwnership, op.location,
+                  "cannot return pointer, owning or mutable state copied from "
+                  "sealed storage " + slot_display(loaded_root));
+              ok = false;
+            }
+            break;
+          }
+          default:
+            break;
+        }
+      }
 
       if (op.kind == tir::OpKind::Call) {
         // A shared retain or count query is meaningful only on a shared token.
@@ -831,6 +1297,7 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
         case tir::OpKind::AdtProject:
         case tir::OpKind::PackedArrayLoad:
         case tir::OpKind::PackedArrayStore:
+        case tir::OpKind::Seal:
         case tir::OpKind::VerifyObligation:
           // A packed element lives in the byte a plain load or store of the same
           // array would touch, so the operation names storage the array

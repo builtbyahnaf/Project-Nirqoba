@@ -1900,6 +1900,9 @@ class TypeChecker::ComptimeEvaluator {
       case Stmt::Kind::VariableDeclaration: {
         const auto& decl =
             static_cast<const VariableDeclarationStmt&>(statement);
+        if (decl.is_sealed()) {
+          return fail("'seal' is not supported in compile-time functions");
+        }
         Type annotated;
         if (decl.has_annotation())
           annotated = checker_.resolve_aggregate_type(decl.annotation());
@@ -1918,6 +1921,8 @@ class TypeChecker::ComptimeEvaluator {
         return declare_local(decl.name(), value,
                              decl.binding() == BindingKind::Var);
       }
+      case Stmt::Kind::Seal:
+        return fail("'seal' is not supported in compile-time functions");
       case Stmt::Kind::Assignment: {
         const auto& assignment =
             static_cast<const AssignmentStmt&>(statement);
