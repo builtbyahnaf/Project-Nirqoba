@@ -1,0 +1,57 @@
+@capability("env.read", "env.write")
+module main;
+
+import capability;
+import env;
+import result;
+
+int function main() {
+    if (!runtime_supported()) {
+        print("unsupported");
+        return 2;
+    }
+    let string name = "NRQ_CAP_RUNTIME_TTL";
+    switch (set(name, "leased")) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(int code): { print("prep_failed"); return 1; }
+    }
+
+    let RuntimeCapability immediate = bind("env.var", name, 0 as int64);
+    print(status(immediate));
+    switch (var_runtime(immediate, name)) {
+        case Result.Ok(string_owned value): { print("unexpected"); }
+        case Result.Err(int code): { print(code); }
+    }
+
+    let RuntimeCapability short_lease = bind("env.var", name, 60 as int64);
+    print(status(short_lease));
+    thread.sleep_ms(150);
+    print(status(short_lease));
+    switch (var_runtime(short_lease, name)) {
+        case Result.Ok(string_owned value): { print("unexpected"); }
+        case Result.Err(int code): { print(code); }
+    }
+
+    let RuntimeCapability no_lease = bind("env.var", name, -1 as int64);
+    thread.sleep_ms(80);
+    print(status(no_lease));
+    switch (var_runtime(no_lease, name)) {
+        case Result.Ok(string_owned value): { print(value); }
+        case Result.Err(int code): { print(code); }
+    }
+
+    // Attenuation inherits an expiry equal to the parent's deadline when ttl<0.
+    let RuntimeCapability parent = bind("env.var", name, 80 as int64);
+    let RuntimeCapability inherited = attenuate_runtime(parent, "env.var", name, -1 as int64);
+    print(status(inherited));
+    thread.sleep_ms(160);
+    print(status(parent));
+    print(status(inherited));
+
+    print(release(immediate));
+    print(release(short_lease));
+    print(release(no_lease));
+    print(release(inherited));
+    print(release(parent));
+    return 0;
+}
