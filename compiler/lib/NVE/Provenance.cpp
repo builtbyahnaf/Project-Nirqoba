@@ -4980,6 +4980,38 @@ Provenance ProvenanceEngine::Impl::Analyzer::eval_call(const CallExpr& call,
     return out;
   }
 
+  // A thread body is compiled as a separate closure function, so its
+  // disclosure obligations sit in that function's summary. Apply them at the
+  // spawn site against the actual payload arguments; otherwise a secret
+  // handed to a thread closure would escape provenance checking. The C-ABI
+  // entry symbol carries the payload parameters directly.
+  if (!is_indirect && normalize_symbol_suffix(spelling) == "thread.spawn" &&
+      !explicit_args.empty() &&
+      (explicit_args[0].closure || explicit_args[0].function_reference)) {
+    std::string worker_symbol;
+    if (explicit_args[0].closure) {
+      const auto& info = *explicit_args[0].closure;
+      worker_symbol = !info.c_function_symbol.empty() ? info.c_function_symbol
+                                                      : info.generated_symbol;
+    } else {
+      worker_symbol = explicit_args[0].function_symbol;
+    }
+    const FunctionDecl* worker_decl =
+        owner.declaration_for(worker_symbol, worker_symbol);
+    if (worker_decl != nullptr && worker_decl->has_body()) {
+      std::vector<Provenance> payload;
+      std::vector<std::vector<int>> payload_targets;
+      for (std::size_t i = 1; i < explicit_args.size(); ++i) {
+        payload.push_back(explicit_args[i]);
+        payload_targets.push_back(explicit_lvalues[i].valid
+                                       ? explicit_lvalues[i].storages
+                                       : explicit_args[i].targets);
+      }
+      (void)call_user(call, worker_decl, worker_symbol, payload,
+                      payload_targets, s, nullptr, nullptr);
+    }
+  }
+
   if (contract != nullptr) {
     return apply_contract(call, *contract, explicit_args, receiver,
                           runtime_receiver, explicit_lvalues, receiver_lvalue,
