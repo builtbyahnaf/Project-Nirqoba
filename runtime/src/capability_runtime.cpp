@@ -211,7 +211,7 @@ bool capture_file_identity(const std::string& path, bool allow_absent,
                            FileIdentity& identity) {
   identity = FileIdentity{};
   if (path.empty()) return false;
-  std::wstring wide = nrq::win32::utf8_path_to_wide(path.c_str());
+  std::wstring wide = nirq::win32::utf8_path_to_wide(path.c_str());
   if (wide.empty()) return false;
   HANDLE handle = CreateFileW(wide.c_str(), FILE_READ_ATTRIBUTES,
                               FILE_SHARE_READ | FILE_SHARE_WRITE |
@@ -243,6 +243,13 @@ bool same_file_identity(const FileIdentity& a, const FileIdentity& b) {
          a.index_high == b.index_high && a.index_low == b.index_low;
 }
 #endif
+
+std::string network_resource(const char* host, uint16_t port) {
+  std::string key = host != nullptr ? host : "";
+  key.push_back(':');
+  key += std::to_string(static_cast<unsigned int>(port));
+  return key;
+}
 
 int32_t create_handle(std::shared_ptr<Grant> grant, void** out_handle) {
   if (out_handle == nullptr) return kInvalid;
@@ -409,67 +416,264 @@ int32_t nrq_cap_attenuate(void* parent_handle, const char* operation,
 }
 
 int32_t nrq_cap_fs_read_text(void* handle, const char* path, void** out_str) {
-  (void)handle;
-  (void)path;
-  if (out_str != nullptr) *out_str = nullptr;
+  if (out_str == nullptr) return kInvalid;
+  *out_str = nullptr;
+  if (path == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status =
+      begin_operation(handle, "fs.read_text", path, lease);
+  if (status != kOk) return status;
+#ifdef _WIN32
+  if (lease.grant->kind != OperationKind::FsReadText) return kWrongOperation;
+  const std::wstring wide = nirq::win32::utf8_path_to_wide(path);
+  if (wide.empty()) return kInvalid;
+  HANDLE file = CreateFileW(
+      wide.c_str(), GENERIC_READ,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (file == INVALID_HANDLE_VALUE) {
+    const DWORD error = GetLastError();
+    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+      return kResourceChanged;
+    }
+    return static_cast<int32_t>(error);
+  }
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (!GetFileInformationByHandle(file, &info)) {
+    const DWORD error = GetLastError();
+    CloseHandle(file);
+    return static_cast<int32_t>(error);
+  }
+  FileIdentity actual;
+  actual.exists = true;
+  actual.volume = info.dwVolumeSerialNumber;
+  actual.index_high = info.nFileIndexHigh;
+  actual.index_low = info.nFileIndexLow;
+  if (!same_file_identity(lease.grant->file_identity, actual)) {
+    CloseHandle(file);
+    return kResourceChanged;
+  }
+  std::vector<char> data;
+  char chunk[65536];
+  for (;;) {
+    DWORD read = 0;
+    if (!ReadFile(file, chunk, sizeof(chunk), &read, nullptr)) {
+      const DWORD error = GetLastError();
+      CloseHandle(file);
+      return static_cast<int32_t>(error);
+    }
+    if (read == 0) break;
+    data.insert(data.end(), chunk, chunk + read);
+  }
+  CloseHandle(file);
+  char* buffer = static_cast<char*>(std::malloc(data.size() + 1));
+  if (buffer == nullptr) return ERROR_NOT_ENOUGH_MEMORY;
+  if (!data.empty()) std::memcpy(buffer, data.data(), data.size());
+  buffer[data.size()] = '\0';
+  *out_str = buffer;
+  return kOk;
+#else
   return kUnsupported;
+#endif
 }
 
 int32_t nrq_cap_fs_write_text(void* handle, const char* path,
                               const char* text) {
-  (void)handle;
-  (void)path;
-  (void)text;
+  if (path == nullptr || text == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status =
+      begin_operation(handle, "fs.write_text", path, lease);
+  if (status != kOk) return status;
+#ifdef _WIN32
+  if (lease.grant->kind != OperationKind::FsWriteText) return kWrongOperation;
+  const std::wstring wide = nirq::win32::utf8_path_to_wide(path);
+  if (wide.empty()) return kInvalid;
+  HANDLE file = INVALID_HANDLE_VALUE;
+  if (lease.grant->file_identity.exists) {
+    file = CreateFileW(
+        wide.c_str(), GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+      const DWORD error = GetLastError();
+      if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+        return kResourceChanged;
+      }
+      return static_cast<int32_t>(error);
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(file, &info)) {
+      const DWORD error = GetLastError();
+      CloseHandle(file);
+      return static_cast<int32_t>(error);
+    }
+    FileIdentity actual;
+    actual.exists = true;
+    actual.volume = info.dwVolumeSerialNumber;
+    actual.index_high = info.nFileIndexHigh;
+    actual.index_low = info.nFileIndexLow;
+    if (!same_file_identity(lease.grant->file_identity, actual)) {
+      CloseHandle(file);
+      return kResourceChanged;
+    }
+    LARGE_INTEGER zero{};
+    if (!SetFilePointerEx(file, zero, nullptr, FILE_BEGIN) ||
+        !SetEndOfFile(file)) {
+      const DWORD error = GetLastError();
+      CloseHandle(file);
+      return static_cast<int32_t>(error);
+    }
+  } else {
+    file = CreateFileW(
+        wide.c_str(), GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+        CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+      const DWORD error = GetLastError();
+      if (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS) {
+        return kResourceChanged;
+      }
+      return static_cast<int32_t>(error);
+    }
+  }
+  const std::size_t total = std::strlen(text);
+  std::size_t offset = 0;
+  while (offset < total) {
+    const std::size_t remaining = total - offset;
+    const DWORD chunk = static_cast<DWORD>(
+        std::min<std::size_t>(remaining, 1u << 30));
+    DWORD written = 0;
+    if (!WriteFile(file, text + offset, chunk, &written, nullptr)) {
+      const DWORD error = GetLastError();
+      CloseHandle(file);
+      return static_cast<int32_t>(error);
+    }
+    offset += written;
+    if (written == 0) {
+      CloseHandle(file);
+      return ERROR_WRITE_FAULT;
+    }
+  }
+  CloseHandle(file);
+  return kOk;
+#else
   return kUnsupported;
+#endif
 }
 
+// The environment backend is shared by Windows and Linux and returns
+// platform status values (0 on success, error code otherwise). Authority
+// checks run before the backend call, so a revoked/expired/wrong-scope grant
+// never reaches the operating system.
 int32_t nrq_cap_env_read(void* handle, const char* name, void** out_value) {
-  (void)handle;
-  (void)name;
-  if (out_value != nullptr) *out_value = nullptr;
-  return kUnsupported;
+  if (out_value == nullptr) return kInvalid;
+  *out_value = nullptr;
+  if (name == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status = begin_operation(handle, "env.var", name, lease);
+  if (status != kOk) return status;
+  return nrq_env_read(name, out_value);
 }
 
 int32_t nrq_cap_env_exists(void* handle, const char* name) {
-  (void)handle;
-  (void)name;
-  return kUnsupported;
+  if (name == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status = begin_operation(handle, "env.exists", name, lease);
+  if (status != kOk) return status;
+  return nrq_env_has(name);
 }
 
 int32_t nrq_cap_env_set(void* handle, const char* name, const char* value) {
-  (void)handle;
-  (void)name;
-  (void)value;
-  return kUnsupported;
+  if (name == nullptr || value == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status = begin_operation(handle, "env.set", name, lease);
+  if (status != kOk) return status;
+  return nrq_env_set(name, value);
 }
 
 int32_t nrq_cap_env_remove(void* handle, const char* name) {
-  (void)handle;
-  (void)name;
-  return kUnsupported;
+  if (name == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status = begin_operation(handle, "env.remove", name, lease);
+  if (status != kOk) return status;
+  return nrq_env_remove(name);
 }
 
+// Network authority is keyed by the exact "host:port" destination string
+// requested at bind time. Only connection establishment is authorized; the
+// returned stream handle is an ordinary runtime socket.
 int32_t nrq_cap_net_tcp_connect(void* handle, const char* host, uint16_t port,
                                 int32_t timeout_ms, void** out_handle,
                                 int32_t* out_detail) {
-  (void)handle;
-  (void)host;
-  (void)port;
-  (void)timeout_ms;
-  if (out_handle != nullptr) *out_handle = nullptr;
+  if (out_handle == nullptr) return kInvalid;
+  *out_handle = nullptr;
   if (out_detail != nullptr) *out_detail = 0;
-  return kUnsupported;
+  if (host == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status = begin_operation(
+      handle, "net.tcp_connect", network_resource(host, port), lease);
+  if (status != kOk) return status;
+  return nrq_net_tcp_connect(host, port, timeout_ms, out_handle, out_detail);
 }
 
+// Process execution authority is keyed by the exact program string bound at
+// acquisition. The child is launched directly (no shell) with captured
+// stdout/stderr and a bounded run; the authority covers this launch only, not
+// any subprocesses the child starts.
 int32_t nrq_cap_process_run(void* handle, const char* program,
                             int32_t* out_exit_code, void** out_stdout,
                             void** out_stderr) {
-  (void)handle;
-  (void)program;
   if (out_exit_code != nullptr) *out_exit_code = 0;
   if (out_stdout != nullptr) *out_stdout = nullptr;
   if (out_stderr != nullptr) *out_stderr = nullptr;
-  return kUnsupported;
+  if (program == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status = begin_operation(handle, "process.run", program, lease);
+  if (status != kOk) return status;
+  void* command = nullptr;
+  int32_t code = nrq_process_command_create(program, &command);
+  if (code != 0) return code;
+  nrq_process_command_set_stdio(command, 1, 1);  // capture stdout
+  nrq_process_command_set_stdio(command, 2, 1);  // capture stderr
+  void* process = nullptr;
+  code = nrq_process_spawn(command, &process);
+  nrq_process_command_free(command);
+  if (code != 0) return code;
+  code = nrq_process_wait(process);
+  if (code != 0) {
+    nrq_process_free(process);
+    return code;
+  }
+  int32_t running = 0;
+  int64_t exit_value = 0;
+  int32_t abnormal = 0;
+  code = nrq_process_status(process, &running, &exit_value, &abnormal);
+  if (code != 0) {
+    nrq_process_free(process);
+    return code;
+  }
+  void* stdout_buffer = nullptr;
+  void* stderr_buffer = nullptr;
+  code = nrq_process_stdout_text(process, &stdout_buffer);
+  if (code == 0) code = nrq_process_stderr_text(process, &stderr_buffer);
+  nrq_process_free(process);
+  if (code != 0) {
+    if (stdout_buffer != nullptr) nrq_process_free_bytes(stdout_buffer);
+    if (stderr_buffer != nullptr) nrq_process_free_bytes(stderr_buffer);
+    return code;
+  }
+  if (out_exit_code != nullptr) out_exit_code[0] = static_cast<int32_t>(exit_value);
+  if (out_stdout != nullptr) {
+    *out_stdout = stdout_buffer;
+  } else if (stdout_buffer != nullptr) {
+    nrq_process_free_bytes(stdout_buffer);
+  }
+  if (out_stderr != nullptr) {
+    *out_stderr = stderr_buffer;
+  } else if (stderr_buffer != nullptr) {
+    nrq_process_free_bytes(stderr_buffer);
+  }
+  return kOk;
 }
 
 }  // extern "C"
