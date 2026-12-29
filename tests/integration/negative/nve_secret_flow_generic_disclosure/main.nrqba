@@ -1,0 +1,13 @@
+import secret;
+
+T function leak_value<T>(T value) {
+    return value;
+}
+
+int function main() {
+    var first = acquire<byte>(8u64);
+    first[0] = 65 as byte;
+    print(leak_value<byte>(first[0]) as int);
+    release<byte>(first);
+    return 0;
+}
