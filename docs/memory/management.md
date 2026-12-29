@@ -130,6 +130,22 @@ cannot serve the largest single request. Secure buffers can be created with
 released with `memory.secure_release`; release zeroes the tracked allocation
 before returning it to its allocator.
 
+For secret storage, prefer the explicit `secret.acquire<T>(bytes)`,
+`secret.zero<T>(storage, bytes)`, `secret.release<T>(storage)` and
+`secret.duplicate<T>(source, bytes)` wrappers in `lib/std/secret.nrqba`,
+which call the same secure-allocation family. Secure storage uses the
+resource-domain forms `owned secure T*`, `borrow mut secure T*` and
+`borrow secure T*`: an owned secure pointer is zero-initialized, released
+explicitly or by lexical cleanup on scope exit/early return, cannot be
+implicitly copied, cannot cross FFI or stay owned across `await`, and is
+checked for use-after-release, use-after-move, double release and
+wrong-domain release. `duplicate` is explicit and returns a second independent
+owner. Runtime release zeroes the full tracked allocation, including after a
+partial `secret.zero` prefix. These guarantees cover only the tracked
+allocation: copies, registers, stack spills, temporaries, allocator caches,
+external libraries, the OS and hardware are outside any erasure claim. See
+`docs/nve/SECRET_HANDLING_DESIGN.md` for the full contract and limits.
+
 Managed GC objects are non-moving. `memory.pin(object)` temporarily adds a GC
 root and `memory.unpin(object)` removes it. Pair a pin with
 `defer memory.unpin(pinned)` to release it on every supported lexical exit,

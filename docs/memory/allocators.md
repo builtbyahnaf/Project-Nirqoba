@@ -120,3 +120,18 @@ Use `memory.profiler.start()`, `.capture()`, and `.stop()` to track explicit
 allocator memory. Secure buffers allocated through `memory.secure_allocate`
 are also tracked and can be released with the zeroing
 `memory.secure_release` API.
+
+Secure allocation validates requests: zero-length, zero, misaligned or
+overflowing sizes return null without creating a registry entry, and a failed
+allocator callback leaves the selected allocator usable. `memory.secure_zero`
+validates null, range overflow, tracked ownership, non-shared and non-racing
+state and supports partial prefixes. `memory.secure_release(nullptr)` is a
+no-op; for a live tracked secure allocation it zeroes the full original
+allocation size even after a partial prefix zero, then deallocates. Invalid,
+shared, non-secure, double, racing and non-LIFO stack releases fail closed. The
+`secret.acquire`/`zero`/`release`/`duplicate` storage wrappers use this same
+allocator family rather than a separate secure allocator, and secure storage
+does not change ordinary allocation or release behavior. These checks are
+implemented and qualified on Windows x86_64; the Linux source mirrors them but
+is not qualified, and release zeroization covers only tracked allocation bytes,
+not copies, registers, spills, caches, external libraries, the OS or hardware.
