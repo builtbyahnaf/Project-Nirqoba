@@ -498,7 +498,7 @@ public result.Result<Output, SpawnError> function run_runtime(
         return result.err(SpawnError.IoError(status as int));
     }
     if (status != (0 as int32)) {
-        return result.err(classify_spawn_error(status));
+        return result.err(classify_spawn_error(status as int));
     }
     if (raw_stdout == nullptr || raw_stderr == nullptr) {
         if (raw_stdout != nullptr) {
