@@ -1,0 +1,36 @@
+@capability("env.read", "env.write", "secret.declassify")
+module main;
+
+import capability;
+import env;
+import result;
+import secret;
+
+int function main() {
+    if (!runtime_supported()) {
+        print("unsupported");
+        return 2;
+    }
+    let string name = "NRQ_SECRET_CAP_S3";
+    switch (set(name, "cap-secret")) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(int code): { print("prep_failed"); return 1; }
+    }
+    let RuntimeCapability auth = bind("env.var", name, -1 as int64);
+    var storage = memory.secure_allocate<byte>(16);
+    switch (var_runtime(auth, name)) {
+        case Result.Ok(string_owned value): {
+            storage[0] = value.length as byte;
+        }
+        case Result.Err(int code): { print(code); }
+    }
+    memory.secure_zero(storage, 16);
+    print(require_public(declassify(storage[0] as int)));
+    memory.secure_release(storage);
+    print(release(auth));
+    switch (remove_runtime(bind("env.remove", name, -1 as int64), name)) {
+        case Result.Ok(bool ok): { print("remove_ok"); }
+        case Result.Err(int code): { print(code); }
+    }
+    return 0;
+}

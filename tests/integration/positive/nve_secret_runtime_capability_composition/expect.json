@@ -1,0 +1,21 @@
+{
+  "mode": "build_and_run",
+  "platforms": [
+    "win32"
+  ],
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "env": {
+    "NIRQOBA_NVE_CAPABILITIES": "env.read,env.write,secret.declassify"
+  },
+  "expect_exit": 0,
+  "expect_stdout": "0\n0\nremove_ok\n",
+  "expect_stderr_contains": [
+    "nve-policy: mode=enforce"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning["
+  ]
+}
