@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=enforce",
+    "--capability-runtime=require"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3072",
+  "expect_stderr_contains": [
+    "secret.declassify"
+  ]
+}

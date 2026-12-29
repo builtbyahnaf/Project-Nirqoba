@@ -1,0 +1,12 @@
+@capability("env.read")
+module main;
+
+import secret;
+
+int function main() {
+    var p = memory.secure_allocate<byte>(8);
+    p[0] = 7 as byte;
+    print(require_public(declassify(p[0] as int)));
+    memory.secure_release(p);
+    return 0;
+}
