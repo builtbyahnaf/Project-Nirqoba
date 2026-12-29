@@ -1200,6 +1200,26 @@ bool parse_command_line(int argc, const char* const* argv,
       }
       continue;
     }
+    if (arg == "--capability-runtime" ||
+        arg.rfind("--capability-runtime=", 0) == 0) {
+      string mode_text;
+      if (arg == "--capability-runtime") {
+        if (idx >= argc) {
+          error_message = "missing mode after '--capability-runtime'";
+          return false;
+        }
+        mode_text = argv[idx++];
+      } else {
+        mode_text = arg.substr(21);
+      }
+      string runtime_error;
+      if (!nve::parse_capability_runtime_flag(
+              mode_text, options.capability_runtime, runtime_error)) {
+        error_message = runtime_error;
+        return false;
+      }
+      continue;
+    }
     if (arg == "--nve-strict-trust") {
       options.nve_trust_policy.mode = nve::ffi::TrustPolicyMode::Strict;
       options.nve_trust_policy.source = nve::NvePolicySource::CommandLine;
