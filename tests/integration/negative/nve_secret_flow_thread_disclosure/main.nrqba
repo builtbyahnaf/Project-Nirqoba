@@ -1,0 +1,12 @@
+import secret;
+
+int function main() {
+    var first = acquire<byte>(8u64);
+    first[0] = 65 as byte;
+    let ptr byte worker = thread.spawn(fn(raw: int) -> void {
+        print(raw);
+    }, first[0] as int);
+    thread.join(worker);
+    release<byte>(first);
+    return 0;
+}
