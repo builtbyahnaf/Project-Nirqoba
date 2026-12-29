@@ -8026,6 +8026,27 @@ ExprPtr Parser::parse_primary() {
     }
     case TokenKind::Identifier: {
       advance();
+      // S2: `capability.use runtime(token, "op", resource[, ttl])` selects
+      // explicit runtime-mediated authority. It desugars to the ordinary
+      // stdlib call `capability.use_runtime` with TTL -1 when omitted.
+      if (token.text == "capability" && check(TokenKind::Dot) &&
+          peek(1).kind == TokenKind::Identifier && peek(1).text == "use" &&
+          peek(2).kind == TokenKind::Identifier && peek(2).text == "runtime" &&
+          peek(3).kind == TokenKind::LParen) {
+        advance();  // '.'
+        advance();  // 'use'
+        advance();  // 'runtime'
+        advance();  // '('
+        vector<ExprPtr> arguments = parse_argument_list();
+        expect(TokenKind::RParen, "to close 'capability.use runtime(...)'");
+        arguments.push_back(make_unique<UnaryExpr>(
+            token.location, UnaryOp::Negate,
+            make_unique<IntegerLiteralExpr>(token.location, 1, "int64")));
+        auto desugared = make_unique<CallExpr>(
+            token.location, "capability.use_runtime", move(arguments));
+        desugared->set_synthesized();
+        return desugared;
+      }
       // Inside `ensure` and `invariant` clauses, `old(expr)` captures the
       // verification state at the contract entry point. It is recognized only
       // when immediately called; elsewhere `old` stays an ordinary identifier.

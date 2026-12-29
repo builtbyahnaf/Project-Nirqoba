@@ -632,6 +632,12 @@ class CallExpr : public Expr {
     folded_constant_ = std::move(value);
   }
 
+  // Parser-desugared calls (for example `capability.use runtime(...)`) are
+  // written in a surface syntax that does not carry a module qualifier, so
+  // redundant-qualification warnings must not fire on the synthetic callee.
+  bool is_synthesized() const { return synthesized_; }
+  void set_synthesized(bool synthesized = true) { synthesized_ = synthesized; }
+
  private:
   std::string callee_;
   std::vector<ExprPtr> arguments_;
@@ -652,6 +658,7 @@ class CallExpr : public Expr {
   bool c_fn_ptr_call_ = false;
   bool external_call_ = false;
   bool external_variadic_ = false;
+  bool synthesized_ = false;
   std::string readonly_method_;
   CallingConvention external_calling_convention_ = CallingConvention::Default;
   size_t external_fixed_parameter_count_ = 0;
