@@ -1,0 +1,15 @@
+import secret;
+
+int function main() {
+    var empty = acquire<byte>(0xFFFFFFFFFFFFFFFFu64);
+    if (empty == nullptr) {
+        print("empty-null");
+    }
+    var copy = duplicate<byte>(empty, 8u64);
+    if (copy == nullptr) {
+        print("copy-null");
+    }
+    release<byte>(copy);
+    release<byte>(empty);
+    return 0;
+}

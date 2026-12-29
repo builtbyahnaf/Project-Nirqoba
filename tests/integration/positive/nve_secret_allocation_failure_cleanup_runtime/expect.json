@@ -1,0 +1,12 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "empty-null\ncopy-null\n",
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning["
+  ]
+}
