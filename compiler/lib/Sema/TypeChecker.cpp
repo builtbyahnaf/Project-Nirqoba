@@ -13057,9 +13057,15 @@ Type TypeChecker::check_expression(Expr& expr) {
                              "use of '" + name.name() +
                                  "' after its secure allocation was released");
         } else if (symbol->moved) {
-          diagnostics_.error(diag::kUseAfterFree, name.location(),
-                             "use of '" + name.name() +
-                                 "' after its allocation was deallocated");
+          if (symbol->cleanup_callee == "memory.secure_release") {
+            diagnostics_.error(diag::kSecretLifecycleViolation, name.location(),
+                               "use of '" + name.name() +
+                                   "' after its secure allocation was moved");
+          } else {
+            diagnostics_.error(diag::kUseAfterFree, name.location(),
+                               "use of '" + name.name() +
+                                   "' after its allocation was deallocated");
+          }
         }
         if (!checking_lvalue_ && !checking_aggregate_base_ &&
             !checking_borrow_operand_ && symbol->type.is_struct() &&

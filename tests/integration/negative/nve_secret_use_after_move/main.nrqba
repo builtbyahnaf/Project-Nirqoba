@@ -1,0 +1,7 @@
+int function main() {
+    var p = memory.secure_allocate<byte>(16);
+    var q = p;
+    var value = p[0] as int;
+    memory.secure_release(q);
+    return value;
+}
