@@ -1,9 +1,20 @@
-# NVE Implementation Status (through `1.212-beta`)
+# NVE Implementation Status (through `1.231-beta`)
 
-Latest milestone: **NVE 1.212-beta — Phase 9: Proof System & Independent
-Verification** (see the Phase 9 section at the end and
-`reports/nve-1.212-beta.md`). The historical 1.202-beta summary below is
-retained as milestone context.
+**Reconciliation note (`1.231-beta`, S0):** Earlier revisions of this
+heading stopped at `1.212-beta` while later Phase 10-12 sections were appended
+below without updating the header or phase table. The current status is:
+Phase 12 (FFI, dependencies and ecosystem trust) is complete as recorded in
+`reports/nve-1.226-beta.md` (Windows x64 `RelWithDebInfo`: 1487/1487 unit,
+14/14 dependency CLI, 8/8 adversarial, 416/416 `nve_` integration), and
+`1.231-beta` adds S0/S1 sealed immutable state with no new NVE subsystem,
+manifest version, or runtime ABI. Historical milestone text and tables below
+are retained as historical evidence and are not rewritten.
+
+Latest milestone in this document: **1.231-beta — S0 Security Foundations and
+Architectural Reconciliation / S1 Sealed Immutable State** (see the S0/S1
+section at the end). Prior NVE milestone sections remain as recorded:
+1.212-beta Phase 9, 1.221-beta Phase 11, and 1.226-beta Phase 12. The
+historical 1.202-beta summary below is retained as milestone context.
 
 Historical milestone: **NVE Milestone 1.202-beta** (Phases 0-7, Phase 8.1, the 1.193-beta
 compiler-only opt-in policy, security advisory catalog and fixed runtime
@@ -1322,3 +1333,33 @@ verification or runtime enforcement paths:
   implementation correct; no universal FFI safety, dependency security, or
   supply-chain immunity is claimed. Native Linux qualification remains deferred
   and Debug remains unsupported by design.
+
+## S0/S1: Security foundations and sealed immutable state (`1.231-beta`)
+
+- **Ownership boundaries:** NVE remains the single home for static
+  verification, provenance/taint, capability, resource, concurrency,
+  constant-time, proof/translation-validation, memory-safety, and FFI/
+  dependency trust. `seal` extends the existing ownership/borrow/move/drop
+  system and is integrated into `MemorySafetyVerifier`,
+  `ProvenanceVerifier`, and `StaticVerifier` as a conservative no-op/state
+  operation; no competing verifier or new manifest format was added.
+- **Sema and TIR:** `seal` declarations and one-time transitions are tracked in
+  the existing symbol table, diagnostics use `NRQ3071` plus `NRQ3043` for
+  closure capture, TIR emits a no-runtime `tir.seal` marker with CFG-aware
+  verifier checks, and MLIR keeps `nirqoba.sealed_slots` as a function
+  attribute. LLVM/optimization/LTO contain no sealed metadata or runtime
+  checks. Detailed semantics are in `docs/language/seal.md`; architecture
+  boundaries are in `docs/architecture/decisions/0004-sealed-immutable-state.md`.
+- **Validation (`1.231-beta`, Windows x64 `RelWithDebInfo`):** 15/15 new
+  `seal_` integration cases, 47/47 TIR unit tests, 329/329 NVE-filtered unit
+  tests, and focused regressions for readonly/const, closures, generics,
+  FFI/extern, list collections, and borrowed returns passed. Sealed and
+  non-sealed equivalent programs produced byte-identical LLVM IR and object
+  code. A full unit-suite run did not finish within the 295-second command
+  window and is not claimed; Linux qualification remains deferred and Debug
+  remains unsupported by design.
+- **Non-claims:** `seal` is a local-binding guarantee with explicit type and
+  FFI boundaries documented in `docs/language/seal.md`. Legacy raw-address
+  extraction from ordinary non-sealed immutable borrows remains for standard-
+  library compatibility and is not a sealed-state guarantee. No security
+  workpaper was created, staged, or committed in this repository.
