@@ -180,7 +180,7 @@ struct Lease {
 // NRQ_CAP_ERR_* code. Operation and resource binding are verified before the
 // in-flight count is taken.
 int32_t begin_operation(void* handle, const char* expected_operation,
-                        const std::string& expected_resource, Lease& lease) {
+                        std::string_view expected_resource, Lease& lease) {
   std::shared_ptr<Grant> grant = lookup(handle);
   if (!grant) return kInvalid;
   std::shared_ptr<AuthorityRoot> root = grant->root;
@@ -189,7 +189,11 @@ int32_t begin_operation(void* handle, const char* expected_operation,
   const int32_t state = status_locked(*grant);
   if (state != kOk) return state;
   if (grant->operation != expected_operation) return kWrongOperation;
-  if (grant->resource != expected_resource) return kWrongResource;
+  if (grant->resource.size() != expected_resource.size() ||
+      std::memcmp(grant->resource.data(), expected_resource.data(),
+                  expected_resource.size()) != 0) {
+    return kWrongResource;
+  }
   if (root->revoked) return kRevoked;
   ++root->in_flight;
   lease.grant = std::move(grant);
@@ -618,8 +622,9 @@ int32_t nrq_cap_net_tcp_connect(void* handle, const char* host, uint16_t port,
   if (out_detail != nullptr) *out_detail = 0;
   if (host == nullptr) return kInvalid;
   Lease lease;
+  const std::string destination = network_resource(host, port);
   const int32_t status = begin_operation(
-      handle, "net.tcp_connect", network_resource(host, port), lease);
+      handle, "net.tcp_connect", std::string_view(destination), lease);
   if (status != kOk) return status;
   return nrq_net_tcp_connect(host, port, timeout_ms, out_handle, out_detail);
 }
