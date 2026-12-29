@@ -1,0 +1,25 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "-O2",
+    "--ipo=aggressive",
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "absent\n",
+  "expect_ir_not_contains": [
+    "nrq_nve_guard"
+  ],
+  "expect_optimized_ir_not_contains": [
+    "nrq_cap_",
+    "nrq_nve_guard",
+    "nve.runtime_guard"
+  ],
+  "expect_stderr_contains": [
+    "nve-policy: mode=enforce"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning["
+  ]
+}

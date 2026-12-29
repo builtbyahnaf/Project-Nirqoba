@@ -1,0 +1,13 @@
+@capability("fs.read")
+module main;
+
+import fs;
+
+int function main() {
+    if (exists("nrq-capability-zero-overhead-missing")) {
+        print("present");
+    } else {
+        print("absent");
+    }
+    return 0;
+}
