@@ -27,6 +27,153 @@ public Capability function acquire(string name) {
     return Capability { tag: 1 };
 }
 
+// Explicit runtime authority handle (S2, 1.234-beta).
+//
+// Unlike `Capability`, which is compile-time provenance evidence only, a
+// RuntimeCapability names a grant in the runtime capability registry. The
+// handle is private so user code cannot construct or modify one directly; it
+// is validated by the runtime on every mediated operation. Copying the value
+// copies the handle, not the authority: revocation and release affect the
+// shared grant. Use `bind` or `use_runtime` to obtain authority, then pass
+// it to a mediated standard-library operation such as `fs.read_text_runtime`.
+public struct RuntimeCapability {
+    private ptr void handle;
+}
+
+// Runtime ABI for explicit capability enforcement. See
+// runtime/include/nirqoba/runtime/capability.h for error codes and semantics.
+extern "C" __cdecl int32 function nrq_cap_runtime_supported();
+extern "C" __cdecl int32 function nrq_cap_bind(
+    ptr byte operation,
+    ptr byte resource,
+    int64 ttl_ms,
+    ptr ptr void out_handle
+);
+extern "C" __cdecl int32 function nrq_cap_status(ptr void handle);
+extern "C" __cdecl int32 function nrq_cap_revoke(ptr void handle);
+extern "C" __cdecl int32 function nrq_cap_release(ptr void handle);
+extern "C" __cdecl int32 function nrq_cap_attenuate(
+    ptr void parent_handle,
+    ptr byte operation,
+    ptr byte resource,
+    int64 ttl_ms,
+    ptr ptr void out_child
+);
+extern "C" __cdecl int32 function nrq_cap_fs_read_text(
+    ptr void handle,
+    ptr byte path,
+    ptr ptr void out_str
+);
+extern "C" __cdecl int32 function nrq_cap_fs_write_text(
+    ptr void handle,
+    ptr byte path,
+    ptr byte text
+);
+extern "C" __cdecl int32 function nrq_cap_env_read(
+    ptr void handle,
+    ptr byte name,
+    ptr ptr void out_value
+);
+extern "C" __cdecl int32 function nrq_cap_env_exists(
+    ptr void handle,
+    ptr byte name
+);
+extern "C" __cdecl int32 function nrq_cap_env_set(
+    ptr void handle,
+    ptr byte name,
+    ptr byte value
+);
+extern "C" __cdecl int32 function nrq_cap_env_remove(
+    ptr void handle,
+    ptr byte name
+);
+extern "C" __cdecl int32 function nrq_cap_net_tcp_connect(
+    ptr void handle,
+    ptr byte host,
+    uint16 port,
+    int32 timeout_ms,
+    ptr ptr void out_handle,
+    ptr int32 out_detail
+);
+extern "C" __cdecl int32 function nrq_cap_process_run(
+    ptr void handle,
+    ptr byte program,
+    ptr int32 out_exit_code,
+    ptr ptr void out_stdout,
+    ptr ptr void out_stderr
+);
+
+// True when the current runtime build has a qualified capability runtime.
+// Linux builds currently return false and fail closed at run time.
+public bool function runtime_supported() {
+    return nrq_cap_runtime_supported() != (0 as int32);
+}
+
+// Acquires a runtime authority handle bound to `operation` and `resource`.
+// `ttl_ms` < 0 grants no expiry, 0 expires immediately, and a positive value
+// is a monotonic millisecond lease. The returned handle is opaque; check
+// `status` or rely on the mediated operation to fail closed with a negative
+// authority error code when the grant was denied, expired, invalid or
+// unsupported.
+public RuntimeCapability function bind(
+    string operation,
+    string resource,
+    int64 ttl_ms
+) {
+    @Nullable var ptr void raw = nullptr;
+    nrq_cap_bind(operation, resource, ttl_ms, &raw);
+    return RuntimeCapability { handle: raw };
+}
+
+// Acquires runtime authority derived from the static `token`. The compiler
+// verifies that the token's authority includes the capability represented by
+// `operation`; the runtime independently checks the deployment allow-list.
+public RuntimeCapability function use_runtime(
+    Capability token,
+    string operation,
+    string resource,
+    int64 ttl_ms
+) {
+    return bind(operation, resource, ttl_ms);
+}
+
+// Current grant status: 0 when active, or a negative NRQ_CAP_ERR_* code.
+public int function status(RuntimeCapability authority) {
+    return nrq_cap_status(authority.handle) as int;
+}
+
+// Revokes the authority root and every attenuated child derived from it.
+public int function revoke_runtime(RuntimeCapability authority) {
+    return nrq_cap_revoke(authority.handle) as int;
+}
+
+// Releases one authority handle. Stale copies report RELEASED rather than
+// aliasing a later grant.
+public int function release(RuntimeCapability authority) {
+    return nrq_cap_release(authority.handle) as int;
+}
+
+// Narrows a runtime authority to the same operation and resource with an
+// expiry no later than the parent's lease. Returns a null handle when the
+// parent is inactive or the request would broaden authority.
+public RuntimeCapability function attenuate_runtime(
+    RuntimeCapability parent,
+    string operation,
+    string resource,
+    int64 ttl_ms
+) {
+    @Nullable var ptr void raw = nullptr;
+    nrq_cap_attenuate(parent.handle, operation, resource, ttl_ms, &raw);
+    return RuntimeCapability { handle: raw };
+}
+
+// Raw handle bridge used by the shipped mediated standard-library wrappers.
+// The pointer alone confers no authority: the runtime registry rejects any
+// pointer it did not issue.
+public ptr void function runtime_handle(RuntimeCapability authority) {
+    return authority.handle;
+}
+
 // Checked use of a token. Compile-time analysis requires the token's static
 // authority to include `name`; the runtime value is the constant `true` on
 // every analyzed path.
