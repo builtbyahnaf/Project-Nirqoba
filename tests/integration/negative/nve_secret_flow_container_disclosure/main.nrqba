@@ -1,0 +1,12 @@
+import list;
+import secret;
+
+int function main() {
+    var first = acquire<byte>(8u64);
+    first[0] = 65 as byte;
+    var list.List<byte> items = list_new<byte>(2);
+    list_push<byte>(&items, first[0]);
+    print(list_get<byte>(&items, 0) as int);
+    release<byte>(first);
+    return 0;
+}
