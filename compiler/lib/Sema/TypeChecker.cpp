@@ -42,6 +42,22 @@ static bool type_is_fallible_result(const Type& type) {
   return false;
 }
 
+// S2: shipped library sources (lib/std, lib/sqlite, ...) are the only modules
+// allowed to declare runtime capability ABI symbols or opt the compilation into
+// capability checking implicitly from their wrappers.
+static bool source_path_is_shipped_library(const std::string& file) {
+  std::string normalized = file;
+  for (char& ch : normalized) {
+    if (ch == '\\') ch = '/';
+  }
+  return normalized.find("/lib/") != std::string::npos ||
+         normalized.rfind("lib/", 0) == 0;
+}
+
+static bool is_reserved_runtime_capability_external(const std::string& name) {
+  return name.rfind("nrq_cap_", 0) == 0;
+}
+
 // One level of a synchronous instantiation chain. A front door holds one for the
 // duration of its call, so the depth falls back on every exit path, including an
 // early return after a guard or another diagnostic.
@@ -3219,6 +3235,15 @@ bool TypeChecker::check(Program& program) {
       continue;
     }
     resolve_declaration_types(*function);
+    if (function->is_external() &&
+        is_reserved_runtime_capability_external(function->name()) &&
+        !source_path_is_shipped_library(function->location().file)) {
+      diagnostics_.error(
+          diag::kCapabilityRuntimeInvalid, function->location(),
+          "extern symbol '" + function->name() +
+              "' is reserved for shipped runtime capability mediation and "
+              "cannot be declared outside the standard library");
+    }
     if (contains_array_view(function->return_type()) &&
         !(function->return_type().is_array_view() &&
           !function->return_borrow_parameter().empty()))
@@ -3730,6 +3755,15 @@ bool TypeChecker::check_modules(const vector<unique_ptr<ModuleUnit>>& modules) {
         continue;
       }
       resolve_declaration_types(*function);
+      if (function->is_external() &&
+          is_reserved_runtime_capability_external(function->name()) &&
+          !source_path_is_shipped_library(function->location().file)) {
+        diagnostics_.error(
+            diag::kCapabilityRuntimeInvalid, function->location(),
+            "extern symbol '" + function->name() +
+                "' is reserved for shipped runtime capability mediation and "
+                "cannot be declared outside the standard library");
+      }
       if (contains_array_view(function->return_type()) &&
           !(function->return_type().is_array_view() &&
             !function->return_borrow_parameter().empty()))
@@ -14928,6 +14962,7 @@ std::string TypeChecker::format_type_arguments(
 }
 
 void TypeChecker::warn_redundant_call_qualification(const CallExpr& call) {
+  if (call.is_synthesized()) return;
   if (call.receiver() != nullptr || !call.value_arguments().empty()) return;
   const std::string& written = call.callee();
   if (written.find('.') == std::string::npos) return;
@@ -24324,10 +24359,22 @@ Type TypeChecker::check_call(CallExpr& call) {
   call.set_resolved_symbol(sig.symbol);
   // NVE Phase 8.3: calling the capability token API opts the compilation into
   // capability checking; merely importing the module does not.
-  if (current_program_ != nullptr && sig.module_name == "capability" &&
-      (sig.name == "acquire" || sig.name == "use" ||
-       sig.name == "attenuate" || sig.name == "revoke")) {
-    current_program_->set_uses_capability_token_api();
+  if (current_program_ != nullptr && sig.module_name == "capability") {
+    const bool token_api =
+        sig.name == "acquire" || sig.name == "use" ||
+        sig.name == "attenuate" || sig.name == "revoke";
+    // S2 explicit runtime API opt-in. Library wrappers calling
+    // capability.runtime_handle() must not implicitly activate capability
+    // analysis for ordinary programs.
+    const bool runtime_api =
+        !source_path_is_shipped_library(call.location().file) &&
+        (sig.name == "bind" || sig.name == "use_runtime" ||
+         sig.name == "attenuate_runtime" || sig.name == "revoke_runtime" ||
+         sig.name == "status" || sig.name == "release" ||
+         sig.name == "runtime_handle" || sig.name == "runtime_supported");
+    if (token_api || runtime_api) {
+      current_program_->set_uses_capability_token_api();
+    }
   }
   if (current_program_ != nullptr && sig.module_name == "resource") {
     current_program_->set_uses_resource_api();
@@ -24346,6 +24393,19 @@ Type TypeChecker::check_call(CallExpr& call) {
                            " were given");
   }
 
+  // S2: runtime capability ABI symbols are reserved for shipped library
+  // wrappers. Direct calls from user code would bypass the authority handle
+  // API (or forge handles) and are rejected fail-closed.
+  if (sig.is_external &&
+      is_reserved_runtime_capability_external(sig.name) &&
+      !source_path_is_shipped_library(call.location().file)) {
+    diagnostics_.error(
+        diag::kCapabilityRuntimeInvalid, call.location(),
+        "call to reserved runtime capability ABI symbol '" + sig.name +
+            "' is only permitted inside the standard library; use the " +
+            "capability runtime API and runtime-mediated stdlib operations");
+    return Type::error();
+  }
   // A C symbol's contract is its declaration: there is no Nirqoba body to read
   // ownership from, so its arguments follow the FFI handoff rule instead.
   if (sig.is_external) return check_external_call(call, sig);
