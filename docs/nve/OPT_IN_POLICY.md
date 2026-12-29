@@ -1,7 +1,7 @@
 # NVE Opt-In Policy, Precedence and Advisory Contract (`1.197-beta`)
 
 This document is the normative description of the compiler-only NVE policy
-introduced in `1.193-beta` and maintained through `1.234-beta`. It covers
+introduced in `1.193-beta` and maintained through `1.242-beta`. It covers
 defaults, flags, manifest settings, precedence, security warning output, the
 runtime rejection event, presentation-only warning suppression and explicit
 guarantee boundaries, including Phase 8.2 secret handling. It does not expand
@@ -516,3 +516,41 @@ policy with its own precedence: CLI `--capability-runtime` > root manifest
   sandbox. See `docs/nve/RUNTIME_CAPABILITY_API.md` for the API, operation
   catalog, error codes, semantics and limits; qualification and measurements
   are in `reports/nve-1.234-beta.md`.
+
+## Phase S3 secret ownership and secure memory (`1.242-beta`)
+
+Phase S3 completes explicit secret storage ownership and secure-memory
+lifecycle on the existing HMMM/CDMM and `memory.secure_allocate`/
+`secure_zero`/`secure_release` families. It adds no new policy mode and does
+not change the provenance policy precedence (CLI `--nve-policy` > root
+manifest `[nve] policy` > default `advisory`) or the capability-runtime
+precedence.
+
+- **Policy-independent lifecycle and boundary errors.** `NRQ3075` (secret
+  lifecycle violation: use after release, distinct secure use-after-move,
+  double release, released aggregate-field access, invalid release/zero state)
+  and `NRQ3076` (secure memory crossing a forbidden boundary or violating its
+  domain: FFI/variadic/external escape, plain/immutable-borrow zero, resizing,
+  wrong-family release) are compile-time errors under every policy and are
+  not suppressed or downgraded by `--nve-policy` or `--ignore-warnings`. They
+  are ownership/safety rules, not advisories.
+- **Disclosure still follows the existing policy.** Secret origin acquired,
+  duplicated, returned, stored in aggregate fields/containers or passed into
+  calls, closures and direct thread-closure payloads remains an explicit
+  disclosure (`NRQ4110` advisory by default, `NRQ3060` under `enforce`);
+  reviewed `secret.declassify` clears it. `secret.declassify` remains
+  capability-gated and fails closed under `--capability-runtime=require`
+  (`NRQ3072`).
+- **Existing boundaries remain fail-closed.** Owned secure storage cannot
+  remain live across `await` (`NRQ3039`), and capturing closures passed to
+  `thread.spawn` are rejected (`NRQ3015`).
+- **Runtime validation is not policy-gated.** Secure allocation/zero/release
+  argument and ownership validation in the runtime runs whenever the API is
+  called; no secret metadata or guard is added to non-secret values, and S3
+  does not alter the Phase 8.2 no-extra-manifest/no-runtime-metadata rule for
+  classification.
+- **Scope:** qualified on Windows x86_64 only; Linux runtime source mirrors
+  the validation but is unqualified; Debug is unsupported by design. S3
+  provides no universal erasure, encryption, constant-time or side-channel
+  guarantee. See `docs/nve/SECRET_HANDLING_DESIGN.md` section 10 and
+  `reports/nve-1.242-beta.md`.
