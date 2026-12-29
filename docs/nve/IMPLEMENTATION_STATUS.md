@@ -1,21 +1,24 @@
-# NVE Implementation Status (through `1.234-beta`)
+# NVE Implementation Status (through `1.242-beta`)
 
-**Reconciliation note (`1.234-beta`, S2):** Earlier revisions of this
+**Reconciliation note (`1.242-beta`, S3):** Earlier revisions of this
 heading stopped at `1.212-beta` while later Phase 10-12 sections were appended
 below without updating the header or phase table. The current status is:
 Phase 12 (FFI, dependencies and ecosystem trust) is complete as recorded in
 `reports/nve-1.226-beta.md` (Windows x64 `RelWithDebInfo`: 1487/1487 unit,
 14/14 dependency CLI, 8/8 adversarial, 416/416 `nve_` integration);
-`1.231-beta` adds S0/S1 sealed immutable state; and `1.234-beta` adds S2
-explicit runtime capability enforcement and authority isolation while reusing
-the existing compile-time capability architecture. Historical milestone text
-and tables below are retained as historical evidence and are not rewritten.
+`1.231-beta` adds S0/S1 sealed immutable state; `1.234-beta` adds S2
+explicit runtime capability enforcement and authority isolation; and
+`1.242-beta` adds S3 secret ownership, lifecycle and secure memory completion
+on the existing HMMM/CDMM ownership model and secure-allocation family.
+Historical milestone text and tables below are retained as historical evidence
+and are not rewritten.
 
-Latest milestone in this document: **1.234-beta — S2 Explicit Runtime
-Capability Enforcement and Authority Isolation** (see the S2 section at the
-end). Prior NVE milestone sections remain as recorded: 1.212-beta Phase 9,
-1.221-beta Phase 11, 1.226-beta Phase 12 and 1.231-beta S0/S1. The historical
-1.202-beta summary below is retained as milestone context.
+Latest milestone in this document: **1.242-beta — S3 Secret Ownership,
+Lifecycle and Secure Memory Completion** (see the S3 section at the end).
+Prior NVE milestone sections remain as recorded: 1.212-beta Phase 9,
+1.221-beta Phase 11, 1.226-beta Phase 12, 1.231-beta S0/S1 and
+1.234-beta S2. The historical 1.202-beta summary below is retained as
+milestone context.
 
 Historical milestone: **NVE Milestone 1.202-beta** (Phases 0-7, Phase 8.1, the 1.193-beta
 compiler-only opt-in policy, security advisory catalog and fixed runtime
@@ -54,6 +57,7 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
 | 1.195 | Per-invocation `--ignore-warnings` human warning presentation suppression for `build`, `run`, `check` and `test`; no analysis, warning-recording, JSON, error, enforcement or persistence change | Implemented and documented in `docs/nve/WARNING_SUPPRESSION.md`, `docs/nve/OPT_IN_POLICY.md`, `docs/compiler/cli.md` and `reports/nve-1.195-beta.md`; covered by CLI/renderer unit tests and `ignore_warnings` integration fixtures |
 | 8.2 | Secret handling: `lib/std/secret.nrqba` (`classify<T>`, `declassify<T>`, `require_public<T>`, `redact`), `Origin::Secret`, `Context::SecretDisclosure`, deep aggregate/container/alias propagation, reviewed disclosure boundaries, `NRQ4110` advisory (`NRQ3060` under enforce), policy-independent `NRQ3062` guarantee, and qualification of existing `memory.secure_allocate`/`secure_zero`/`secure_release` lifecycle and optimized zeroization survival | Implemented and documented in `docs/nve/SECRET_HANDLING_DESIGN.md`, `docs/nve/SEMANTICS.md` section 15 and `reports/nve-1.197-beta.md`; 32 `nve_secret_*` fixtures (27 positive, 5 negative) pass. Compile-time only: no keyword, runtime metadata/guard, encryption or universal erasure; Linux deferred |
 | 8.3 | Capability security: opt-in `@capability` module ceilings, `@requires` function/method requirements, reviewed operation catalog, compile-time `Capability` tokens (`acquire`/`use`/`attenuate`/`revoke`) with delegation, attenuation, revocation and propagation through parameters/returns/aggregates/containers/closures/generics/cross-module calls, conservative FFI/indirect calls, `NRQ4111` advisory / `NRQ3063` enforce | Implemented and documented in `docs/nve/CAPABILITY_SECURITY_DESIGN.md`, `docs/nve/SEMANTICS.md` section 16 and `reports/nve-1.202-beta.md`; 6 `NveCapability` unit tests and 37 `nve_capability_*` fixtures (11 positive, 26 negative) pass. Compile-time only: no keyword, runtime metadata/guard, sandbox or universal security claim; Linux deferred |
+| S3 | Secret ownership, lifecycle and secure memory completion: explicit `secret.acquire`/`zero`/`release`/`duplicate` wrappers, `owned secure`/`borrow [mut] secure` resource domains, `NRQ3075`/`NRQ3076` lifecycle/boundary diagnostics, validated Windows/Linux-mirrored secure allocation/zero/release runtime checks, optimized/LTO zeroization retention | Implemented on Windows x86_64 only and documented in `docs/nve/SECRET_HANDLING_DESIGN.md` section 10, `docs/nve/SEMANTICS.md` and `reports/nve-1.242-beta.md`; 65 `nve_secret_*` fixtures (40 positive, 25 negative) and `AllocatorTest` 71/71 pass. No parallel ownership or allocator system; no universal erasure, encryption, constant-time execution or runtime taint tracking; Linux runtime source mirrored but unqualified |
 | 8.4+ | Resources/`budget`/`deadline`/`tmr<T>`, full resource lifetime accounting, proof certificates | Not implemented; deliberately absent; exact prerequisites and integration points documented in `docs/nve/MEMORY_SAFETY_INTEGRATION.md` and `docs/nve/ARCHITECTURE.md` |
 
 ## What is implemented
@@ -560,6 +564,14 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
   `memory.deallocate` is not converted. Optimized `-O2` and
   `-O2 --ipo=aggressive` fixtures (including the dead-store probe) retain
   `nrq_memory_secure_zero`/`nrq_memory_secure_release` calls.
+- **S3 storage lifecycle (1.242-beta):** adds explicit
+  `secret.acquire`/`secret.zero`/`secret.release`/`secret.duplicate`
+  wrappers over the same secure-allocation family, resource-domain pointer
+  types (`owned secure T*`, `borrow mut secure T*`, `borrow secure T*`),
+  release/move tracking including aggregate fields, `NRQ3075` lifecycle and
+  `NRQ3076` boundary diagnostics, and validated runtime allocation, partial
+  zero and full-release zeroization. See the S3 section at the end of this
+  document.
 - **Limits:** no universal secret erasure, complete leakage prevention,
   encryption, constant-time execution or side-channel protection. Copies,
   aliases, registers, stack spills, allocator caches, temporary buffers,
@@ -1416,3 +1428,87 @@ verification or runtime enforcement paths:
   filesystem operations. Static-only capability paths remain free of runtime
   guards. No threat-related analysis document was created, copied, staged or
   committed in this repository.
+
+## S3: Secret ownership, lifecycle and secure memory completion (`1.242-beta`)
+
+- **Scope and reuse:** S3 completes explicit storage ownership, lifecycle and
+  secure-memory boundaries for classified secrets. It reuses the single
+  HMMM/CDMM owned-pointer model, the existing cleanup machinery, the
+  `memory.secure_allocate`/`secure_zero`/`secure_release` runtime family and
+  the Phase 8.2 provenance engine. No parallel ownership category, storage
+  class or allocator is introduced.
+- **Explicit storage API (`lib/std/secret.nrqba`):**
+  `secret.acquire<T>(bytes) -> owned secure T*` returns zero-initialized
+  storage from `memory.secure_allocate` (null on allocation failure);
+  `secret.zero<T>(borrow mut secure T*, bytes)` clears a prefix through the
+  validated runtime entry point; `secret.release<T>(owned secure T*)` consumes
+  the owner through `memory.secure_release`; and
+  `secret.duplicate<T>(borrow secure T*, bytes) -> owned secure T*` creates an
+  explicit independent second owner (null source or failed destination returns
+  null). Zeroing or releasing one owner never affects the other.
+- **Domains, ownership and lifecycle:** resource-domain forms are
+  `owned secure T*`, `borrow mut secure T*` and `borrow secure T*`. Sema
+  tracks explicit release and move state on existing symbols and aggregate
+  fields, merging only facts that hold on every branch. It rejects real use
+  after release, distinct secure use-after-move, double release, release
+  through a borrow, release while a borrow is live, wrong-domain release,
+  resizing, implicit duplication and access to a released secure field.
+  Explicit field release transfers the pointer out and nulls the slot so
+  automatic aggregate drop does not double-release. Local owned secure
+  pointers receive lexical cleanup on scope exit and early return.
+- **Boundaries and flow:** secure storage cannot cross FFI/variadic/external
+  boundaries (`NRQ3076`) and cannot remain owned across an `await`
+  (`NRQ3039`); capturing closures passed to `thread.spawn` are rejected
+  (`NRQ3015`). Direct secret actuals to capture-free thread closures
+  propagate into the closure's disclosure obligation; `secret.declassify`
+  remains capability-gated and fails closed under `--capability-runtime=require`
+  (`NRQ3072`). Secret origin continues through acquired, duplicated,
+  returned, wrapper, generic, aggregate-field, list-container, closure-capture
+  and direct thread-closure paths, failing closed with `NRQ3060` under
+  `--nve-policy=enforce`.
+- **Diagnostics:** `NRQ3075` (`kSecretLifecycleViolation`) reports secure
+  lifecycle misuse; `NRQ3076` (`kSecureMemoryViolation`) reports secure
+  memory crossing a forbidden boundary or violating its domain. Existing
+  `NRQ3060`, `NRQ3039`, `NRQ3015` and `NRQ3072` remain as above.
+- **Runtime validation (`runtime/src/allocator_windows.cpp`, mirrored in
+  `runtime/src/allocator_linux.cpp`):** secure allocation rejects
+  zero-length, zero/unaligned/overflowing requests with null, leaves no
+  registry entry and leaves a selected allocator usable after callback failure.
+  `secure_zero` rejects null, overflow, untracked/interior, non-secure,
+  shared and concurrently racing pointers or oversized ranges and supports
+  partial prefixes. `secure_release(nullptr)` is a no-op; release validates
+  a live tracked secure allocation, zeroes the full original allocation size
+  after partial prefix zeroing, then deallocates. Invalid, shared, non-secure,
+  double, racing and non-LIFO stack releases fail closed. The global allocator
+  registry lock is not held during the deallocation callback.
+- **Validation (`1.242-beta`, Windows x64):** `nve_secret_*` integration
+  fixtures: **65/65** (40 positive, 25 negative) passing; new S3 unit tests in
+  `tests/unit/allocator_test.cpp`: `AllocatorTest` **71/71** passing
+  (including zero/bad-alignment/overflow rejection with empty registry,
+  callback failure leaving the allocator usable, and release zeroing the full
+  buffer after partial prefix zero). Raw and `-O2 --ipo=aggressive` IR retain
+  `nrq_memory_secure_zero`/`nrq_memory_secure_release` for explicit
+  lifecycle, scope-exit, early-return and stdlib ownership-transfer paths.
+  Reproducible benchmark record:
+  `benchmarks/nve/results-secret-1.242-beta.json` (methodology in
+  `benchmarks/nve/README.md`); full qualification details are in
+  `reports/nve-1.242-beta.md`.
+- **Limits and non-claims:** there is no universal erasure. Zeroization and
+  release cover only bytes in the tracked secure allocation; copies made
+  before/during its life, aliases, compiler values, registers, stack spills,
+  temporary buffers, allocator caches, external libraries, OS/syscall behavior
+  and hardware remain outside the claim. There is no encryption,
+  constant-time execution, side-channel protection, memory encryption or
+  runtime taint tracking; `classify` does not move ordinary values into
+  secure storage or inject cleanup. Linux runtime source mirrors the checks but
+  is not compiled or qualified in this milestone; Windows x86_64 remains the
+  only qualified target and Debug remains unsupported by design. Known
+  clear-failure limitations: the parser does not accept a resource-domain
+  qualifier on a `borrow source` return type; generic `secret.*` wrappers
+  over aggregate-owned secure pointer fields can fail with a borrow/lifetime
+  `NRQ3015` mismatch; and reinitializing an owned field after explicit
+  release is rejected by `NRQ3015`. Direct secret payload flow into a
+  capture-free thread closure is tracked, but propagation through a nested
+  call inside that closure was not confirmed. No threat-related analysis
+  document was created, copied, staged or committed in this repository during
+  S3.
