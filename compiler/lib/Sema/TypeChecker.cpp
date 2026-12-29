@@ -24371,7 +24371,9 @@ Type TypeChecker::check_call(CallExpr& call) {
         (sig.name == "bind" || sig.name == "use_runtime" ||
          sig.name == "attenuate_runtime" || sig.name == "revoke_runtime" ||
          sig.name == "status" || sig.name == "release" ||
-         sig.name == "runtime_handle" || sig.name == "runtime_supported");
+         sig.name == "runtime_handle" || sig.name == "from_handle" ||
+         sig.name == "runtime_token" || sig.name == "from_token" ||
+         sig.name == "runtime_supported");
     if (token_api || runtime_api) {
       current_program_->set_uses_capability_token_api();
     }
