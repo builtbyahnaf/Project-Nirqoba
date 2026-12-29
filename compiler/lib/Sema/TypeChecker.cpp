@@ -5060,7 +5060,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
         if (declaration.initializer().kind() != Expr::Kind::Call) return false;
         const auto& call =
             static_cast<const CallExpr&>(declaration.initializer());
-        const FunctionSignature* signature = find_function(call.callee());
+        const FunctionSignature* signature = find_call_signature(call);
         return signature != nullptr && signature->is_external;
       }();
       if (foreign_c_string) {
@@ -5249,7 +5249,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       declaration.initializer().kind() == Expr::Kind::Call &&
       binding_type.is_struct() && type_owns_release(binding_type)) {
     const auto& call = static_cast<const CallExpr&>(declaration.initializer());
-    const FunctionSignature* signature = find_function(call.callee());
+    const FunctionSignature* signature = find_call_signature(call);
     if (signature != nullptr && signature->is_external) {
       symbol.owns_allocation = true;
       symbol.cleanup_callee = "aggregate.owned_drop";
@@ -5366,7 +5366,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
       symbol.shared_allocation = call.callee() == "memory.shared_allocate" ||
                                  call.callee() == "memory.shared_retain";
       symbol.manual_allocation = call.callee() == "memory.manual_allocate";
-      if (const FunctionSignature* signature = find_function(call.callee())) {
+      if (const FunctionSignature* signature = find_call_signature(call)) {
         symbol.shared_allocation = symbol.shared_allocation || signature->returns_shared;
         // A C function hands back a buffer this language did not allocate, so the
         // matching destructor is the FFI deallocator. The runtime's own releases
@@ -5399,7 +5399,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
     }
     if (!symbol.owns_allocation && declaration.initializer().kind() == Expr::Kind::Call) {
       const auto& call = static_cast<const CallExpr&>(declaration.initializer());
-      const FunctionSignature* signature = find_function(call.callee());
+      const FunctionSignature* signature = find_call_signature(call);
       // Pointers returned by `extern "C"` functions (such as Win32 HANDLEs or
       // C API pointers) are unowned raw pointers by default so CDMM never emits
       // `memory.deallocate` on foreign storage at scope exit.
@@ -5539,7 +5539,7 @@ void TypeChecker::check_variable_declaration(VariableDeclarationStmt& declaratio
           symbol.allocation_id = source->allocation_id;
           symbol.borrow_owner = borrow_owner_name(*source);
         }
-      } else if (const FunctionSignature* signature = find_function(call.callee());
+      } else if (const FunctionSignature* signature = find_call_signature(call);
                  signature && signature->returns_borrowed) {
         const Symbol* source = find_borrow_origin(declaration.initializer());
         if (source && source->allocation_id != 0 && !source->moved) {
@@ -6100,7 +6100,7 @@ bool TypeChecker::expr_is_immutable_borrow(const Expr& expr) const {
       const FunctionSignature* signature = nullptr;
       if (call.has_resolved_symbol())
         signature = find_function(call.resolved_symbol());
-      if (signature == nullptr) signature = find_function(call.callee());
+      if (signature == nullptr) signature = find_call_signature(call);
       return signature != nullptr && signature->returns_borrowed &&
              !signature->returns_mutable_borrow;
     }
@@ -6966,7 +6966,7 @@ const Symbol* TypeChecker::find_borrow_origin(const Expr& expression) const {
   if ((call.callee() == "memory.array_view" ||
        call.callee() == "memory.array_view_mut") && !call.arguments().empty())
     return find_borrow_origin(*call.arguments().front());
-  const FunctionSignature* signature = find_function(call.callee());
+  const FunctionSignature* signature = find_call_signature(call);
   if (!signature || !signature->returns_borrowed) return nullptr;
   const int source_index = signature->return_borrow_parameter_index;
   if (source_index < 0 || static_cast<size_t>(source_index) >= call.arguments().size())
@@ -6997,7 +6997,7 @@ BorrowPathSet TypeChecker::find_borrow_paths(const Expr& expression) const {
   if ((call.callee() == "memory.array_view" ||
        call.callee() == "memory.array_view_mut") && !call.arguments().empty())
     return find_borrow_paths(*call.arguments().front());
-  const FunctionSignature* signature = find_function(call.callee());
+  const FunctionSignature* signature = find_call_signature(call);
   if (!signature || !signature->returns_borrowed) return {};
   const int source_index = signature->return_borrow_parameter_index;
   if (source_index < 0 || static_cast<size_t>(source_index) >= call.arguments().size())
@@ -7845,7 +7845,7 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
         const_cast<Expr&>(assignment.value()).set_transfers_ownership(true);
       } else if (assignment.value().kind() == Expr::Kind::Call) {
         const auto& call = static_cast<const CallExpr&>(assignment.value());
-        const FunctionSignature* sig = find_function(call.callee());
+        const FunctionSignature* sig = find_call_signature(call);
         if (sig && sig->returns_borrowed) {
           diagnostics_.error(
               diag::kTypeMismatch, assignment.value().location(),
@@ -8190,7 +8190,7 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
       requested_mutable = false;
     } else if (assignment.value().kind() == Expr::Kind::Call) {
       const auto& value_call = static_cast<const CallExpr&>(assignment.value());
-      const FunctionSignature* value_signature = find_function(value_call.callee());
+      const FunctionSignature* value_signature = find_call_signature(value_call);
       requested_mutable = value_signature && value_signature->returns_mutable_borrow;
     }
     bool shared_allocation = source && source->shared_allocation;
@@ -8201,7 +8201,7 @@ void TypeChecker::check_assignment(AssignmentStmt& assignment) {
     bool owns_allocation = source && source->owns_allocation && !source->moved;
     if (assignment.value().kind() == Expr::Kind::Call) {
       const auto& call = static_cast<const CallExpr&>(assignment.value());
-      const FunctionSignature* signature = find_function(call.callee());
+      const FunctionSignature* signature = find_call_signature(call);
       owns_allocation = expression_creates_owned_pointer(assignment.value()) ||
                         (signature && !signature->is_external && !signature->returns_borrowed &&
                          (signature->return_type.is_pointer() ||
@@ -12211,7 +12211,7 @@ void TypeChecker::check_return(ReturnStmt& statement) {
       if (source) cleanup_callee = source->cleanup_callee;
     } else if (statement.value()->kind() == Expr::Kind::Call) {
       const auto& call = static_cast<const CallExpr&>(*statement.value());
-      const FunctionSignature* signature = find_function(call.callee());
+      const FunctionSignature* signature = find_call_signature(call);
       cleanup_callee = signature && !signature->return_resource_domain.empty()
           ? cleanup_for_return_domain(signature->return_resource_domain)
           : cleanup_for_owner_producer(call.callee());
@@ -13134,7 +13134,7 @@ Type TypeChecker::check_expression(Expr& expr) {
       if (type.is_owned_string()) expr.set_ownership(ValueOwnership::Owned);
       if (type.is_pointer()) {
         auto& call = static_cast<CallExpr&>(expr);
-        const FunctionSignature* signature = find_function(call.callee());
+        const FunctionSignature* signature = find_call_signature(call);
         if (call.arena_id() != 0) {
           // An allocation from a tracked arena/pool keeps its arena identity
           // instead of falling back to the ordinary owned-pointer category.
@@ -13172,7 +13172,7 @@ Type TypeChecker::check_expression(Expr& expr) {
         bool mutable_view = false;
         if (expr.kind() == Expr::Kind::Call) {
           const auto& call = static_cast<const CallExpr&>(expr);
-          const FunctionSignature* signature = find_function(call.callee());
+          const FunctionSignature* signature = find_call_signature(call);
           mutable_view = call.callee() == "memory.array_view_mut" ||
                          (signature && signature->returns_mutable_borrow);
         } else if (expr.kind() == Expr::Kind::Name) {
@@ -15402,6 +15402,17 @@ const FunctionSignature* TypeChecker::find_function(const string& name) const {
   }
   auto it = functions_.find(resolved);
   return it != functions_.end() ? &it->second : nullptr;
+}
+
+const FunctionSignature* TypeChecker::find_call_signature(
+    const CallExpr& call) const {
+  if (call.has_resolved_symbol()) {
+    if (const FunctionSignature* signature =
+            find_function(call.resolved_symbol())) {
+      return signature;
+    }
+  }
+  return find_function(call.callee());
 }
 
 bool TypeChecker::validate_declared_bounds(
@@ -18108,7 +18119,7 @@ Type TypeChecker::check_index_expr(IndexExpr& expr) {
       const auto& call = static_cast<const CallExpr&>(expr.base());
       cleanup_callee = cleanup_for_owner_producer(call.callee());
       if (cleanup_callee.empty()) {
-        const FunctionSignature* signature = find_function(call.callee());
+        const FunctionSignature* signature = find_call_signature(call);
         if (signature && !signature->return_resource_domain.empty())
           cleanup_callee = cleanup_for_return_domain(
               signature->return_resource_domain);
@@ -20917,7 +20928,7 @@ Type TypeChecker::check_call(CallExpr& call) {
         first_dot != std::string::npos) {
       const std::string root_name = receiver.substr(0, first_dot);
       if (lookup_symbol_or_capture(root_name) != nullptr &&
-          find_function(call.callee()) == nullptr &&
+          find_call_signature(call) == nullptr &&
           find_generic_function(call.callee()) == nullptr) {
         ExprPtr chain = make_unique<NameExpr>(call.location(), root_name);
         std::size_t pos = first_dot + 1;
@@ -23045,7 +23056,7 @@ Type TypeChecker::check_call(CallExpr& call) {
   // builtin spelling is `math.abs`. Without this the declaration was unreachable:
   // the bare name matched the builtin first and the call was typed as the
   // builtin's f64 while the declared ABI stayed integer.
-  const bool shadowed_by_declaration = find_function(call.callee()) != nullptr;
+  const bool shadowed_by_declaration = find_call_signature(call) != nullptr;
   const bool two_operand_math =
       fn_name == "pow" || fn_name == "min" || fn_name == "max";
   if (!shadowed_by_declaration &&
@@ -24307,7 +24318,7 @@ Type TypeChecker::check_call(CallExpr& call) {
   // its own: the call site names the types this call is written for, and the
   // checker monomorphizes that body for them before the ordinary argument rules
   // run against concrete parameter types.
-  const FunctionSignature* resolved = find_function(call.callee());
+  const FunctionSignature* resolved = find_call_signature(call);
   std::vector<const GenericFunctionInfo*> resolved_generics;
   if (resolved == nullptr) {
     resolved_generics = find_generic_functions(call.callee());
@@ -24712,7 +24723,7 @@ Type TypeChecker::check_call(CallExpr& call) {
       const auto& argument_call =
           static_cast<const CallExpr&>(*call.arguments()[i]);
       const FunctionSignature* argument_signature =
-          find_function(argument_call.callee());
+          find_call_signature(argument_call);
       borrowed_result = argument_signature &&
                         argument_signature->returns_borrowed;
     }
@@ -24778,7 +24789,7 @@ Type TypeChecker::check_call(CallExpr& call) {
         call.arguments()[i]->kind() == Expr::Kind::Call) {
       const auto& argument_call = static_cast<const CallExpr&>(*call.arguments()[i]);
       if (const FunctionSignature* argument_signature =
-              find_function(argument_call.callee())) {
+              find_call_signature(argument_call)) {
         actual_resource = !argument_signature->return_resource_domain.empty()
             ? cleanup_for_return_domain(argument_signature->return_resource_domain)
             : (!argument_signature->is_external && argument_signature->return_type.is_pointer())

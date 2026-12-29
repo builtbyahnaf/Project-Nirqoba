@@ -943,6 +943,10 @@ class TypeChecker {
   // Looks a function up by the spelling used at the call site, falling back to
   // the current module's namespace for unqualified names.
   const FunctionSignature* find_function(const std::string& name) const;
+  // A generic call's resolved symbol names the monomorphized instance, whose
+  // signature carries the ownership and resource-domain semantics of the
+  // instantiation; spelling the uninstantiated callee would lose them.
+  const FunctionSignature* find_call_signature(const CallExpr& call) const;
   std::string resolve_module_alias(const std::string& name) const;
   bool is_suppressed_module_qualifier(const std::string& name) const;
 
