@@ -29,7 +29,7 @@
 
 ## Overview
 
-**Nirqoba** is an ambitious, statically typed, high-performance systems and scientific programming language built by Muhammad Tahmid Ahnaf ([@builtbyahnaf](https://github.com/builtbyahnaf)). It is designed to unify general-purpose software development, numerical computing, artificial intelligence, graphics, and systems programming within a single coherent compiler and runtime ecosystem.
+**Nirqoba** is an ambitious, statically typed, high-performance systems and scientific programming language built by Muhammad Tahmid Ahnaf ([@builtbyahnaf](https://github.com/builtbyahnaf)). It is designed to unify general-purpose software development, advanced security, numerical computing, artificial intelligence, graphics, and systems programming within a single coherent compiler and runtime ecosystem.
 
 Rather than forcing developers to compromise between productive high-level syntax and low-level mechanical sympathy, Nirqoba pairs a clear, structured syntax with native machine code generation via MLIR and LLVM. It provides a hybrid memory model powered by **Compiler-Driven Memory Management (CDMM)**: **deterministic ownership and borrowing by default**, coupled with an **opt-in, generational, incremental garbage collector** for cyclic graphs and **explicit, configurable allocators** (`arena`, `pool`, `slab`, `stack`, `region`, `buddy`, `tlsf`) for systems-critical paths.
 
