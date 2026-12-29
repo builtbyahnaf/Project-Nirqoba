@@ -1,0 +1,14 @@
+import secret;
+
+int function main() {
+    var first = acquire<byte>(8u64);
+    first[0] = 41 as byte;
+    var second = duplicate<byte>(first, 8u64);
+    print(second[0] as int);
+    zero<byte>(first, 8u64);
+    print(first[0] as int);
+    release<byte>(first);
+    print(second[0] as int);
+    release<byte>(second);
+    return 0;
+}

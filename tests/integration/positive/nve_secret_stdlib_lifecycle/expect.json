@@ -1,0 +1,9 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "41\n0\n41\n",
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning[NRQ4110]"
+  ]
+}
