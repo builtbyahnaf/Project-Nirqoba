@@ -48,6 +48,7 @@ if(WIN32)
     src/runtime_shutdown.h
     src/fatal_windows.cpp
     src/nve_runtime.cpp
+    src/capability_runtime.cpp
     src/runtime_version.cpp
     src/runtime_config.h
     src/win32_utf.h
@@ -111,6 +112,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/gc_linux.cpp
     src/fatal_linux.cpp
     src/nve_runtime.cpp
+    src/capability_runtime.cpp
     src/time_linux.cpp
     src/unicode.cpp
     src/unicode_tables.inc
