@@ -1,0 +1,76 @@
+@capability("env.read", "env.write")
+module main;
+
+import capability;
+import env;
+import result;
+
+int function main() {
+    if (!runtime_supported()) {
+        print("unsupported");
+        return 2;
+    }
+    let string name = "NRQ_CAP_RUNTIME_ENV";
+    switch (set(name, "base")) {
+        case Result.Ok(bool ok): { print("prep_ok"); }
+        case Result.Err(int code): { print("prep_failed"); return 1; }
+    }
+
+    let RuntimeCapability reader = bind("env.var", name, -1 as int64);
+    print(status(reader));
+    switch (var_runtime(reader, name)) {
+        case Result.Ok(string_owned value): { print(value); }
+        case Result.Err(int code): { print(code); }
+    }
+    switch (var_runtime(reader, "NRQ_CAP_RUNTIME_OTHER")) {
+        case Result.Ok(string_owned value): { print("unexpected"); }
+        case Result.Err(int code): { print(code); }
+    }
+    switch (set_runtime(reader, name, "wrong_op")) {
+        case Result.Ok(bool ok): { print("unexpected"); }
+        case Result.Err(int code): { print(code); }
+    }
+
+    let RuntimeCapability existence = bind("env.exists", name, -1 as int64);
+    print(status(existence));
+    switch (exists_runtime(existence, name)) {
+        case Result.Ok(bool present): {
+            if (present) { print("present"); } else { print("absent"); }
+        }
+        case Result.Err(int code): { print(code); }
+    }
+
+    let RuntimeCapability writer = bind("env.set", name, -1 as int64);
+    print(status(writer));
+    switch (set_runtime(writer, name, "updated")) {
+        case Result.Ok(bool ok): { print("set_ok"); }
+        case Result.Err(int code): { print(code); }
+    }
+
+    let RuntimeCapability reader2 = bind("env.var", name, -1 as int64);
+    switch (var_runtime(reader2, name)) {
+        case Result.Ok(string_owned value): { print(value); }
+        case Result.Err(int code): { print(code); }
+    }
+
+    let RuntimeCapability remover = bind("env.remove", name, -1 as int64);
+    print(status(remover));
+    switch (remove_runtime(remover, name)) {
+        case Result.Ok(bool ok): { print("remove_ok"); }
+        case Result.Err(int code): { print(code); }
+    }
+
+    switch (exists_runtime(existence, name)) {
+        case Result.Ok(bool present): {
+            if (present) { print("still_present"); } else { print("absent"); }
+        }
+        case Result.Err(int code): { print(code); }
+    }
+    if (exists(name)) { print("static_present"); } else { print("static_absent"); }
+
+    print(revoke_runtime(reader));
+    print(status(reader2));
+    print(release(reader));
+    print(status(reader));
+    return 0;
+}
