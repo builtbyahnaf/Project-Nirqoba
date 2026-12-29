@@ -68,6 +68,10 @@ struct Symbol {
   // every lexical alias visible to the current type-checking pass.
   uint64_t allocation_id = 0;
   bool moved = false;
+  // A secure allocation that was explicitly released. Distinct from `moved`
+  // so later use and repeated release can report a secure lifecycle error
+  // instead of a generic use-after-move message.
+  bool released = false;
   // Declared with `register`: nothing may take its address or capture it, so its
   // whole lifetime is a register and lowering never gives it a stack slot.
   bool register_binding = false;
@@ -253,7 +257,11 @@ class SymbolTable {
   // the target has no live alias in this scope chain.
   std::string find_seal_alias(const Symbol& target) const;
   void mark_allocation_moved(uint64_t allocation_id);
+  // Marks every alias of a secure allocation both moved and explicitly
+  // released so stale references cannot reach the storage again.
+  void mark_allocation_released(uint64_t allocation_id);
   bool allocation_is_moved(uint64_t allocation_id) const;
+  bool allocation_is_released(uint64_t allocation_id) const;
   // True when an arena-bound value or borrow belonging to `arena_id` is still
   // live in a visible scope. Reset/destroy must be rejected while this holds.
   bool has_live_arena_values(int arena_id) const;

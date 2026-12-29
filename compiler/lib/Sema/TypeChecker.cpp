@@ -13052,7 +13052,11 @@ Type TypeChecker::check_expression(Expr& expr) {
                              "borrow of '" + borrow_owner_name(*symbol) +
                                  "' is used after its owner's lifetime");
         }
-        if (symbol->moved) {
+        if (symbol->released) {
+          diagnostics_.error(diag::kSecretLifecycleViolation, name.location(),
+                             "use of '" + name.name() +
+                                 "' after its secure allocation was released");
+        } else if (symbol->moved) {
           diagnostics_.error(diag::kUseAfterFree, name.location(),
                              "use of '" + name.name() +
                                  "' after its allocation was deallocated");

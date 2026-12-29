@@ -176,6 +176,34 @@ void SymbolTable::mark_allocation_moved(uint64_t allocation_id) {
     }
 }
 
+void SymbolTable::mark_allocation_released(uint64_t allocation_id) {
+  if (allocation_id == 0) return;
+  for (auto& scope : scopes_)
+    for (auto& entry : scope) {
+      Symbol& symbol = entry.second;
+      bool matches = symbol.allocation_id == allocation_id;
+      for (const auto& target : symbol.borrow_targets)
+        matches = matches || target.allocation_id == allocation_id;
+      if (matches) {
+        symbol.moved = true;
+        symbol.released = true;
+      }
+    }
+}
+
+bool SymbolTable::allocation_is_released(uint64_t allocation_id) const {
+  if (allocation_id == 0) return false;
+  for (const auto& scope : scopes_)
+    for (const auto& entry : scope) {
+      const Symbol& symbol = entry.second;
+      bool matches = symbol.allocation_id == allocation_id;
+      for (const auto& target : symbol.borrow_targets)
+        matches = matches || target.allocation_id == allocation_id;
+      if (matches && symbol.released) return true;
+    }
+  return false;
+}
+
 bool SymbolTable::has_live_arena_values(int arena_id) const {
   if (arena_id == 0) return false;
   for (const auto& scope : scopes_)
