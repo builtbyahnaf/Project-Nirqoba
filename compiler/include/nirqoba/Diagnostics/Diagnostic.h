@@ -222,6 +222,14 @@ inline constexpr const char* kCapabilityRuntimeUnsupported = "NRQ3073";
 // Malformed or unauthorized compile-time use of the runtime capability API,
 // including reserved runtime symbols outside shipped libraries (S2 1.234-beta).
 inline constexpr const char* kCapabilityRuntimeInvalid = "NRQ3074";
+// A secret lifecycle rule was violated: use after release or move, implicit
+// duplication of owned secret storage, or an invalid transfer or alias
+// (S3 1.242-beta).
+inline constexpr const char* kSecretLifecycleViolation = "NRQ3075";
+// A secure-memory operation violated its storage contract: wrong resource
+// domain, non-secure or read-only target, invalid range, or failed cleanup
+// ordering (S3 1.242-beta).
+inline constexpr const char* kSecureMemoryViolation = "NRQ3076";
 // A `@cfg(...)` annotation uses a predicate the language does not define.
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.
