@@ -271,6 +271,44 @@ void fatal_secure_release_double() {
   nrq_memory_secure_release(secret);
 }
 
+struct RejectingSecureAllocatorState {
+  bool reject = true;
+  int allocation_calls = 0;
+};
+
+void* rejecting_secure_allocate(void* context, size_t bytes,
+                                size_t alignment) {
+  auto* state = static_cast<RejectingSecureAllocatorState*>(context);
+  ++state->allocation_calls;
+  if (state->reject) return nullptr;
+  return test_aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
+}
+
+void rejecting_secure_deallocate(void*, void* pointer, size_t, size_t) {
+  test_aligned_free(pointer);
+}
+
+struct ZeroCheckingDeallocateState {
+  bool all_zero = false;
+  size_t observed_bytes = 0;
+};
+
+void* zero_checking_allocate(void*, size_t bytes, size_t alignment) {
+  return test_aligned_malloc(bytes, std::max(alignment, sizeof(void*)));
+}
+
+void zero_checking_deallocate(void* context, void* pointer, size_t bytes,
+                              size_t) {
+  auto* state = static_cast<ZeroCheckingDeallocateState*>(context);
+  bool all_zero = true;
+  const auto* contents = static_cast<const unsigned char*>(pointer);
+  for (size_t index = 0; index < bytes; ++index)
+    all_zero = all_zero && contents[index] == 0;
+  state->all_zero = all_zero;
+  state->observed_bytes = bytes;
+  test_aligned_free(pointer);
+}
+
 }  // namespace
 
 TEST(AllocatorTest, StrategiesHonorAlignmentAndLifecycle) {
@@ -969,6 +1007,70 @@ TEST(AllocatorTest, SecureLifecycleRejectsCrossApiMisuse) {
   EXPECT_FATAL(fatal_secure_release_non_secure());
   EXPECT_FATAL(fatal_secure_release_shared());
   EXPECT_FATAL(fatal_secure_release_double());
+}
+
+TEST(AllocatorTest, SecureAllocationRejectsEmptyAndInvalidRequestsWithoutRegistryEntry) {
+  nrq_memory_profiler_start();
+  ASSERT_EQ(nrq_memory_secure_allocate(0, 16), nullptr);
+  ASSERT_EQ(nrq_memory_secure_allocate(16, 0), nullptr);
+  ASSERT_EQ(nrq_memory_secure_allocate(16, 3), nullptr);
+  ASSERT_EQ(nrq_memory_secure_allocate(SIZE_MAX, 16), nullptr);
+  nrq_memory_secure_release(nullptr);
+  const NrqMemoryProfile profile = nrq_memory_profiler_capture();
+  ASSERT_EQ(profile.current_bytes, uint64_t{0});
+  ASSERT_EQ(profile.allocations, uint64_t{0});
+  ASSERT_EQ(profile.deallocations, uint64_t{0});
+  nrq_memory_profiler_stop();
+}
+
+TEST(AllocatorTest, SecureAllocationFailureLeavesAllocatorUsable) {
+  RejectingSecureAllocatorState state;
+  const NrqCustomAllocatorVTable callbacks{
+      &state, rejecting_secure_allocate, rejecting_secure_deallocate, nullptr};
+  void* allocator = nrq_allocator_create_custom(&callbacks);
+  ASSERT_NE(allocator, nullptr);
+  void* previous = nrq_memory_use_allocator(allocator);
+  nrq_memory_profiler_start();
+
+  ASSERT_EQ(nrq_memory_secure_allocate(32, 16), nullptr);
+  ASSERT_EQ(state.allocation_calls, 1);
+  ASSERT_EQ(nrq_memory_profiler_get_current_bytes(), uint64_t{0});
+
+  state.reject = false;
+  auto* secret = static_cast<unsigned char*>(nrq_memory_secure_allocate(32, 16));
+  ASSERT_NE(secret, nullptr);
+  ASSERT_EQ(state.allocation_calls, 2);
+  ASSERT_EQ(nrq_memory_profiler_get_current_bytes(), uint64_t{32});
+  std::memset(secret, 0xA5, 32);
+  nrq_memory_secure_release(secret);
+  ASSERT_EQ(nrq_memory_profiler_get_current_bytes(), uint64_t{0});
+  nrq_memory_profiler_stop();
+  nrq_memory_use_allocator(previous);
+  ASSERT_EQ(nrq_allocator_destroy(allocator), int32_t{1});
+}
+
+TEST(AllocatorTest, SecureReleaseZeroesFullAllocationAfterPartialPrefixZero) {
+  ZeroCheckingDeallocateState state;
+  const NrqCustomAllocatorVTable callbacks{
+      &state, zero_checking_allocate, zero_checking_deallocate, nullptr};
+  void* allocator = nrq_allocator_create_custom(&callbacks);
+  ASSERT_NE(allocator, nullptr);
+  void* previous = nrq_memory_use_allocator(allocator);
+
+  auto* secret = static_cast<unsigned char*>(nrq_memory_secure_allocate(64, 16));
+  ASSERT_NE(secret, nullptr);
+  std::memset(secret, 0xA5, 64);
+  nrq_memory_secure_zero(secret, 12);
+  for (size_t index = 0; index < 12; ++index)
+    ASSERT_EQ(secret[index], static_cast<unsigned char>(0));
+  for (size_t index = 12; index < 64; ++index)
+    ASSERT_EQ(secret[index], static_cast<unsigned char>(0xA5));
+  nrq_memory_secure_release(secret);
+  ASSERT_TRUE(state.all_zero);
+  ASSERT_EQ(state.observed_bytes, size_t{64});
+
+  nrq_memory_use_allocator(previous);
+  ASSERT_EQ(nrq_allocator_destroy(allocator), int32_t{1});
 }
 
 TEST(AllocatorTest, NaturalAndOverAlignedDefaultAllocationsKeepTheirContract) {
