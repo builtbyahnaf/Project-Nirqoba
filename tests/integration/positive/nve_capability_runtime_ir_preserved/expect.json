@@ -1,0 +1,33 @@
+{
+  "mode": "build_and_run",
+  "platforms": [
+    "win32"
+  ],
+  "args": [
+    "-O2",
+    "--ipo=aggressive",
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "env": {
+    "NIRQOBA_NVE_CAPABILITIES": "fs.read,fs.write"
+  },
+  "expect_stdout": "write_ok\nir-check\n0\n0\n",
+  "expect_stderr_contains": [
+    "nve-policy: mode=enforce"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning["
+  ],
+  "expect_ir_contains": [
+    "nrq_cap_bind",
+    "nrq_cap_fs_read_text",
+    "nrq_cap_fs_write_text"
+  ],
+  "expect_optimized_ir_contains": [
+    "nrq_cap_bind",
+    "nrq_cap_fs_read_text",
+    "nrq_cap_fs_write_text"
+  ]
+}
