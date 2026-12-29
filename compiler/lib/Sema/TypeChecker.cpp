@@ -22501,10 +22501,74 @@ Type TypeChecker::check_call(CallExpr& call) {
         diagnostics_.error(diag::kTypeMismatch, call.arguments()[index]->location(),
                            "secure zero byte count must be an integer");
     }
+    if (!call.arguments().empty() &&
+        call.arguments()[0]->type().is_pointer()) {
+      const Expr& target = *call.arguments()[0];
+      const Symbol* pointer_symbol = find_root_symbol(target, symbols_);
+      if (pointer_symbol && pointer_symbol->released) {
+        diagnostics_.error(diag::kSecretLifecycleViolation, target.location(),
+                           "secure memory '" + pointer_symbol->name +
+                               "' was already released");
+      } else if (pointer_symbol && pointer_symbol->moved) {
+        diagnostics_.error(diag::kSecretLifecycleViolation, target.location(),
+                           "secure memory '" + pointer_symbol->name +
+                               "' is no longer owned and cannot be zeroed");
+      } else if (pointer_symbol && pointer_symbol->borrowed &&
+                 !pointer_symbol->mutable_borrow) {
+        diagnostics_.error(
+            diag::kSecureMemoryViolation, target.location(),
+            "secure zero requires mutable access; borrowed secure pointer '" +
+                pointer_symbol->name + "' is read-only");
+      } else if (!has_cleanup_domain(target, symbols_,
+                                     "memory.secure_release", true)) {
+        diagnostics_.error(
+            diag::kSecureMemoryViolation, target.location(),
+            "secure zero requires a secure allocation or borrowed secure pointer");
+      }
+    }
     return Type::void_type();
   }
-  if (call.callee() == "memory.secure_release" ||
-      call.callee() == "memory.unmap_file" ||
+  if (call.callee() == "memory.secure_release") {
+    if (call.arguments().size() != 1)
+      diagnostics_.error(diag::kPrintArity, call.location(),
+                         "'memory.secure_release' takes one pointer");
+    for (const ExprPtr& argument : call.arguments()) {
+      const Type type = check_expression(const_cast<Expr&>(*argument));
+      if (type.is_valid() && !type.is_pointer())
+        diagnostics_.error(diag::kTypeMismatch, argument->location(),
+                           "argument must be an explicitly allocated pointer");
+    }
+    if (!call.arguments().empty()) {
+      const Expr& target = *call.arguments()[0];
+      const Symbol* pointer_symbol = find_root_symbol(target, symbols_);
+      if (pointer_symbol && pointer_symbol->released) {
+        diagnostics_.error(diag::kSecretLifecycleViolation, target.location(),
+                           "secure allocation '" + pointer_symbol->name +
+                               "' was already released");
+      } else if (pointer_symbol && pointer_symbol->borrowed) {
+        diagnostics_.error(diag::kTypeMismatch, target.location(),
+                           "borrowed pointers cannot be released or unmapped");
+      } else if (pointer_symbol && pointer_symbol->moved) {
+        diagnostics_.error(diag::kSecretLifecycleViolation, target.location(),
+                           "secure allocation '" + pointer_symbol->name +
+                               "' was already transferred and cannot be released");
+      } else if (pointer_symbol &&
+                 symbols_.has_live_borrow(pointer_symbol->allocation_id)) {
+        diagnostics_.error(diag::kTypeMismatch, target.location(),
+                           "cannot release a resource while a borrow is live");
+      } else if (!has_cleanup_domain(target, symbols_,
+                                     "memory.secure_release")) {
+        diagnostics_.error(diag::kTypeMismatch, target.location(),
+                           "secure release cannot destroy a different resource type");
+      } else if (!checking_deferred_cleanup_ && pointer_symbol &&
+                 pointer_symbol->type.is_pointer()) {
+        const_cast<Expr&>(target).set_transfers_ownership();
+        symbols_.mark_allocation_released(pointer_symbol->allocation_id);
+      }
+    }
+    return Type::void_type();
+  }
+  if (call.callee() == "memory.unmap_file" ||
       call.callee() == "memory.unpin") {
     if (call.arguments().size() != 1)
       diagnostics_.error(diag::kPrintArity, call.location(),
@@ -22520,8 +22584,7 @@ Type TypeChecker::check_call(CallExpr& call) {
                                  : "argument must be an explicitly allocated pointer");
     }
     if (!checking_deferred_cleanup_ &&
-        (call.callee() == "memory.secure_release" ||
-         call.callee() == "memory.unmap_file") && !call.arguments().empty()) {
+        call.callee() == "memory.unmap_file" && !call.arguments().empty()) {
       const Symbol* pointer_symbol = find_root_symbol(*call.arguments()[0], symbols_);
       if (pointer_symbol && pointer_symbol->borrowed)
         diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
@@ -22530,18 +22593,10 @@ Type TypeChecker::check_call(CallExpr& call) {
                symbols_.has_live_borrow(pointer_symbol->allocation_id))
         diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                            "cannot release a resource while a borrow is live");
-      else if (call.callee() == "memory.unmap_file" &&
-               !has_cleanup_domain(*call.arguments()[0], symbols_,
+      else if (!has_cleanup_domain(*call.arguments()[0], symbols_,
                                    "memory.unmap_file"))
         diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                            "memory.unmap_file requires a mapped file resource");
-      else if (call.callee() == "memory.secure_release" &&
-               !has_cleanup_domain(*call.arguments()[0], symbols_,
-                                   "memory.secure_release") &&
-               !has_cleanup_domain(*call.arguments()[0], symbols_,
-                                   "memory.deallocate"))
-        diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
-                           "secure release cannot destroy a different resource type");
       else if (pointer_symbol && pointer_symbol->type.is_pointer()) {
         const_cast<Expr&>(*call.arguments()[0]).set_transfers_ownership();
         symbols_.mark_allocation_moved(pointer_symbol->allocation_id);
@@ -22755,7 +22810,24 @@ Type TypeChecker::check_call(CallExpr& call) {
                          "'memory.reallocate<T>' requires an explicitly allocated pointer");
     }
     const Symbol* source = find_root_symbol(*call.arguments()[0], symbols_);
-    if (source && source->borrowed) {
+    const bool secure_source = source &&
+        (source->cleanup_callee == "memory.secure_release" ||
+         source->released ||
+         (call.arguments()[0]->kind() == Expr::Kind::Call &&
+          cleanup_for_owner_producer(
+              static_cast<const CallExpr&>(*call.arguments()[0]).callee()) ==
+              "memory.secure_release"));
+    if (source && source->released) {
+      diagnostics_.error(diag::kSecretLifecycleViolation,
+                         call.arguments()[0]->location(),
+                         "secure allocation '" + source->name +
+                             "' was already released");
+    } else if (secure_source) {
+      diagnostics_.error(
+          diag::kSecureMemoryViolation, call.arguments()[0]->location(),
+          "secure allocations cannot be resized; allocate a replacement, copy "
+          "explicitly, zero and release the original");
+    } else if (source && source->borrowed) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                          "borrowed pointers cannot be resized");
     } else if (source && source->shared_allocation) {
@@ -23033,6 +23105,11 @@ Type TypeChecker::check_call(CallExpr& call) {
     } else if (pointer_symbol && pointer_symbol->shared_allocation) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                          "shared allocations must be released with memory.shared_release");
+    } else if (pointer_symbol && pointer_symbol->released) {
+      diagnostics_.error(diag::kSecretLifecycleViolation,
+                         call.arguments()[0]->location(),
+                         "secure allocation '" + pointer_symbol->name +
+                             "' was already released");
     } else if (pointer_symbol && pointer_symbol->borrowed) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                          "borrowed pointers cannot be deallocated");
@@ -23040,6 +23117,13 @@ Type TypeChecker::check_call(CallExpr& call) {
                symbols_.has_live_borrow(pointer_symbol->allocation_id)) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                          "cannot deallocate an owner while a borrow is live");
+    } else if ((pointer_symbol &&
+                pointer_symbol->cleanup_callee == "memory.secure_release") ||
+               has_cleanup_domain(*call.arguments()[0], symbols_,
+                                  "memory.secure_release")) {
+      diagnostics_.error(diag::kSecureMemoryViolation,
+                         call.arguments()[0]->location(),
+                         "secure allocations must be released with memory.secure_release");
     } else if (!has_cleanup_domain(*call.arguments()[0], symbols_,
                                    "memory.deallocate")) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
