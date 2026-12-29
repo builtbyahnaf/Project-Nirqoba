@@ -19075,6 +19075,39 @@ Type TypeChecker::check_external_call(CallExpr& call,
     if (abi_parameter_types[i].is_dynamic_array())
       abi_parameter_types[i] = Type::pointer_type(abi_parameter_types[i].element_type());
   }
+  // A secure allocation or borrowed secure view may expose or alias bytes that
+  // must never cross the FFI boundary: the foreign side has no lifecycle
+  // contract and could retain or copy the buffer. Reject the handoff wherever
+  // it appears in the argument list.
+  const auto is_secure_argument = [&](const Expr& argument,
+                                      const Type& argument_type) {
+    if (argument_type.is_owned_pointer() &&
+        argument_type.resource_domain() == "secure")
+      return true;
+    if (cleanup_for_owned_expression(argument, symbols_) ==
+        "memory.secure_release")
+      return true;
+    const Symbol* source = find_root_symbol(argument, symbols_);
+    if (source != nullptr &&
+        source->cleanup_callee == "memory.secure_release")
+      return true;
+    const Symbol* root = expr_root_symbol(argument);
+    if (root != nullptr &&
+        root->cleanup_callee == "memory.secure_release")
+      return true;
+    if (argument.kind() == Expr::Kind::Call) {
+      const auto& argument_call = static_cast<const CallExpr&>(argument);
+      if (cleanup_for_owner_producer(argument_call.callee()) ==
+          "memory.secure_release")
+        return true;
+      if (const FunctionSignature* argument_signature =
+              find_call_signature(argument_call);
+          argument_signature != nullptr &&
+          argument_signature->return_resource_domain == "secure")
+        return true;
+    }
+    return false;
+  };
   // A variadic declaration fixes only its prefix. Each argument past it is passed
   // by its own type, promoted the way a C call promotes it, because the callee
   // has no parameter whose type could say otherwise.
@@ -19105,6 +19138,16 @@ Type TypeChecker::check_external_call(CallExpr& call,
                 (immutable != nullptr ? immutable->name
                                       : std::string("from sealed value")) +
                 "' across an extern boundary");
+        abi_parameter_types.push_back(Type::error());
+        out_parameters.push_back(false);
+        continue;
+      }
+      if (is_secure_argument(variadic_argument, argument_type)) {
+        diagnostics_.error(
+            diag::kSecureMemoryViolation, variadic_argument.location(),
+            "a secure allocation or borrowed secure view cannot cross an "
+            "extern boundary; copy only the bytes the foreign call requires "
+            "into ordinary memory or keep the secret inside Nirqoba");
         abi_parameter_types.push_back(Type::error());
         out_parameters.push_back(false);
         continue;
@@ -19143,6 +19186,14 @@ Type TypeChecker::check_external_call(CallExpr& call,
               (immutable != nullptr ? immutable->name
                                     : std::string("from sealed value")) +
               "' across an extern boundary");
+      continue;
+    }
+    if (is_secure_argument(argument, argument_type)) {
+      diagnostics_.error(
+          diag::kSecureMemoryViolation, argument.location(),
+          "a secure allocation or borrowed secure view cannot cross an "
+          "extern boundary; copy only the bytes the foreign call requires "
+          "into ordinary memory or keep the secret inside Nirqoba");
       continue;
     }
 

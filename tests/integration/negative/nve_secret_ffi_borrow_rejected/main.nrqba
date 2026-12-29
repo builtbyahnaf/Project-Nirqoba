@@ -1,0 +1,12 @@
+extern "C" __cdecl int32 function consume(ptr byte data);
+
+int32 function leak_view(borrow secure byte* view) {
+    return consume(view);
+}
+
+int function main() {
+    var p = memory.secure_allocate<byte>(16);
+    let int32 status = leak_view(p);
+    memory.secure_release(p);
+    return status;
+}
