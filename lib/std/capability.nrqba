@@ -50,6 +50,8 @@ extern "C" __cdecl int32 function nrq_cap_bind(
     ptr ptr void out_handle
 );
 extern "C" __cdecl int32 function nrq_cap_status(ptr void handle);
+extern "C" __cdecl int64 function nrq_cap_handle_to_token(ptr void handle);
+extern "C" __cdecl ptr void function nrq_cap_handle_from_token(int64 token);
 extern "C" __cdecl int32 function nrq_cap_revoke(ptr void handle);
 extern "C" __cdecl int32 function nrq_cap_release(ptr void handle);
 extern "C" __cdecl int32 function nrq_cap_attenuate(
@@ -137,6 +139,21 @@ public RuntimeCapability function use_runtime(
     return bind(operation, resource, ttl_ms);
 }
 
+// Encodes the opaque handle as a machine-word token for transport through APIs
+// that accept only an integer payload, notably `thread.spawn`. The token
+// carries no authority by itself; use `from_token` to recover a handle.
+public int64 function runtime_token(RuntimeCapability authority) {
+    return nrq_cap_handle_to_token(authority.handle);
+}
+
+// Recovers a RuntimeCapability from a token previously produced by
+// `runtime_token`. The runtime validates the recovered handle against its
+// registry exactly like any other handle, so forged or stale tokens fail
+// closed and no authority is created or broadened.
+public RuntimeCapability function from_token(int64 token) {
+    return RuntimeCapability { handle: nrq_cap_handle_from_token(token) };
+}
+
 // Current grant status: 0 when active, or a negative NRQ_CAP_ERR_* code.
 public int function status(RuntimeCapability authority) {
     return nrq_cap_status(authority.handle) as int;
@@ -172,6 +189,16 @@ public RuntimeCapability function attenuate_runtime(
 // pointer it did not issue.
 public ptr void function runtime_handle(RuntimeCapability authority) {
     return authority.handle;
+}
+
+// Wraps a raw opaque handle previously obtained from `runtime_handle` back
+// into a RuntimeCapability, for thread, task or callback handoff where only a
+// plain pointer can be transferred. No authority is created or broadened: the
+// runtime still validates the pointer against its registry and applies the
+// original grant's scope, lease and revocation state. A forged or stale
+// pointer yields a handle whose status and operations fail closed.
+public RuntimeCapability function from_handle(ptr void handle) {
+    return RuntimeCapability { handle: handle };
 }
 
 // Checked use of a token. Compile-time analysis requires the token's static
