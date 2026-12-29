@@ -1,0 +1,17 @@
+import list;
+import secret;
+
+int function main() {
+    var ptr list.List<int> numbers = memory.allocate<list.List<int>>(
+        sizeof(list.List<int>));
+    (*numbers).items = memory.allocate<int>(sizeof(int) * 2);
+    (*numbers).len = 0;
+    (*numbers).cap = 2;
+
+    list_push<int>(numbers, 7);
+    list_clear<int>(numbers);
+    print(list_is_empty<int>(numbers));
+    list_push<int>(numbers, 9);
+    print(list_get<int>(numbers, 0));
+    return 0;
+}

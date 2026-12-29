@@ -465,7 +465,8 @@ bool same_provenance(const Provenance& a, const Provenance& b) {
   if (a.origins != b.origins || a.origin_deps != b.origin_deps ||
       a.unknown != b.unknown || a.sensitive != b.sensitive ||
       a.trace != b.trace || a.function_reference != b.function_reference ||
-      a.function_symbol != b.function_symbol) {
+      a.function_symbol != b.function_symbol ||
+      a.secure_allocation_bytes != b.secure_allocation_bytes) {
     return false;
   }
   if (a.capability_token != b.capability_token ||
@@ -524,6 +525,10 @@ Provenance join_provenance(const Provenance& a, const Provenance& b) {
   out.unknown = a.unknown || b.unknown;
   out.sensitive = a.sensitive || b.sensitive;
   out.trace = merge_traces(a.trace, b.trace);
+  if (a.secure_allocation_bytes && b.secure_allocation_bytes &&
+      *a.secure_allocation_bytes == *b.secure_allocation_bytes) {
+    out.secure_allocation_bytes = a.secure_allocation_bytes;
+  }
   join_capability(a, b, out);
   for (int target : a.targets) out.targets.push_back(target);
   for (int target : b.targets) {
@@ -656,6 +661,15 @@ struct MutationSpec {
   int target = 0;  // -1 receiver
   int value = -1;  // -1 receiver, -2 none
   Kind kind = Kind::Append;
+  // Target provenance names storage pointed at by a pointer argument. Never
+  // fall back to the pointer variable's own lvalue slot when targets are empty.
+  bool pointee_target = false;
+  // Call-argument index holding the literal byte count for a count-sensitive
+  // reset, or -1 when the operation has no byte-count argument.
+  int count_arg = -1;
+  // Reset pointee classification only when the literal count matches the
+  // tracked allocation size (partial/zero/unknown clear attempts preserve it).
+  bool require_full_count = false;
 };
 
 struct Contract {
@@ -688,6 +702,8 @@ struct Contract {
   };
   ResultKind result = ResultKind::Constant;
   int pass_arg = 0;
+  // Call-argument index holding the literal byte size of a secure allocation.
+  int size_arg = -1;
   OriginMask source_origin = 0;
   ContextMask sanitize_ctx = 0;
   // Capabilities consumed by this catalog operation (rule 2). Empty for pure
@@ -755,8 +771,11 @@ Contract& sink(Contract& c, int arg, ContextMask ctx) {
 }
 
 Contract& mutate(Contract& c, int target, int value,
-                 MutationSpec::Kind kind = MutationSpec::Kind::Append) {
-  c.mutations.push_back(MutationSpec{target, value, kind});
+                 MutationSpec::Kind kind = MutationSpec::Kind::Append,
+                 bool pointee_target = false, int count_arg = -1,
+                 bool require_full_count = false) {
+  c.mutations.push_back(MutationSpec{target, value, kind, pointee_target,
+                                     count_arg, require_full_count});
   return c;
 }
 
@@ -975,21 +994,26 @@ std::unordered_map<std::string, Contract> build_contracts() {
   // pointee and a pointer naming it, a zero clears that pointee to a constant
   // non-secret state, a release invalidates it, and a duplication copies the
   // source into a fresh secret pointee without touching the source.
-  add("memory.secure_allocate",
-      secret_contract(Contract::ResultKind::SecretStorageAcquire));
-  add("secret.acquire",
-      secret_contract(Contract::ResultKind::SecretStorageAcquire));
-  add("secret.duplicate",
-      secret_contract(Contract::ResultKind::SecretStorageDuplicate));
+  {
+    Contract c = secret_contract(Contract::ResultKind::SecretStorageAcquire);
+    c.size_arg = 0;
+    add("memory.secure_allocate", c);
+    add("secret.acquire", c);
+  }
+  {
+    Contract c = secret_contract(Contract::ResultKind::SecretStorageDuplicate);
+    c.size_arg = 1;
+    add("secret.duplicate", c);
+  }
   {
     Contract c = constant_contract();
-    mutate(c, 0, -2, MutationSpec::Kind::Reset);
+    mutate(c, 0, -2, MutationSpec::Kind::Reset, true, 1, true);
     add("memory.secure_zero", c);
     add("secret.zero", c);
   }
   {
     Contract c = constant_contract();
-    mutate(c, 0, -2, MutationSpec::Kind::Invalidate);
+    mutate(c, 0, -2, MutationSpec::Kind::Invalidate, true);
     add("memory.secure_release", c);
     add("secret.release", c);
   }
@@ -1994,6 +2018,8 @@ Provenance join_overall_keep_fields(const Provenance& base,
                                     std::vector<std::pair<std::string, Provenance>> fields) {
   Provenance out = join_provenance(without_fields(base), without_fields(added));
   out.fields = std::move(fields);
+  // Writing into a known secure allocation must not erase its tracked size.
+  out.secure_allocation_bytes = base.secure_allocation_bytes;
   if (base.closure) out.closure = base.closure;
   if (base.function_reference) {
     out.function_reference = base.function_reference;
@@ -2716,8 +2742,8 @@ struct ProvenanceEngine::Impl::Analyzer {
                       const Provenance& receiver,
                       const std::vector<AliasRef>& explicit_lvalues,
                       const AliasRef& receiver_lvalue, State& s,
-                      const Provenance& appended,
-                      bool has_appended);
+                      const Provenance& appended, bool has_appended,
+                      const std::optional<std::uint64_t>& full_count);
   Provenance call_user(const CallExpr& call, const FunctionDecl* callee,
                        const std::string& callee_symbol,
                        std::vector<Provenance>& actuals,
@@ -3931,9 +3957,20 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
     case Contract::ResultKind::SecretStorageAcquire: {
       // A fresh allocation is its own storage: every alias of the returned
       // pointer names this pointee, and no other allocation shares it.
-      const int pid = allocate_fresh_pointee(
-          mark_secret_value(Provenance::constant("secure storage")));
+      std::optional<std::uint64_t> secure_bytes;
+      if (contract.size_arg >= 0 &&
+          static_cast<std::size_t>(contract.size_arg) < call.arguments().size()) {
+        long long count = 0;
+        if (constant_int(*call.arguments()[contract.size_arg], count) &&
+            count > 0) {
+          secure_bytes = static_cast<std::uint64_t>(count);
+        }
+      }
+      Provenance seed = mark_secret_value(Provenance::constant("secure storage"));
+      seed.secure_allocation_bytes = secure_bytes;
+      const int pid = allocate_fresh_pointee(std::move(seed));
       result = mark_secret_value(Provenance::constant("secure allocation"));
+      result.secure_allocation_bytes = secure_bytes;
       result.targets.push_back(pid);
       break;
     }
@@ -3941,6 +3978,15 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
       // Explicit duplication is the only sanctioned copy of owned secret
       // storage. The copy is a separate fresh secret pointee; the source
       // remains classified and unchanged.
+      std::optional<std::uint64_t> secure_bytes;
+      if (contract.size_arg >= 0 &&
+          static_cast<std::size_t>(contract.size_arg) < call.arguments().size()) {
+        long long count = 0;
+        if (constant_int(*call.arguments()[contract.size_arg], count) &&
+            count > 0) {
+          secure_bytes = static_cast<std::uint64_t>(count);
+        }
+      }
       Provenance source_value;
       auto pointee = find_field(arg_prov(0), "pointee");
       if (pointee) {
@@ -3955,9 +4001,13 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
       } else {
         source_value = transform_value(arg_prov(0), "secure source");
       }
+      // The destination may be a bounded prefix of the source; track the
+      // destination's own requested size, never the source allocation size.
+      source_value.secure_allocation_bytes = secure_bytes;
       const int pid =
           allocate_fresh_pointee(mark_secret_value(std::move(source_value)));
       result = mark_secret_value(Provenance::constant("secure duplication"));
+      result.secure_allocation_bytes = secure_bytes;
       result.targets.push_back(pid);
       break;
     }
@@ -4107,10 +4157,20 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
                static_cast<std::size_t>(value_index) < explicit_args.size()) {
       appended = explicit_args[static_cast<std::size_t>(value_index)];
     }
+    std::optional<std::uint64_t> full_count;
+    if (mutation.count_arg >= 0) {
+      const std::size_t index = static_cast<std::size_t>(mutation.count_arg);
+      if (index < call.arguments().size()) {
+        long long count = 0;
+        if (constant_int(*call.arguments()[index], count) && count > 0) {
+          full_count = static_cast<std::uint64_t>(count);
+        }
+      }
+    }
     apply_mutation(mutation, mutation.target,
                    mutation.target == kReceiverArg, explicit_args, receiver,
                    explicit_lvalues, receiver_lvalue, s, appended,
-                   has_appended);
+                   has_appended, full_count);
   }
   return result;
 }
@@ -4120,13 +4180,13 @@ void ProvenanceEngine::Impl::Analyzer::apply_mutation(
     const std::vector<Provenance>& explicit_args, const Provenance& receiver,
     const std::vector<AliasRef>& explicit_lvalues,
     const AliasRef& receiver_lvalue, State& s, const Provenance& appended,
-    bool has_appended) {
+    bool has_appended, const std::optional<std::uint64_t>& full_count) {
   AliasRef lv;
   if (receiver_target) {
     if (!receiver.targets.empty()) {
       lv.storages = receiver.targets;
       lv.valid = true;
-    } else if (receiver_lvalue.valid) {
+    } else if (!mutation.pointee_target && receiver_lvalue.valid) {
       lv = receiver_lvalue;
     }
   } else if (target_expr >= 0 &&
@@ -4135,7 +4195,10 @@ void ProvenanceEngine::Impl::Analyzer::apply_mutation(
     if (!explicit_args[index].targets.empty()) {
       lv.storages = explicit_args[index].targets;
       lv.valid = true;
-    } else if (explicit_lvalues[index].valid) {
+    } else if (!mutation.pointee_target && explicit_lvalues[index].valid) {
+      // Direct container/value mutations (for example list.list_clear) reset
+      // the argument binding itself. Pointee operations must never rewrite
+      // the pointer variable slot when their tracked pointee is unknown.
       lv = explicit_lvalues[index];
     }
   }
@@ -4143,7 +4206,28 @@ void ProvenanceEngine::Impl::Analyzer::apply_mutation(
   Provenance old = read_lvalue(lv, s);
   Provenance updated = old;
   if (mutation.kind == MutationSpec::Kind::Reset) {
-    updated = Provenance::constant("cleared");
+    if (mutation.require_full_count) {
+      std::optional<std::uint64_t> tracked = old.secure_allocation_bytes;
+      if (!tracked) {
+        if (receiver_target) {
+          tracked = receiver.secure_allocation_bytes;
+        } else if (target_expr >= 0 &&
+                   static_cast<std::size_t>(target_expr) <
+                       explicit_args.size()) {
+          tracked =
+              explicit_args[static_cast<std::size_t>(target_expr)]
+                  .secure_allocation_bytes;
+        }
+      }
+      // A partial, zero-length, oversized or non-literal clear cannot prove
+      // that the whole classified allocation was erased. Preserve the prior
+      // provenance and Origin::Secret instead of declassifying it.
+      if (!tracked || !full_count || *full_count != *tracked) return;
+      updated = Provenance::constant("cleared");
+      updated.secure_allocation_bytes = tracked;
+    } else {
+      updated = Provenance::constant("cleared");
+    }
   } else if (mutation.kind == MutationSpec::Kind::Invalidate) {
     updated = Provenance::constant("released");
   } else if (has_appended) {
@@ -4177,6 +4261,28 @@ Provenance ProvenanceEngine::Impl::Analyzer::instantiate_provenance(
     } else {
       out.trace = append_trace(actual_trace, formal.trace);
     }
+  }
+  // Propagate a known allocation byte size through parameter-dependent
+  // summaries only when every contributing actual agrees on it.
+  if (!out.secure_allocation_bytes && formal.origin_deps != 0) {
+    bool any_contributor = false;
+    bool all_known = true;
+    std::optional<std::uint64_t> joined_size;
+    for (std::size_t i = 0; i < 64; ++i) {
+      if ((formal.origin_deps & (1ULL << i)) == 0) continue;
+      if (i >= actuals.size() || !actuals[i].secure_allocation_bytes) {
+        all_known = false;
+        break;
+      }
+      if (!any_contributor) {
+        joined_size = actuals[i].secure_allocation_bytes;
+        any_contributor = true;
+      } else if (*joined_size != *actuals[i].secure_allocation_bytes) {
+        all_known = false;
+        break;
+      }
+    }
+    if (all_known && any_contributor) out.secure_allocation_bytes = joined_size;
   }
   if (formal.trust.kind == TrustFormula::Kind::Params) {
     TrustFormula trust = TrustFormula::always();
@@ -4447,6 +4553,9 @@ void ProvenanceEngine::Impl::Analyzer::apply_summary_effects(
       // the actual addresses no tracked pointee.
       Provenance effect = instantiate_provenance(
           summary.pointee_effects[i], actuals, summary.symbol, &fresh);
+      if (!effect.secure_allocation_bytes && i < actuals.size()) {
+        effect.secure_allocation_bytes = actuals[i].secure_allocation_bytes;
+      }
       std::vector<int> targets;
       if (i < actuals.size()) targets = actuals[i].targets;
       if (targets.empty() && i < actual_targets.size()) {

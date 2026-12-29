@@ -1,0 +1,11 @@
+import secret;
+
+int function main() {
+    var first = acquire<byte>(8u64);
+    first[0] = 65 as byte;
+    var count = 8u64;
+    zero<byte>(first, count);
+    print(first[0] as int);
+    release<byte>(first);
+    return 0;
+}

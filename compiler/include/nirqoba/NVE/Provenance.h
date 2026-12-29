@@ -27,6 +27,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -175,6 +176,10 @@ struct Provenance {
   std::string trace;
   // Concrete variable slots this value can point at (address-of/pointers).
   std::vector<int> targets;
+  // Literal byte size of the secure allocation named by this pointer/pointee
+  // when known from memory.secure_allocate/secret.acquire/secret.duplicate.
+  // Analysis-only: nothing here is emitted into TIR, MLIR or LLVM.
+  std::optional<std::uint64_t> secure_allocation_bytes;
   // Field-sensitive members of an aggregate value.
   std::vector<std::pair<std::string, Provenance>> fields;
   // Present when the value is a closure or first-class function reference.
