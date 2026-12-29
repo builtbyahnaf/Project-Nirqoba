@@ -1,0 +1,35 @@
+@capability("fs.write")
+module main;
+
+import capability;
+import fs;
+import path;
+import result;
+
+int function main() {
+    if (!runtime_supported()) {
+        print("unsupported");
+        return 2;
+    }
+    let result.Result<string_owned, int> tmp = create_temp_dir("nrqcapsugar-");
+    switch (tmp) {
+        case Result.Ok(string_owned dir): {
+            let string_owned p = join(dir, "sugar.txt");
+            var Capability tok = acquire("fs.write");
+            let RuntimeCapability authority = capability.use runtime(tok, "fs.write_text", p);
+            print(status(authority));
+            let result.Result<bool, int> wr = write_text_runtime(authority, p, "from-sugar");
+            switch (wr) {
+                case Result.Ok(bool ok): { print("write_ok"); }
+                case Result.Err(int code): { print(code); }
+            }
+            print(release(authority));
+            return 0;
+        }
+        case Result.Err(int code): {
+            print("tmp_err");
+            print(code);
+            return 1;
+        }
+    }
+}
