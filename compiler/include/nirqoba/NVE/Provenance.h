@@ -34,6 +34,7 @@
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Frontend/Ast.h"
+#include "nirqoba/NVE/CapabilityRuntime.h"
 #include "nirqoba/NVE/Policy.h"
 
 namespace nirq {
@@ -256,6 +257,16 @@ class ProvenanceEngine {
   void run(std::vector<Program*> programs);
 
   void set_policy(NvePolicy policy);
+
+  // Deployment selection for explicit runtime capability enforcement. The
+  // default optional policy keeps static-only protected operations free of
+  // runtime checks. When require is selected, every protected catalog
+  // operation must be runtime-mediated and FFI crossings are rejected. The
+  // target availability flag makes inline runtime calls and required policy
+  // fail closed on targets without a qualified runtime implementation.
+  void set_capability_runtime(CapabilityRuntimePolicy policy,
+                              bool target_available,
+                              const std::string& target_name);
 
   std::size_t functions_analyzed() const;
   std::size_t summaries_computed() const;
