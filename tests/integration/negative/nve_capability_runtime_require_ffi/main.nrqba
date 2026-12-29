@@ -1,0 +1,11 @@
+module main;
+
+extern "C" __cdecl int32 function native_probe(int32 x);
+
+int32 function direct(int32 x) {
+    return native_probe(x);
+}
+
+int32 function main() {
+    return direct(0 as int32);
+}

@@ -1,0 +1,14 @@
+{
+  "mode": "check",
+  "args": [
+    "--capability-runtime=require",
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3072",
+  "expect_stderr_contains": [
+    "error[NRQ3072]",
+    "protected operation 'env.exists' requires capability [env.read]",
+    "capability runtime mode 'require' fails closed"
+  ]
+}

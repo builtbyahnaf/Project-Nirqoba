@@ -1,0 +1,15 @@
+{
+  "mode": "check",
+  "args": [
+    "--target-profile=explicit",
+    "--target",
+    "x86_64-unknown-linux-gnu"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3073",
+  "expect_stderr_contains": [
+    "error[NRQ3073]",
+    "capability.bind requires explicit runtime capability enforcement",
+    "only Windows x86_64 is qualified"
+  ]
+}

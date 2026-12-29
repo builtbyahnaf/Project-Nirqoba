@@ -1,0 +1,9 @@
+@capability("env.read")
+module main;
+
+import env;
+
+int function main() {
+    let bool present = exists("HOME");
+    return 0;
+}
