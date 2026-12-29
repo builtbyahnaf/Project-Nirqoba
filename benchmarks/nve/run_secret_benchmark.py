@@ -132,6 +132,62 @@ int function main() {{
 """
 
 
+def s3_lifecycle_source(mode, iterations):
+    lines = ["import secret;" if mode != "s3_ordinary_control" else "", ""]
+    if mode == "s3_ownership_transfer":
+        lines += [
+            "owned secure byte* function take_ownership(owned secure byte* storage) {",
+            "    return storage;",
+            "}",
+            "",
+        ]
+    lines += [
+        "int function main() {",
+        "    var int count = 0;",
+        "    var int i = 0;",
+        f"    while (i < {iterations}) {{",
+    ]
+    if mode == "s3_ordinary_control":
+        lines += [
+            "        var byte* p = memory.allocate<byte>(32);",
+            "        p[0] = 1 as byte;",
+            "        memory.deallocate(p);",
+        ]
+    else:
+        lines += [
+            "        var first = acquire<byte>(32u64);",
+            "        first[0] = 1 as byte;",
+        ]
+        if mode == "s3_stdlib_acquire_zero_release":
+            lines += [
+                "        zero<byte>(first, 32u64);",
+                "        release<byte>(first);",
+            ]
+        elif mode == "s3_stdlib_duplicate":
+            lines += [
+                "        var second = duplicate<byte>(first, 32u64);",
+                "        second[0] = 2 as byte;",
+                "        zero<byte>(second, 32u64);",
+                "        release<byte>(first);",
+                "        release<byte>(second);",
+            ]
+        else:
+            lines += [
+                "        var second = take_ownership(first);",
+                "        zero<byte>(second, 32u64);",
+                "        release<byte>(second);",
+            ]
+    lines += [
+        "        count = count + 1;",
+        "        i = i + 1;",
+        "    }",
+        "    print(count);",
+        "    return 0;",
+        "}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def allocation_source(mode, iterations):
     lines = ["int function main() {", "    var int sum = 0;", "    var int i = 0;"]
     lines.append(f"    while (i < {iterations}) {{")
@@ -300,10 +356,13 @@ def guard_call_sites(ir_text):
 
 
 def secure_runtime_calls(ir_text):
+    def count_calls(symbol):
+        return len(re.findall(r"\bcall\b[^\n]*@" + re.escape(symbol) + r"\(", ir_text))
+
     return {
-        "nrq_memory_secure_allocate": ir_text.count("call ptr @nrq_memory_secure_allocate("),
-        "nrq_memory_secure_zero": ir_text.count("call void @nrq_memory_secure_zero("),
-        "nrq_memory_secure_release": ir_text.count("call void @nrq_memory_secure_release("),
+        "nrq_memory_secure_allocate": count_calls("nrq_memory_secure_allocate"),
+        "nrq_memory_secure_zero": count_calls("nrq_memory_secure_zero"),
+        "nrq_memory_secure_release": count_calls("nrq_memory_secure_release"),
     }
 
 
@@ -323,7 +382,7 @@ def emit_ir(compiler, source_path, out_dir, optimization_args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", default="build/msvc-dev/bin/nirqoba.exe")
-    parser.add_argument("--output", default="benchmarks/nve/results-secret-1.197-beta.json")
+    parser.add_argument("--output", default="benchmarks/nve/results-secret-1.242-beta.json")
     parser.add_argument("--compile-runs", type=int, default=5)
     parser.add_argument("--runtime-runs", type=int, default=7)
     parser.add_argument("--alloc-iterations", type=int, default=DEFAULT_ALLOC_ITERATIONS)
@@ -338,7 +397,7 @@ def main():
     module_args = ["--module-path", str(std_dir)] if std_dir.exists() else []
 
     results = {
-        "milestone": "NVE Phase 8.2 secret handling (1.197-beta)",
+        "milestone": "NVE S3 secret ownership, lifecycle and secure memory (1.242-beta)",
         "platform": f"{platform.system()} {platform.machine()} ({platform.platform()})",
         "compiler": str(compiler),
         "compiler_version": compiler_version(compiler),
@@ -368,7 +427,10 @@ def main():
                 "the runtime_enforced_guard workload measures the existing Phase 8.1 "
                 "NVE bounds guard as a control. secure_release zeroes the tracked "
                 "allocation before deallocation; the zeroization workload performs one "
-                "additional explicit secure_zero pass."
+                "additional explicit secure_zero pass. The S3 workloads compile under "
+                "--nve-policy=enforce and use stdlib secret.acquire/zero/release, "
+                "secret.duplicate, and an owned secure-pointer transfer against an "
+                "ordinary memory.allocate/deallocate control."
             ),
         },
         "compile_workloads": {},
@@ -446,6 +508,14 @@ def main():
             "sensitive_alloc_cleanup": allocation_source(
                 "sensitive_alloc_cleanup", args.alloc_iterations),
             "zeroization": allocation_source("zeroization", args.alloc_iterations),
+            "s3_stdlib_acquire_zero_release": s3_lifecycle_source(
+                "s3_stdlib_acquire_zero_release", args.alloc_iterations),
+            "s3_stdlib_duplicate": s3_lifecycle_source(
+                "s3_stdlib_duplicate", args.alloc_iterations),
+            "s3_ownership_transfer": s3_lifecycle_source(
+                "s3_ownership_transfer", args.alloc_iterations),
+            "s3_ordinary_control": s3_lifecycle_source(
+                "s3_ordinary_control", args.alloc_iterations),
         }
         expected_stdout = {
             "statically_proven_guard": f"{30 * args.guard_iterations}\n".encode(),
@@ -453,6 +523,10 @@ def main():
             "ordinary_alloc_release": f"{args.alloc_iterations}\n".encode(),
             "sensitive_alloc_cleanup": f"{args.alloc_iterations}\n".encode(),
             "zeroization": f"{args.alloc_iterations}\n".encode(),
+            "s3_stdlib_acquire_zero_release": f"{args.alloc_iterations}\n".encode(),
+            "s3_stdlib_duplicate": f"{args.alloc_iterations}\n".encode(),
+            "s3_ownership_transfer": f"{args.alloc_iterations}\n".encode(),
+            "s3_ordinary_control": f"{args.alloc_iterations}\n".encode(),
         }
         for name, source in runtime_programs.items():
             source_path = temp_root / f"{name}.nrqba"
@@ -461,14 +535,15 @@ def main():
                 "source_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
                 "modes": {},
             }
-            if name in ("statically_proven_guard",):
+            enforce_workload = name == "statically_proven_guard" or name.startswith("s3_")
+            if enforce_workload:
                 entry["nve_policy"] = "enforce"
             elif name == "runtime_enforced_guard":
                 entry["nve_policy"] = "default"
             for mode_name, opt_args in OPTIMIZATION_MODES.items():
                 out_dir = temp_root / f"runtime-{name}-{mode_name}"
                 out_dir.mkdir()
-                policy_args = ["--nve-policy=enforce"] if name == "statically_proven_guard" else []
+                policy_args = ["--nve-policy=enforce"] if enforce_workload else []
                 command = (
                     ["build", str(source_path), "--out-dir", str(out_dir)]
                     + module_args + policy_args + opt_args
@@ -545,6 +620,34 @@ def main():
                 ),
             }
         results["zeroization_cost"] = zero_cost
+
+        s3_control = results["runtime_workloads"]["s3_ordinary_control"]
+        s3_workloads = [
+            "s3_stdlib_acquire_zero_release",
+            "s3_stdlib_duplicate",
+            "s3_ownership_transfer",
+        ]
+        s3_cost = {}
+        for mode_name in OPTIMIZATION_MODES:
+            control = s3_control["modes"][mode_name]
+            entry = {"ordinary_control_ns_per_iteration": control["ns_per_iteration"]}
+            for name in s3_workloads:
+                workload = results["runtime_workloads"][name]["modes"][mode_name]
+                calls = workload["secure_runtime_calls"]
+                if name == "s3_stdlib_duplicate":
+                    ir_ok = (calls["nrq_memory_secure_allocate"] >= 2
+                             and calls["nrq_memory_secure_zero"] >= 1
+                             and calls["nrq_memory_secure_release"] >= 2)
+                else:
+                    ir_ok = (calls["nrq_memory_secure_allocate"] >= 1
+                             and calls["nrq_memory_secure_zero"] >= 1
+                             and calls["nrq_memory_secure_release"] >= 1)
+                entry[name + "_ns_per_iteration"] = workload["ns_per_iteration"]
+                entry[name + "_vs_control_delta_ns"] = round(
+                    workload["ns_per_iteration"] - control["ns_per_iteration"], 3)
+                entry[name + "_survives_ir"] = ir_ok
+            s3_cost[mode_name] = entry
+        results["s3_lifecycle_cost"] = s3_cost
 
         output = Path(args.output)
         output.parent.mkdir(parents=True, exist_ok=True)
