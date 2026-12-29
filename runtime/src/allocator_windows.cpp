@@ -1737,6 +1737,7 @@ struct AllocationOwner {
   size_t alignment;
   bool operation_in_flight = false;
   bool shared = false;
+  bool secure = false;
 };
 
 // The explicit-allocation registry is split by pointer. Every allocation and
@@ -1942,14 +1943,19 @@ bool erase_arena_allocations_locked(Allocator* allocator,
     locks[index] = std::unique_lock<std::mutex>(allocation_shards[index].mutex);
   bool in_flight = false;
   bool owns_shared = false;
+  bool owns_secure = false;
   for (const AllocationShard& shard : allocation_shards) {
     shard.allocations.for_each([&](const auto& entry) {
       if (entry.owner.allocator != allocator) return;
       if (entry.owner.operation_in_flight) in_flight = true;
       if (entry.owner.shared) owns_shared = true;
+      if (entry.owner.secure) owns_secure = true;
     });
   }
-  if (in_flight || owns_shared) return false;
+  // Secure storage is zeroed per allocation before its record is erased. Bulk
+  // teardown visits no objects and clears no bytes, so a region that still
+  // owns a secure allocation is not reset or destroyed; release it first.
+  if (in_flight || owns_shared || owns_secure) return false;
   for (AllocationShard& shard : allocation_shards) {
     std::vector<void*> released;
     size_t bytes = 0;
@@ -2413,7 +2419,8 @@ static void release_operation_pin(Allocator* allocator) {
 }
 
 static void* allocate_with_allocator(Allocator* allocator, size_t bytes,
-                                     size_t alignment, bool pinned = true) {
+                                     size_t alignment, bool pinned = true,
+                                     bool secure = false) {
   void* pointer = nullptr;
   try {
     pointer = allocator->allocate_serialized(bytes, alignment);
@@ -2429,7 +2436,8 @@ static void* allocate_with_allocator(Allocator* allocator, size_t bytes,
   try {
     std::unique_lock<std::mutex> lock(shard.mutex);
     if (!claim_allocation_locked(
-            shard, lock, pointer, AllocationOwner{allocator, bytes, alignment}))
+            shard, lock, pointer,
+            AllocationOwner{allocator, bytes, alignment, false, false, secure}))
       nrq_runtime_fatal("allocator returned an address that is already live");
     record_allocation_profile(bytes);
   } catch (...) {
@@ -2445,7 +2453,7 @@ static bool increment_operation_pin_locked(Allocator* allocator) {
   return allocator && allocator->try_pin_operation();
 }
 
-void* nrq_memory_allocate(size_t bytes, size_t alignment) {
+static void* allocate_memory(size_t bytes, size_t alignment, bool secure) {
   // The cache is only valid for the process default general allocator. A
   // thread-selected allocator and a process default override must both keep
   // their normal registry and pinning path. Read the thread selection and the
@@ -2462,7 +2470,8 @@ void* nrq_memory_allocate(size_t bytes, size_t alignment) {
         std::unique_lock<std::mutex> lock(shard.mutex);
         if (!claim_allocation_locked(
                 shard, lock, cached,
-                AllocationOwner{&default_allocator, bytes, alignment}))
+                AllocationOwner{&default_allocator, bytes, alignment, false,
+                                false, secure}))
           nrq_runtime_fatal("allocator cache returned an already-live address");
         record_allocation_profile(bytes);
         return cached;
@@ -2474,7 +2483,8 @@ void* nrq_memory_allocate(size_t bytes, size_t alignment) {
     // The process-default general allocator has static lifetime, so a normal
     // allocation needs neither the registry mutex nor an operation pin. Large
     // blocks bypass the cache but still take this lock-free path.
-    return allocate_with_allocator(&default_allocator, bytes, alignment, false);
+    return allocate_with_allocator(&default_allocator, bytes, alignment, false,
+                                   secure);
   }
 
   Allocator* allocator = nullptr;
@@ -2483,7 +2493,11 @@ void* nrq_memory_allocate(size_t bytes, size_t alignment) {
     allocator = active_allocator();
     if (!increment_operation_pin_locked(allocator)) return nullptr;
   }
-  return allocate_with_allocator(allocator, bytes, alignment);
+  return allocate_with_allocator(allocator, bytes, alignment, true, secure);
+}
+
+void* nrq_memory_allocate(size_t bytes, size_t alignment) {
+  return allocate_memory(bytes, alignment, false);
 }
 
 void* nrq_memory_allocate_array(size_t count, size_t element_size,
@@ -2822,6 +2836,8 @@ void nrq_memory_deallocate_checked(void* pointer) {
       nrq_runtime_fatal("memory.deallocate received an invalid or already freed pointer");
     if (found->owner.shared)
       nrq_runtime_fatal("shared allocations must be released with memory.shared_release");
+    if (found->owner.secure)
+      nrq_runtime_fatal("secure allocations must be released with memory.secure_release");
     if (found->owner.allocator == &default_allocator &&
         thread_default_allocation_cache.can_store(found->owner.bytes,
                                                   found->owner.alignment)) {
@@ -2927,6 +2943,8 @@ void* nrq_memory_reallocate(void* pointer, size_t bytes) {
           "memory.reallocate received an invalid or already freed pointer");
     if (found->owner.shared)
       nrq_runtime_fatal("shared allocations cannot be resized");
+    if (found->owner.secure)
+      nrq_runtime_fatal("secure allocations cannot be resized");
     allocator = found->owner.allocator;
     old_bytes = found->owner.bytes;
     alignment = found->owner.alignment;
@@ -3196,13 +3214,45 @@ uint64_t nrq_memory_profiler_get_gc_live_objects(void) {
 }
 
 void* nrq_memory_secure_allocate(size_t bytes, size_t alignment) {
-  void* pointer = nrq_memory_allocate(bytes, alignment);
+  void* pointer = allocate_memory(bytes, alignment, true);
   if (pointer && bytes != 0) SecureZeroMemory(pointer, bytes);
   return pointer;
 }
 
 void nrq_memory_secure_zero(void* pointer, size_t bytes) {
-  if (pointer && bytes != 0) SecureZeroMemory(pointer, bytes);
+  if (!pointer)
+    nrq_runtime_fatal("memory.secure_zero received a null pointer");
+  const uintptr_t base = reinterpret_cast<uintptr_t>(pointer);
+  if (bytes > std::numeric_limits<uintptr_t>::max() - base)
+    nrq_runtime_fatal("memory.secure_zero byte range overflows address space");
+  AllocationShard& shard = shard_for(pointer);
+  {
+    std::lock_guard<std::mutex> lock(shard.mutex);
+    auto* found = shard.allocations.find(pointer);
+    if (!found)
+      nrq_runtime_fatal("memory.secure_zero received an invalid or already freed pointer");
+    if (found->owner.shared)
+      nrq_runtime_fatal("shared allocations cannot be cleared with memory.secure_zero");
+    if (!found->owner.secure)
+      nrq_runtime_fatal("memory.secure_zero requires a secure allocation");
+    if (found->owner.operation_in_flight)
+      nrq_runtime_fatal("memory.secure_zero raced with another operation on the same pointer");
+    if (bytes > found->owner.bytes)
+      nrq_runtime_fatal("memory.secure_zero byte count exceeds allocation size");
+    if (bytes == 0) return;
+    found->owner.operation_in_flight = true;
+  }
+
+  SecureZeroMemory(pointer, bytes);
+
+  {
+    std::lock_guard<std::mutex> lock(shard.mutex);
+    auto* found = shard.allocations.find(pointer);
+    if (!found || !found->owner.operation_in_flight)
+      nrq_runtime_fatal("allocator ownership changed during secure zero");
+    found->owner.operation_in_flight = false;
+    shard.changed.notify_all();
+  }
 }
 
 void nrq_memory_secure_release(void* pointer) {
@@ -3219,6 +3269,8 @@ void nrq_memory_secure_release(void* pointer) {
       nrq_runtime_fatal("memory.secure_release received an invalid pointer");
     if (found->owner.shared)
       nrq_runtime_fatal("shared allocations must be released with memory.shared_release");
+    if (!found->owner.secure)
+      nrq_runtime_fatal("memory.secure_release requires a secure allocation");
     if (found->owner.operation_in_flight)
       nrq_runtime_fatal("memory.secure_release raced with another operation on the same pointer");
     allocator = found->owner.allocator;

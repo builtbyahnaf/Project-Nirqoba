@@ -215,6 +215,62 @@ void recycled_address_deallocate(void* context, void* pointer, size_t,
   }
 }
 
+void fatal_secure_zero_interior() {
+  auto* secret = static_cast<unsigned char*>(nrq_memory_secure_allocate(32, 16));
+  nrq_memory_secure_zero(secret + 1, 1);
+}
+
+void fatal_secure_zero_oversized() {
+  void* secret = nrq_memory_secure_allocate(32, 16);
+  nrq_memory_secure_zero(secret, 33);
+}
+
+void fatal_secure_zero_overflow() {
+  void* secret = nrq_memory_secure_allocate(32, 16);
+  nrq_memory_secure_zero(secret, SIZE_MAX);
+}
+
+void fatal_secure_zero_non_secure() {
+  void* plain = nrq_memory_allocate(32, 16);
+  nrq_memory_secure_zero(plain, 32);
+}
+
+void fatal_secure_zero_shared() {
+  void* shared = nrq_memory_shared_allocate(32, 16);
+  nrq_memory_secure_zero(shared, 32);
+}
+
+void fatal_deallocate_secure() {
+  void* secret = nrq_memory_secure_allocate(32, 16);
+  nrq_memory_deallocate_checked(secret);
+}
+
+void fatal_reallocate_secure() {
+  void* secret = nrq_memory_secure_allocate(32, 16);
+  (void)nrq_memory_reallocate(secret, 64);
+}
+
+void fatal_reallocate_secure_zero_bytes() {
+  void* secret = nrq_memory_secure_allocate(32, 16);
+  (void)nrq_memory_reallocate(secret, 0);
+}
+
+void fatal_secure_release_non_secure() {
+  void* plain = nrq_memory_allocate(32, 16);
+  nrq_memory_secure_release(plain);
+}
+
+void fatal_secure_release_shared() {
+  void* shared = nrq_memory_shared_allocate(32, 16);
+  nrq_memory_secure_release(shared);
+}
+
+void fatal_secure_release_double() {
+  void* secret = nrq_memory_secure_allocate(32, 16);
+  nrq_memory_secure_release(secret);
+  nrq_memory_secure_release(secret);
+}
+
 }  // namespace
 
 TEST(AllocatorTest, StrategiesHonorAlignmentAndLifecycle) {
@@ -387,7 +443,9 @@ TEST(AllocatorTest, SecureReleaseDoesNotHoldTheGlobalAllocatorRegistryLock) {
       &state, blocking_deallocate_allocate, blocking_deallocate_wait, nullptr};
   void* allocator = nrq_allocator_create_custom(&callbacks);
   ASSERT_NE(allocator, nullptr);
-  void* pointer = nrq_memory_allocate_from(allocator, 128, 64);
+  void* previous = nrq_memory_use_allocator(allocator);
+  void* pointer = nrq_memory_secure_allocate(128, 64);
+  ASSERT_EQ(nrq_memory_use_allocator(previous), allocator);
   ASSERT_NE(pointer, nullptr);
   std::memset(pointer, 0xA5, 128);
   std::thread worker([&] { nrq_memory_secure_release(pointer); });
@@ -871,6 +929,46 @@ TEST(AllocatorTest, SecureBuffersAreZeroedAndProfilerTracksLifetime) {
   ASSERT_EQ(profile.allocations, uint64_t{1});
   ASSERT_EQ(profile.deallocations, uint64_t{1});
   nrq_memory_profiler_stop();
+}
+
+TEST(AllocatorTest, SecureZeroSupportsZeroAndPartialPrefixRanges) {
+  auto* secret = static_cast<unsigned char*>(nrq_memory_secure_allocate(32, 16));
+  ASSERT_NE(secret, nullptr);
+  for (size_t index = 0; index < 32; ++index)
+    ASSERT_EQ(secret[index], static_cast<unsigned char>(0));
+  std::memset(secret, 0xA5, 32);
+  nrq_memory_secure_zero(secret, 0);
+  for (size_t index = 0; index < 32; ++index)
+    ASSERT_EQ(secret[index], static_cast<unsigned char>(0xA5));
+  nrq_memory_secure_zero(secret, 12);
+  for (size_t index = 0; index < 12; ++index)
+    ASSERT_EQ(secret[index], static_cast<unsigned char>(0));
+  for (size_t index = 12; index < 32; ++index)
+    ASSERT_EQ(secret[index], static_cast<unsigned char>(0xA5));
+  nrq_memory_secure_zero(secret, 32);
+  for (size_t index = 0; index < 32; ++index)
+    ASSERT_EQ(secret[index], static_cast<unsigned char>(0));
+  nrq_memory_secure_release(secret);
+  nrq_memory_secure_release(nullptr);
+}
+
+TEST(AllocatorTest, SecureZeroRejectsNullInvalidAndOverflowRanges) {
+  EXPECT_FATAL(nrq_memory_secure_zero(nullptr, 0));
+  EXPECT_FATAL(nrq_memory_secure_zero(nullptr, 16));
+  EXPECT_FATAL(fatal_secure_zero_interior());
+  EXPECT_FATAL(fatal_secure_zero_oversized());
+  EXPECT_FATAL(fatal_secure_zero_overflow());
+  EXPECT_FATAL(fatal_secure_zero_non_secure());
+  EXPECT_FATAL(fatal_secure_zero_shared());
+}
+
+TEST(AllocatorTest, SecureLifecycleRejectsCrossApiMisuse) {
+  EXPECT_FATAL(fatal_deallocate_secure());
+  EXPECT_FATAL(fatal_reallocate_secure());
+  EXPECT_FATAL(fatal_reallocate_secure_zero_bytes());
+  EXPECT_FATAL(fatal_secure_release_non_secure());
+  EXPECT_FATAL(fatal_secure_release_shared());
+  EXPECT_FATAL(fatal_secure_release_double());
 }
 
 TEST(AllocatorTest, NaturalAndOverAlignedDefaultAllocationsKeepTheirContract) {
@@ -1491,6 +1589,27 @@ TEST(AllocatorTest, ArenaResetRefusesWhileASharedAllocationIsLive) {
   ASSERT_EQ(nrq_arena_reset(arena), int32_t{1});
 
   nrq_memory_set_default_allocator(previous);
+  ASSERT_EQ(nrq_arena_destroy(arena), int32_t{1});
+}
+
+TEST(AllocatorTest, ArenaResetRefusesWhileASecureAllocationIsLive) {
+  void* arena = nrq_allocator_create(NRQ_ALLOCATOR_ARENA, 64 * 1024);
+  ASSERT_NE(arena, nullptr);
+  void* previous = nrq_memory_set_default_allocator(arena);
+  auto* secret = static_cast<unsigned char*>(nrq_memory_secure_allocate(16, 8));
+  ASSERT_NE(secret, nullptr);
+  std::memset(secret, 0x5A, 16);
+
+  // Bulk teardown clears no bytes, so it must refuse instead of silently
+  // dropping the record and returning the region to the arena.
+  ASSERT_EQ(nrq_arena_reset(arena), int32_t{0});
+  ASSERT_EQ(nrq_arena_destroy(arena), int32_t{0});
+  for (size_t index = 0; index < 16; ++index)
+    ASSERT_EQ(secret[index], static_cast<unsigned char>(0x5A));
+
+  nrq_memory_secure_release(secret);
+  nrq_memory_set_default_allocator(previous);
+  ASSERT_EQ(nrq_arena_reset(arena), int32_t{1});
   ASSERT_EQ(nrq_arena_destroy(arena), int32_t{1});
 }
 
