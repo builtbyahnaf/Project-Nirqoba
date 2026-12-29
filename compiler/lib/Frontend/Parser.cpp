@@ -8039,9 +8039,11 @@ ExprPtr Parser::parse_primary() {
         advance();  // '('
         vector<ExprPtr> arguments = parse_argument_list();
         expect(TokenKind::RParen, "to close 'capability.use runtime(...)'");
-        arguments.push_back(make_unique<UnaryExpr>(
-            token.location, UnaryOp::Negate,
-            make_unique<IntegerLiteralExpr>(token.location, 1, "int64")));
+        if (arguments.size() == 3) {
+          arguments.push_back(make_unique<UnaryExpr>(
+              token.location, UnaryOp::Negate,
+              make_unique<IntegerLiteralExpr>(token.location, 1, "int64")));
+        }
         auto desugared = make_unique<CallExpr>(
             token.location, "capability.use_runtime", move(arguments));
         desugared->set_synthesized();
