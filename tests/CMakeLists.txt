@@ -177,3 +177,35 @@ add_test(
 )
 
 set_tests_properties(nirqoba_unit_tests PROPERTIES TIMEOUT 120)
+
+# Explicit runtime capability behavior tests (S2). Kept in a separate
+# executable because the runtime reads NIRQOBA_NVE_CAPABILITIES once per
+# process and this binary sets its deployment capability snapshot in a static
+# initializer before main. Runtime enforcement is currently qualified only on
+# Windows x86_64.
+if(WIN32)
+  add_executable(nirqoba_capability_runtime_test
+    support/unit_test_main.cpp
+    unit/capability_runtime_behavior_test.cpp
+  )
+  set_property(TARGET nirqoba_capability_runtime_test PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_capability_runtime_test PROPERTY CXX_STANDARD_REQUIRED ON)
+  nirqoba_set_target_warnings(nirqoba_capability_runtime_test)
+  target_include_directories(nirqoba_capability_runtime_test
+    PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/support"
+  )
+  if(MSVC)
+    target_link_options(nirqoba_capability_runtime_test PRIVATE "/STACK:33554432")
+  endif()
+  target_link_libraries(nirqoba_capability_runtime_test
+    PRIVATE
+      nirqoba_runtime_debug
+  )
+  add_test(
+    NAME nirqoba_capability_runtime_test
+    COMMAND nirqoba_capability_runtime_test
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+  )
+  set_tests_properties(nirqoba_capability_runtime_test PROPERTIES TIMEOUT 120)
+endif()
