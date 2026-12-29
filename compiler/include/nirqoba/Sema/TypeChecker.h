@@ -11,6 +11,7 @@
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Frontend/Ast.h"
+#include "nirqoba/NVE/CapabilityRuntime.h"
 #include "nirqoba/NVE/FfiTrust.h"
 #include "nirqoba/NVE/Policy.h"
 #include "nirqoba/Platform/TargetPlatform.h"
@@ -296,6 +297,12 @@ class TypeChecker {
   // verification clauses or adds runtime guards.
   void set_nve_policy(nve::NvePolicy policy) { nve_policy_ = policy; }
   const nve::NvePolicy& nve_policy() const { return nve_policy_; }
+  void set_capability_runtime_policy(nve::CapabilityRuntimePolicy policy) {
+    capability_runtime_policy_ = policy;
+  }
+  const nve::CapabilityRuntimePolicy& capability_runtime_policy() const {
+    return capability_runtime_policy_;
+  }
   void set_nve_trust_policy(nve::ffi::TrustPolicy policy) {
     nve_trust_policy_ = std::move(policy);
   }
@@ -944,6 +951,7 @@ class TypeChecker {
   TargetPlatform target_platform_ = default_target_platform();
   nve::NvePolicy nve_policy_;
   nve::ffi::TrustPolicy nve_trust_policy_;
+  nve::CapabilityRuntimePolicy capability_runtime_policy_;
   SymbolTable symbols_;
   Type current_return_type_;
   // Result types of the `attempt` expressions whose arms are being checked; a
