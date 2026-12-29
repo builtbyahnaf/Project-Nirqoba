@@ -261,7 +261,7 @@ explicit zero pass added 56.9/62.5 ns on this host. For the S3 workloads, the
 ordinary control measured 128.0/133.4 ns per iteration; stdlib
 acquire/zero/release measured 405.1/413.2 ns (+277.2/+279.8 ns);
 duplicate measured 618.4/694.6 ns (+490.5/+561.2 ns); and ownership transfer
-measured 420.4/422.0 ns (+273.1/+288.6 ns). All IR retention checks passed.
+measured 420.4/422.0 ns (+292.4/+288.6 ns). All IR retention checks passed.
 
 These are single-host relative measurements, not portable performance
 guarantees. They do not imply zero cost or universal erasure: copies, aliases,
