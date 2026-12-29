@@ -1,0 +1,15 @@
+import secret;
+
+int function main() {
+    var p = memory.secure_allocate<byte>(8);
+    if (p == nullptr) {
+        print("alloc-failed");
+        return 1;
+    }
+    p[0] = 65 as byte;
+    memory.secure_zero(p, 8);
+    print(require_public(declassify(p[0] as int)));
+    memory.secure_release(p);
+    print("released");
+    return 0;
+}
