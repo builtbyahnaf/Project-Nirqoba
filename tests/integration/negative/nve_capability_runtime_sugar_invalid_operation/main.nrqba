@@ -1,0 +1,11 @@
+@capability("fs.read")
+module main;
+
+import capability;
+
+int function main() {
+    var Capability tok = acquire("fs.read");
+    let RuntimeCapability bad = capability.use runtime(tok, "fs.read", "target.txt");
+    print(status(bad));
+    return 0;
+}
