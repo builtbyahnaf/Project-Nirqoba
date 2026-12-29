@@ -1,0 +1,55 @@
+@capability("env.read", "env.write")
+module main;
+
+import capability;
+import env;
+import result;
+
+int function main() {
+    if (!runtime_supported()) {
+        print("unsupported");
+        return 2;
+    }
+    let string name = "NRQ_CAP_RUNTIME_ATT";
+    switch (set(name, "delegated")) {
+        case Result.Ok(bool ok): { }
+        case Result.Err(int code): { print("prep_failed"); return 1; }
+    }
+
+    let RuntimeCapability parent = bind("env.var", name, -1 as int64);
+    print(status(parent));
+    let RuntimeCapability child = attenuate_runtime(parent, "env.var", name, 5000 as int64);
+    print(status(child));
+    let RuntimeCapability grandchild = attenuate_runtime(child, "env.var", name, 2500 as int64);
+    print(status(grandchild));
+    switch (var_runtime(grandchild, name)) {
+        case Result.Ok(string_owned value): { print(value); }
+        case Result.Err(int code): { print(code); }
+    }
+
+    // Wrong operation/resource attenuation yields no authority handle.
+    let RuntimeCapability wrong_op = attenuate_runtime(parent, "env.set", name, 100 as int64);
+    print(status(wrong_op));
+    let RuntimeCapability wrong_res = attenuate_runtime(parent, "env.var", "NRQ_CAP_RUNTIME_OTHER", 100 as int64);
+    print(status(wrong_res));
+
+    // Finite parent cannot be extended by a child.
+    let RuntimeCapability short_parent = bind("env.var", name, 100 as int64);
+    let RuntimeCapability extended = attenuate_runtime(short_parent, "env.var", name, 5000 as int64);
+    print(status(extended));
+    print(release(short_parent));
+
+    // Revoking the root revokes every attenuated descendant.
+    print(revoke_runtime(parent));
+    print(status(parent));
+    print(status(child));
+    print(status(grandchild));
+    switch (var_runtime(grandchild, name)) {
+        case Result.Ok(string_owned value): { print("unexpected"); }
+        case Result.Err(int code): { print(code); }
+    }
+    print(release(grandchild));
+    print(release(child));
+    print(release(parent));
+    return 0;
+}
