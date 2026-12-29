@@ -234,6 +234,18 @@ struct FunctionSummary {
   Provenance return_value;
   std::vector<Provenance> parameter_effects;
   std::vector<bool> has_parameter_effects;
+  // Effects that target what a pointer-like parameter points at rather than
+  // the argument slot itself (e.g. a callee clearing or releasing storage
+  // through its pointer parameter). The caller maps these onto the actual
+  // argument's pointee targets, which alias with the callee's view.
+  std::vector<Provenance> pointee_effects;
+  std::vector<bool> has_pointee_effects;
+  // Final contents of pointees the callee allocated itself (indices at or
+  // beyond the formal parameter pointees), addressed by index -
+  // parameter_count. A caller that receives such a pointee through the return
+  // value or an effect allocates its own storage seeded from this entry.
+  std::vector<Provenance> fresh_pointees;
+  std::size_t parameter_count = 0;
   std::vector<SinkObligation> obligations;
   std::vector<CapabilityDemand> capability_demands;
   std::size_t fixed_violations = 0;

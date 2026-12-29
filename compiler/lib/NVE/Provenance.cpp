@@ -652,7 +652,7 @@ struct SinkSpec {
 };
 
 struct MutationSpec {
-  enum class Kind { Append, Set, Reset };
+  enum class Kind { Append, Set, Reset, Invalidate };
   int target = 0;  // -1 receiver
   int value = -1;  // -1 receiver, -2 none
   Kind kind = Kind::Append;
@@ -670,6 +670,11 @@ struct Contract {
     SecretClassify,
     SecretDeclassify,
     SecretRequirePublic,
+    // Secure storage lifecycle: allocate a fresh secret-classified pointee and
+    // return a pointer naming it, or duplicate an existing secure pointee into
+    // a fresh one. The source of a duplication stays classified and unchanged.
+    SecretStorageAcquire,
+    SecretStorageDuplicate,
     // NVE Phase 8.3 capability token API.
     CapabilityAcquire,
     CapabilityUse,
@@ -963,6 +968,31 @@ std::unordered_map<std::string, Contract> build_contracts() {
   add("secret.require_public",
       secret_contract(Contract::ResultKind::SecretRequirePublic));
   add_constant("secret.redact");
+
+  // Secure storage lifecycle. The compiler builtins and the stdlib secret
+  // wrappers share one set of contracts so both spellings get the same
+  // storage tracking: an allocation produces a fresh secret-classified
+  // pointee and a pointer naming it, a zero clears that pointee to a constant
+  // non-secret state, a release invalidates it, and a duplication copies the
+  // source into a fresh secret pointee without touching the source.
+  add("memory.secure_allocate",
+      secret_contract(Contract::ResultKind::SecretStorageAcquire));
+  add("secret.acquire",
+      secret_contract(Contract::ResultKind::SecretStorageAcquire));
+  add("secret.duplicate",
+      secret_contract(Contract::ResultKind::SecretStorageDuplicate));
+  {
+    Contract c = constant_contract();
+    mutate(c, 0, -2, MutationSpec::Kind::Reset);
+    add("memory.secure_zero", c);
+    add("secret.zero", c);
+  }
+  {
+    Contract c = constant_contract();
+    mutate(c, 0, -2, MutationSpec::Kind::Invalidate);
+    add("memory.secure_release", c);
+    add("secret.release", c);
+  }
 
   // Context-specific sanitizers.
   add_sanitize("sanitize.html_text", Context::HtmlText);
@@ -2695,9 +2725,17 @@ struct ProvenanceEngine::Impl::Analyzer {
                        State& s,
                        const std::vector<ClosureBinding>* closure_captures,
                        const AliasRef* closure_lvalue);
+  struct FreshPointeeContext {
+    State* state = nullptr;
+    const FunctionSummary* summary = nullptr;
+    // Caller-local storage id per callee fresh pointee index; 0 means the
+    // caller has not allocated storage for that pointee yet.
+    std::vector<int> mapped;
+  };
   Provenance instantiate_provenance(
       const Provenance& formal, const std::vector<Provenance>& actuals,
-      const std::string& callee_symbol);
+      const std::string& callee_symbol,
+      FreshPointeeContext* fresh = nullptr);
   SinkObligation instantiate_obligation(
       const SinkObligation& formal, const std::vector<Provenance>& actuals,
       bool& satisfied) const;
@@ -3108,21 +3146,27 @@ void ProvenanceEngine::Impl::Analyzer::write_lvalue(const AliasRef& lv,
   if (!lv.valid || lv.storages.empty()) return;
   const bool single = lv.storages.size() == 1 && strong;
   for (int id : lv.storages) {
+    Provenance old = storage_value(s, id);
+    // Secret classification attaches to the classified storage, not only to
+    // the value that happened to seed it: storing into a field or element of
+    // secret-classified storage cannot make that part of the storage public.
+    Provenance written = value;
+    if (!lv.path.empty() && (old.origins & Origin::Secret) != 0) {
+      written = mark_secret_value(value);
+    }
     if (single) {
       if (lv.path.empty()) {
-        storage_assign(s, id, value);
+        storage_assign(s, id, written);
       } else {
-        Provenance base = storage_value(s, id);
-        Provenance updated = write_field_path(base, lv.path, 0, value);
+        Provenance updated = write_field_path(old, lv.path, 0, written);
         storage_assign(s, id, updated);
       }
     } else {
-      Provenance old = storage_value(s, id);
       Provenance updated;
       if (lv.path.empty()) {
-        updated = join_provenance(old, value);
+        updated = join_provenance(old, written);
       } else {
-        Provenance field_updated = write_field_path(old, lv.path, 0, value);
+        Provenance field_updated = write_field_path(old, lv.path, 0, written);
         updated = join_provenance(old, field_updated);
       }
       storage_assign(s, id, updated);
@@ -3695,6 +3739,26 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
     return AliasRef{};
   };
   (void)arg_lvalue;
+  // Allocates a fresh storage slot owned by this function state and returns
+  // its negative storage id. Every alias of a pointer naming it reads and
+  // writes the same storage.
+  auto allocate_fresh_pointee = [&](Provenance seed) -> int {
+    const std::size_t index = next_pointee++;
+    ensure_state(s);
+    if (s.pointees.size() < next_pointee) {
+      s.pointees.resize(next_pointee, Provenance::constant("uninitialized"));
+    }
+    s.pointees[index] = seed;
+    if (&s != &state) {
+      ensure_state(state);
+      if (state.pointees.size() < next_pointee) {
+        state.pointees.resize(next_pointee,
+                              Provenance::constant("uninitialized"));
+      }
+      state.pointees[index] = std::move(seed);
+    }
+    return -static_cast<int>(index) - 1;
+  };
 
   const std::string capability_operation = normalize_symbol_suffix(display);
   if (!contract.capabilities.empty()) {
@@ -3862,6 +3926,39 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
                                              call.location(), checked.trace);
       }
       result = input;
+      break;
+    }
+    case Contract::ResultKind::SecretStorageAcquire: {
+      // A fresh allocation is its own storage: every alias of the returned
+      // pointer names this pointee, and no other allocation shares it.
+      const int pid = allocate_fresh_pointee(
+          mark_secret_value(Provenance::constant("secure storage")));
+      result = mark_secret_value(Provenance::constant("secure allocation"));
+      result.targets.push_back(pid);
+      break;
+    }
+    case Contract::ResultKind::SecretStorageDuplicate: {
+      // Explicit duplication is the only sanctioned copy of owned secret
+      // storage. The copy is a separate fresh secret pointee; the source
+      // remains classified and unchanged.
+      Provenance source_value;
+      auto pointee = find_field(arg_prov(0), "pointee");
+      if (pointee) {
+        source_value = *pointee;
+      } else if (!arg_prov(0).targets.empty()) {
+        bool first = true;
+        for (int id : arg_prov(0).targets) {
+          Provenance target = storage_value(s, id);
+          source_value = first ? target : join_provenance(source_value, target);
+          first = false;
+        }
+      } else {
+        source_value = transform_value(arg_prov(0), "secure source");
+      }
+      const int pid =
+          allocate_fresh_pointee(mark_secret_value(std::move(source_value)));
+      result = mark_secret_value(Provenance::constant("secure duplication"));
+      result.targets.push_back(pid);
       break;
     }
     case Contract::ResultKind::CapabilityAcquire: {
@@ -4047,6 +4144,8 @@ void ProvenanceEngine::Impl::Analyzer::apply_mutation(
   Provenance updated = old;
   if (mutation.kind == MutationSpec::Kind::Reset) {
     updated = Provenance::constant("cleared");
+  } else if (mutation.kind == MutationSpec::Kind::Invalidate) {
+    updated = Provenance::constant("released");
   } else if (has_appended) {
     if (mutation.kind == MutationSpec::Kind::Set) {
       updated = join_overall_keep_fields(old, appended, old.fields);
@@ -4060,8 +4159,7 @@ void ProvenanceEngine::Impl::Analyzer::apply_mutation(
 
 Provenance ProvenanceEngine::Impl::Analyzer::instantiate_provenance(
     const Provenance& formal, const std::vector<Provenance>& actuals,
-    const std::string& callee_symbol) {
-  (void)callee_symbol;
+    const std::string& callee_symbol, FreshPointeeContext* fresh) {
   Provenance out = formal;
   out.origins = formal.origins;
   out.origin_deps = 0;
@@ -4099,6 +4197,51 @@ Provenance ProvenanceEngine::Impl::Analyzer::instantiate_provenance(
       continue;
     }
     std::size_t index = static_cast<std::size_t>(-target - 1);
+    // A callee-local pointee at or beyond its parameter pointees is storage
+    // the callee allocated itself (for example a returned secure buffer). The
+    // caller gets its own pointee seeded from the callee's final contents so
+    // dereferences and early cleanup in the caller keep tracking that storage.
+    if (fresh != nullptr && fresh->summary != nullptr &&
+        index >= fresh->summary->parameter_count) {
+      const std::size_t fresh_index =
+          index - fresh->summary->parameter_count;
+      if (fresh_index >= fresh->summary->fresh_pointees.size() ||
+          fresh->state == nullptr) {
+        continue;
+      }
+      if (fresh->mapped.size() <= fresh_index) {
+        fresh->mapped.resize(fresh_index + 1, 0);
+      }
+      int mapped = fresh->mapped[fresh_index];
+      if (mapped == 0) {
+        const std::size_t pointee_index = next_pointee++;
+        ensure_state(*fresh->state);
+        mapped = -static_cast<int>(pointee_index) - 1;
+        fresh->mapped[fresh_index] = mapped;
+        Provenance seed = instantiate_provenance(
+            fresh->summary->fresh_pointees[fresh_index], actuals,
+            callee_symbol, fresh);
+        ensure_state(*fresh->state);
+        if (fresh->state->pointees.size() < next_pointee) {
+          fresh->state->pointees.resize(
+              next_pointee, Provenance::constant("uninitialized"));
+        }
+        fresh->state->pointees[pointee_index] = seed;
+        if (fresh->state != &state) {
+          ensure_state(state);
+          if (state.pointees.size() < next_pointee) {
+            state.pointees.resize(next_pointee,
+                                  Provenance::constant("uninitialized"));
+          }
+          state.pointees[pointee_index] = std::move(seed);
+        }
+      }
+      if (std::find(new_targets.begin(), new_targets.end(), mapped) ==
+          new_targets.end()) {
+        new_targets.push_back(mapped);
+      }
+      continue;
+    }
     if (index < actuals.size() && !actuals[index].targets.empty()) {
       for (int mapped : actuals[index].targets) {
         if (std::find(new_targets.begin(), new_targets.end(), mapped) ==
@@ -4113,7 +4256,7 @@ Provenance ProvenanceEngine::Impl::Analyzer::instantiate_provenance(
   for (const auto& field : formal.fields) {
     out.fields.emplace_back(
         field.first,
-        instantiate_provenance(field.second, actuals, callee_symbol));
+        instantiate_provenance(field.second, actuals, callee_symbol, fresh));
   }
   // Resolve parameter-dependent token authority from the actual arguments.
   if (formal.capability_token) {
@@ -4232,14 +4375,45 @@ void ProvenanceEngine::Impl::Analyzer::apply_summary_effects(
     const std::vector<std::vector<int>>& actual_targets, State& s,
     const std::vector<ClosureBinding>* closure_captures,
     const AliasRef* closure_lvalue) {
-  for (std::size_t i = 0; i < summary.parameter_effects.size(); ++i) {
-    if (i >= summary.has_parameter_effects.size() ||
-        !summary.has_parameter_effects[i]) {
-      continue;
+  FreshPointeeContext fresh;
+  fresh.state = &s;
+  fresh.summary = &summary;
+  auto apply_effect = [&](const Provenance& effect,
+                          const std::vector<int>& targets) {
+    for (int target : targets) {
+      Provenance old = storage_value(s, target);
+      storage_assign(s, target, join_provenance(old, effect));
     }
-    Provenance effect = instantiate_provenance(
-        summary.parameter_effects[i], actuals, summary.symbol);
+  };
+  const std::size_t effect_count =
+      std::max(summary.parameter_effects.size(),
+               summary.has_pointee_effects.size());
+  for (std::size_t i = 0; i < effect_count; ++i) {
+    const bool has_slot =
+        i < summary.has_parameter_effects.size() &&
+        summary.has_parameter_effects[i];
+    const bool has_pointee = i < summary.has_pointee_effects.size() &&
+                             summary.has_pointee_effects[i];
+    if (!has_slot && !has_pointee) continue;
     if (closure_captures != nullptr && i == 0) {
+      // The closure environment is a pointer-like parameter whose pointee
+      // holds the capture fields, so a captured mutation can appear as either
+      // a slot or a pointee effect; both are read back from the field map.
+      bool has_effect = false;
+      Provenance effect;
+      if (has_slot) {
+        effect = instantiate_provenance(
+            summary.parameter_effects[i], actuals, summary.symbol, &fresh);
+        has_effect = true;
+      }
+      if (has_pointee) {
+        Provenance pointee_effect = instantiate_provenance(
+            summary.pointee_effects[i], actuals, summary.symbol, &fresh);
+        effect = has_effect ? join_provenance(effect, pointee_effect)
+                            : pointee_effect;
+        has_effect = true;
+      }
+      if (!has_effect) continue;
       for (const ClosureBinding& capture : *closure_captures) {
         auto field = find_field(effect, capture.field_name);
         if (!field) field = find_field(effect, "capture:" + capture.field_name);
@@ -4266,12 +4440,27 @@ void ProvenanceEngine::Impl::Analyzer::apply_summary_effects(
       }
       continue;
     }
-    std::vector<int> targets;
-    if (i < actual_targets.size()) targets = actual_targets[i];
-    if (targets.empty() && i < actuals.size()) targets = actuals[i].targets;
-    for (int target : targets) {
-      Provenance old = storage_value(s, target);
-      storage_assign(s, target, join_provenance(old, effect));
+    if (has_pointee) {
+      // The effect describes the storage a pointer-like argument names. Map
+      // it onto the actual argument's pointee targets so aliases in the
+      // caller observe the change; fall back to the argument slot only when
+      // the actual addresses no tracked pointee.
+      Provenance effect = instantiate_provenance(
+          summary.pointee_effects[i], actuals, summary.symbol, &fresh);
+      std::vector<int> targets;
+      if (i < actuals.size()) targets = actuals[i].targets;
+      if (targets.empty() && i < actual_targets.size()) {
+        targets = actual_targets[i];
+      }
+      apply_effect(effect, targets);
+    }
+    if (has_slot) {
+      Provenance effect = instantiate_provenance(
+          summary.parameter_effects[i], actuals, summary.symbol, &fresh);
+      std::vector<int> targets;
+      if (i < actual_targets.size()) targets = actual_targets[i];
+      if (targets.empty() && i < actuals.size()) targets = actuals[i].targets;
+      apply_effect(effect, targets);
     }
   }
 }
@@ -4358,8 +4547,11 @@ Provenance ProvenanceEngine::Impl::Analyzer::call_user(
       }
     }
   }
-  Provenance result =
-      instantiate_provenance(summary.return_value, actuals, callee_symbol);
+  FreshPointeeContext return_fresh;
+  return_fresh.state = &s;
+  return_fresh.summary = &summary;
+  Provenance result = instantiate_provenance(
+      summary.return_value, actuals, callee_symbol, &return_fresh);
   for (const SinkObligation& obligation : summary.obligations) {
     bool satisfied = false;
     SinkObligation instantiated =
@@ -5419,9 +5611,16 @@ FunctionSummary ProvenanceEngine::Impl::Analyzer::finish() {
   }
   const std::size_t count =
       decl != nullptr ? decl->parameters().size() : std::size_t{0};
+  summary.parameter_count = count;
   summary.parameter_effects.resize(count);
   summary.has_parameter_effects.assign(count, false);
+  summary.pointee_effects.resize(count);
+  summary.has_pointee_effects.assign(count, false);
   ensure_state(state);
+  if (count < state.pointees.size()) {
+    summary.fresh_pointees.assign(state.pointees.begin() + count,
+                                  state.pointees.end());
+  }
   for (std::size_t i = 0; i < count; ++i) {
     Provenance initial = i < initial_slots.size()
                              ? initial_slots[i]
@@ -5436,12 +5635,14 @@ FunctionSummary ProvenanceEngine::Impl::Analyzer::finish() {
         pointee_final = state.pointees[i];
       }
     }
+    // A pointee change is reported separately from a slot change: the caller
+    // applies it to what the actual argument points at (its pointee storage),
+    // not to the argument's pointer slot.
     if (pointee_changed) {
-      Provenance effect = pointee_final;
-      if (slot_changed) effect = join_provenance(effect, final_slot);
-      summary.parameter_effects[i] = effect;
-      summary.has_parameter_effects[i] = true;
-    } else if (slot_changed) {
+      summary.pointee_effects[i] = pointee_final;
+      summary.has_pointee_effects[i] = true;
+    }
+    if (slot_changed) {
       summary.parameter_effects[i] = final_slot;
       summary.has_parameter_effects[i] = true;
     }
@@ -5485,13 +5686,16 @@ FunctionSummary ProvenanceEngine::Impl::ensure_summary(
     fallback.return_value = Provenance::unknown_value(
         std::string(why) + " '" + resolved_symbol + "'");
     const std::size_t n = decl->parameters().size();
+    fallback.parameter_count = n;
     fallback.parameter_effects.resize(n);
     fallback.has_parameter_effects.assign(n, false);
+    fallback.pointee_effects.resize(n);
+    fallback.has_pointee_effects.assign(n, false);
     for (std::size_t i = 0; i < n; ++i) {
       if (type_needs_pointer_effect(decl->parameters()[i])) {
-        fallback.parameter_effects[i] = Provenance::unknown_value(
+        fallback.pointee_effects[i] = Provenance::unknown_value(
             "effect of " + resolved_symbol);
-        fallback.has_parameter_effects[i] = true;
+        fallback.has_pointee_effects[i] = true;
       }
     }
     return fallback;
