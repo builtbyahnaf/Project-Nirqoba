@@ -223,3 +223,53 @@ python benchmarks/nve/run_secret_benchmark.py `
 The script verifies expected outputs and IR-call invariants and exits non-zero
 if a workload fails, a warning count or rejection outcome differs, or the
 required secure-runtime calls disappear from optimized IR.
+
+## NVE S3 secret ownership/lifecycle benchmark (`1.242-beta`)
+
+`run_secret_benchmark.py` now also records four S3 lifecycle workloads under
+`--nve-policy=enforce`, each with the same 200,000-iteration loop structure
+(median of 7 timed runs after 1 warmup, both `-O2` and
+`-O2 --ipo=aggressive` on Windows x64):
+
+1. **`s3_ordinary_control`** — `memory.allocate`/`memory.deallocate` control
+   with no secret API.
+2. **`s3_stdlib_acquire_zero_release`** — `secret.acquire`, an explicit
+   `secret.zero`, and `secret.release`.
+3. **`s3_stdlib_duplicate`** — `secret.acquire`, `secret.duplicate`, an
+   explicit `secret.zero` on the copy, and explicit release of both owners.
+4. **`s3_ownership_transfer`** — an `owned secure byte*` passed through a
+   helper and returned, then explicitly zeroed and released.
+
+The script checks that each secure lifecycle workload retains the expected
+optimized-IR `nrq_memory_secure_allocate`/`nrq_memory_secure_zero`/
+`nrq_memory_secure_release` call sites (duplicate requires two allocation and
+at least two release call sites). It also fixes secure-runtime call counting to
+include tail-call forms and leaves process-handle ownership to `Popen`, so
+Python 3.12 no longer prints duplicate-close exceptions.
+
+The saved record is `results-secret-1.242-beta.json`
+(`Nirqoba version 1.242-beta`, Windows AMD64, generated with defaults:
+5 compile runs, 7 runtime runs, 200,000 allocation iterations, 2,000,000 guard
+iterations). Median compile times were 160.7/159.7 ms ordinary, 154.6/158.9 ms
+advisory secret-sensitive, 167.4/173.4 ms explicit compile-time analysis and
+39.1/39.9 ms for the enforce-rejected workload (`-O2` /
+`-O2 --ipo=aggressive`). The advisory workload emitted 15 `NRQ4110` warnings
+with 0 errors and 0 guards; the rejected workload failed closed with `NRQ3060`,
+no `NRQ4110` fallback and no executable. Secure release added
+233.0/228.4 ns per iteration over ordinary allocation/release, and the extra
+explicit zero pass added 56.9/62.5 ns on this host. For the S3 workloads, the
+ordinary control measured 128.0/133.4 ns per iteration; stdlib
+acquire/zero/release measured 405.1/413.2 ns (+277.2/+279.8 ns);
+duplicate measured 618.4/694.6 ns (+490.5/+561.2 ns); and ownership transfer
+measured 420.4/422.0 ns (+273.1/+288.6 ns). All IR retention checks passed.
+
+These are single-host relative measurements, not portable performance
+guarantees. They do not imply zero cost or universal erasure: copies, aliases,
+registers, stack spills, temporary buffers, allocator caches, external
+libraries, the OS and hardware remain outside any erasure claim.
+
+```powershell
+python benchmarks/nve/run_secret_benchmark.py `
+  --compiler build/msvc-dev/bin/nirqoba.exe `
+  --output benchmarks/nve/results-secret-1.242-beta.json
+```
