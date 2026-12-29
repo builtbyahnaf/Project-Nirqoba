@@ -106,6 +106,7 @@ bool is_alloc_call_name(const std::string& sym) {
          sym.find("memory.manual_allocate") != std::string::npos ||
          sym.find("memory.shared_allocate") != std::string::npos ||
          sym.find("memory.secure_allocate") != std::string::npos ||
+         sym.find("memory.secure_duplicate") != std::string::npos ||
          (sym.find("allocate") != std::string::npos &&
           sym.find("memory") != std::string::npos);
 }
@@ -316,11 +317,15 @@ struct ResourceGuaranteesVerifier::Impl {
         }
       }
 
-      // Track allocation calls.
+      // Track allocation calls. Duplication takes the source pointer first and
+      // the allocated byte count second; every other allocation takes the byte
+      // count first.
       if (is_alloc_call_name(sym)) {
-        if (!call->arguments().empty()) {
+        const std::size_t size_index =
+            sym.find("memory.secure_duplicate") != std::string::npos ? 1 : 0;
+        if (call->arguments().size() > size_index) {
           std::int64_t bytes = 0;
-          if (try_get_int_literal(call->arguments()[0].get(), bytes)) {
+          if (try_get_int_literal(call->arguments()[size_index].get(), bytes)) {
             if (bytes < 0) {
               emit_error(call->location(),
                          "allocation size must be non-negative");

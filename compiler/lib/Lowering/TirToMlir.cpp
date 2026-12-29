@@ -1232,7 +1232,8 @@ static bool callee_is_collection_free(llvm::StringRef callee) {
       "memory.reallocate", "memory.shared_allocate",
       "memory.shared_retain",
       "memory.shared_count", "memory.secure_allocate",
-      "memory.secure_release", "memory.secure_zero", "memory.start_ref_count",
+      "memory.secure_duplicate", "memory.secure_release",
+      "memory.secure_zero", "memory.start_ref_count",
       "memory.stop_ref_count", "memory.pin", "memory.unpin", "memory.map_file",
       "memory.unmap_file", "memory.mapping_size", "memory.mapped_read",
       "memory.mapped_write", "memory.general_allocator", "memory.pool_allocator",
@@ -8636,6 +8637,40 @@ class FunctionTranslator {
               builder_.getI64IntegerAttr(type_alignment(op.result.type.element_type()))).getResult();
           set(op.result, builder_.create<mlir::LLVM::CallOp>(
               loc, fn, mlir::ValueRange{bytes, alignment}).getResult());
+          return true;
+        }
+        if (op.callee == "memory.secure_duplicate" && op.result.is_valid() &&
+            op.result.type.is_pointer()) {
+          if (args.size() != 2) {
+            diag_.error(
+                "NRQ4005", op.location,
+                "internal: memory.secure_duplicate<T> needs a source pointer and a byte count");
+            return false;
+          }
+          mlir::Value pointer = args[0];
+          if (!mlir::isa<mlir::LLVM::LLVMPointerType>(pointer.getType()))
+            pointer = builder_.create<mlir::LLVM::IntToPtrOp>(
+                loc, llvm_ptr_type(ctx_), pointer).getResult();
+          mlir::Value bytes = args[1];
+          if (bytes.getType() != builder_.getI64Type()) {
+            const unsigned bits = bytes.getType().getIntOrFloatBitWidth();
+            bytes = bits < 64
+                ? builder_.create<mlir::LLVM::ZExtOp>(
+                      loc, builder_.getI64Type(), bytes).getResult()
+                : builder_.create<mlir::LLVM::TruncOp>(
+                      loc, builder_.getI64Type(), bytes).getResult();
+          }
+          mlir::Value alignment = builder_.create<mlir::LLVM::ConstantOp>(
+              loc, builder_.getI64Type(),
+              builder_.getI64IntegerAttr(
+                  type_alignment(op.result.type.element_type()))).getResult();
+          auto fn = ensure_runtime_fn(
+              module_, builder_, "nrq_memory_secure_duplicate",
+              llvm_ptr_type(ctx_),
+              {llvm_ptr_type(ctx_), builder_.getI64Type(),
+               builder_.getI64Type()});
+          set(op.result, builder_.create<mlir::LLVM::CallOp>(
+              loc, fn, mlir::ValueRange{pointer, bytes, alignment}).getResult());
           return true;
         }
         if (op.callee == "memory.mapped_read" ||

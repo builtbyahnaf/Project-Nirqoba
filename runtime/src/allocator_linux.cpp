@@ -3249,6 +3249,72 @@ void* nrq_memory_secure_allocate(size_t bytes, size_t alignment) {
   return pointer;
 }
 
+static void secure_copy_memory(void* destination, const void* source,
+                               size_t bytes) noexcept {
+  if (!destination || !source || bytes == 0) return;
+  volatile unsigned char* out =
+      static_cast<volatile unsigned char*>(destination);
+  const volatile unsigned char* in =
+      static_cast<const volatile unsigned char*>(source);
+  while (bytes-- != 0) *out++ = *in++;
+#if defined(__GNUC__) || defined(__clang__)
+  __asm__ __volatile__("" : : "r"(destination), "r"(source) : "memory");
+#endif
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+void* nrq_memory_secure_duplicate(const void* source, size_t bytes,
+                                  size_t alignment) {
+  if (!source) return nullptr;
+  AllocationShard& source_shard = shard_for(source);
+  {
+    std::lock_guard<std::mutex> lock(source_shard.mutex);
+    auto* found = source_shard.allocations.find(const_cast<void*>(source));
+    if (!found)
+      nrq_runtime_fatal(
+          "memory.secure_duplicate received an invalid or already freed source pointer");
+    if (found->owner.shared)
+      nrq_runtime_fatal(
+          "shared allocations cannot be duplicated with memory.secure_duplicate");
+    if (!found->owner.secure)
+      nrq_runtime_fatal(
+          "memory.secure_duplicate requires a secure source allocation");
+    if (found->owner.operation_in_flight)
+      nrq_runtime_fatal(
+          "memory.secure_duplicate raced with another operation on the same pointer");
+    if (bytes > found->owner.bytes)
+      nrq_runtime_fatal(
+          "memory.secure_duplicate byte count exceeds source allocation size");
+    if (bytes == 0) return nullptr;
+    found->owner.operation_in_flight = true;
+  }
+
+  void* copy = nrq_memory_secure_allocate(bytes, alignment);
+  if (!copy) {
+    std::lock_guard<std::mutex> lock(source_shard.mutex);
+    auto* found = source_shard.allocations.find(const_cast<void*>(source));
+    if (!found || !found->owner.operation_in_flight)
+      nrq_runtime_fatal(
+          "allocator ownership changed during secure duplication");
+    found->owner.operation_in_flight = false;
+    source_shard.changed.notify_all();
+    return nullptr;
+  }
+
+  secure_copy_memory(copy, source, bytes);
+
+  {
+    std::lock_guard<std::mutex> lock(source_shard.mutex);
+    auto* found = source_shard.allocations.find(const_cast<void*>(source));
+    if (!found || !found->owner.operation_in_flight)
+      nrq_runtime_fatal(
+          "allocator ownership changed during secure duplication");
+    found->owner.operation_in_flight = false;
+    source_shard.changed.notify_all();
+  }
+  return copy;
+}
+
 void nrq_memory_secure_zero(void* pointer, size_t bytes) {
   if (!pointer)
     nrq_runtime_fatal("memory.secure_zero received a null pointer");

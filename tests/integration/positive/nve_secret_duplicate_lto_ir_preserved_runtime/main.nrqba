@@ -1,0 +1,13 @@
+import secret;
+
+int function main() {
+    var source = acquire<byte>(8u64);
+    source[0] = 65 as byte;
+    var copy = duplicate<byte>(source, 8u64);
+    print(require_public(declassify(copy[0] as int)));
+    zero<byte>(source, 8u64);
+    zero<byte>(copy, 8u64);
+    release<byte>(source);
+    release<byte>(copy);
+    return 0;
+}

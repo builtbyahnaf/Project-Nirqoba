@@ -1,0 +1,6 @@
+int function main() {
+    var plain = memory.allocate<byte>(8);
+    var copy = memory.secure_duplicate<byte>(plain, 8u64);
+    memory.deallocate(plain);
+    return 0;
+}

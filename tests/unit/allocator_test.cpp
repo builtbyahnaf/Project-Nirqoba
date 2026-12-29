@@ -271,6 +271,33 @@ void fatal_secure_release_double() {
   nrq_memory_secure_release(secret);
 }
 
+void fatal_secure_duplicate_oversized() {
+  void* source = nrq_memory_secure_allocate(32, 16);
+  (void)nrq_memory_secure_duplicate(source, 33, 16);
+}
+
+void fatal_secure_duplicate_interior() {
+  auto* source = static_cast<unsigned char*>(
+      nrq_memory_secure_allocate(32, 16));
+  (void)nrq_memory_secure_duplicate(source + 1, 1, 1);
+}
+
+void fatal_secure_duplicate_non_secure() {
+  void* plain = nrq_memory_allocate(32, 16);
+  (void)nrq_memory_secure_duplicate(plain, 16, 16);
+}
+
+void fatal_secure_duplicate_shared() {
+  void* shared = nrq_memory_shared_allocate(32, 16);
+  (void)nrq_memory_secure_duplicate(shared, 16, 16);
+}
+
+void fatal_secure_duplicate_released() {
+  void* source = nrq_memory_secure_allocate(32, 16);
+  nrq_memory_secure_release(source);
+  (void)nrq_memory_secure_duplicate(source, 16, 16);
+}
+
 struct RejectingSecureAllocatorState {
   bool reject = true;
   int allocation_calls = 0;
@@ -998,6 +1025,101 @@ TEST(AllocatorTest, SecureZeroRejectsNullInvalidAndOverflowRanges) {
   EXPECT_FATAL(fatal_secure_zero_overflow());
   EXPECT_FATAL(fatal_secure_zero_non_secure());
   EXPECT_FATAL(fatal_secure_zero_shared());
+}
+
+TEST(AllocatorTest, SecureDuplicateCopiesBoundedPrefixIntoIndependentOwner) {
+  nrq_memory_profiler_start();
+  auto* source =
+      static_cast<unsigned char*>(nrq_memory_secure_allocate(32, 16));
+  ASSERT_NE(source, nullptr);
+  for (size_t index = 0; index < 32; ++index)
+    source[index] = static_cast<unsigned char>(index + 1);
+
+  ASSERT_EQ(nrq_memory_secure_duplicate(nullptr, 8, 16), nullptr);
+  ASSERT_EQ(nrq_memory_secure_duplicate(source, 0, 16), nullptr);
+
+  auto* copy = static_cast<unsigned char*>(
+      nrq_memory_secure_duplicate(source, 16, 16));
+  ASSERT_NE(copy, nullptr);
+  ASSERT_NE(copy, source);
+  ASSERT_EQ(reinterpret_cast<std::uintptr_t>(copy) % 16, uintptr_t{0});
+  for (size_t index = 0; index < 16; ++index)
+    ASSERT_EQ(copy[index], static_cast<unsigned char>(index + 1));
+  for (size_t index = 0; index < 32; ++index)
+    ASSERT_EQ(source[index], static_cast<unsigned char>(index + 1));
+
+  copy[0] = 0xEE;
+  std::memset(source, 0x7B, 32);
+  ASSERT_EQ(copy[0], static_cast<unsigned char>(0xEE));
+  ASSERT_EQ(copy[15], static_cast<unsigned char>(16));
+  for (size_t index = 0; index < 32; ++index)
+    ASSERT_EQ(source[index], static_cast<unsigned char>(0x7B));
+
+  auto* full = static_cast<unsigned char*>(
+      nrq_memory_secure_duplicate(source, 32, 16));
+  ASSERT_NE(full, nullptr);
+  for (size_t index = 0; index < 32; ++index)
+    ASSERT_EQ(full[index], static_cast<unsigned char>(0x7B));
+
+  nrq_memory_secure_release(copy);
+  nrq_memory_secure_release(full);
+  ASSERT_EQ(source[0], static_cast<unsigned char>(0x7B));
+  nrq_memory_secure_release(source);
+  const NrqMemoryProfile profile = nrq_memory_profiler_capture();
+  ASSERT_EQ(profile.current_bytes, uint64_t{0});
+  ASSERT_EQ(profile.total_bytes, uint64_t{80});
+  ASSERT_EQ(profile.allocations, uint64_t{3});
+  ASSERT_EQ(profile.deallocations, uint64_t{3});
+  nrq_memory_profiler_stop();
+}
+
+TEST(AllocatorTest, SecureDuplicateRejectsInvalidSourcesAndSizes) {
+  EXPECT_FATAL(fatal_secure_duplicate_oversized());
+  EXPECT_FATAL(fatal_secure_duplicate_interior());
+  EXPECT_FATAL(fatal_secure_duplicate_non_secure());
+  EXPECT_FATAL(fatal_secure_duplicate_shared());
+  EXPECT_FATAL(fatal_secure_duplicate_released());
+}
+
+TEST(AllocatorTest, SecureDuplicateAllocationFailureClearsInFlightState) {
+  RejectingSecureAllocatorState state;
+  state.reject = false;
+  const NrqCustomAllocatorVTable callbacks{
+      &state, rejecting_secure_allocate, rejecting_secure_deallocate, nullptr};
+  void* allocator = nrq_allocator_create_custom(&callbacks);
+  ASSERT_NE(allocator, nullptr);
+  void* previous = nrq_memory_use_allocator(allocator);
+  nrq_memory_profiler_start();
+
+  auto* source =
+      static_cast<unsigned char*>(nrq_memory_secure_allocate(32, 16));
+  ASSERT_NE(source, nullptr);
+  std::memset(source, 0x5A, 32);
+
+  state.reject = true;
+  ASSERT_EQ(nrq_memory_secure_duplicate(source, 16, 16), nullptr);
+  ASSERT_EQ(state.allocation_calls, 2);
+  // A failed duplication must release the source in-flight guard so later
+  // secure operations on the source proceed normally.
+  nrq_memory_secure_zero(source, 8);
+  for (size_t index = 0; index < 8; ++index)
+    ASSERT_EQ(source[index], static_cast<unsigned char>(0));
+  for (size_t index = 8; index < 32; ++index)
+    ASSERT_EQ(source[index], static_cast<unsigned char>(0x5A));
+
+  state.reject = false;
+  auto* copy = static_cast<unsigned char*>(
+      nrq_memory_secure_duplicate(source, 16, 16));
+  ASSERT_NE(copy, nullptr);
+  ASSERT_EQ(copy[7], static_cast<unsigned char>(0));
+  ASSERT_EQ(copy[8], static_cast<unsigned char>(0x5A));
+
+  nrq_memory_secure_release(copy);
+  nrq_memory_secure_release(source);
+  ASSERT_EQ(nrq_memory_profiler_get_current_bytes(), uint64_t{0});
+  nrq_memory_profiler_stop();
+  nrq_memory_use_allocator(previous);
+  ASSERT_EQ(nrq_allocator_destroy(allocator), int32_t{1});
 }
 
 TEST(AllocatorTest, SecureLifecycleRejectsCrossApiMisuse) {

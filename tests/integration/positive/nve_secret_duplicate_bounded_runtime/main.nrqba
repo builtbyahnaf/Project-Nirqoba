@@ -1,0 +1,41 @@
+import secret;
+
+int function main() {
+    var source = memory.secure_allocate<byte>(8);
+    if (source == nullptr) {
+        print("alloc-failed");
+        return 1;
+    }
+    source[0] = 65 as byte;
+    source[1] = 66 as byte;
+    source[2] = 67 as byte;
+    source[3] = 68 as byte;
+    source[4] = 69 as byte;
+
+    var zero_copy = memory.secure_duplicate<byte>(source, 0u64);
+    if (zero_copy == nullptr) {
+        print("zero-null");
+    }
+    memory.secure_release(zero_copy);
+
+    var copy = memory.secure_duplicate<byte>(source, 4u64);
+    if (copy == nullptr) {
+        print("copy-failed");
+        memory.secure_release(source);
+        return 1;
+    }
+    print(require_public(declassify(copy[0] as int)));
+    print(require_public(declassify(copy[3] as int)));
+    print(require_public(declassify(source[4] as int)));
+
+    // The duplicate is an independent allocation: writing it leaves the source
+    // untouched, and zeroing its full tracked size clears its classification.
+    copy[0] = 70 as byte;
+    print(require_public(declassify(source[0] as int)));
+    memory.secure_zero(copy, 4);
+    print(copy[0] as int);
+
+    memory.secure_release(copy);
+    memory.secure_release(source);
+    return 0;
+}

@@ -2386,7 +2386,9 @@ ExprInfo FunctionAnalyzer::analyze_call(const CallExpr& call) {
   if (callee_name == "memory.allocate") alloc_family = "raw";
   else if (callee_name == "memory.manual_allocate") alloc_family = "manual";
   else if (callee_name == "memory.shared_allocate") alloc_family = "shared";
-  else if (callee_name == "memory.secure_allocate") alloc_family = "secure";
+  else if (callee_name == "memory.secure_allocate" ||
+           callee_name == "memory.secure_duplicate")
+    alloc_family = "secure";
   else if (callee_name == "memory.arena_alloc") alloc_family = "arena";
   else if (callee_name == "memory.pool_alloc") alloc_family = "pool";
   const bool is_realloc = callee_name == "memory.reallocate";

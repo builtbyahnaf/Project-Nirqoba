@@ -189,6 +189,12 @@ uint64_t nrq_memory_profiler_get_gc_live_objects(void);
 uint64_t nrq_memory_allocator_free_bytes(uint64_t allocator_handle);
 uint64_t nrq_memory_allocator_fragmentation_bytes(uint64_t allocator_handle);
 void* nrq_memory_secure_allocate(size_t bytes, size_t alignment);
+// Copies `bytes` bytes from a live tracked secure source into a fresh tracked
+// secure allocation with `alignment`. A null source, zero byte count or failed
+// allocation returns null; an invalid, non-secure, shared, oversized or racing
+// source stops with a runtime diagnostic. The source is unchanged.
+void* nrq_memory_secure_duplicate(const void* source, size_t bytes,
+                                  size_t alignment);
 void nrq_memory_secure_zero(void* pointer, size_t bytes);
 void nrq_memory_secure_release(void* pointer);
 uint64_t nrq_memory_available_bytes(void);

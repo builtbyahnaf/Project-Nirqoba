@@ -8107,6 +8107,7 @@ ExprPtr Parser::parse_primary() {
           (peek(1).text == "allocate" || peek(1).text == "manual_allocate" ||
            peek(1).text == "reallocate" ||
            peek(1).text == "secure_allocate" ||
+           peek(1).text == "secure_duplicate" ||
            peek(1).text == "shared_allocate" ||
            peek(1).text == "dynamic_array" ||
            peek(1).text == "owned_array" ||

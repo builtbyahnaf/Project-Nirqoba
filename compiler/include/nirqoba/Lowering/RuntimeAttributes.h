@@ -188,6 +188,18 @@ inline std::optional<RuntimeFunctionPolicy> get_runtime_function_policy(llvm::St
     policy.return_noalias = true;
     return policy;
   }
+  // Duplication reads argument 0's secure bytes into a fresh allocation. It is
+  // not willreturn: an invalid, non-secure or oversized source terminates with a
+  // runtime diagnostic. The result does not alias the source, and the source
+  // pointer is captured only for the duration of the call.
+  if (symbol == "nrq_memory_secure_duplicate") {
+    RuntimeFunctionPolicy policy;
+    policy.nounwind = true;
+    policy.return_noalias = true;
+    policy.memory = MemoryEffectKind::ArgReadOtherReadWrite;
+    policy.nocapture_args_mask = (1u << 0);
+    return policy;
+  }
   // The managed allocators take a size (and at most a trace callback pointer),
   // never storage they read or write on the caller's behalf. The object they
   // return is new memory, not argument memory, and collection they may trigger

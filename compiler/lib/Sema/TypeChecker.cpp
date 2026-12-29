@@ -708,7 +708,8 @@ static bool expression_creates_owned_pointer(const Expr& expr) {
   const std::string& callee = static_cast<const CallExpr&>(expr).callee();
   return callee == "file.open" || callee == "memory.allocate" ||
          callee == "memory.manual_allocate" ||
-         callee == "memory.secure_allocate" || callee == "memory.reallocate" ||
+         callee == "memory.secure_allocate" ||
+         callee == "memory.secure_duplicate" || callee == "memory.reallocate" ||
          callee == "memory.map_file" || callee == "memory.shared_allocate" ||
          callee == "memory.shared_retain" || callee == "mutex.create" ||
          callee == "memory.owned_array" ||
@@ -730,7 +731,8 @@ static std::string cleanup_for_owner_producer(const std::string& callee,
   // buffer instead of one buffer per iteration.
   if (callee == "file.read_text_owned") return "file.free_text";
   if (callee == "memory.map_file") return "memory.unmap_file";
-  if (callee == "memory.secure_allocate") return "memory.secure_release";
+  if (callee == "memory.secure_allocate" ||
+      callee == "memory.secure_duplicate") return "memory.secure_release";
   if (callee == "memory.manual_allocate") return "memory.manual_release";
   if (callee == "memory.allocate" || callee == "memory.reallocate")
     return "memory.deallocate";
@@ -22505,6 +22507,75 @@ Type TypeChecker::check_call(CallExpr& call) {
       diagnostics_.error(
           diag::kTypeMismatch, call.location(),
           "secure allocations cannot contain a managed field in '" +
+              payload_type.to_string() +
+              "': secure release has no rooted managed-reference contract");
+      return Type::error();
+    }
+    return Type::pointer_type(payload_type);
+  }
+  if (call.callee() == "memory.secure_duplicate" && call.has_generic_argument()) {
+    if (call.arguments().size() != 2) {
+      diagnostics_.error(
+          diag::kPrintArity, call.location(),
+          "'memory.secure_duplicate<T>' takes a source pointer and a byte count");
+      for (const ExprPtr& argument : call.arguments())
+        check_expression(const_cast<Expr&>(*argument));
+    } else {
+      const Type source_type =
+          check_expression(const_cast<Expr&>(*call.arguments()[0]));
+      const Type size =
+          check_expression(const_cast<Expr&>(*call.arguments()[1]));
+      if (source_type.is_valid() && !source_type.is_pointer())
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
+                           "secure duplication requires a pointer source");
+      if (size.is_valid() && !size.is_integer())
+        diagnostics_.error(diag::kTypeMismatch, call.arguments()[1]->location(),
+                           "secure duplication byte count must be an integer");
+      const Expr& source = *call.arguments()[0];
+      const Symbol* pointer_symbol = find_root_symbol(source, symbols_);
+      const SecureSourceFacts facts = secure_source_facts(source);
+      const bool secure_pointer_type =
+          source_type.is_valid() && source_type.is_pointer() &&
+          (source_type.resource_domain() == "secure" ||
+           source_type.element_type().resource_domain() == "secure");
+      const bool secure_source =
+          facts.secure || secure_pointer_type ||
+          has_cleanup_domain(source, symbols_, "memory.secure_release", true) ||
+          is_owned_secure_pointer(source);
+      if (facts.released ||
+          (pointer_symbol && pointer_symbol->released)) {
+        const Symbol* released =
+            facts.released_symbol ? facts.released_symbol : pointer_symbol;
+        diagnostics_.error(
+            diag::kSecretLifecycleViolation, source.location(),
+            "secure allocation '" +
+                (released ? released->name : std::string("value")) +
+                "' was already released");
+      } else if (pointer_symbol && pointer_symbol->moved) {
+        diagnostics_.error(
+            diag::kSecretLifecycleViolation, source.location(),
+            "secure allocation '" + pointer_symbol->name +
+                "' was already transferred and cannot be duplicated");
+      } else if (!secure_source) {
+        diagnostics_.error(
+            diag::kSecureMemoryViolation, source.location(),
+            "secure duplicate requires a secure allocation or borrowed secure "
+            "pointer");
+      }
+    }
+    const Type payload_type =
+        resolve_aggregate_type(resolve_generic_type(call.generic_argument()));
+    if (requires_deterministic_cleanup(payload_type)) {
+      diagnostics_.error(
+          diag::kTypeMismatch, call.location(),
+          "secure duplications cannot produce '" + payload_type.to_string() +
+              "': secure release frees the storage without running field destruction");
+      return Type::error();
+    }
+    if (contains_managed_reference(payload_type)) {
+      diagnostics_.error(
+          diag::kTypeMismatch, call.location(),
+          "secure duplications cannot produce a managed field in '" +
               payload_type.to_string() +
               "': secure release has no rooted managed-reference contract");
       return Type::error();

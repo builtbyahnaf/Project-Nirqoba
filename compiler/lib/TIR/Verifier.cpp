@@ -214,6 +214,8 @@ const AllocationContract* allocation_contract(const std::string& callee) {
       {"memory.reallocate", ValueOwnership::Owned, AllocationStorage::OrdinaryPointer},
       {"memory.secure_allocate", ValueOwnership::Owned,
        AllocationStorage::OrdinaryPointer},
+      {"memory.secure_duplicate", ValueOwnership::Owned,
+       AllocationStorage::OrdinaryPointer},
       {"memory.owned_array", ValueOwnership::Owned, AllocationStorage::OwnedArray},
       {"memory.owned_array_aligned", ValueOwnership::Owned,
        AllocationStorage::OwnedArray},

@@ -1,0 +1,18 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "-O2",
+    "--ipo=aggressive",
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "65\n",
+  "expect_optimized_ir_contains": [
+    "noalias ptr @nrq_memory_secure_duplicate",
+    "call void @nrq_memory_secure_release"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning["
+  ]
+}

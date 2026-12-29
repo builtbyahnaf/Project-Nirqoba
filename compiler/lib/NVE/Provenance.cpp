@@ -1003,6 +1003,7 @@ std::unordered_map<std::string, Contract> build_contracts() {
   {
     Contract c = secret_contract(Contract::ResultKind::SecretStorageDuplicate);
     c.size_arg = 1;
+    add("memory.secure_duplicate", c);
     add("secret.duplicate", c);
   }
   {
