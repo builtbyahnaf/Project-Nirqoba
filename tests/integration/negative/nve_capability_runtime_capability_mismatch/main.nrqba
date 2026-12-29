@@ -1,0 +1,10 @@
+@capability("fs.write")
+module main;
+
+import capability;
+
+int function main() {
+    let RuntimeCapability bad = bind("fs.read_text", "target.txt", -1 as int64);
+    print(status(bad));
+    return 0;
+}
