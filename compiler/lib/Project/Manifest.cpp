@@ -224,6 +224,20 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
       continue;
     }
 
+    if (section == "capability") {
+      if (key == "runtime") {
+        if (!is_string_value(value))
+          return fail(line_number, "expected a quoted string for 'runtime'");
+        const string mode_text = unquote(value);
+        if (!nve::parse_capability_runtime_mode(
+                mode_text, out.capability_runtime))
+          return fail(line_number, "invalid [capability] runtime '" + mode_text +
+                                       "'; expected optional or require");
+        out.has_capability_runtime = true;
+      }
+      continue;
+    }
+
     if (section == "nve.trust") {
       if (key == "mode") {
         if (!is_string_value(value))
