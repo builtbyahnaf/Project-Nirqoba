@@ -1,0 +1,12 @@
+struct Holder {
+    owned secure ptr byte buffer;
+}
+
+int function main() {
+    var first = memory.secure_allocate<byte>(8);
+    first[0] = 65 as byte;
+    var Holder holder = Holder { buffer: first };
+    print(holder.buffer[0] as int);
+    memory.secure_release(holder.buffer);
+    return 0;
+}
