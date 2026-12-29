@@ -1,0 +1,12 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3074",
+  "expect_stderr_contains": [
+    "error[NRQ3074]",
+    "capability.bind names unknown runtime operation 'fs.read'"
+  ]
+}

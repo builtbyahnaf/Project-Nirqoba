@@ -1,0 +1,12 @@
+module main;
+
+extern "C" __cdecl int32 function nrq_cap_bind(
+    ptr byte operation,
+    ptr byte resource,
+    int64 ttl_ms,
+    ptr ptr void out_handle
+);
+
+int function main() {
+    return 0;
+}
