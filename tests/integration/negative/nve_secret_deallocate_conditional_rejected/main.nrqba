@@ -1,0 +1,6 @@
+int function main() {
+    var p = memory.secure_allocate<byte>(16);
+    let bool use_first = p != nullptr;
+    memory.deallocate(use_first ? p : p);
+    return 0;
+}

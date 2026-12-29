@@ -1,0 +1,6 @@
+int function main() {
+    var p = memory.secure_allocate<byte>(16);
+    memory.secure_release(p);
+    memory.deallocate(p as ptr byte);
+    return 0;
+}

@@ -764,6 +764,23 @@ static std::string cleanup_for_owned_expression(const Expr& expression,
     const auto& call = static_cast<const CallExpr&>(expression);
     return cleanup_for_owner_producer(call.callee());
   }
+  if (expression.kind() == Expr::Kind::Cast) {
+    return cleanup_for_owned_expression(
+        static_cast<const CastExpr&>(expression).operand(), symbols);
+  }
+  if (expression.kind() == Expr::Kind::Conditional) {
+    const auto& conditional = static_cast<const ConditionalExpr&>(expression);
+    const std::string then_cleanup =
+        cleanup_for_owned_expression(conditional.then_value(), symbols);
+    const std::string else_cleanup =
+        cleanup_for_owned_expression(conditional.else_value(), symbols);
+    if (then_cleanup == else_cleanup) return then_cleanup;
+    if (then_cleanup == "memory.secure_release" ||
+        else_cleanup == "memory.secure_release") {
+      return "memory.secure_release";
+    }
+    return {};
+  }
   const Symbol* source = find_root_symbol(expression, symbols);
   if (!source || source->borrowed || source->shared_allocation) return {};
   return source->cleanup_callee.empty() && source->owns_allocation
@@ -5824,17 +5841,46 @@ void TypeChecker::check_destructuring(DestructuringStmt& statement) {
   declare_collected(true);
 }
 
+static void collect_root_symbols(const Expr& expr, const SymbolTable& symbols,
+                                 std::vector<const Symbol*>& roots) {
+  switch (expr.kind()) {
+    case Expr::Kind::Name:
+      if (const Symbol* symbol =
+              symbols.lookup(static_cast<const NameExpr&>(expr).name())) {
+        roots.push_back(symbol);
+      }
+      return;
+    case Expr::Kind::Index:
+      collect_root_symbols(static_cast<const IndexExpr&>(expr).base(), symbols,
+                           roots);
+      return;
+    case Expr::Kind::MemberAccess:
+      collect_root_symbols(static_cast<const MemberAccessExpr&>(expr).base(),
+                           symbols, roots);
+      return;
+    case Expr::Kind::Cast:
+      collect_root_symbols(static_cast<const CastExpr&>(expr).operand(), symbols,
+                           roots);
+      return;
+    case Expr::Kind::Conditional: {
+      const auto& conditional = static_cast<const ConditionalExpr&>(expr);
+      collect_root_symbols(conditional.then_value(), symbols, roots);
+      collect_root_symbols(conditional.else_value(), symbols, roots);
+      return;
+    }
+    default:
+      return;
+  }
+}
+
 static const Symbol* find_root_symbol(const Expr& expr, const SymbolTable& symbols) {
-  if (expr.kind() == Expr::Kind::Name) {
-    return symbols.lookup(static_cast<const NameExpr&>(expr).name());
+  std::vector<const Symbol*> roots;
+  collect_root_symbols(expr, symbols, roots);
+  if (roots.empty()) return nullptr;
+  for (const Symbol* root : roots) {
+    if (root != roots.front()) return nullptr;
   }
-  if (expr.kind() == Expr::Kind::Index) {
-    return find_root_symbol(static_cast<const IndexExpr&>(expr).base(), symbols);
-  }
-  if (expr.kind() == Expr::Kind::MemberAccess) {
-    return find_root_symbol(static_cast<const MemberAccessExpr&>(expr).base(), symbols);
-  }
-  return nullptr;
+  return roots.front();
 }
 
 // ".inner.data" -> ".inner": the aggregate whose whole-field assignment would
@@ -5881,6 +5927,68 @@ bool TypeChecker::field_path(const Expr& expression, string& root,
   path += member.is_tuple_access() ? to_string(member.tuple_index())
                                    : member.member();
   return true;
+}
+
+TypeChecker::SecureSourceFacts TypeChecker::secure_source_facts(
+    const Expr& expr) const {
+  SecureSourceFacts facts;
+  auto merge = [&](const SecureSourceFacts& part) {
+    facts.secure = facts.secure || part.secure;
+    if (!facts.released && part.released) {
+      facts.released = true;
+      facts.released_symbol = part.released_symbol;
+    }
+  };
+
+  const Type& type = expr.type();
+  if (type.is_valid() && type.is_pointer() &&
+      (type.resource_domain() == "secure" ||
+       type.element_type().resource_domain() == "secure")) {
+    facts.secure = true;
+  }
+  if (cleanup_for_owned_expression(expr, symbols_) == "memory.secure_release") {
+    facts.secure = true;
+  }
+
+  if (expr.kind() == Expr::Kind::Cast) {
+    merge(secure_source_facts(static_cast<const CastExpr&>(expr).operand()));
+  } else if (expr.kind() == Expr::Kind::Conditional) {
+    const auto& conditional = static_cast<const ConditionalExpr&>(expr);
+    merge(secure_source_facts(conditional.then_value()));
+    merge(secure_source_facts(conditional.else_value()));
+  }
+
+  if (expr.kind() == Expr::Kind::Call) {
+    const auto& call = static_cast<const CallExpr&>(expr);
+    if (cleanup_for_owner_producer(call.callee()) == "memory.secure_release") {
+      facts.secure = true;
+    }
+    if (const FunctionSignature* signature = find_call_signature(call);
+        signature != nullptr && signature->return_resource_domain == "secure") {
+      facts.secure = true;
+    }
+  }
+
+  std::vector<const Symbol*> roots;
+  collect_root_symbols(expr, symbols_, roots);
+  if (const Symbol* root = expr_root_symbol(expr)) roots.push_back(root);
+  for (const Symbol* root : roots) {
+    if (root == nullptr) continue;
+    if (root->cleanup_callee == "memory.secure_release") facts.secure = true;
+    if (root->released && !facts.released) {
+      facts.released = true;
+      facts.released_symbol = root;
+    }
+  }
+
+  string root_name;
+  string path;
+  if (field_path(expr, root_name, path) &&
+      symbols_.field_is_released(root_name, path) && !facts.released) {
+    facts.released = true;
+    facts.released_symbol = symbols_.lookup(root_name);
+  }
+  return facts;
 }
 
 bool TypeChecker::write_through_immutable_borrow(const Expr& target,
@@ -19116,34 +19224,8 @@ Type TypeChecker::check_external_call(CallExpr& call,
   // must never cross the FFI boundary: the foreign side has no lifecycle
   // contract and could retain or copy the buffer. Reject the handoff wherever
   // it appears in the argument list.
-  const auto is_secure_argument = [&](const Expr& argument,
-                                      const Type& argument_type) {
-    if (argument_type.is_owned_pointer() &&
-        argument_type.resource_domain() == "secure")
-      return true;
-    if (cleanup_for_owned_expression(argument, symbols_) ==
-        "memory.secure_release")
-      return true;
-    const Symbol* source = find_root_symbol(argument, symbols_);
-    if (source != nullptr &&
-        source->cleanup_callee == "memory.secure_release")
-      return true;
-    const Symbol* root = expr_root_symbol(argument);
-    if (root != nullptr &&
-        root->cleanup_callee == "memory.secure_release")
-      return true;
-    if (argument.kind() == Expr::Kind::Call) {
-      const auto& argument_call = static_cast<const CallExpr&>(argument);
-      if (cleanup_for_owner_producer(argument_call.callee()) ==
-          "memory.secure_release")
-        return true;
-      if (const FunctionSignature* argument_signature =
-              find_call_signature(argument_call);
-          argument_signature != nullptr &&
-          argument_signature->return_resource_domain == "secure")
-        return true;
-    }
-    return false;
+  const auto is_secure_argument = [&](const Expr& argument) {
+    return secure_source_facts(argument).secure;
   };
   // A variadic declaration fixes only its prefix. Each argument past it is passed
   // by its own type, promoted the way a C call promotes it, because the callee
@@ -19179,7 +19261,7 @@ Type TypeChecker::check_external_call(CallExpr& call,
         out_parameters.push_back(false);
         continue;
       }
-      if (is_secure_argument(variadic_argument, argument_type)) {
+      if (is_secure_argument(variadic_argument)) {
         diagnostics_.error(
             diag::kSecureMemoryViolation, variadic_argument.location(),
             "a secure allocation or borrowed secure view cannot cross an "
@@ -19225,7 +19307,7 @@ Type TypeChecker::check_external_call(CallExpr& call,
               "' across an extern boundary");
       continue;
     }
-    if (is_secure_argument(argument, argument_type)) {
+    if (is_secure_argument(argument)) {
       diagnostics_.error(
           diag::kSecureMemoryViolation, argument.location(),
           "a secure allocation or borrowed secure view cannot cross an "
@@ -22916,18 +22998,19 @@ Type TypeChecker::check_call(CallExpr& call) {
                          "'memory.reallocate<T>' requires an explicitly allocated pointer");
     }
     const Symbol* source = find_root_symbol(*call.arguments()[0], symbols_);
-    const bool secure_source = source &&
-        (source->cleanup_callee == "memory.secure_release" ||
-         source->released ||
-         (call.arguments()[0]->kind() == Expr::Kind::Call &&
-          cleanup_for_owner_producer(
-              static_cast<const CallExpr&>(*call.arguments()[0]).callee()) ==
-              "memory.secure_release"));
-    if (source && source->released) {
-      diagnostics_.error(diag::kSecretLifecycleViolation,
-                         call.arguments()[0]->location(),
-                         "secure allocation '" + source->name +
-                             "' was already released");
+    const SecureSourceFacts facts = secure_source_facts(*call.arguments()[0]);
+    const bool secure_pointer_type =
+        pointer_type.is_valid() && pointer_type.is_pointer() &&
+        (pointer_type.resource_domain() == "secure" ||
+         pointer_type.element_type().resource_domain() == "secure");
+    const bool secure_source = facts.secure || secure_pointer_type;
+    if (facts.released) {
+      diagnostics_.error(
+          diag::kSecretLifecycleViolation, call.arguments()[0]->location(),
+          "secure allocation '" +
+              (facts.released_symbol ? facts.released_symbol->name
+                                     : std::string("value")) +
+              "' was already released");
     } else if (secure_source) {
       diagnostics_.error(
           diag::kSecureMemoryViolation, call.arguments()[0]->location(),
@@ -23205,17 +23288,27 @@ Type TypeChecker::check_call(CallExpr& call) {
                          "'memory.deallocate' requires an explicitly allocated pointer");
     }
     const Symbol* pointer_symbol = find_root_symbol(*call.arguments()[0], symbols_);
+    const SecureSourceFacts facts = secure_source_facts(*call.arguments()[0]);
+    const bool secure_pointer_type =
+        pointer_type.is_valid() && pointer_type.is_pointer() &&
+        (pointer_type.resource_domain() == "secure" ||
+         pointer_type.element_type().resource_domain() == "secure");
+    const bool secure_source = facts.secure || secure_pointer_type;
     if (pointer_symbol && pointer_symbol->manual_allocation) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                          "manual allocations must be released with memory.manual_release");
     } else if (pointer_symbol && pointer_symbol->shared_allocation) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                          "shared allocations must be released with memory.shared_release");
-    } else if (pointer_symbol && pointer_symbol->released) {
-      diagnostics_.error(diag::kSecretLifecycleViolation,
-                         call.arguments()[0]->location(),
-                         "secure allocation '" + pointer_symbol->name +
-                             "' was already released");
+    } else if (facts.released ||
+               (pointer_symbol && pointer_symbol->released)) {
+      const Symbol* released =
+          facts.released_symbol ? facts.released_symbol : pointer_symbol;
+      diagnostics_.error(
+          diag::kSecretLifecycleViolation, call.arguments()[0]->location(),
+          "secure allocation '" +
+              (released ? released->name : std::string("value")) +
+              "' was already released");
     } else if (pointer_symbol && pointer_symbol->borrowed) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                          "borrowed pointers cannot be deallocated");
@@ -23223,8 +23316,7 @@ Type TypeChecker::check_call(CallExpr& call) {
                symbols_.has_live_borrow(pointer_symbol->allocation_id)) {
       diagnostics_.error(diag::kTypeMismatch, call.arguments()[0]->location(),
                          "cannot deallocate an owner while a borrow is live");
-    } else if ((pointer_symbol &&
-                pointer_symbol->cleanup_callee == "memory.secure_release") ||
+    } else if (secure_source ||
                has_cleanup_domain(*call.arguments()[0], symbols_,
                                   "memory.secure_release")) {
       diagnostics_.error(diag::kSecureMemoryViolation,

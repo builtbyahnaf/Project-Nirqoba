@@ -1,0 +1,11 @@
+struct Holder {
+    owned secure ptr byte buffer;
+}
+
+int function main() {
+    var p = memory.secure_allocate<byte>(16);
+    var Holder holder = Holder { buffer: p };
+    var resized = memory.reallocate<byte>(holder.buffer as ptr byte, 32u64);
+    memory.secure_release(holder.buffer);
+    return 0;
+}

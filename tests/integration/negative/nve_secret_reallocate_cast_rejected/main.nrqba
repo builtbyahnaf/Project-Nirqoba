@@ -1,0 +1,6 @@
+int function main() {
+    var p = memory.secure_allocate<byte>(16);
+    var resized = memory.reallocate<byte>(p as ptr byte, 32u64);
+    memory.secure_release(p);
+    return 0;
+}

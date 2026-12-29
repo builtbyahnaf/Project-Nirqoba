@@ -1,0 +1,7 @@
+int function main() {
+    var p = memory.secure_allocate<byte>(16);
+    let bool use_first = p != nullptr;
+    var resized = memory.reallocate<byte>(use_first ? p : p, 32u64);
+    memory.secure_release(p);
+    return 0;
+}

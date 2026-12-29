@@ -1,0 +1,9 @@
+extern "C" __cdecl int32 function consume(ptr byte data);
+
+int function main() {
+    var p = memory.secure_allocate<byte>(16);
+    let bool flag = p != nullptr;
+    let int32 status = consume(flag ? p : p);
+    memory.secure_release(p);
+    return status;
+}

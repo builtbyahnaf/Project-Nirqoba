@@ -636,6 +636,12 @@ class TypeChecker {
   bool is_sealed_address_expr(const Expr& expr) const;
   bool contains_unvalidated_sealed_address(const Expr& expr) const;
   const Symbol* expr_root_symbol(const Expr& expr) const;
+  struct SecureSourceFacts {
+    bool secure = false;
+    bool released = false;
+    const Symbol* released_symbol = nullptr;
+  };
+  SecureSourceFacts secure_source_facts(const Expr& expr) const;
   const Symbol* immutable_root_symbol_of_expr(const Expr& expr) const;
   bool is_immutable_borrow_symbol(const Symbol* symbol) const;
   bool expr_is_immutable_borrow(const Expr& expr) const;
