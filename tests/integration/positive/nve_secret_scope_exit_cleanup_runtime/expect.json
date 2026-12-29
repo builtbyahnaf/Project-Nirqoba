@@ -1,0 +1,15 @@
+{
+  "mode": "build_and_run",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "expect_stdout": "done\n",
+  "expect_ir_counts": {
+    "call void @nrq_memory_secure_release": 1
+  },
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning["
+  ]
+}

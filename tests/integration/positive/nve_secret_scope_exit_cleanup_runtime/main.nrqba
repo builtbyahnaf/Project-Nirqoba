@@ -1,0 +1,12 @@
+import secret;
+
+void function use_secret() {
+    var first = acquire<byte>(8u64);
+    first[0] = 65 as byte;
+}
+
+int function main() {
+    use_secret();
+    print("done");
+    return 0;
+}
