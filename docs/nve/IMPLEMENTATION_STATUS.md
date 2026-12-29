@@ -1,20 +1,21 @@
-# NVE Implementation Status (through `1.231-beta`)
+# NVE Implementation Status (through `1.234-beta`)
 
-**Reconciliation note (`1.231-beta`, S0):** Earlier revisions of this
+**Reconciliation note (`1.234-beta`, S2):** Earlier revisions of this
 heading stopped at `1.212-beta` while later Phase 10-12 sections were appended
 below without updating the header or phase table. The current status is:
 Phase 12 (FFI, dependencies and ecosystem trust) is complete as recorded in
 `reports/nve-1.226-beta.md` (Windows x64 `RelWithDebInfo`: 1487/1487 unit,
-14/14 dependency CLI, 8/8 adversarial, 416/416 `nve_` integration), and
-`1.231-beta` adds S0/S1 sealed immutable state with no new NVE subsystem,
-manifest version, or runtime ABI. Historical milestone text and tables below
-are retained as historical evidence and are not rewritten.
+14/14 dependency CLI, 8/8 adversarial, 416/416 `nve_` integration);
+`1.231-beta` adds S0/S1 sealed immutable state; and `1.234-beta` adds S2
+explicit runtime capability enforcement and authority isolation while reusing
+the existing compile-time capability architecture. Historical milestone text
+and tables below are retained as historical evidence and are not rewritten.
 
-Latest milestone in this document: **1.231-beta — S0 Security Foundations and
-Architectural Reconciliation / S1 Sealed Immutable State** (see the S0/S1
-section at the end). Prior NVE milestone sections remain as recorded:
-1.212-beta Phase 9, 1.221-beta Phase 11, and 1.226-beta Phase 12. The
-historical 1.202-beta summary below is retained as milestone context.
+Latest milestone in this document: **1.234-beta — S2 Explicit Runtime
+Capability Enforcement and Authority Isolation** (see the S2 section at the
+end). Prior NVE milestone sections remain as recorded: 1.212-beta Phase 9,
+1.221-beta Phase 11, 1.226-beta Phase 12 and 1.231-beta S0/S1. The historical
+1.202-beta summary below is retained as milestone context.
 
 Historical milestone: **NVE Milestone 1.202-beta** (Phases 0-7, Phase 8.1, the 1.193-beta
 compiler-only opt-in policy, security advisory catalog and fixed runtime
@@ -1363,3 +1364,55 @@ verification or runtime enforcement paths:
   extraction from ordinary non-sealed immutable borrows remains for standard-
   library compatibility and is not a sealed-state guarantee. No security
   workpaper was created, staged, or committed in this repository.
+
+## S2: Explicit runtime capability enforcement and authority isolation (`1.234-beta`)
+
+- **Two paths, one capability model:** existing `@capability`/`@requires`
+  compile-time analysis, tokens, attenuation and revocation remain unchanged and
+  zero-overhead. Runtime mediation is selected explicitly through
+  `capability.bind`, `capability.use runtime(token, "op", resource[, ttl])`
+  (desugaring to `capability.use_runtime`) and mediated stdlib wrappers; there
+  is no parallel verifier or capability catalog.
+- **Policy:** `[capability] runtime = "optional" | "require"` and
+  `--capability-runtime=<optional|require>` with precedence CLI > manifest >
+  default `optional`. `require` fails closed on static-only catalog calls,
+  FFI boundaries and unresolved indirect calls (`NRQ3072`) and on targets
+  without a qualified runtime (`NRQ3073`). Reserved `nrq_cap_*` ABI symbols
+  are restricted to shipped libraries (`NRQ3074`).
+- **Runtime ABI and registry
+  (`runtime/include/nirqoba/runtime/capability.h`,
+  `runtime/src/capability_runtime.cpp`):** opaque registry-backed handles,
+  operation/resource binding, per-grant and inherited lease expiry, monotonic
+  attenuation, authority-root mutation linearized against concurrent revoke,
+  non-reusable release tombstones, captured filesystem identity with
+  open/verify TOCTOU defense, integer token transport with registry validation,
+  and mediated filesystem, environment, network and process operations. The
+  deployment allow-list `NIRQOBA_NVE_CAPABILITIES` is read once per process and
+  denies absent capabilities without fallback.
+- **Standard library and compiler:** `lib/std/capability.nrqba` exposes
+  `RuntimeCapability`, `bind`, `use_runtime`, `attenuate_runtime`,
+  `revoke_runtime`, `status`, `release`, `runtime_supported` and the
+  `runtime_handle`/`from_handle`/`runtime_token`/`from_token` handoff
+  bridges. `fs`, `env`, `net` and `process` provide the mediated
+  `*_runtime` wrappers. Parser/AST desugar the explicit `use runtime` form;
+  Sema opts in the handoff bridges and enforces reserved symbols; provenance
+  checks compare runtime operation names against the static capability map.
+- **Validation (`1.234-beta`, Windows x64 `RelWithDebInfo`):**
+  `nirqoba_capability_runtime_test` 15/15 (registry, forgery, token round-trip,
+  fs identity/TOCTOU, env/net/process mediation, leases, attenuation, release
+  tombstones, concurrent revoke and attenuated child revocation);
+  `NveCapability` unit filter 8/8 (including runtime sugar default/explicit
+  TTL desugaring); 24/24 `nve_capability_runtime` integration fixtures
+  (12 positive, 12 negative) covering allow-list denial, attenuation, TTL,
+  env/net/process/thread handoff, zero overhead, IR preservation at raw and
+  `-O2 --ipo=aggressive` output, sugar validation, capability mismatch and
+  require-mode unsupported/static-only/FFI/indirect rejection. Benchmark
+  findings and full qualification details are in `reports/nve-1.234-beta.md`.
+- **Platform and non-claims:** implementation is qualified on Windows x86_64
+  only; non-Windows targets report unsupported and fail closed. Enforcement
+  covers only the reviewed mediated operation catalog; it is not an OS sandbox
+  and does not mediate FFI, device/key storage, network listening, process
+  arguments/environment/working-directory/inherited handles, or arbitrary
+  filesystem operations. Static-only capability paths remain free of runtime
+  guards. No threat-related analysis document was created, copied, staged or
+  committed in this repository.
