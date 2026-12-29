@@ -153,7 +153,8 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
       section = trim(line.substr(1, line.size() - 2));
       if (section == "package" || section == "bin" || section == "lib" ||
           section == "dependencies" || section == "build" ||
-          section == "nve" || section == "nve.trust") {
+          section == "nve" || section == "nve.trust" ||
+          section == "capability") {
         ignored_section = false;
         if (section == "bin") out.has_bin = true;
         if (section == "lib") out.has_lib = true;
