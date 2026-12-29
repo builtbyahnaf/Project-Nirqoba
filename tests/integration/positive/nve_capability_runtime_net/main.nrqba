@@ -1,0 +1,67 @@
+@capability("net.connect", "net.listen")
+module main;
+
+import capability;
+import net;
+import result;
+import string;
+
+int function main() {
+    if (!runtime_supported()) {
+        print("unsupported");
+        return 2;
+    }
+    let result.Result<net.TcpListener, net.NetError> bound =
+        TcpListener.bind("127.0.0.1", 0, 8);
+    switch (bound) {
+        case Result.Ok(net.TcpListener listener): {
+            var net.TcpListener l = listener;
+            let int port = l.local_port();
+            let string_owned resource = "127.0.0.1:" + string.from_int(port);
+            let RuntimeCapability auth = bind("net.tcp_connect", resource, -1 as int64);
+            print(status(auth));
+
+            let result.Result<net.TcpStream, net.NetError> connected =
+                tcp_connect_runtime(auth, "127.0.0.1", port, 2000);
+            switch (connected) {
+                case Result.Ok(net.TcpStream stream): {
+                    print("connect_ok");
+                    var net.TcpStream s = stream;
+                    switch (s.close()) {
+                        case Result.Ok(bool ok): { print("closed"); }
+                        case Result.Err(net.NetError e): { print("close_failed"); }
+                    }
+                }
+                case Result.Err(net.NetError e): { print("connect_failed"); }
+            }
+
+            var int other_port = port - 1;
+            if (port < 2) { other_port = port + 1; }
+            if (other_port == port) { other_port = 1; }
+            let result.Result<net.TcpStream, net.NetError> wrong =
+                tcp_connect_runtime(auth, "127.0.0.1", other_port, 200);
+            switch (wrong) {
+                case Result.Ok(net.TcpStream stream): { print("unexpected_connect"); }
+                case Result.Err(net.NetError e): { print("wrong_resource_rejected"); }
+            }
+
+            print(revoke_runtime(auth));
+            let result.Result<net.TcpStream, net.NetError> revoked =
+                tcp_connect_runtime(auth, "127.0.0.1", port, 200);
+            switch (revoked) {
+                case Result.Ok(net.TcpStream stream): { print("unexpected_revoked"); }
+                case Result.Err(net.NetError e): { print("revoked_rejected"); }
+            }
+            print(release(auth));
+            switch (l.close()) {
+                case Result.Ok(bool ok): { print("listener_closed"); }
+                case Result.Err(net.NetError e): { print("listener_close_failed"); }
+            }
+            return 0;
+        }
+        case Result.Err(net.NetError e): {
+            print("listener_failed");
+            return 1;
+        }
+    }
+}
