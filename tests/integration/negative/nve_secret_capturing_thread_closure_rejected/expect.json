@@ -1,0 +1,11 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 1,
+  "expect_error_code": "NRQ3015",
+  "expect_stderr_contains": [
+    "capturing closure cannot degrade to a C function pointer"
+  ]
+}
