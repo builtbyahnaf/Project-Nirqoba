@@ -666,6 +666,7 @@ int run_pipeline(const PipelineOptions& options,
   checker.set_target_platform(target_platform);
   checker.set_nve_policy(options.nve_policy);
   checker.set_nve_trust_policy(options.nve_trust_policy);
+  checker.set_capability_runtime_policy(options.capability_runtime);
   if (!checker.check_modules(units) || diagnostics.has_errors()) {
     return fail_with(diagnostics, sources, options);
   }
