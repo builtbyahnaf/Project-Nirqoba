@@ -1,0 +1,99 @@
+// runtime/include/nirqoba/runtime/capability.h
+// Explicit runtime capability enforcement ABI for Nirqoba S2 (1.234-beta).
+//
+// Static capability checks in the compiler remain compile-time only and add no
+// runtime cost. Programs that opt into runtime mediation obtain an opaque
+// authority handle from nrq_cap_bind (through capability.bind in std) and pass
+// it to one of the mediated operations below. The handle is validated against
+// an internal registry: it is never a caller-chosen identifier, boolean or
+// constructible struct.
+//
+// Return convention:
+//   0                         success
+//   -NRQ_CAP_ERR_*            authority, binding, policy or resource failure
+//   >0                        operation-specific platform/network status
+//
+// Mediated operations linearize authority checks at operation start under the
+// authority root lock. A concurrent revoke makes later operations fail with
+// -NRQ_CAP_ERR_REVOKED; an operation that already started completes normally.
+// Expiry is checked at operation start. Filesystem operations capture the
+// target file identity at bind time and open/verify/read/write through one
+// handle, returning -NRQ_CAP_ERR_RESOURCE_CHANGED on replacement or mismatch.
+#pragma once
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Error classes returned as negative values. Positive values are reserved for
+// the underlying filesystem, environment, network or process runtime status.
+#define NRQ_CAP_ERR_DENIED 1
+#define NRQ_CAP_ERR_REVOKED 2
+#define NRQ_CAP_ERR_EXPIRED 3
+#define NRQ_CAP_ERR_INVALID 4
+#define NRQ_CAP_ERR_UNSUPPORTED 5
+#define NRQ_CAP_ERR_WRONG_OPERATION 6
+#define NRQ_CAP_ERR_WRONG_RESOURCE 7
+#define NRQ_CAP_ERR_CONFIG 8
+#define NRQ_CAP_ERR_RESOURCE_CHANGED 9
+#define NRQ_CAP_ERR_RELEASED 10
+
+// 1 when this runtime build has a qualified runtime capability implementation,
+// 0 otherwise. Linux builds currently fail closed in this layer.
+int32_t nrq_cap_runtime_supported(void);
+
+// Creates an opaque authority handle bound to `operation` and `resource`.
+// `ttl_ms` < 0 means no expiry; 0 is expired immediately; positive values are a
+// monotonic millisecond lease. A handle is returned even when the grant is
+// denied, invalid or unsupported, so callers can query nrq_cap_status or let
+// the mediated operation return the explicit error. Returns 0 and *out_handle
+// on success, or a negative NRQ_CAP_ERR_* value when the handle cannot be
+// created. Release handles with nrq_cap_release.
+int32_t nrq_cap_bind(const char* operation, const char* resource,
+                     int64_t ttl_ms, void** out_handle);
+
+// Returns 0 for an active grant, or a negative NRQ_CAP_ERR_* status:
+// denied, revoked, expired, invalid, unsupported or released.
+int32_t nrq_cap_status(void* handle);
+
+// Revokes an authority root and every attenuated child derived from it.
+int32_t nrq_cap_revoke(void* handle);
+
+// Releases one authority handle. The handle remains reserved as a tombstone so
+// stale copies report RELEASED instead of aliasing a future grant.
+int32_t nrq_cap_release(void* handle);
+
+// Derives a narrower authority from `parent_handle`. The child must name the
+// same operation and resource, must be active, and may not extend the parent's
+// expiry. On failure *out_child is null and a negative NRQ_CAP_ERR_* value is
+// returned.
+int32_t nrq_cap_attenuate(void* parent_handle, const char* operation,
+                          const char* resource, int64_t ttl_ms,
+                          void** out_child);
+
+// Mediated operations. Each call accepts the opaque handle and the operation's
+// own inputs. Output buffers use the same allocators as the corresponding base
+// runtime APIs: fs/env strings use nrq_fs_free_bytes (they are plain malloc
+// buffers), process outputs use nrq_process_free_bytes, and net handles use the
+// existing nrq_net_tcp_close family. On failure outputs are left null.
+int32_t nrq_cap_fs_read_text(void* handle, const char* path, void** out_str);
+int32_t nrq_cap_fs_write_text(void* handle, const char* path,
+                              const char* text);
+int32_t nrq_cap_env_read(void* handle, const char* name, void** out_value);
+// Returns 1 when defined, 0 when absent, or negative NRQ_CAP_ERR_* on authority
+// failure.
+int32_t nrq_cap_env_exists(void* handle, const char* name);
+int32_t nrq_cap_env_set(void* handle, const char* name, const char* value);
+int32_t nrq_cap_env_remove(void* handle, const char* name);
+int32_t nrq_cap_net_tcp_connect(void* handle, const char* host, uint16_t port,
+                                int32_t timeout_ms, void** out_handle,
+                                int32_t* out_detail);
+int32_t nrq_cap_process_run(void* handle, const char* program,
+                            int32_t* out_exit_code, void** out_stdout,
+                            void** out_stderr);
+
+#ifdef __cplusplus
+}
+#endif
