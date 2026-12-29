@@ -86,3 +86,39 @@ TEST(SymbolTableTest, CopyAssignmentIsIndependentForBranchMerges) {
   ASSERT_TRUE(branch.lookup("owner") != nullptr);
   ASSERT_FALSE(incoming.lookup("owner")->moved);
 }
+
+TEST(SymbolTableTest, ReleasedFieldInvalidatesContainingSubaggregates) {
+  SymbolTable table;
+  table.push_scope();
+  declare(table, "root");
+
+  table.mark_field_released("root", ".inner.buffer");
+  ASSERT_TRUE(table.field_is_released("root", ".inner.buffer"));
+  ASSERT_TRUE(table.field_is_released("root", ".inner"));
+  ASSERT_TRUE(table.field_is_released("root", ""));
+  ASSERT_FALSE(table.field_is_released("root", ".inner.other"));
+  ASSERT_FALSE(table.field_is_released("root", ".inner2"));
+
+  // Releasing an ancestor still invalidates descendant projections.
+  table.mark_field_released("root", ".outer");
+  ASSERT_TRUE(table.field_is_released("root", ".outer.buffer"));
+
+  // Tuple and fixed-array paths follow the same boundary rules.
+  declare(table, "values");
+  table.mark_field_released("values", ".0.1");
+  ASSERT_TRUE(table.field_is_released("values", ".0"));
+  ASSERT_FALSE(table.field_is_released("values", ".1"));
+  ASSERT_FALSE(table.field_is_released("values", ".0.0"));
+
+  declare(table, "items");
+  table.mark_field_released("items", ".items.[0].buffer");
+  ASSERT_TRUE(table.field_is_released("items", ".items.[0]"));
+  ASSERT_TRUE(table.field_is_released("items", ".items"));
+  ASSERT_FALSE(table.field_is_released("items", ".items.[1]"));
+  ASSERT_FALSE(table.field_is_released("items", ".items.[10]"));
+
+  // Clearing a subtree also clears released descendants.
+  table.clear_field_moved("items", ".items.[0]");
+  ASSERT_FALSE(table.field_is_released("items", ".items.[0].buffer"));
+  ASSERT_FALSE(table.field_is_released("items", ".items.[0]"));
+}

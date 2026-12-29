@@ -7265,6 +7265,12 @@ void TypeChecker::consume_field_move(Expr& expression, const Type& value_type) {
                          "use of an array element after it was moved");
       return;
     }
+    if (symbols_.field_is_released(root, path)) {
+      diagnostics_.error(
+          diag::kSecretLifecycleViolation, expression.location(),
+          "cannot move an array element containing a released secure field");
+      return;
+    }
     if (symbols_.field_has_moved_descendant(root, path)) {
       diagnostics_.error(
           diag::kTypeMismatch, expression.location(),
@@ -7314,6 +7320,12 @@ void TypeChecker::consume_field_move(Expr& expression, const Type& value_type) {
   if (symbols_.field_is_moved(root, path)) {
     diagnostics_.error(diag::kUseAfterFree, expression.location(),
                        "use of an aggregate field after it was moved");
+    return;
+  }
+  if (symbols_.field_is_released(root, path)) {
+    diagnostics_.error(
+        diag::kSecretLifecycleViolation, expression.location(),
+        "cannot move an aggregate field containing a released secure field");
     return;
   }
   if (symbols_.field_has_moved_descendant(root, path)) {
@@ -13205,6 +13217,13 @@ Type TypeChecker::check_expression(Expr& expr) {
                                  "' is partially initialized; initialize all of its "
                                  "fields before using it as a whole");
         }
+        if (!checking_lvalue_ && !checking_aggregate_base_ &&
+            symbols_.field_is_released(name.name(), "")) {
+          diagnostics_.error(
+              diag::kSecretLifecycleViolation, name.location(),
+              "use of aggregate '" + name.name() +
+                  "' containing a released secure field");
+        }
       }
       break;
     }
@@ -18551,7 +18570,8 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
         symbols_.field_is_moved(root, path))
       diagnostics_.error(diag::kUseAfterFree, expr.location(),
                          "use of an aggregate field after it was moved");
-    if (!checking_lvalue_ && field_path(expr, root, path) &&
+    if (!checking_lvalue_ && !checking_aggregate_base_ &&
+        field_path(expr, root, path) &&
         symbols_.field_is_released(root, path))
       diagnostics_.error(
           diag::kSecretLifecycleViolation, expr.location(),
@@ -18619,7 +18639,8 @@ Type TypeChecker::check_member_access(MemberAccessExpr& expr) {
           diagnostics_.error(diag::kUseAfterFree, expr.location(),
                              "use of an aggregate field after it was moved");
         }
-        if (!checking_lvalue_ && field_path(expr, root, path) &&
+        if (!checking_lvalue_ && !checking_aggregate_base_ &&
+            field_path(expr, root, path) &&
             symbols_.field_is_released(root, path)) {
           diagnostics_.error(
               diag::kSecretLifecycleViolation, expr.location(),

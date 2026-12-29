@@ -1,0 +1,16 @@
+struct Inner {
+    owned secure ptr byte buffer;
+    int tag;
+}
+
+struct Outer {
+    Inner inner;
+}
+
+int function main() {
+    var p = memory.secure_allocate<byte>(8);
+    var Outer outer = Outer { inner: Inner { buffer: p, tag: 1 } };
+    memory.secure_release(outer.inner.buffer);
+    var Inner copy = outer.inner;
+    return 0;
+}

@@ -464,11 +464,18 @@ bool SymbolTable::field_is_released(const string& name,
   if (!symbol) return false;
   if (symbol->released_fields.find(path) != symbol->released_fields.end())
     return true;
-  for (const string& released : symbol->released_fields)
+  for (const string& released : symbol->released_fields) {
+    // Releasing a field invalidates its descendants, and using a containing
+    // subaggregate after one of its fields was released must also be rejected.
     if (path.size() > released.size() &&
         path.compare(0, released.size(), released) == 0 &&
         path[released.size()] == '.')
       return true;
+    if (released.size() > path.size() &&
+        released.compare(0, path.size(), path) == 0 &&
+        released[path.size()] == '.')
+      return true;
+  }
   return false;
 }
 
