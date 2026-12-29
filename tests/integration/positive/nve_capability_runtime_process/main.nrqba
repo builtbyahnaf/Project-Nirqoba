@@ -1,0 +1,38 @@
+@capability("process.exec")
+module main;
+
+import capability;
+import process;
+import result;
+
+int function main() {
+    if (!runtime_supported()) {
+        print("unsupported");
+        return 2;
+    }
+    let string program = "C:\\Windows\\System32\\whoami.exe";
+    let RuntimeCapability auth = bind("process.run", program, -1 as int64);
+    print(status(auth));
+
+    switch (run_runtime(auth, program)) {
+        case Result.Ok(process.Output out): {
+            if (out.exit_code == 0) { print("exit_ok"); } else { print("exit_failed"); }
+            if (out.stdout.length > 0) { print("stdout_ok"); } else { print("stdout_empty"); }
+        }
+        case Result.Err(process.SpawnError error): { print("run_failed"); }
+    }
+
+    let string other = "C:\\Windows\\System32\\hostname.exe";
+    switch (run_runtime(auth, other)) {
+        case Result.Ok(process.Output out): { print("unexpected"); }
+        case Result.Err(process.SpawnError error): { print("wrong_program_rejected"); }
+    }
+
+    print(revoke_runtime(auth));
+    switch (run_runtime(auth, program)) {
+        case Result.Ok(process.Output out): { print("unexpected"); }
+        case Result.Err(process.SpawnError error): { print("revoked_rejected"); }
+    }
+    print(release(auth));
+    return 0;
+}
