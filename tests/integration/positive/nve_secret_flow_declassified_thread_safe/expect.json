@@ -1,0 +1,7 @@
+{
+  "mode": "check",
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0
+}
