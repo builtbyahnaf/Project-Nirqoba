@@ -1122,6 +1122,40 @@ TEST(AuditRuntimeTest, ReadOnlyLogFailsConfigureAndRecoversAfterRestore) {
 }
 #endif
 
+TEST(AuditRuntimeTest, ShutdownIsBestEffortWhenCheckpointCannotPersist) {
+  AuditDir dir("shutdown_best_effort");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.shutdown.before"), NRQ_AUDIT_OK);
+
+  // Obstruct the anchor so the shutdown checkpoint fails after the shutdown
+  // record was appended. Shutdown still closes the sink, reports the failure
+  // through status, and returns OK because it is a best-effort teardown path.
+  std::error_code ec;
+  std::filesystem::remove(dir.anchor(), ec);
+  ASSERT_FALSE(ec);
+  std::filesystem::create_directory(dir.anchor(), ec);
+  ASSERT_FALSE(ec);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  const NrqAuditStatus st = status();
+  ASSERT_TRUE((st.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  ASSERT_TRUE((st.flags & NRQ_AUDIT_STATUS_CLOSED) != 0);
+  ASSERT_TRUE((st.flags & NRQ_AUDIT_STATUS_DEGRADED) != 0);
+  ASSERT_EQ(st.last_error, NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_EQ(emit("app.shutdown.after"), NRQ_AUDIT_ERR_CLOSED);
+  const std::string contents = read_text(dir.log());
+  ASSERT_TRUE(contents.find("app.shutdown.before") != std::string::npos);
+  ASSERT_TRUE(contents.find("audit.shutdown") != std::string::npos);
+
+  std::filesystem::remove_all(dir.anchor(), ec);
+  ASSERT_FALSE(ec);
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  const NrqAuditVerification verification = verify();
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  ASSERT_TRUE((verification.flags & NRQ_AUDIT_VERIFY_ANCHORED) != 0);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
 TEST(AuditRuntimeTest, StorageFailureIsExplicitAndRecoverable) {
   AuditDir dir("storage_fail");
   const std::string bad_log = dir.path("missing_parent/audit.log");
