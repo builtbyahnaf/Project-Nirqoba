@@ -230,6 +230,35 @@ TEST(IsolationTest, EnvironmentClearsByDefaultAndInheritsWhenRequested) {
 #endif
 }
 
+
+TEST(IsolationTest, OutputCapBoundsCaptureAndReportsTruncation) {
+#if defined(_WIN32)
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_set_limits(policy, 0, 0, 0, 1, 128),
+            int32_t{0});
+  void* command = create_shell(
+      "for /L %i in (1,1,100) do @echo ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+  set_captured_stdio(command);
+  void* process = spawn_isolated_or_fail(command, policy);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  const std::string captured = read_process_text(process, false);
+  ASSERT_TRUE(!captured.empty());
+  ASSERT_TRUE(captured.size() <= 128);
+  int32_t truncated = 0;
+  ASSERT_EQ(nrq_process_stream_truncated(process, 1, &truncated), int32_t{0});
+  ASSERT_EQ(truncated, int32_t{1});
+  const NrqIsolationBoundaryInfo info = query_info(process);
+  ASSERT_NE(info.flags & NRQ_ISO_INFO_OUTPUT_TRUNCATED, 0u);
+  ASSERT_EQ(info.output_truncated, static_cast<uint32_t>(1));
+  ASSERT_EQ(info.max_output_bytes, static_cast<uint64_t>(128));
+  ASSERT_EQ(info.termination_reason, NRQ_ISO_REASON_OUTPUT_TRUNCATED);
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+#endif
+}
+
 TEST(IsolationTest, NetworkDenyFailsClosedBeforeLaunch) {
 #if defined(_WIN32)
   void* policy = nullptr;
