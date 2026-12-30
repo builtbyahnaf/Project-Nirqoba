@@ -1,0 +1,113 @@
+@capability("audit.admin", "audit.read", "fs.read", "fs.write")
+module main;
+
+import audit;
+import capability;
+import fs;
+import path;
+import result;
+import string;
+
+int function main() {
+    if (!runtime_supported() || !available()) {
+        print("unsupported");
+        return 2;
+    }
+    let result.Result<string_owned, int> tmp = create_temp_dir("nrqaudit-");
+    switch (tmp) {
+        case Result.Ok(string_owned dir): {
+            let string_owned log = path.join(dir, "audit.log");
+            let string_owned anchor = path.join(dir, "anchor.json");
+            let string_owned wrong = path.join(dir, "wrong.log");
+            let string_owned missing = path.join(dir, "absent.log");
+            let string key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+            let string anchor_key = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+            let string secret_resource = "/private/secret-token-abc123";
+            let RuntimeCapability configure = bind("audit.configure", log, -1 as int64);
+            let RuntimeCapability reader = bind("audit.read", log, -1 as int64);
+            let RuntimeCapability wrong_reader = bind("audit.read", wrong, -1 as int64);
+            let RuntimeCapability missing_reader = bind("audit.read", missing, -1 as int64);
+            let RuntimeCapability status_authority = bind("audit.status", "status", -1 as int64);
+            let RuntimeCapability released = bind("audit.read", log, -1 as int64);
+            let RuntimeCapability expired = bind("audit.read", log, 0 as int64);
+
+            switch (configure_runtime(configure, log, key, anchor, anchor_key, 0 as int64, 0 as int32, 0 as int32, 0 as int32)) {
+                case Result.Ok(bool ok): { print("configured"); }
+                case Result.Err(int code): { print(code); }
+            }
+            print(release(released));
+
+            // Authority failures fail closed with distinct codes and emit
+            // capability authorization evidence into the active sink.
+            switch (configure_runtime(reader, log, key, anchor, anchor_key, 0 as int64, 0 as int32, 0 as int32, 0 as int32)) {
+                case Result.Ok(bool ok): { print("unexpected_configure"); }
+                case Result.Err(int code): { print(code); }
+            }
+            switch (read_runtime(configure, log)) {
+                case Result.Ok(string_owned text): { print("unexpected_read"); }
+                case Result.Err(int code): { print(code); }
+            }
+            switch (read_runtime(status_authority, log)) {
+                case Result.Ok(string_owned text): { print("unexpected_read"); }
+                case Result.Err(int code): { print(code); }
+            }
+            switch (read_runtime(wrong_reader, log)) {
+                case Result.Ok(string_owned text): { print("unexpected_read"); }
+                case Result.Err(int code): { print(code); }
+            }
+            switch (read_runtime(missing_reader, missing)) {
+                case Result.Ok(string_owned text): { print("unexpected_read"); }
+                case Result.Err(int code): { print(code); }
+            }
+            switch (read_runtime(released, log)) {
+                case Result.Ok(string_owned text): { print("unexpected_read"); }
+                case Result.Err(int code): { print(code); }
+            }
+            switch (read_runtime(expired, log)) {
+                case Result.Ok(string_owned text): { print("unexpected_read"); }
+                case Result.Err(int code): { print(code); }
+            }
+
+            switch (emit_application("app.redaction", "info", "ok", "app.redaction", secret_resource, "corr1")) {
+                case Result.Ok(bool ok): { print("emit_ok"); }
+                case Result.Err(int code): { print(code); }
+            }
+            switch (emit_application("audit.init", "info", "ok", "app.forge", "x", "corr2")) {
+                case Result.Ok(bool ok): { print("unexpected_forge"); }
+                case Result.Err(int code): { print(code); }
+            }
+
+            switch (read_runtime(reader, log)) {
+                case Result.Ok(string_owned text): {
+                    print(string.contains(text, "app.redaction") ? 1 : 0);
+                    print(string.contains(text, secret_resource) ? 1 : 0);
+                    print(string.contains(text, key) ? 1 : 0);
+                    print(string.contains(text, anchor_key) ? 1 : 0);
+                    print(string.contains(text, "sha256:") ? 1 : 0);
+                    print(string.contains(text, "audit_read_failed") ? 1 : 0);
+                    print(string.contains(text, "wrong_operation") ? 1 : 0);
+                    print(string.contains(text, "wrong_resource") ? 1 : 0);
+                    print(string.contains(text, "released") ? 1 : 0);
+                    print(string.contains(text, "expired") ? 1 : 0);
+                }
+                case Result.Err(int code): { print(code); }
+            }
+
+            release(expired);
+            release(status_authority);
+            release(missing_reader);
+            release(wrong_reader);
+            release(reader);
+            release(configure);
+            switch (forget_keys()) {
+                case Result.Ok(bool ok): { print(0); }
+                case Result.Err(int code): { print(code); }
+            }
+            return 0;
+        }
+        case Result.Err(int code): {
+            print("tmp_err");
+            return 1;
+        }
+    }
+}
