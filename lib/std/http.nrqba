@@ -823,7 +823,8 @@ class NetChannel {
                 HttpError.TlsCertificateRejected(code),
             tls.TlsError.IoError(code) => HttpError.TlsIoFailed(code),
             TlsError.Unsupported => HttpError.TlsUnsupported,
-            TlsError.Busy => HttpError.Busy
+            TlsError.Busy => HttpError.Busy,
+            tls.TlsError.AuthorityDenied(code) => HttpError.TlsIoFailed(code)
         };
     }
 

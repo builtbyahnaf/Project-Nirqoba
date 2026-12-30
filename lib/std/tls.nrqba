@@ -1,5 +1,6 @@
 module tls;
 
+import capability;
 import list;
 import result;
 import string;
@@ -49,6 +50,17 @@ extern "C" __cdecl int32 function nrq_tls_supported();
 extern "C" __cdecl string function nrq_tls_min_protocol_version();
 extern "C" __cdecl string function nrq_tls_max_protocol_version();
 extern "C" __cdecl string function nrq_tls_cipher_policy();
+extern "C" __cdecl int32 function nrq_cap_tls_connect(
+    ptr void handle,
+    ptr byte host,
+    uint16 port,
+    int32 timeout_ms,
+    int32 verify_mode,
+    ptr byte ca_pem,
+    int64 ca_len,
+    ptr ptr void out_handle,
+    ptr int32 out_detail
+);
 
 public enum TlsError {
     InvalidConfiguration,
@@ -61,7 +73,8 @@ public enum TlsError {
     CertificateRejected(int),
     IoError(int),
     Unsupported,
-    Busy
+    Busy,
+    AuthorityDenied(int)
 }
 
 public struct ClientConfig {
@@ -104,7 +117,8 @@ public int function error_detail(TlsError error) {
         TlsError.Closed => 0,
         TlsError.ConnectionReset => 0,
         TlsError.Unsupported => 0,
-        TlsError.Busy => 0
+        TlsError.Busy => 0,
+        TlsError.AuthorityDenied(code) => code
     };
 }
 
@@ -121,7 +135,8 @@ public string_owned function error_name(TlsError error) {
         TlsError.CertificateRejected(code) => "" + "certificate_rejected",
         TlsError.IoError(code) => "" + "io_error",
         TlsError.Unsupported => "" + "unsupported",
-        TlsError.Busy => "" + "busy"
+        TlsError.Busy => "" + "busy",
+        TlsError.AuthorityDenied(code) => "" + "authority_denied"
     };
 }
 
@@ -247,6 +262,66 @@ public class TlsStream {
                 &raw,
                 &detail
             );
+        }
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(error_from_status(status, detail));
+        }
+        return result.ok(TlsStream {
+            handle: raw,
+            read_timeout_ms: config.read_timeout_ms,
+            write_timeout_ms: config.write_timeout_ms
+        });
+    }
+
+    // Runtime-mediated connect: requires an explicit S2 authority handle
+    // bound to operation "tls.connect" for the exact host:port resource.
+    // Certificate chain and hostname verification remain mandatory.
+    public static function connect_runtime(
+        capability.RuntimeCapability authority,
+        string host,
+        int port,
+        borrow ptr ClientConfig config
+    ) -> result.Result<TlsStream, TlsError> {
+        if (port < 1 || port > 65535 || host.length == 0 ||
+            config.connect_timeout_ms < 0) {
+            return result.err(TlsError.InvalidConfiguration);
+        }
+        if (config.trust_mode != 0 && config.trust_mode != 1) {
+            return result.err(TlsError.InvalidConfiguration);
+        }
+        if (config.trust_mode == 1 && !config.has_custom_ca) {
+            return result.err(TlsError.InvalidConfiguration);
+        }
+        @Nullable var ptr void raw = nullptr;
+        var int32 detail = 0 as int32;
+        var int32 status = 0 as int32;
+        if (config.has_custom_ca) {
+            status = nrq_cap_tls_connect(
+                capability.runtime_handle(authority),
+                host,
+                port as uint16,
+                config.connect_timeout_ms as int32,
+                config.trust_mode as int32,
+                config.ca_pem,
+                config.ca_pem.length as int64,
+                &raw,
+                &detail
+            );
+        } else {
+            status = nrq_cap_tls_connect(
+                capability.runtime_handle(authority),
+                host,
+                port as uint16,
+                config.connect_timeout_ms as int32,
+                config.trust_mode as int32,
+                nullptr,
+                0 as int64,
+                &raw,
+                &detail
+            );
+        }
+        if (status < (0 as int32)) {
+            return result.err(TlsError.AuthorityDenied(status as int));
         }
         if (status != (0 as int32) || raw == nullptr) {
             return result.err(error_from_status(status, detail));
