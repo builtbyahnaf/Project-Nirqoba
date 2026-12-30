@@ -228,3 +228,147 @@ TEST(ipc_protocol, handshake_payload_codecs_roundtrip_and_bounds) {
                                    decoded_sid, timeout, max_payload) != 0);
 }
 
+TEST(ipc_protocol, proofs_and_session_material_are_bound_and_deterministic) {
+  uint8_t key[32];
+  for (int i = 0; i < 32; ++i) key[i] = static_cast<uint8_t>(0x20 + i);
+  HandshakeData a = sample_handshake();
+  HandshakeData b = sample_handshake();
+  uint8_t server_proof_a[32];
+  uint8_t server_proof_b[32];
+  ASSERT_EQ(compute_server_proof(key, a, server_proof_a), 0);
+  ASSERT_EQ(compute_server_proof(key, b, server_proof_b), 0);
+  ASSERT_EQ(std::memcmp(server_proof_a, server_proof_b, 32), 0);
+  std::memcpy(a.server_proof, server_proof_a, 32);
+  std::memcpy(b.server_proof, server_proof_b, 32);
+  uint8_t client_proof_a[32];
+  uint8_t client_proof_b[32];
+  ASSERT_EQ(compute_client_proof(key, a, client_proof_a), 0);
+  ASSERT_EQ(compute_client_proof(key, b, client_proof_b), 0);
+  ASSERT_EQ(std::memcmp(client_proof_a, client_proof_b, 32), 0);
+  ASSERT_TRUE(std::memcmp(client_proof_a, server_proof_a, 32) != 0);
+
+  uint8_t other_key[32];
+  for (int i = 0; i < 32; ++i) other_key[i] = static_cast<uint8_t>(0x90 + i);
+  ASSERT_EQ(compute_server_proof(other_key, a, server_proof_b), 0);
+  ASSERT_TRUE(std::memcmp(server_proof_a, server_proof_b, 32) != 0);
+
+  HandshakeData changed = sample_handshake();
+  changed.client.pid += 1;
+  ASSERT_EQ(compute_server_proof(key, changed, server_proof_b), 0);
+  ASSERT_TRUE(std::memcmp(server_proof_a, server_proof_b, 32) != 0);
+
+  ASSERT_EQ(derive_session_material(key, a), 0);
+  ASSERT_EQ(derive_session_material(key, b), 0);
+  ASSERT_EQ(std::memcmp(a.c2s_key, b.c2s_key, 32), 0);
+  ASSERT_EQ(std::memcmp(a.s2c_key, b.s2c_key, 32), 0);
+  ASSERT_EQ(std::memcmp(a.session_id, b.session_id, 16), 0);
+  ASSERT_TRUE(std::memcmp(a.c2s_key, a.s2c_key, 32) != 0);
+  ASSERT_EQ(build_transcript(a).size(), build_transcript(b).size());
+
+  HandshakeData other = sample_handshake();
+  ASSERT_EQ(derive_session_material(other_key, other), 0);
+  ASSERT_TRUE(std::memcmp(a.c2s_key, other.c2s_key, 32) != 0);
+  // Session ID is a public transcript identifier independent of the secret
+  // channel key; changing the identity/nonces changes it.
+  ASSERT_EQ(std::memcmp(a.session_id, other.session_id, 16), 0);
+  HandshakeData changed_nonce = sample_handshake();
+  changed_nonce.server_nonce[0] ^= 1;
+  ASSERT_EQ(derive_session_material(key, changed_nonce), 0);
+  ASSERT_TRUE(std::memcmp(a.session_id, changed_nonce.session_id, 16) != 0);
+}
+
+TEST(ipc_protocol, frame_mac_and_replay_guard_rejects_duplicates_and_gaps) {
+  uint8_t key[32];
+  for (int i = 0; i < 32; ++i) key[i] = static_cast<uint8_t>(i + 3);
+  FrameHeader h;
+  h.type = FrameType::Data;
+  h.sequence = 1;
+  h.epoch = 1;
+  std::vector<uint8_t> wire;
+  ASSERT_EQ(build_frame_wire(h, nullptr, 0, 1024, wire), 0);
+  uint8_t mac1[32];
+  uint8_t mac2[32];
+  ASSERT_EQ(raw_session_frame_mac(key, wire.data(), wire.size(), mac1), 0);
+  ASSERT_EQ(raw_session_frame_mac(key, wire.data(), wire.size(), mac2), 0);
+  ASSERT_EQ(std::memcmp(mac1, mac2, 32), 0);
+  FrameHeader h2 = h;
+  h2.sequence = 2;
+  wire.clear();
+  ASSERT_EQ(build_frame_wire(h2, nullptr, 0, 1024, wire), 0);
+  ASSERT_EQ(raw_session_frame_mac(key, wire.data(), wire.size(), mac2), 0);
+  ASSERT_TRUE(std::memcmp(mac1, mac2, 32) != 0);
+  key[0] ^= 1;
+  ASSERT_EQ(raw_session_frame_mac(key, wire.data(), wire.size(), mac2), 0);
+  ASSERT_TRUE(std::memcmp(mac1, mac2, 32) != 0);
+
+  ReplayGuard guard;
+  ASSERT_EQ(guard.check(1, 1), 0);
+  guard.advance();
+  ASSERT_EQ(guard.check(1, 1), -NRQ_IPC_ERR_REPLAY);
+  ASSERT_EQ(guard.check(3, 1), -NRQ_IPC_ERR_ORDER);
+  ASSERT_EQ(guard.check(2, 1), 0);
+  guard.advance();
+  ASSERT_EQ(guard.check(3, 0), -NRQ_IPC_ERR_REPLAY);
+  ASSERT_EQ(guard.check(3, 2), -NRQ_IPC_ERR_PROTOCOL);
+  guard.expected_epoch = 2;
+  ASSERT_EQ(guard.check(3, 2), 0);
+  guard.expected_epoch = 1;
+  guard.expected_sequence = UINT64_MAX;
+  ASSERT_EQ(guard.check(UINT64_MAX, 1), -NRQ_IPC_ERR_LIMIT);
+}
+
+TEST(ipc_protocol, delegation_and_identity_codecs_enforce_bounds) {
+  std::vector<uint8_t> payload;
+  const std::string path = "C:/tmp/nirqoba-delegation-test.txt";
+  ASSERT_EQ(encode_deleg_read(7, path, payload), 0);
+  uint64_t id = 0;
+  std::string decoded_path;
+  ASSERT_EQ(decode_deleg_read(payload.data(), payload.size(), id,
+                              decoded_path),
+            0);
+  ASSERT_EQ(id, uint64_t{7});
+  ASSERT_EQ(decoded_path, path);
+  ASSERT_EQ(decode_deleg_read(payload.data(), payload.size() - 1, id,
+                              decoded_path),
+            -NRQ_IPC_ERR_PROTOCOL);
+  ASSERT_EQ(encode_deleg_read(0, path, payload), -NRQ_IPC_ERR_INVALID);
+  ASSERT_EQ(encode_deleg_read(1, "", payload), -NRQ_IPC_ERR_INVALID);
+  ASSERT_EQ(encode_deleg_read(1, std::string(4097, 'a'), payload),
+            -NRQ_IPC_ERR_INVALID);
+  ASSERT_TRUE(encode_deleg_read(1, std::string("a\0b", 3), payload) != 0);
+
+  std::string body = "hello";
+  ASSERT_EQ(encode_deleg_write(9, path, reinterpret_cast<const uint8_t*>(
+                                            body.data()),
+                               body.size(), 1024, payload),
+            0);
+  std::vector<uint8_t> decoded_body;
+  ASSERT_EQ(decode_deleg_write(payload.data(), payload.size(), id,
+                               decoded_path, decoded_body),
+            0);
+  ASSERT_EQ(id, uint64_t{9});
+  ASSERT_EQ(decoded_body.size(), body.size());
+  ASSERT_EQ(encode_deleg_write(9, path, reinterpret_cast<const uint8_t*>(
+                                           body.data()),
+                               body.size(), 10, payload),
+            -NRQ_IPC_ERR_OVERSIZED);
+
+  std::vector<uint8_t> result;
+  ASSERT_EQ(encode_deleg_result(11, -2, reinterpret_cast<const uint8_t*>(
+                                           body.data()),
+                                body.size(), result),
+            0);
+  int32_t status = 0;
+  ASSERT_EQ(decode_deleg_result(result.data(), result.size(), id, status,
+                                decoded_body),
+            0);
+  ASSERT_EQ(id, uint64_t{11});
+  ASSERT_EQ(status, int32_t{-2});
+  ASSERT_EQ(decoded_body.size(), body.size());
+  std::vector<uint8_t> too_big(NRQ_IPC_MAX_PAYLOAD_BYTES - 17, 0);
+  ASSERT_EQ(encode_deleg_result(1, 0, too_big.data(), too_big.size(), result),
+            -NRQ_IPC_ERR_OVERSIZED);
+  too_big.resize(NRQ_IPC_MAX_PAYLOAD_BYTES - 18);
+  ASSERT_EQ(encode_deleg_result(1, 0, too_big.data(), too_big.size(), result),
+            0);
+}
