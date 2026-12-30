@@ -571,7 +571,11 @@ bool parse_checkpoint_canonical(const std::string& line, CheckpointData& cp,
       !is_hex_string(cp.log_id, 8) ||
       !is_hex_string(cp.last_mac, 32) ||
       !safe_text(cp.key_id.c_str(), 32, false) ||
+      cp.key_id.size() != 19 || cp.key_id.compare(0, 3, "rk-") != 0 ||
+      !is_hex_string(cp.key_id.substr(3), 8) ||
       !safe_text(cp.anchor_id.c_str(), 32, false) ||
+      cp.anchor_id.size() != 19 || cp.anchor_id.compare(0, 3, "ak-") != 0 ||
+      !is_hex_string(cp.anchor_id.substr(3), 8) ||
       !is_hex_string(cp.mac, 32)) {
     return fail("invalid_field");
   }
@@ -1035,8 +1039,16 @@ int32_t configure_locked(AuditState& st, const char* log_path,
   }
 
   close_writer_locked(st);
+  // Keep both previously registered keys and pending keys across a
+  // reconfigure: rotated history keys remain necessary to verify the log.
   auto previous_record_keys = std::move(st.pending_record_keys);
+  for (auto& entry : st.record_keys) {
+    previous_record_keys[entry.first] = std::move(entry.second);
+  }
   auto previous_anchor_keys = std::move(st.pending_anchor_keys);
+  for (auto& entry : st.anchor_keys) {
+    previous_anchor_keys[entry.first] = std::move(entry.second);
+  }
   st.auto_checked = true;
   st.configured = false;
   st.closed = false;
