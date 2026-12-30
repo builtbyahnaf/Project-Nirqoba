@@ -1,0 +1,193 @@
+module main;
+
+import resource;
+import resilience;
+import result;
+
+int function main() {
+    let ok_res = tmr_ok<int>(42);
+    if (!tmr_completed<int>(ok_res) || !tmr_is_terminal<int>(ok_res)) {
+        return 1;
+    }
+    if (tmr_state<int>(ok_res) != 1 || tmr_unwrap_or<int>(ok_res, 0) != 42) {
+        return 2;
+    }
+
+    let active = tmr_active<int>();
+    if (!tmr_is_active<int>(active) || tmr_is_terminal<int>(active) ||
+        tmr_is_ok<int>(active) || tmr_unwrap_or<int>(active, 7) != 7) {
+        return 3;
+    }
+
+    let cancelled = tmr_cancelled<int>(tmr_cancel_reason_parent());
+    if (!tmr_is_cancelled<int>(cancelled) || tmr_status<int>(cancelled) != 7 ||
+        tmr_cancel_reason<int>(cancelled) != 2 || tmr_category<int>(cancelled) != 1 ||
+        tmr_unwrap_or<int>(cancelled, 11) != 11) {
+        return 4;
+    }
+
+    let timeout = tmr_timed_out<int>();
+    if (!tmr_timed_out_result<int>(timeout) || tmr_status<int>(timeout) != 6 ||
+        tmr_cancel_reason<int>(timeout) != 3 || tmr_category<int>(timeout) != 2) {
+        return 5;
+    }
+
+    let failed = tmr_failed<int>(8, tmr_category_io(), 19);
+    if (!tmr_failed_result<int>(failed) || tmr_error_code<int>(failed) != 19 ||
+        tmr_status<int>(failed) != 8) {
+        return 6;
+    }
+
+    let from_completed = tmr_from_task<int>(1, 0, 0, 0, 9);
+    let from_cancelled = tmr_from_task<int>(3, 1, 2, 0, 9);
+    let from_timeout = tmr_from_task<int>(4, 2, 3, 0, 9);
+    if (!tmr_completed<int>(from_completed) || tmr_unwrap_or<int>(from_completed, 0) != 9 ||
+        !tmr_is_cancelled<int>(from_cancelled) || tmr_cancel_reason<int>(from_cancelled) != 2 ||
+        !tmr_timed_out_result<int>(from_timeout) || tmr_unwrap_or<int>(from_timeout, 0) != 0) {
+        return 7;
+    }
+
+    let first = tmr_propagate<int>(failed, ok_res);
+    let second = tmr_propagate<int>(ok_res, ok_res);
+    if (!tmr_failed_result<int>(first) || !tmr_completed<int>(second)) {
+        return 8;
+    }
+
+    if (!available() || guarantees() == (0 as uint32)) {
+        return 9;
+    }
+    if (monotonic_ns() < (0 as int64)) {
+        return 10;
+    }
+
+    let parent = deadline_after_ms(1000);
+    if (parent.flags != (1 as uint32) || parent.deadline_ns <= (0 as int64)) {
+        return 11;
+    }
+    let child = deadline_narrow_ms(parent, 50);
+    if (child.flags != (1 as uint32) || child.deadline_ns > parent.deadline_ns) {
+        return 12;
+    }
+    if (deadline_ms_left(parent) <= 0 || deadline_is_expired(parent)) {
+        return 13;
+    }
+    let none = deadline_none();
+    if (none.flags != (0 as uint32) || deadline_ms_left(none) != -1) {
+        return 14;
+    }
+
+    let retry = recovery_plan(exec_not_started(), category_io(), true, false);
+    if (!retry.ok || retry.action != recovery_retry()) {
+        return 15;
+    }
+    if ((retry.flags & recovery_flag_audit()) == (0 as uint32) ||
+        (retry.flags & recovery_flag_backoff()) == (0 as uint32) ||
+        (retry.flags & recovery_flag_new_task()) == (0 as uint32)) {
+        return 16;
+    }
+    let secure = recovery_plan(exec_not_started(), category_io(), true, true);
+    if (!secure.ok || secure.action != recovery_reauthorize() ||
+        (secure.flags & recovery_flag_authority()) == (0 as uint32) ||
+        (secure.flags & recovery_flag_audit()) == (0 as uint32)) {
+        return 17;
+    }
+    let started = recovery_plan(exec_started(), category_io(), true, false);
+    if (!started.ok || started.action != recovery_escalate()) {
+        return 18;
+    }
+
+    if (policy_validate(policy_observe(2)) != 0 ||
+        policy_validate(policy_contain(2)) != 0 ||
+        policy_validate(policy_restart_idempotent(2, 2, 4, 10, 100)) != 0) {
+        return 19;
+    }
+
+    switch (CancelScope.create()) {
+        case Result.Ok(CancelScope scope): {
+            switch (scope.request(cancel_reason_explicit())) {
+                case Result.Ok(bool changed): {
+                    if (!changed || !scope.is_requested() ||
+                        scope.reason() != cancel_reason_explicit()) {
+                        return 20;
+                    }
+                }
+                case Result.Err(int code): { return 21; }
+            }
+            switch (scope.request(cancel_reason_shutdown())) {
+                case Result.Ok(bool changed): {
+                    if (changed || scope.reason() != cancel_reason_explicit()) {
+                        return 22;
+                    }
+                }
+                case Result.Err(int code): { return 23; }
+            }
+            switch (CancelScope.child(&scope)) {
+                case Result.Ok(CancelScope child_scope): {
+                    if (!child_scope.is_requested() ||
+                        child_scope.reason() != cancel_reason_parent()) {
+                        return 24;
+                    }
+                }
+                case Result.Err(int code): { return 25; }
+            }
+        }
+        case Result.Err(int code): { return 26; }
+    }
+
+    switch (Admission.create(1, 1)) {
+        case Result.Ok(Admission admission): {
+            switch (admission.acquire(0)) {
+                case Result.Ok(bool ok): {
+                    if (!ok || admission.state() != admission_normal()) {
+                        return 27;
+                    }
+                }
+                case Result.Err(int code): { return 28; }
+            }
+            switch (admission.acquire(0)) {
+                case Result.Ok(bool ok): { return 29; }
+                case Result.Err(int code): {
+                    if (code >= 0) { return 30; }
+                }
+            }
+            switch (admission.release()) {
+                case Result.Ok(bool ok): {
+                    if (!ok) { return 31; }
+                }
+                case Result.Err(int code): { return 32; }
+            }
+        }
+        case Result.Err(int code): { return 33; }
+    }
+
+    switch (Queue.create(1)) {
+        case Result.Ok(Queue queue): {
+            switch (queue.push(1234 as uint64, 0)) {
+                case Result.Ok(bool ok): {
+                    if (!ok) { return 34; }
+                }
+                case Result.Err(int code): { return 35; }
+            }
+            switch (queue.push(5678 as uint64, 0)) {
+                case Result.Ok(bool ok): { return 36; }
+                case Result.Err(int code): {
+                    if (code != err_deadline()) { return 37; }
+                }
+            }
+            switch (queue.pop(0)) {
+                case Result.Ok(uint64 item): {
+                    if (item != (1234 as uint64)) { return 38; }
+                }
+                case Result.Err(int code): { return 39; }
+            }
+        }
+        case Result.Err(int code): { return 40; }
+    }
+
+    if (secret_active() != err_unsupported()) {
+        return 41;
+    }
+
+    print("resilience_api_ok");
+    return 0;
+}

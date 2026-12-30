@@ -403,14 +403,24 @@ public tmr<T> function tmr_propagate<T>(tmr<T> first, tmr<T> second) {
 
 public int function tmr_status_cancelled() { return 7; }
 public int function tmr_status_failed() { return 8; }
+public int function tmr_category_none() { return 0; }
 public int function tmr_category_cancelled() { return 1; }
 public int function tmr_category_deadline() { return 2; }
 public int function tmr_category_exhausted() { return 3; }
+public int function tmr_category_allocation() { return 4; }
+public int function tmr_category_io() { return 5; }
+public int function tmr_category_ipc() { return 6; }
 public int function tmr_category_task() { return 7; }
+public int function tmr_category_unavailable() { return 8; }
+public int function tmr_category_corrupt() { return 9; }
+public int function tmr_category_partial() { return 10; }
 public int function tmr_category_security() { return 11; }
+public int function tmr_category_supervision() { return 12; }
+public int function tmr_cancel_reason_none() { return 0; }
 public int function tmr_cancel_reason_explicit() { return 1; }
 public int function tmr_cancel_reason_parent() { return 2; }
 public int function tmr_cancel_reason_deadline() { return 3; }
+public int function tmr_cancel_reason_shutdown() { return 4; }
 public int function tmr_cancel_reason_failure() { return 5; }
 public int function tmr_cancel_reason_supervisor() { return 6; }
 

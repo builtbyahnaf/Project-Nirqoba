@@ -1,0 +1,705 @@
+module resilience;
+
+import result;
+
+// Runtime resilience helpers for Nirqoba S9 (1.279-beta).
+//
+// These wrappers map the portable C ABI in runtime/include/nirqoba/runtime/
+// resilience.h to ordinary Nirqoba values. A cancellation request never means
+// an operation has stopped; callers observe terminal state or status results to
+// confirm cancellation/timeout. A supervisor restart never carries capability,
+// IPC session, crypto key or secret authority into the replacement task: the
+// caller must reacquire authority explicitly.
+
+public struct Deadline {
+    public int64 deadline_ns;
+    public uint32 flags;
+    public uint32 reserved;
+}
+
+public struct SupervisionPolicy {
+    public uint32 struct_size;
+    public uint32 flags;
+    public uint32 max_children;
+    public uint32 max_restarts_per_child;
+    public uint32 max_total_restarts;
+    public uint32 backoff_base_ms;
+    public uint32 backoff_max_ms;
+    public uint32 reserved;
+}
+
+public struct SupervisorStatus {
+    public uint32 struct_size;
+    public uint32 outcome;
+    public uint32 active_children;
+    public uint32 total_restarts;
+    public uint32 failed_children;
+    public uint32 cancelled_children;
+    public uint32 restarts_refused;
+    public int32 last_failure_category;
+    public int32 last_error;
+    public uint32 reserved;
+}
+
+public struct RecoveryPlan {
+    public bool ok;
+    public int action;
+    public uint32 flags;
+    public int error;
+}
+
+public struct SupervisorStatusView {
+    public bool ok;
+    public int outcome;
+    public int active_children;
+    public int total_restarts;
+    public int failed_children;
+    public int cancelled_children;
+    public int restarts_refused;
+    public int last_failure_category;
+    public int last_error;
+    public int error;
+}
+
+extern "C" __cdecl int32 function nrq_resilience_available();
+extern "C" __cdecl uint32 function nrq_resilience_guarantees();
+extern "C" __cdecl int32 function nrq_resilience_monotonic_ns(ptr int64 out_ns);
+extern "C" __cdecl int32 function nrq_deadline_none(ptr Deadline out_deadline);
+extern "C" __cdecl int32 function nrq_deadline_after_ms(int64 timeout_ms, ptr Deadline out_deadline);
+extern "C" __cdecl int32 function nrq_deadline_from_ns(int64 deadline_ns, ptr Deadline out_deadline);
+extern "C" __cdecl int32 function nrq_deadline_inherit(ptr Deadline parent, ptr Deadline out_deadline);
+extern "C" __cdecl int32 function nrq_deadline_narrow_ms(ptr Deadline parent, int64 timeout_ms, ptr Deadline out_deadline);
+extern "C" __cdecl int32 function nrq_deadline_narrow(ptr Deadline parent, ptr Deadline limit, ptr Deadline out_deadline);
+extern "C" __cdecl int64 function nrq_deadline_remaining_ms(ptr Deadline deadline);
+extern "C" __cdecl int32 function nrq_deadline_expired(ptr Deadline deadline);
+extern "C" __cdecl ptr void function nrq_cancel_scope_create(ptr void parent);
+extern "C" __cdecl int32 function nrq_cancel_scope_request(ptr void scope, int32 reason);
+extern "C" __cdecl int32 function nrq_cancel_scope_is_requested(ptr void scope);
+extern "C" __cdecl int32 function nrq_cancel_scope_reason(ptr void scope);
+extern "C" __cdecl ptr void function nrq_cancel_scope_token(ptr void scope);
+extern "C" __cdecl int32 function nrq_cancel_scope_bind_task(ptr void scope, ptr void task);
+extern "C" __cdecl int32 function nrq_cancel_scope_unbind_task(ptr void scope, ptr void task);
+extern "C" __cdecl int32 function nrq_cancel_scope_destroy(ptr void scope);
+extern "C" __cdecl uint64 function nrq_resilience_task_id(ptr void task);
+extern "C" __cdecl int32 function nrq_resilience_task_cancel(ptr void task, int32 reason);
+extern "C" __cdecl int32 function nrq_resilience_task_narrow_deadline_ms(ptr void task, int64 timeout_ms);
+extern "C" __cdecl int64 function nrq_resilience_task_deadline_ns(ptr void task);
+extern "C" __cdecl int32 function nrq_resilience_task_result_bits(ptr void task, ptr int64 out_bits);
+extern "C" __cdecl int32 function nrq_supervisor_policy_validate(ptr SupervisionPolicy policy);
+extern "C" __cdecl int32 function nrq_supervisor_create(ptr SupervisionPolicy policy, ptr void factory, ptr void context, ptr ptr void out_supervisor);
+extern "C" __cdecl int32 function nrq_supervisor_add_task(ptr void supervisor, ptr void task);
+extern "C" __cdecl int32 function nrq_supervisor_wait(ptr void supervisor, int64 timeout_ms);
+extern "C" __cdecl int32 function nrq_supervisor_poll(ptr void supervisor);
+extern "C" __cdecl int32 function nrq_supervisor_cancel(ptr void supervisor);
+extern "C" __cdecl int32 function nrq_supervisor_shutdown(ptr void supervisor, int64 timeout_ms);
+extern "C" __cdecl int32 function nrq_supervisor_status(ptr void supervisor, ptr SupervisorStatus out_status);
+extern "C" __cdecl int32 function nrq_supervisor_destroy(ptr void supervisor);
+extern "C" __cdecl int32 function nrq_admission_create(uint32 max_inflight, uint32 max_pending, ptr ptr void out_admission);
+extern "C" __cdecl int32 function nrq_admission_acquire(ptr void admission, int64 timeout_ms, ptr void cancel_token);
+extern "C" __cdecl int32 function nrq_admission_release(ptr void admission);
+extern "C" __cdecl int32 function nrq_admission_set_state(ptr void admission, int32 state);
+extern "C" __cdecl int32 function nrq_admission_get_state(ptr void admission);
+extern "C" __cdecl int32 function nrq_admission_destroy(ptr void admission);
+extern "C" __cdecl int32 function nrq_resilience_queue_create(uint32 capacity, ptr ptr void out_queue);
+extern "C" __cdecl int32 function nrq_resilience_queue_push(ptr void queue, uint64 item, int64 timeout_ms, ptr void cancel_token);
+extern "C" __cdecl int32 function nrq_resilience_queue_pop(ptr void queue, ptr uint64 out_item, int64 timeout_ms, ptr void cancel_token);
+extern "C" __cdecl int32 function nrq_resilience_queue_destroy(ptr void queue);
+extern "C" __cdecl int32 function nrq_resilience_recovery_plan(int32 execution_state, int32 failure_category, int32 idempotent, int32 security_sensitive, ptr int32 out_action, ptr uint32 out_flags);
+extern "C" __cdecl int32 function nrq_resilience_authority_check(int32 domain, ptr void handle);
+
+// Error helpers mirror the negative C ABI error values.
+public int function err_invalid() { return -1; }
+public int function err_unsupported() { return -2; }
+public int function err_state() { return -3; }
+public int function err_exhausted() { return -4; }
+public int function err_deadline() { return -5; }
+public int function err_cancelled() { return -6; }
+public int function err_degraded() { return -7; }
+public int function err_audit() { return -8; }
+public int function err_revoked() { return -9; }
+public int function err_expired() { return -10; }
+public int function err_unavailable() { return -11; }
+public int function err_non_idempotent() { return -12; }
+public int function err_partial() { return -13; }
+public int function err_limit() { return -14; }
+
+public int function task_state_active() { return 0; }
+public int function task_state_completed() { return 1; }
+public int function task_state_failed() { return 2; }
+public int function task_state_cancelled() { return 3; }
+public int function task_state_timed_out() { return 4; }
+
+public int function category_none() { return 0; }
+public int function category_cancelled() { return 1; }
+public int function category_deadline() { return 2; }
+public int function category_exhausted() { return 3; }
+public int function category_allocation() { return 4; }
+public int function category_io() { return 5; }
+public int function category_ipc() { return 6; }
+public int function category_task() { return 7; }
+public int function category_unavailable() { return 8; }
+public int function category_corrupt() { return 9; }
+public int function category_partial() { return 10; }
+public int function category_security() { return 11; }
+public int function category_supervision() { return 12; }
+
+public int function cancel_reason_none() { return 0; }
+public int function cancel_reason_explicit() { return 1; }
+public int function cancel_reason_parent() { return 2; }
+public int function cancel_reason_deadline() { return 3; }
+public int function cancel_reason_shutdown() { return 4; }
+public int function cancel_reason_failure() { return 5; }
+public int function cancel_reason_supervisor() { return 6; }
+
+public int function recovery_none() { return 0; }
+public int function recovery_retry() { return 1; }
+public int function recovery_reauthorize() { return 2; }
+public int function recovery_escalate() { return 3; }
+
+public uint32 function recovery_flag_authority() { return 1 as uint32; }
+public uint32 function recovery_flag_audit() { return 2 as uint32; }
+public uint32 function recovery_flag_backoff() { return 4 as uint32; }
+public uint32 function recovery_flag_new_task() { return 8 as uint32; }
+
+public int function exec_not_started() { return 0; }
+public int function exec_started() { return 1; }
+public int function exec_partial() { return 2; }
+public int function exec_completed() { return 3; }
+public int function exec_unknown() { return 4; }
+
+public int function domain_capability() { return 1; }
+public int function domain_crypto_key() { return 2; }
+public int function domain_ipc_session() { return 3; }
+public int function domain_audit() { return 4; }
+public int function domain_secret() { return 5; }
+public int function domain_isolation() { return 6; }
+
+public int function admission_normal() { return 0; }
+public int function admission_degraded() { return 1; }
+public int function admission_recovering() { return 2; }
+
+public int function supervise_cancel_siblings() { return 1; }
+public int function supervise_restart_failure() { return 2; }
+public int function supervise_restart_timeout() { return 4; }
+public int function supervise_restart_cancelled() { return 8; }
+public int function supervise_restart_idempotent() { return 16; }
+
+public bool function available() {
+    return nrq_resilience_available() != (0 as int32);
+}
+
+public uint32 function guarantees() {
+    return nrq_resilience_guarantees();
+}
+
+public int64 function monotonic_ns() {
+    var int64 value = 0 as int64;
+    let int32 status = nrq_resilience_monotonic_ns(&value);
+    if (status != (0 as int32)) {
+        return -1 as int64;
+    }
+    return value;
+}
+
+public Deadline function deadline_none() {
+    var Deadline d = Deadline { deadline_ns: 0 as int64, flags: 0 as uint32, reserved: 0 as uint32 };
+    nrq_deadline_none(&d);
+    return d;
+}
+
+public Deadline function deadline_after_ms(int ms) {
+    var Deadline d = Deadline { deadline_ns: 0 as int64, flags: 0 as uint32, reserved: 0 as uint32 };
+    let int32 status = nrq_deadline_after_ms(ms as int64, &d);
+    if (status != (0 as int32)) {
+        d.flags = 0 as uint32;
+        d.deadline_ns = 0 as int64;
+    }
+    return d;
+}
+
+public Deadline function deadline_from_ns(int64 deadline_ns) {
+    var Deadline d = Deadline { deadline_ns: 0 as int64, flags: 0 as uint32, reserved: 0 as uint32 };
+    let int32 status = nrq_deadline_from_ns(deadline_ns, &d);
+    if (status != (0 as int32)) {
+        d.flags = 0 as uint32;
+        d.deadline_ns = 0 as int64;
+    }
+    return d;
+}
+
+public Deadline function deadline_narrow_ms(Deadline parent, int ms) {
+    var Deadline parent_copy = parent;
+    var Deadline child = Deadline { deadline_ns: 0 as int64, flags: 0 as uint32, reserved: 0 as uint32 };
+    let int32 status = nrq_deadline_narrow_ms(&parent_copy, ms as int64, &child);
+    if (status != (0 as int32)) {
+        child.flags = 0 as uint32;
+        child.deadline_ns = 0 as int64;
+    }
+    return child;
+}
+
+public int function deadline_ms_left(Deadline d) {
+    var Deadline copy = d;
+    return nrq_deadline_remaining_ms(&copy) as int;
+}
+
+public bool function deadline_is_expired(Deadline d) {
+    var Deadline copy = d;
+    return nrq_deadline_expired(&copy) == (1 as int32);
+}
+
+// Cancellation scope with Drop cleanup. The first sticky reason wins; child
+// scopes and bound tasks receive cancellation requests. It does not prove the
+// target stopped: task completion must still be observed.
+public class CancelScope {
+    private ptr void handle;
+
+    public static function create() -> result.Result<CancelScope, int> {
+        let ptr void raw = nrq_cancel_scope_create(nullptr);
+        if (raw == nullptr) {
+            return result.err(-4 as int);
+        }
+        return result.ok(CancelScope { handle: raw });
+    }
+
+    public static function child(borrow ptr CancelScope parent) -> result.Result<CancelScope, int> {
+        if (parent == nullptr || parent.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let ptr void raw = nrq_cancel_scope_create(parent.handle);
+        if (raw == nullptr) {
+            return result.err(-4 as int);
+        }
+        return result.ok(CancelScope { handle: raw });
+    }
+
+    public result.Result<bool, int> function request(int reason) {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_cancel_scope_request(self.handle, reason as int32);
+        if (status < (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(status == (1 as int32));
+    }
+
+    public bool function is_requested() {
+        if (self.handle == nullptr) { return false; }
+        return nrq_cancel_scope_is_requested(self.handle) == (1 as int32);
+    }
+
+    public int function reason() {
+        if (self.handle == nullptr) { return -1; }
+        return nrq_cancel_scope_reason(self.handle) as int;
+    }
+
+    public ptr void function token() {
+        if (self.handle == nullptr) { return nullptr; }
+        return nrq_cancel_scope_token(self.handle);
+    }
+
+    public result.Result<bool, int> function bind_task(ptr void task) {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_cancel_scope_bind_task(self.handle, task);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, int> function unbind_task(ptr void task) {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_cancel_scope_unbind_task(self.handle, task);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public ptr void function runtime_handle() {
+        return self.handle;
+    }
+}
+
+impl Drop for CancelScope {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_cancel_scope_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+public class Admission {
+    private ptr void handle;
+
+    public static function create(int max_inflight, int max_pending) -> result.Result<Admission, int> {
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_admission_create(max_inflight as uint32, max_pending as uint32, &raw);
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(Admission { handle: raw });
+    }
+
+    public result.Result<bool, int> function acquire(int timeout_ms) {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_admission_acquire(self.handle, timeout_ms as int64, nullptr);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, int> function acquire_cancel(int timeout_ms, ptr void cancel_token) {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_admission_acquire(self.handle, timeout_ms as int64, cancel_token);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, int> function release() {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_admission_release(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, int> function set_state(int state) {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_admission_set_state(self.handle, state as int32);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public int function state() {
+        if (self.handle == nullptr) { return -1; }
+        return nrq_admission_get_state(self.handle) as int;
+    }
+
+    public ptr void function runtime_handle() {
+        return self.handle;
+    }
+}
+
+impl Drop for Admission {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_admission_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+public class Queue {
+    private ptr void handle;
+
+    public static function create(int capacity) -> result.Result<Queue, int> {
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_resilience_queue_create(capacity as uint32, &raw);
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(Queue { handle: raw });
+    }
+
+    public result.Result<bool, int> function push(uint64 item, int timeout_ms) {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_resilience_queue_push(self.handle, item, timeout_ms as int64, nullptr);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<uint64, int> function pop(int timeout_ms) {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        var uint64 item = 0 as uint64;
+        let int32 status = nrq_resilience_queue_pop(self.handle, &item, timeout_ms as int64, nullptr);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(item);
+    }
+
+    public ptr void function runtime_handle() {
+        return self.handle;
+    }
+}
+
+impl Drop for Queue {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_resilience_queue_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+public SupervisionPolicy function policy_observe(int max_children) {
+    return SupervisionPolicy {
+        struct_size: 32 as uint32,
+        flags: 0 as uint32,
+        max_children: max_children as uint32,
+        max_restarts_per_child: 0 as uint32,
+        max_total_restarts: 0 as uint32,
+        backoff_base_ms: 0 as uint32,
+        backoff_max_ms: 0 as uint32,
+        reserved: 0 as uint32
+    };
+}
+
+public SupervisionPolicy function policy_contain(int max_children) {
+    return SupervisionPolicy {
+        struct_size: 32 as uint32,
+        flags: 1 as uint32,
+        max_children: max_children as uint32,
+        max_restarts_per_child: 0 as uint32,
+        max_total_restarts: 0 as uint32,
+        backoff_base_ms: 0 as uint32,
+        backoff_max_ms: 0 as uint32,
+        reserved: 0 as uint32
+    };
+}
+
+// A policy that validates only the restart configuration. The stdlib does not
+// supply a native restart factory; use nrq_supervisor_create directly when a
+// task truly is idempotent and a factory is available.
+public SupervisionPolicy function policy_restart_idempotent(
+    int max_children,
+    int max_restarts,
+    int max_total,
+    int backoff_base_ms,
+    int backoff_max_ms
+) {
+    return SupervisionPolicy {
+        struct_size: 32 as uint32,
+        flags: 18 as uint32,
+        max_children: max_children as uint32,
+        max_restarts_per_child: max_restarts as uint32,
+        max_total_restarts: max_total as uint32,
+        backoff_base_ms: backoff_base_ms as uint32,
+        backoff_max_ms: backoff_max_ms as uint32,
+        reserved: 0 as uint32
+    };
+}
+
+public int function policy_validate(SupervisionPolicy policy) {
+    var SupervisionPolicy copy = policy;
+    let int32 status = nrq_supervisor_policy_validate(&copy);
+    if (status < (0 as int32)) {
+        return status as int;
+    }
+    return 0;
+}
+
+public class Supervisor {
+    private ptr void handle;
+
+    public static function create(SupervisionPolicy policy) -> result.Result<Supervisor, int> {
+        var SupervisionPolicy copy = policy;
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_supervisor_create(&copy, nullptr, nullptr, &raw);
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(Supervisor { handle: raw });
+    }
+
+    public result.Result<bool, int> function add_task(ptr void task) {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_supervisor_add_task(self.handle, task);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, int> function wait(int timeout_ms) {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_supervisor_wait(self.handle, timeout_ms as int64);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public int function poll() {
+        if (self.handle == nullptr) { return -1; }
+        return nrq_supervisor_poll(self.handle) as int;
+    }
+
+    public result.Result<bool, int> function cancel() {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_supervisor_cancel(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, int> function shutdown(int timeout_ms) {
+        if (self.handle == nullptr) {
+            return result.err(-1 as int);
+        }
+        let int32 status = nrq_supervisor_shutdown(self.handle, timeout_ms as int64);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public SupervisorStatusView function status() {
+        var SupervisorStatus raw = SupervisorStatus {
+            struct_size: 40 as uint32,
+            outcome: 0 as uint32,
+            active_children: 0 as uint32,
+            total_restarts: 0 as uint32,
+            failed_children: 0 as uint32,
+            cancelled_children: 0 as uint32,
+            restarts_refused: 0 as uint32,
+            last_failure_category: 0 as int32,
+            last_error: 0 as int32,
+            reserved: 0 as uint32
+        };
+        if (self.handle == nullptr) {
+            return SupervisorStatusView {
+                ok: false,
+                outcome: 0,
+                active_children: 0,
+                total_restarts: 0,
+                failed_children: 0,
+                cancelled_children: 0,
+                restarts_refused: 0,
+                last_failure_category: 0,
+                last_error: 0,
+                error: -1
+            };
+        }
+        let int32 rc = nrq_supervisor_status(self.handle, &raw);
+        if (rc != (0 as int32)) {
+            return SupervisorStatusView {
+                ok: false,
+                outcome: 0,
+                active_children: 0,
+                total_restarts: 0,
+                failed_children: 0,
+                cancelled_children: 0,
+                restarts_refused: 0,
+                last_failure_category: 0,
+                last_error: 0,
+                error: rc as int
+            };
+        }
+        return SupervisorStatusView {
+            ok: true,
+            outcome: raw.outcome as int,
+            active_children: raw.active_children as int,
+            total_restarts: raw.total_restarts as int,
+            failed_children: raw.failed_children as int,
+            cancelled_children: raw.cancelled_children as int,
+            restarts_refused: raw.restarts_refused as int,
+            last_failure_category: raw.last_failure_category as int,
+            last_error: raw.last_error as int,
+            error: 0
+        };
+    }
+
+    public ptr void function runtime_handle() {
+        return self.handle;
+    }
+}
+
+impl Drop for Supervisor {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_supervisor_cancel(self.handle);
+            nrq_supervisor_shutdown(self.handle, 100);
+            nrq_supervisor_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+public RecoveryPlan function recovery_plan(
+    int execution_state,
+    int failure_category,
+    bool idempotent,
+    bool security_sensitive
+) {
+    var int32 action = 0 as int32;
+    var uint32 flags = 0 as uint32;
+    var int32 idem = 0 as int32;
+    if (idempotent) { idem = 1 as int32; }
+    var int32 secure = 0 as int32;
+    if (security_sensitive) { secure = 1 as int32; }
+    let int32 status = nrq_resilience_recovery_plan(
+        execution_state as int32,
+        failure_category as int32,
+        idem,
+        secure,
+        &action,
+        &flags
+    );
+    if (status != (0 as int32)) {
+        return RecoveryPlan { ok: false, action: 0, flags: 0 as uint32, error: status as int };
+    }
+    return RecoveryPlan { ok: true, action: action as int, flags: flags, error: 0 };
+}
+
+public int function authority_check(int domain, ptr void handle) {
+    return nrq_resilience_authority_check(domain as int32, handle) as int;
+}
+
+public int function capability_active(ptr void capability_handle) {
+    return authority_check(1, capability_handle);
+}
+
+public int function crypto_key_active(ptr void key_handle) {
+    return authority_check(2, key_handle);
+}
+
+public int function ipc_session_active(ptr void session_handle) {
+    return authority_check(3, session_handle);
+}
+
+public int function audit_active() {
+    return nrq_resilience_authority_check(4 as int32, nullptr) as int;
+}
+
+public int function secret_active() {
+    return nrq_resilience_authority_check(5 as int32, nullptr) as int;
+}
+
+public int function isolation_active() {
+    return nrq_resilience_authority_check(6 as int32, nullptr) as int;
+}
