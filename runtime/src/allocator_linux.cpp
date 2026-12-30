@@ -11,6 +11,7 @@
 #include "nirqoba/runtime/alloc_hint.h"
 #include "nirqoba/runtime/fatal.h"
 #include "nirqoba/runtime/system.h"
+#include "audit_internal.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -3243,9 +3244,25 @@ uint64_t nrq_memory_profiler_get_gc_live_objects(void) {
   return nrq_memory_profiler_capture().gc_live_objects;
 }
 
+static void audit_secret_event(const char* event, const char* outcome,
+                               const char* reason, const char* operation,
+                               int64_t detail) {
+  (void)nirq::audit::emit_trusted(nirq::audit::Component::Secret, event,
+                                  outcome, reason, operation, nullptr, nullptr,
+                                  nullptr, detail);
+}
+
 void* nrq_memory_secure_allocate(size_t bytes, size_t alignment) {
   void* pointer = allocate_memory(bytes, alignment, true);
   if (pointer && bytes != 0) secure_zero_memory(pointer, bytes);
+  if (pointer != nullptr) {
+    audit_secret_event("secret.secure_allocate", "success", "allocated",
+                       "memory.secure_allocate", static_cast<int64_t>(bytes));
+  } else {
+    audit_secret_event("secret.secure_allocate_failure", "failure",
+                       "allocation_failed", "memory.secure_allocate",
+                       static_cast<int64_t>(bytes));
+  }
   return pointer;
 }
 
@@ -3298,6 +3315,9 @@ void* nrq_memory_secure_duplicate(const void* source, size_t bytes,
           "allocator ownership changed during secure duplication");
     found->owner.operation_in_flight = false;
     source_shard.changed.notify_all();
+    audit_secret_event("secret.copy_rejected", "failure",
+                       "copy_allocation_failed", "memory.secure_duplicate",
+                       static_cast<int64_t>(bytes));
     return nullptr;
   }
 
@@ -3312,6 +3332,9 @@ void* nrq_memory_secure_duplicate(const void* source, size_t bytes,
     found->owner.operation_in_flight = false;
     source_shard.changed.notify_all();
   }
+  audit_secret_event("secret.secure_duplicate", "success", "duplicated",
+                     "memory.secure_duplicate",
+                     static_cast<int64_t>(bytes));
   return copy;
 }
 
@@ -3349,6 +3372,8 @@ void nrq_memory_secure_zero(void* pointer, size_t bytes) {
     found->owner.operation_in_flight = false;
     shard.changed.notify_all();
   }
+  audit_secret_event("secret.secure_zero", "success", "cleared",
+                     "memory.secure_zero", static_cast<int64_t>(bytes));
 }
 
 void nrq_memory_secure_release(void* pointer) {
@@ -3408,6 +3433,8 @@ void nrq_memory_secure_release(void* pointer) {
     nrq_runtime_fatal("allocator deallocation callback failed during secure release");
   if (!released)
     nrq_runtime_fatal("stack allocator allocations must be deallocated in LIFO order");
+  audit_secret_event("secret.secure_release", "success", "released",
+                     "memory.secure_release", static_cast<int64_t>(bytes));
 }
 
 uint64_t nrq_memory_available_bytes(void) {
