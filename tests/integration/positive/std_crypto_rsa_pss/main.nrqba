@@ -1,0 +1,128 @@
+import crypto;
+import hash;
+import list;
+import result;
+
+list.List<uint8> function unhex(string value) {
+    let result.Result<list.List<uint8>, int> parsed = hash.hex_decode(value);
+    return result.result_unwrap_or<list.List<uint8>, int>(
+        parsed,
+        list_new<uint8>(0)
+    );
+}
+
+bool function bool_error_is(
+    result.Result<bool, crypto.CryptoError> value,
+    crypto.CryptoError expected
+) {
+    switch (value) {
+        case Result.Ok(bool result_value): { return false; }
+        case Result.Err(crypto.CryptoError error): {
+            let string_owned left = error_name(error);
+            let string_owned right = error_name(expected);
+            return left == right;
+        }
+    }
+    return false;
+}
+
+int function main() {
+    var bool ok = true;
+    let list.List<uint8> spki = unhex(
+        "30820122300d06092a864886f70d01010105000382010f003082010a02820101008fab" +
+        "f9aec7a7cdf587cf9d7d34a6c07e95d9f1f78d27777c6f342dbd6698435c4661e1d0" +
+        "58f580d3eb19c88d8ffdea4f4c63504cdef3a9d9226843d991dd2061dc247694d60538" +
+        "846fd277705073f4000ec9c01f5cefff01799153ffb2b2a0eeda3ed981b243b158500" +
+        "88768f9c08cee99dc21059502ae5a020cf877499161461c5730284597c155939a9f27d" +
+        "b8259739188965c67c82d88f5e6f46721c98106b56706513ecffc69503aed1248c52bd" +
+        "444098cf1ec7884c23811ea1d246aceb0461f7e601a12fa552c053c5e5eab3c64db4e5" +
+        "39495239b89177de3e849a73f6e801fefc4de5f3595a0421aaa468eaa78269d4002596" +
+        "bb96e60f1fa4c00aeb8890203010001"
+    );
+    let list.List<uint8> signature = unhex(
+        "2e3934feea1898c29c95e8080d1544037c1b27dd86082dc8aa0e1a6ed1496c7ca222" +
+        "2f2ce1cf72e9e2d5f47ea7b3d5fa8f6b082e15b3f68a02a8dd0ad5732e6b4020b561" +
+        "45d5b13b44f127374268a25cfe83b2b2d875fa1e5d0a238a6ab6e8a379926f4dc6ff" +
+        "51d07a45c2b2168a9e85203bd60d65c1196d856e20ca157b2b9d8f8f919cca4fc340" +
+        "1ef1c732cc00158bb5a86b2d552d5abaa703c40c42557df2fdd01f113502d68afa6c" +
+        "b39f087e756e453da2915f0ea73b3759aed5a8339b9efdb0846e13e93b6a44084908" +
+        "6826309e5d1b47c189264a5ca8c6d35791a4c8004bd68543de46bd056086cfc908d6" +
+        "878926ebf0aedddb1774bc3188e4f976c367"
+    );
+    let list.List<uint8> message = unhex("6e6972716f62612d73342d7369676e61747572652d74657374");
+    if (message.len != 25) { ok = false; }
+
+    let result.Result<bool, crypto.CryptoError> valid =
+        verify_rsa_pss_sha256(&spki, &message, &signature);
+    switch (valid) {
+        case Result.Ok(bool verified): { if (!verified) { ok = false; } }
+        case Result.Err(crypto.CryptoError error): { ok = false; }
+    }
+
+    var list.List<uint8> tampered_message = list_new<uint8>(message.len);
+    var int i = 0;
+    while (i < message.len) {
+        var uint8 current = list_get<uint8>(&message, i);
+        if (i == 0) {
+            current = current ^ (1 as uint8);
+        }
+        list.list_push<uint8>(&tampered_message, current);
+        i = i + 1;
+    }
+    let result.Result<bool, crypto.CryptoError> bad_message =
+        verify_rsa_pss_sha256(&spki, &tampered_message, &signature);
+    if (!bool_error_is(bad_message, crypto.CryptoError.VerificationFailed)) { ok = false; }
+
+    var list.List<uint8> tampered_signature = list_new<uint8>(signature.len);
+    i = 0;
+    while (i < signature.len) {
+        var uint8 current = list_get<uint8>(&signature, i);
+        if (i == 0) {
+            current = current ^ (1 as uint8);
+        }
+        list.list_push<uint8>(&tampered_signature, current);
+        i = i + 1;
+    }
+    let result.Result<bool, crypto.CryptoError> bad_signature =
+        verify_rsa_pss_sha256(&spki, &message, &tampered_signature);
+    if (!bool_error_is(bad_signature, crypto.CryptoError.VerificationFailed)) { ok = false; }
+
+    var list.List<uint8> short_signature = list_new<uint8>(signature.len - 1);
+    i = 0;
+    while (i < signature.len - 1) {
+        list.list_push<uint8>(&short_signature, list_get<uint8>(&signature, i));
+        i = i + 1;
+    }
+    let result.Result<bool, crypto.CryptoError> truncated_signature =
+        verify_rsa_pss_sha256(&spki, &message, &short_signature);
+    if (!bool_error_is(truncated_signature, crypto.CryptoError.VerificationFailed)) { ok = false; }
+
+    let list.List<uint8> garbage_spki = unhex("676172626167652d73706b69");
+    let result.Result<bool, crypto.CryptoError> malformed_spki =
+        verify_rsa_pss_sha256(&garbage_spki, &message, &signature);
+    if (!bool_error_is(malformed_spki, crypto.CryptoError.InvalidArgument)) { ok = false; }
+
+    let list.List<uint8> empty = list_new<uint8>(0);
+    let result.Result<bool, crypto.CryptoError> empty_signature =
+        verify_rsa_pss_sha256(&spki, &message, &empty);
+    if (!bool_error_is(empty_signature, crypto.CryptoError.InvalidArgument)) { ok = false; }
+
+    let list.List<uint8> weak_spki = unhex(
+        "30819f300d06092a864886f70d010101050003818d0030818902818100" +
+        "b027169100bef49efc05a5faf993cbe1bf63dc9ebec270bdccb8e6871f73" +
+        "76403b2742728a988223d3a24ab7dbd19687a92d7ae6994fa7c8fa98b9" +
+        "2ff04f0c1355feebe1bbc4d90a170fe00baf5444fb52e2315d699552a7" +
+        "10fefd7b508eb8a45347a49965b41c1c0f22a14c6e0d677373227202d2" +
+        "214430c11421911cb3c5470203010001"
+    );
+    let result.Result<bool, crypto.CryptoError> weak_key =
+        verify_rsa_pss_sha256(&weak_spki, &message, &signature);
+    if (!bool_error_is(weak_key, crypto.CryptoError.InvalidArgument)) { ok = false; }
+
+    if (ok) {
+        print("rsa_pss_ok");
+        return 0;
+    }
+    print("rsa_pss_failed");
+    return 1;
+}
