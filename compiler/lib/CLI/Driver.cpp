@@ -994,6 +994,92 @@ static int run_lock_command(const CommandLineOptions& options) {
   return 0;
 }
 
+// `nirqoba sign` signs one payload file with HMAC-SHA256 and writes the
+// canonical NIRQOBA-SIGNATURE-V1 envelope. The key is read from a bounded file,
+// used only in memory, verified by round-tripping through verify_signature and
+// wiped before returning; it never appears in output or diagnostics.
+static int run_sign_command(const CommandLineOptions& options) {
+  supplychain::SupplyChainPolicy policy;
+  bool has_policy = false;
+  if (!load_optional_policy(options, policy, has_policy)) return 1;
+  const bool require_audit = has_policy && policy.require_audit;
+  if (has_policy && !policy.allows_algorithm(supplychain::kHmacSha256V1)) {
+    return fail_supply_chain(options, diag::kSupplyChainPolicyViolation,
+                             "policy does not allow hmac-sha256-v1 signing");
+  }
+
+  string error;
+  vector<uint8_t> key;
+  if (!supplychain::load_hmac_key_document(options.key_file_path, key, error)) {
+    return fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                             "cannot load signing key: " + error);
+  }
+  struct KeyWipe {
+    vector<uint8_t>& key;
+    ~KeyWipe() { fill(key.begin(), key.end(), static_cast<uint8_t>(0)); }
+  } key_wipe{key};
+
+  string payload;
+  if (!supplychain::read_bounded_file(
+          fs::path(options.source_paths[0]),
+          supplychain::kMaxProvenanceDocumentBytes, payload, error)) {
+    emit_failure_audit("compiler.signature_verification_failure", "failure",
+                       "payload_unreadable", "sign", "payload", 0);
+    return fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                             "cannot read signing payload: " + error);
+  }
+  supplychain::SignatureEnvelope envelope;
+  if (!supplychain::sign_hmac_sha256(key, payload, envelope, error)) {
+    emit_failure_audit("compiler.signature_verification_failure", "failure",
+                       "signing_failed", "sign", "payload",
+                       static_cast<int64_t>(payload.size()));
+    return fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                             "cannot sign payload: " + error);
+  }
+
+  // The produced envelope must pass the same verification path that `verify`
+  // and build-time self-checks use, against a one-key in-memory trust store.
+  supplychain::TrustStore self_store;
+  supplychain::TrustKey self_key;
+  self_key.key_id = supplychain::hmac_key_id(key);
+  self_key.algorithm = string(supplychain::kHmacSha256V1);
+  self_key.state = "active";
+  self_store.keys.push_back(self_key);
+  if (!supplychain::verify_signature(envelope, payload, self_store, &key,
+                                     error)) {
+    emit_failure_audit("compiler.signature_verification_failure", "failure",
+                       "signature_self_check_failed", "sign", "payload",
+                       static_cast<int64_t>(payload.size()));
+    return fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                             "signature self-check failed: " + error);
+  }
+
+  string text;
+  if (!envelope.to_text(text, error)) {
+    return fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                             "cannot encode signature envelope: " + error);
+  }
+  if (!supplychain::write_file_atomic(fs::path(options.output_path), text,
+                                      error)) {
+    emit_failure_audit("compiler.signature_verification_failure", "failure",
+                       "signature_write_failed", "sign", "signature", 0);
+    return fail_supply_chain(options, diag::kSupplyChainEvidenceWriteFailed,
+                             "cannot write signature '" + options.output_path +
+                                 "': " + error);
+  }
+  if (!emit_audit(options, require_audit, "compiler.signature_verified",
+                  "success", "signature_created", "sign",
+                  envelope.payload_sha256, "nirqoba-sign",
+                  static_cast<int64_t>(payload.size()))) {
+    return 1;
+  }
+  if (options.verbose) {
+    cout << "wrote signature " << options.output_path << " ("
+         << envelope.key_id << ")\n";
+  }
+  return 0;
+}
+
 // Parses `--name value` or `--name=value` into `out`. Returns false only on
 // a malformed option; `matched` distinguishes a non-matching argument. Paths
 // and identifiers are rejected when empty so a missing value never silently
@@ -1955,6 +2041,10 @@ int run_driver(int argc, const char* const* argv) {
 
   if (options.command == CommandKind::Lock) {
     return run_lock_command(options);
+  }
+
+  if (options.command == CommandKind::Sign) {
+    return run_sign_command(options);
   }
 
   // A project is a directory with a `Nirqoba.toml`. `test` always works on a
