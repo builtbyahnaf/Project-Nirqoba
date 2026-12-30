@@ -1,4 +1,4 @@
-# NVE Implementation Status (through `1.242-beta`)
+# NVE Implementation Status (through `1.276-beta`)
 
 **Reconciliation note (`1.242-beta`, S3):** Earlier revisions of this
 heading stopped at `1.212-beta` while later Phase 10-12 sections were appended
@@ -13,11 +13,11 @@ on the existing HMMM/CDMM ownership model and secure-allocation family.
 Historical milestone text and tables below are retained as historical evidence
 and are not rewritten.
 
-Latest milestone in this document: **1.268-beta — S7 Execution Isolation and
-Process Boundary Security** (see the S7 section at the end). Prior NVE
-milestone sections remain as recorded: 1.212-beta Phase 9, 1.221-beta
-Phase 11, 1.226-beta Phase 12, 1.231-beta S0/S1, 1.234-beta S2, 1.242-beta S3,
-1.247-beta S4, 1.254-beta S5 and 1.262-beta S6. The historical 1.202-beta
+Latest milestone in this document: **1.276-beta — S8 Secure IPC and
+Inter-Process Trust** (see the S8 section at the end). Prior NVE milestone
+sections remain as recorded: 1.212-beta Phase 9, 1.221-beta Phase 11,
+1.226-beta Phase 12, 1.231-beta S0/S1, 1.234-beta S2, 1.242-beta S3, 1.247-beta
+S4, 1.254-beta S5, 1.262-beta S6 and 1.268-beta S7. The historical 1.202-beta
 summary below is retained as milestone context.
 
 Historical milestone: **NVE Milestone 1.202-beta** (Phases 0-7, Phase 8.1, the 1.193-beta
@@ -2011,3 +2011,4 @@ verification or runtime enforcement paths:
   `docs/nve/EXECUTION_ISOLATION_DESIGN.md`,
   `docs/runtime/execution-isolation.md`, `docs/stdlib/isolation.md` and
   `reports/nve-1.268-beta.md`.
+
