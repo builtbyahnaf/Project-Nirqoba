@@ -67,6 +67,7 @@ constexpr OperationSpec kOperations[] = {
     {"env.set", "env.write", OperationKind::Plain},
     {"env.remove", "env.write", OperationKind::Plain},
     {"net.tcp_connect", "net.connect", OperationKind::Plain},
+    {"tls.connect", "net.connect", OperationKind::Plain},
     {"process.run", "process.exec", OperationKind::Plain},
 };
 
@@ -627,6 +628,27 @@ int32_t nrq_cap_net_tcp_connect(void* handle, const char* host, uint16_t port,
       handle, "net.tcp_connect", std::string_view(destination), lease);
   if (status != kOk) return status;
   return nrq_net_tcp_connect(host, port, timeout_ms, out_handle, out_detail);
+}
+
+// Verified TLS client connection is gated by the same net.connect authority
+// class as plain TCP, but requires a grant bound to operation "tls.connect"
+// for the exact host:port destination. The TLS provider still performs chain
+// and hostname verification; this layer never weakens it.
+int32_t nrq_cap_tls_connect(void* handle, const char* host, uint16_t port,
+                            int32_t timeout_ms, int32_t verify_mode,
+                            const char* ca_pem, int64_t ca_len,
+                            void** out_handle, int32_t* out_detail) {
+  if (out_handle == nullptr) return kInvalid;
+  *out_handle = nullptr;
+  if (out_detail != nullptr) *out_detail = 0;
+  if (host == nullptr || host[0] == '\0') return kInvalid;
+  Lease lease;
+  const std::string destination = network_resource(host, port);
+  const int32_t status = begin_operation(
+      handle, "tls.connect", std::string_view(destination), lease);
+  if (status != kOk) return status;
+  return nrq_tls_connect(host, port, timeout_ms, verify_mode, ca_pem, ca_len,
+                         out_handle, out_detail);
 }
 
 // Process execution authority is keyed by the exact program string bound at

@@ -97,6 +97,13 @@ int32_t nrq_cap_env_remove(void* handle, const char* name);
 int32_t nrq_cap_net_tcp_connect(void* handle, const char* host, uint16_t port,
                                 int32_t timeout_ms, void** out_handle,
                                 int32_t* out_detail);
+// Runtime-mediated verified TLS client connection. The authority handle must
+// be bound to operation "tls.connect" (capability "net.connect") for the exact
+// host:port resource; verification is mandatory and cannot be disabled here.
+int32_t nrq_cap_tls_connect(void* handle, const char* host, uint16_t port,
+                            int32_t timeout_ms, int32_t verify_mode,
+                            const char* ca_pem, int64_t ca_len,
+                            void** out_handle, int32_t* out_detail);
 int32_t nrq_cap_process_run(void* handle, const char* program,
                             int32_t* out_exit_code, void** out_stdout,
                             void** out_stderr);
