@@ -94,6 +94,22 @@ public int function reason_terminated() { return 6; }
 public int function reason_capability_revoked() { return 7; }
 public int function reason_output_truncated() { return 8; }
 
+// Boundary information flag helpers for the `flags` field of
+// IsolationBoundaryInfo. Use info_has(flags, info_isolated()) or combine masks.
+public uint32 function info_isolated() { return 1 as uint32; }
+public uint32 function info_env_cleared() { return 2 as uint32; }
+public uint32 function info_network_denied() { return 4 as uint32; }
+public uint32 function info_fs_roots() { return 8 as uint32; }
+public uint32 function info_output_truncated() { return 16 as uint32; }
+public uint32 function info_wall_timed_out() { return 32 as uint32; }
+public uint32 function info_hard_limits() { return 64 as uint32; }
+public uint32 function info_revoked() { return 128 as uint32; }
+
+// True when every bit in `mask` is set in `flags`.
+public bool function info_has(uint32 flags, uint32 mask) {
+    return (flags & mask) == mask;
+}
+
 // True when the runtime build has an isolation implementation. Use
 // guarantees() and policy.validate() to check optional controls.
 public bool function available() {
