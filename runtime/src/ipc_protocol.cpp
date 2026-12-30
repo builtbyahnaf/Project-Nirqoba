@@ -491,4 +491,134 @@ void secure_zero(void* data, size_t length) {
   for (size_t i = 0; i < length; ++i) p[i] = 0;
 }
 
+int32_t ReplayGuard::check(uint64_t sequence, uint32_t epoch) const {
+  if (epoch < expected_epoch) return -NRQ_IPC_ERR_REPLAY;
+  if (epoch > expected_epoch) return -NRQ_IPC_ERR_PROTOCOL;
+  if (sequence == std::numeric_limits<uint64_t>::max())
+    return -NRQ_IPC_ERR_LIMIT;
+  if (sequence < expected_sequence) return -NRQ_IPC_ERR_REPLAY;
+  if (sequence > expected_sequence) return -NRQ_IPC_ERR_ORDER;
+  return 0;
+}
+void ReplayGuard::advance() { ++expected_sequence; }
+
+int32_t encode_deleg_read(uint64_t delegation_id, const std::string& path,
+                          std::vector<uint8_t>& out) {
+  if (delegation_id == 0 || path.empty() || path.size() > kMaxPathBytes ||
+      path.find('\0') != std::string::npos)
+    return -NRQ_IPC_ERR_INVALID;
+  Writer w;
+  w.u16(kProtocolVersion);
+  w.u64(delegation_id);
+  w.string16(path);
+  out = w.data();
+  return out.size() <= NRQ_IPC_MAX_PAYLOAD_BYTES ? 0 : -NRQ_IPC_ERR_OVERSIZED;
+}
+
+int32_t decode_deleg_read(const uint8_t* data, size_t len,
+                          uint64_t& delegation_id, std::string& path) {
+  if (data == nullptr && len != 0) return -NRQ_IPC_ERR_INVALID;
+  Reader r(data, len);
+  uint16_t version = 0;
+  if (!r.u16(version) || version != kProtocolVersion)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (!r.u64(delegation_id)) return -NRQ_IPC_ERR_PROTOCOL;
+  if (!r.string16(path, kMaxPathBytes) || !r.remaining())
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (delegation_id == 0 || path.empty() ||
+      path.find('\0') != std::string::npos)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  return 0;
+}
+
+int32_t encode_deleg_write(uint64_t delegation_id, const std::string& path,
+                           const uint8_t* body, size_t body_len,
+                           size_t max_payload, std::vector<uint8_t>& out) {
+  if (delegation_id == 0 || path.empty() || path.size() > kMaxPathBytes ||
+      path.find('\0') != std::string::npos)
+    return -NRQ_IPC_ERR_INVALID;
+  if (body_len != 0 && body == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (max_payload == 0 || max_payload > NRQ_IPC_MAX_PAYLOAD_BYTES)
+    return -NRQ_IPC_ERR_INVALID;
+  if (body_len > 0xffffffffu) return -NRQ_IPC_ERR_OVERSIZED;
+  const size_t overhead = 2 + 8 + 2 + path.size() + 4;
+  if (overhead > max_payload || body_len > max_payload - overhead)
+    return -NRQ_IPC_ERR_OVERSIZED;
+  Writer w;
+  w.u16(kProtocolVersion);
+  w.u64(delegation_id);
+  w.string16(path);
+  w.u32(static_cast<uint32_t>(body_len));
+  w.bytes(body, body_len);
+  out = w.data();
+  return 0;
+}
+
+int32_t decode_deleg_write(const uint8_t* data, size_t len,
+                           uint64_t& delegation_id, std::string& path,
+                           std::vector<uint8_t>& body) {
+  if (data == nullptr && len != 0) return -NRQ_IPC_ERR_INVALID;
+  Reader r(data, len);
+  uint16_t version = 0;
+  if (!r.u16(version) || version != kProtocolVersion)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (!r.u64(delegation_id)) return -NRQ_IPC_ERR_PROTOCOL;
+  if (!r.string16(path, kMaxPathBytes)) return -NRQ_IPC_ERR_PROTOCOL;
+  uint32_t body_len = 0;
+  if (!r.u32(body_len) || body_len != r.left())
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (delegation_id == 0 || path.empty() ||
+      path.find('\0') != std::string::npos)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  try {
+    body.resize(body_len);
+  } catch (...) {
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  if (!r.bytes(body.data(), body_len)) return -NRQ_IPC_ERR_PROTOCOL;
+  return 0;
+}
+
+int32_t encode_deleg_result(uint64_t delegation_id, int32_t status,
+                            const uint8_t* data, size_t data_len,
+                            std::vector<uint8_t>& out) {
+  if (delegation_id == 0 || data_len > 0xffffffffu ||
+      (data_len != 0 && data == nullptr))
+    return -NRQ_IPC_ERR_INVALID;
+  if (18 + data_len > NRQ_IPC_MAX_PAYLOAD_BYTES)
+    return -NRQ_IPC_ERR_OVERSIZED;
+  Writer w;
+  w.u16(kProtocolVersion);
+  w.u64(delegation_id);
+  w.u32(static_cast<uint32_t>(status));
+  w.u32(static_cast<uint32_t>(data_len));
+  w.bytes(data, data_len);
+  out = w.data();
+  return 0;
+}
+
+int32_t decode_deleg_result(const uint8_t* data, size_t len,
+                            uint64_t& delegation_id, int32_t& status,
+                            std::vector<uint8_t>& body) {
+  if (data == nullptr && len != 0) return -NRQ_IPC_ERR_INVALID;
+  Reader r(data, len);
+  uint16_t version = 0;
+  uint32_t raw_status = 0;
+  uint32_t body_len = 0;
+  if (!r.u16(version) || version != kProtocolVersion)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (!r.u64(delegation_id) || !r.u32(raw_status) || !r.u32(body_len))
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (body_len != r.left() || delegation_id == 0)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  status = static_cast<int32_t>(raw_status);
+  try {
+    body.resize(body_len);
+  } catch (...) {
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  if (!r.bytes(body.data(), body_len)) return -NRQ_IPC_ERR_PROTOCOL;
+  return 0;
+}
+
 }  // namespace nirq::ipc
