@@ -1,0 +1,268 @@
+// Structured audit event schema, event catalog and field-safety tests (S5).
+#include "test_harness.h"
+
+#include <cstring>
+#include <string>
+
+#include "audit_schema.h"
+
+namespace {
+
+using nirq::audit::Event;
+using nirq::audit::kSchemaVersion;
+
+Event valid_runtime_event() {
+  Event event;
+  event.version = kSchemaVersion;
+  event.id = "0123456789abcdef-0000000000000001";
+  event.seq = 1;
+  event.ts_unix_ms = 1700000000000LL;
+  event.clock = nirq::audit::kClockSource;
+  event.mono_ns = 42;
+  event.pid = 1234;
+  event.log_id = "0011223344556677";
+  event.origin = "runtime";
+  event.component = "capability";
+  event.category = "capability";
+  event.event = "capability.bind";
+  event.outcome = "success";
+  event.reason = "granted";
+  event.operation = "capability.bind";
+  event.resource = "sha256:" + std::string(64, 'a');
+  event.authority = "cap-1";
+  event.correlation = "corr-1";
+  event.detail = 7;
+  return event;
+}
+
+Event valid_application_event() {
+  Event event = valid_runtime_event();
+  event.origin = "application";
+  event.component = "application";
+  event.category = "application";
+  event.event = "app.smoke";
+  event.outcome = "info";
+  event.reason = "ok";
+  event.operation = "app.op";
+  event.resource.clear();
+  event.authority.clear();
+  return event;
+}
+
+std::string validation_reason(const Event& event) {
+  std::string reason;
+  const bool valid = nirq::audit::validate_event(event, &reason);
+  if (valid) return "";
+  return reason;
+}
+
+}  // namespace
+
+TEST(AuditSchemaTest, ComponentCategoriesAndCatalog) {
+  using namespace nirq::audit;
+  ASSERT_EQ(std::string(category_for_component("capability")),
+            std::string("capability"));
+  ASSERT_EQ(std::string(category_for_component("secret")),
+            std::string("secret"));
+  ASSERT_EQ(std::string(category_for_component("crypto")),
+            std::string("crypto"));
+  ASSERT_EQ(std::string(category_for_component("compiler")),
+            std::string("compiler"));
+  ASSERT_EQ(std::string(category_for_component("runtime")),
+            std::string("runtime"));
+  ASSERT_EQ(std::string(category_for_component("application")),
+            std::string("application"));
+  ASSERT_EQ(std::string(category_for_component("unknown")), std::string(""));
+  ASSERT_EQ(std::string(category_for_component(nullptr)), std::string(""));
+
+  ASSERT_TRUE(catalog_allows("capability", "capability", "capability.bind"));
+  ASSERT_TRUE(catalog_allows("capability", "capability",
+                             "capability.operation_failed"));
+  ASSERT_TRUE(catalog_allows("secret", "secret", "secret.secure_release"));
+  ASSERT_TRUE(catalog_allows("crypto", "crypto", "crypto.aead_auth_failure"));
+  ASSERT_TRUE(catalog_allows("compiler", "compiler",
+                             "compiler.verification_failure"));
+  ASSERT_TRUE(catalog_allows("runtime", "runtime",
+                             "runtime.nve_guard_rejected"));
+  ASSERT_TRUE(catalog_allows("runtime", "runtime", "audit.integrity_failure"));
+
+  // Cross-component, cross-category and unknown catalog entries are rejected.
+  ASSERT_FALSE(catalog_allows("capability", "secret", "capability.bind"));
+  ASSERT_FALSE(catalog_allows("secret", "secret", "capability.bind"));
+  ASSERT_FALSE(catalog_allows("runtime", "runtime", "capability.bind"));
+  ASSERT_FALSE(catalog_allows("runtime", "runtime", "runtime.unknown"));
+  ASSERT_FALSE(catalog_allows(nullptr, "runtime", "runtime.init"));
+  ASSERT_FALSE(catalog_allows("runtime", nullptr, "runtime.init"));
+  ASSERT_FALSE(catalog_allows("runtime", "runtime", nullptr));
+  // Application events require the application category and "app." names.
+  ASSERT_TRUE(catalog_allows("application", "application", "app.smoke"));
+  ASSERT_TRUE(catalog_allows("application", "application", "app.a.b_c-9"));
+  ASSERT_FALSE(catalog_allows("application", "application", "runtime.init"));
+  ASSERT_FALSE(catalog_allows("application", "runtime", "app.smoke"));
+  ASSERT_FALSE(catalog_allows("application", "application", "app."));
+  ASSERT_FALSE(catalog_allows("application", "application", "app.Upper"));
+  ASSERT_FALSE(catalog_allows("application", "application", "app.with space"));
+  ASSERT_FALSE(catalog_allows("runtime", "runtime", "app.smoke"));
+}
+
+TEST(AuditSchemaTest, OutcomesAndSafeTextBoundaries) {
+  using namespace nirq::audit;
+  ASSERT_TRUE(valid_outcome("success"));
+  ASSERT_TRUE(valid_outcome("denied"));
+  ASSERT_TRUE(valid_outcome("failure"));
+  ASSERT_TRUE(valid_outcome("transition"));
+  ASSERT_TRUE(valid_outcome("detected"));
+  ASSERT_TRUE(valid_outcome("info"));
+  ASSERT_FALSE(valid_outcome(nullptr));
+  ASSERT_FALSE(valid_outcome(""));
+  ASSERT_FALSE(valid_outcome("Success"));
+  ASSERT_FALSE(valid_outcome("ok"));
+
+  ASSERT_TRUE(safe_text("plain-text_1.2:3", 64, false));
+  ASSERT_TRUE(safe_text("", 64, true));
+  ASSERT_FALSE(safe_text("", 64, false));
+  ASSERT_TRUE(safe_text(nullptr, 64, true));
+  ASSERT_FALSE(safe_text(nullptr, 64, false));
+  ASSERT_TRUE(safe_text("abc", 3, false));
+  ASSERT_FALSE(safe_text("abcd", 3, false));
+  ASSERT_FALSE(safe_text("has space", 64, false));
+  ASSERT_FALSE(safe_text("quote\"value", 64, false));
+  ASSERT_FALSE(safe_text("back\\slash", 64, false));
+  ASSERT_FALSE(safe_text("line\nbreak", 64, false));
+  ASSERT_FALSE(safe_text("carriage\rreturn", 64, false));
+  ASSERT_FALSE(safe_text(std::string("tab\tvalue").c_str(), 64, false));
+  ASSERT_FALSE(safe_text("\x7f", 64, false));
+  ASSERT_FALSE(safe_text("\x80", 64, false));
+  ASSERT_FALSE(safe_text("\xff", 64, false));
+  ASSERT_TRUE(safe_text("~!@#$%^&*()", 64, false));
+}
+
+TEST(AuditSchemaTest, ValidateEventAcceptsRuntimeAndApplicationEvents) {
+  using namespace nirq::audit;
+  Event runtime = valid_runtime_event();
+  std::string reason;
+  ASSERT_TRUE(validate_event(runtime, &reason));
+  ASSERT_TRUE(reason.empty());
+
+  Event application = valid_application_event();
+  ASSERT_TRUE(validate_event(application, &reason));
+  ASSERT_TRUE(reason.empty());
+
+  // The reason pointer is optional; valid events must still validate.
+  ASSERT_TRUE(validate_event(runtime, nullptr));
+
+  // An empty resource is allowed; a hashed resource must be exactly 64
+  // lowercase hex characters with the "sha256:" prefix.
+  runtime.resource.clear();
+  ASSERT_TRUE(validate_event(runtime, nullptr));
+  runtime.resource = "sha256:" + std::string(63, 'a');
+  ASSERT_FALSE(validate_event(runtime, nullptr));
+  runtime.resource = "sha256:" + std::string(64, 'A');
+  ASSERT_FALSE(validate_event(runtime, nullptr));
+  runtime.resource = "md5:" + std::string(64, 'a');
+  ASSERT_FALSE(validate_event(runtime, nullptr));
+}
+
+TEST(AuditSchemaTest, ValidateEventRejectsInvalidSchemaFields) {
+  using namespace nirq::audit;
+  Event base = valid_runtime_event();
+
+  Event bad = base;
+  bad.version = 2;
+  ASSERT_EQ(validation_reason(bad), std::string("unsupported_version"));
+
+  bad = base;
+  bad.id = "too-short";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_id"));
+  bad.id = "0123456789ABCDEF-0000000000000001";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_id"));
+  bad.id = "0123456789abcdef_0000000000000001";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_id"));
+
+  bad = base;
+  bad.seq = 0;
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_seq"));
+
+  bad = base;
+  bad.clock = "unix_s";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_clock"));
+
+  bad = base;
+  bad.log_id = "00112233";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_log_id"));
+  bad.log_id = "001122334455667G";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_log_id"));
+
+  bad = base;
+  bad.origin = "kernel";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_origin"));
+  bad = base;
+  bad.origin = "application";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_origin"));
+  bad = base;
+  bad.origin = "runtime";
+  bad.component = "application";
+  bad.category = "application";
+  bad.event = "app.smoke";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_origin"));
+
+  bad = base;
+  bad.component = "unknown";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_component"));
+  bad = base;
+  bad.category = "secret";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_category"));
+  bad = base;
+  bad.event = "capability.unknown";
+  ASSERT_EQ(validation_reason(bad), std::string("unknown_event"));
+  bad = base;
+  bad.event = "capability.bind\n";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_event"));
+
+  bad = base;
+  bad.outcome = "ok";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_outcome"));
+  bad = base;
+  bad.reason = "";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_reason"));
+  bad = base;
+  bad.reason = "line\nbreak";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_reason"));
+  bad = base;
+  bad.operation = "op\n";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_operation"));
+  bad = base;
+  bad.resource = "raw/path";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_resource"));
+  bad = base;
+  bad.authority = "cap\n1";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_authority"));
+  bad = base;
+  bad.correlation = "corr\n1";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_correlation"));
+}
+
+TEST(AuditSchemaTest, ApplicationEventsCannotImpersonateRuntimeOrigins) {
+  using namespace nirq::audit;
+  Event base = valid_application_event();
+
+  Event bad = base;
+  bad.event = "audit.init";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_event"));
+  bad = base;
+  bad.event = "capability.bind";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_event"));
+  bad = base;
+  bad.event = "app.Bad";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_event"));
+  bad = base;
+  bad.authority = "cap-1";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_authority"));
+  bad = base;
+  bad.component = "runtime";
+  bad.category = "runtime";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_origin"));
+  bad = base;
+  bad.category = "runtime";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_category"));
+}
