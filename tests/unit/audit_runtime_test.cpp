@@ -776,6 +776,155 @@ TEST(AuditRuntimeTest, KeyRegistrationAndRotationValidateState) {
   ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
 }
 
+TEST(AuditRuntimeTest, MalformedCheckpointsRejectedExplicitly) {
+  AuditDir dir("bad_checkpoint");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.one"), NRQ_AUDIT_OK);
+  const std::string exported = dir.path("export.json");
+  ASSERT_EQ(nrq_audit_export_checkpoint(exported.c_str()), NRQ_AUDIT_OK);
+  const auto anchor_key = key_bytes(101);
+  NrqAuditCheckpointInfo info{};
+
+  // Invalid arguments and missing files fail without touching the log.
+  ASSERT_EQ(nrq_audit_verify_checkpoint(nullptr, anchor_key.data(),
+                                        anchor_key.size(), &info),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_verify_checkpoint("", anchor_key.data(),
+                                        anchor_key.size(), &info),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_verify_checkpoint(dir.path("absent.json").c_str(),
+                                        anchor_key.data(), anchor_key.size(),
+                                        &info),
+            NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_EQ(info.status, NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_EQ(nrq_audit_verify_checkpoint(exported.c_str(), nullptr, 0, &info),
+            NRQ_AUDIT_ERR_KEY);
+  ASSERT_EQ(info.status, NRQ_AUDIT_ERR_KEY);
+  const auto short_key = key_bytes(1);
+  ASSERT_EQ(nrq_audit_verify_checkpoint(exported.c_str(), short_key.data(), 15,
+                                        &info),
+            NRQ_AUDIT_ERR_KEY);
+  const auto wrong_key = key_bytes(201);
+  ASSERT_EQ(nrq_audit_verify_checkpoint(exported.c_str(), wrong_key.data(),
+                                        wrong_key.size(), &info),
+            NRQ_AUDIT_ERR_KEY);
+  ASSERT_EQ(info.status, NRQ_AUDIT_ERR_KEY);
+
+  const std::string valid = read_text(exported);
+  const auto expect_integrity = [&](const std::string& text) {
+    write_text(exported, text);
+    ASSERT_EQ(nrq_audit_verify_checkpoint(exported.c_str(),
+                                          anchor_key.data(),
+                                          anchor_key.size(), &info),
+              NRQ_AUDIT_ERR_INTEGRITY);
+    ASSERT_EQ(info.status, NRQ_AUDIT_ERR_INTEGRITY);
+  };
+  expect_integrity("");
+  expect_integrity(valid.substr(0, valid.size() / 2));
+  expect_integrity(valid + " ");
+  expect_integrity(valid + "\n\n");
+  std::string future = valid;
+  const auto version_pos = future.find("\"v\":1");
+  ASSERT_TRUE(version_pos != std::string::npos);
+  future.replace(version_pos, 5, "\"v\":2");
+  expect_integrity(future);
+  std::string bad_anchor_id = valid;
+  const auto anchor_pos = bad_anchor_id.find("\"anchor_id\":\"ak-");
+  ASSERT_TRUE(anchor_pos != std::string::npos);
+  bad_anchor_id.replace(anchor_pos, 16, "\"anchor_id\":\"rk-");
+  expect_integrity(bad_anchor_id);
+  std::string tampered_mac = valid;
+  const auto mac_pos = tampered_mac.rfind("\"mac\":\"");
+  ASSERT_TRUE(mac_pos != std::string::npos);
+  const std::size_t mac_char = tampered_mac.find('"', mac_pos + 7) - 1;
+  tampered_mac[mac_char] =
+      tampered_mac[mac_char] == '0' ? '1' : '0';
+  expect_integrity(tampered_mac);
+
+  write_text(exported, valid);
+  ASSERT_EQ(nrq_audit_verify_checkpoint(exported.c_str(), anchor_key.data(),
+                                        anchor_key.size(), &info),
+            NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
+TEST(AuditRuntimeTest, StatusScalarsAndAvailabilityQuery) {
+  AuditDir dir("scalars");
+  ASSERT_EQ(nrq_audit_available(), int32_t{1});
+  ASSERT_EQ(nrq_audit_status(nullptr), NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_status_scalars(nullptr, nullptr, nullptr, nullptr,
+                                     nullptr, nullptr, nullptr),
+            NRQ_AUDIT_OK);
+
+  ASSERT_EQ(configure(dir, 1, 101, 1, 4), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.one"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_OK);
+  const NrqAuditStatus full = status();
+  uint32_t flags = 0;
+  uint64_t records = 0;
+  uint64_t dropped_mandatory = 0;
+  uint64_t dropped_optional = 0;
+  int32_t last_error = 0;
+  uint64_t anchor_seq = 0;
+  uint32_t rotation_count = 0;
+  ASSERT_EQ(nrq_audit_status_scalars(&flags, &records, &dropped_mandatory,
+                                     &dropped_optional, &last_error,
+                                     &anchor_seq, &rotation_count),
+            NRQ_AUDIT_OK);
+  ASSERT_EQ(flags, full.flags);
+  ASSERT_EQ(records, full.records);
+  ASSERT_EQ(dropped_mandatory, full.dropped_mandatory);
+  ASSERT_EQ(dropped_optional, full.dropped_optional);
+  ASSERT_EQ(last_error, full.last_error);
+  ASSERT_EQ(anchor_seq, full.anchor_seq);
+  ASSERT_EQ(rotation_count, full.rotation_count);
+  ASSERT_TRUE((flags & NRQ_AUDIT_STATUS_CONFIGURED) != 0);
+  ASSERT_TRUE((flags & NRQ_AUDIT_STATUS_ANCHORED) != 0);
+  ASSERT_TRUE(anchor_seq > 0u);
+
+  const NrqAuditVerification v = verify();
+  ASSERT_EQ(v.status, NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_verify(nullptr), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
+TEST(AuditRuntimeTest, ReadLogBridgeValidatesArgumentsAndReturnsBytes) {
+  AuditDir dir("read_bridge");
+  char* text = nullptr;
+  size_t length = 0;
+  ASSERT_EQ(nirq::audit::read_log_file(nullptr, &text, &length),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nirq::audit::read_log_file(dir.log().c_str(), nullptr, &length),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nirq::audit::read_log_file(dir.log().c_str(), &text, nullptr),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nirq::audit::read_log_file("", &text, &length),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nirq::audit::read_log_file(dir.path("missing.log").c_str(), &text,
+                                       &length),
+            NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_TRUE(text == nullptr);
+  ASSERT_EQ(length, size_t{0});
+
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.read"), NRQ_AUDIT_OK);
+  const std::string expected = read_text(dir.log());
+  ASSERT_FALSE(expected.empty());
+  ASSERT_EQ(nirq::audit::read_log_file(dir.log().c_str(), &text, &length),
+            NRQ_AUDIT_OK);
+  ASSERT_TRUE(text != nullptr);
+  ASSERT_EQ(length, expected.size());
+  ASSERT_EQ(std::string(text, length), expected);
+  ASSERT_EQ(text[length], '\0');
+  ASSERT_TRUE(expected.rfind("{\"body\":", 0) == 0);
+  nirq::audit::free_read_buffer(text);
+  nirq::audit::free_read_buffer(nullptr);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
 TEST(AuditRuntimeTest, StorageFailureIsExplicitAndRecoverable) {
   AuditDir dir("storage_fail");
   const std::string bad_log = dir.path("missing_parent/audit.log");
