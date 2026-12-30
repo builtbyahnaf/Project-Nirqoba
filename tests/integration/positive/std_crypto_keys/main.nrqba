@@ -1,0 +1,474 @@
+import crypto;
+import hash;
+import list;
+import result;
+import time;
+
+list.List<uint8> function unhex(string value) {
+    let result.Result<list.List<uint8>, int> parsed = hash.hex_decode(value);
+    return result.result_unwrap_or<list.List<uint8>, int>(
+        parsed,
+        list.list_new<uint8>(0)
+    );
+}
+
+bool function error_is(crypto.CryptoError error, crypto.CryptoError expected) {
+    let string_owned left = crypto.error_name(error);
+    let string_owned right = crypto.error_name(expected);
+    return left == right;
+}
+
+bool function bytes_equal_hex(
+    borrow ptr list.List<uint8> value,
+    string expected
+) {
+    let string_owned actual = hash.hex_encode(value);
+    return actual == expected;
+}
+
+bool function test_hmac_key_lifecycle() {
+    let result.Result<crypto.Key, crypto.CryptoError> made =
+        crypto.Key.generate(crypto.key_algorithm_hmac_sha256(), true, -1);
+    switch (made) {
+        case Result.Ok(crypto.Key key): {
+            if (key.status() != crypto.key_status_active()) { return false; }
+            let result.Result<list.List<uint8>, crypto.CryptoError> exported =
+                key.export_bytes();
+            switch (exported) {
+                case Result.Ok(list.List<uint8> raw_bytes): {
+                    if (raw_bytes.len != 32) { return false; }
+                    let list.List<uint8> message = unhex("616263");
+                    let result.Result<list.List<uint8>, crypto.CryptoError> bound =
+                        key.hmac_sha256(&message);
+                    switch (bound) {
+                        case Result.Ok(list.List<uint8> digest): {
+                            let result.Result<list.List<uint8>, crypto.CryptoError> oneshot =
+                                crypto.hmac_sha256(&raw_bytes, &message);
+                            switch (oneshot) {
+                                case Result.Ok(list.List<uint8> reference): {
+                                    if (!crypto.constant_time_equal(&digest, &reference)) {
+                                        return false;
+                                    }
+                                }
+                                case Result.Err(crypto.CryptoError error): { return false; }
+                            }
+                        }
+                        case Result.Err(crypto.CryptoError error): { return false; }
+                    }
+                    let result.Result<list.List<uint8>, crypto.CryptoError> fp =
+                        key.fingerprint_sha256();
+                    switch (fp) {
+                        case Result.Ok(list.List<uint8> fingerprint): {
+                            let hash.HashDigest digest = hash.sha256(&raw_bytes);
+                            let string_owned expected = hash.digest_hex(&digest);
+                            let string_owned actual = hash.hex_encode(&fingerprint);
+                            if (actual != expected) { return false; }
+                        }
+                        case Result.Err(crypto.CryptoError error): { return false; }
+                    }
+                }
+                case Result.Err(crypto.CryptoError error): { return false; }
+            }
+            let list.List<uint8> message = unhex("616263");
+            let result.Result<list.List<uint8>, crypto.CryptoError> wrong_alg =
+                key.hmac_sha512(&message);
+            switch (wrong_alg) {
+                case Result.Ok(list.List<uint8> digest): { return false; }
+                case Result.Err(crypto.CryptoError error): {
+                    if (!error_is(error, crypto.CryptoError.InvalidArgument)) { return false; }
+                }
+            }
+            let result.Result<bool, crypto.CryptoError> revoked = key.revoke();
+            switch (revoked) {
+                case Result.Ok(bool value): { if (!value) { return false; } }
+                case Result.Err(crypto.CryptoError error): { return false; }
+            }
+            if (key.status() != crypto.key_status_revoked()) { return false; }
+            let result.Result<list.List<uint8>, crypto.CryptoError> after_revoke =
+                key.hmac_sha256(&message);
+            switch (after_revoke) {
+                case Result.Ok(list.List<uint8> digest): { return false; }
+                case Result.Err(crypto.CryptoError error): {
+                    if (!error_is(error, crypto.CryptoError.KeyRevoked)) { return false; }
+                }
+            }
+            let result.Result<bool, crypto.CryptoError> destroyed = key.destroy();
+            switch (destroyed) {
+                case Result.Ok(bool value): { if (!value) { return false; } }
+                case Result.Err(crypto.CryptoError error): { return false; }
+            }
+            if (key.status() != crypto.key_status_destroyed()) { return false; }
+            let result.Result<list.List<uint8>, crypto.CryptoError> after_destroy =
+                key.export_bytes();
+            switch (after_destroy) {
+                case Result.Ok(list.List<uint8> raw_bytes): { return false; }
+                case Result.Err(crypto.CryptoError error): {
+                    if (!error_is(error, crypto.CryptoError.KeyDestroyed)) { return false; }
+                }
+            }
+            let result.Result<bool, crypto.CryptoError> destroyed_again = key.destroy();
+            switch (destroyed_again) {
+                case Result.Ok(bool value): { return value; }
+                case Result.Err(crypto.CryptoError error): { return false; }
+            }
+        }
+        case Result.Err(crypto.CryptoError error): { return false; }
+    }
+    return false;
+}
+
+bool function test_nonexportable_aes() {
+    let list.List<uint8> raw_key = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    let result.Result<crypto.Key, crypto.CryptoError> imported =
+        crypto.Key.from_bytes(crypto.key_algorithm_aes256_gcm(), &raw_key, false, -1);
+    switch (imported) {
+        case Result.Ok(crypto.Key key): {
+            let result.Result<list.List<uint8>, crypto.CryptoError> exported =
+                key.export_bytes();
+            switch (exported) {
+                case Result.Ok(list.List<uint8> bytes): { return false; }
+                case Result.Err(crypto.CryptoError error): {
+                    if (!error_is(error, crypto.CryptoError.NotExportable)) { return false; }
+                }
+            }
+            let list.List<uint8> nonce = unhex("101112131415161718191a1b");
+            let list.List<uint8> aad = unhex("686561646572");
+            let list.List<uint8> plaintext = unhex("61757468656e74696361746564207061796c6f6164");
+            let result.Result<crypto.Sealed, crypto.CryptoError> sealed =
+                key.aead_seal(&nonce, &aad, &plaintext);
+            switch (sealed) {
+                case Result.Ok(crypto.Sealed box): {
+                    let result.Result<list.List<uint8>, crypto.CryptoError> opened =
+                        key.aead_open(&nonce, &aad, &box.ciphertext, &box.tag);
+                    switch (opened) {
+                        case Result.Ok(list.List<uint8> roundtrip): {
+                            if (!bytes_equal_hex(&roundtrip, "61757468656e74696361746564207061796c6f6164")) {
+                                return false;
+                            }
+                        }
+                        case Result.Err(crypto.CryptoError error): { return false; }
+                    }
+                    let list.List<uint8> bad_tag = unhex("00000000000000000000000000000000");
+                    let result.Result<list.List<uint8>, crypto.CryptoError> rejected =
+                        key.aead_open(&nonce, &aad, &box.ciphertext, &bad_tag);
+                    switch (rejected) {
+                        case Result.Ok(list.List<uint8> bytes): { return false; }
+                        case Result.Err(crypto.CryptoError error): {
+                            if (!error_is(error, crypto.CryptoError.AuthenticationFailed)) {
+                                return false;
+                            }
+                        }
+                    }
+                    let list.List<uint8> short_nonce = unhex("101112");
+                    let list.List<uint8> aad_for_bad_nonce = unhex("686561646572");
+                    let result.Result<list.List<uint8>, crypto.CryptoError> wrong_nonce =
+                        key.aead_open(&short_nonce, &aad_for_bad_nonce, &box.ciphertext, &box.tag);
+                    switch (wrong_nonce) {
+                        case Result.Ok(list.List<uint8> bytes): { return false; }
+                        case Result.Err(crypto.CryptoError error): {
+                            if (!error_is(error, crypto.CryptoError.InvalidArgument)) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                case Result.Err(crypto.CryptoError error): { return false; }
+            }
+            return key.status() == crypto.key_status_active();
+        }
+        case Result.Err(crypto.CryptoError error): { return false; }
+    }
+    return false;
+}
+
+bool function test_invalid_imports() {
+    let list.List<uint8> short_key = unhex("000102030405060708090a0b0c0d0e0f");
+    let result.Result<crypto.Key, crypto.CryptoError> aes_bad =
+        crypto.Key.from_bytes(crypto.key_algorithm_aes256_gcm(), &short_key, true, -1);
+    switch (aes_bad) {
+        case Result.Ok(crypto.Key key): { return false; }
+        case Result.Err(crypto.CryptoError error): {
+            if (!error_is(error, crypto.CryptoError.InvalidArgument)) { return false; }
+        }
+    }
+    let list.List<uint8> empty = list.list_new<uint8>(0);
+    let result.Result<crypto.Key, crypto.CryptoError> hmac_empty =
+        crypto.Key.from_bytes(crypto.key_algorithm_hmac_sha256(), &empty, true, -1);
+    switch (hmac_empty) {
+        case Result.Ok(crypto.Key key): { return false; }
+        case Result.Err(crypto.CryptoError error): {
+            if (!error_is(error, crypto.CryptoError.InvalidArgument)) { return false; }
+        }
+    }
+    let result.Result<crypto.Key, crypto.CryptoError> bad_algorithm =
+        crypto.Key.generate(99, true, -1);
+    switch (bad_algorithm) {
+        case Result.Ok(crypto.Key key): { return false; }
+        case Result.Err(crypto.CryptoError error): {
+            if (!error_is(error, crypto.CryptoError.InvalidArgument)) { return false; }
+        }
+    }
+    let result.Result<crypto.Key, crypto.CryptoError> bad_ttl =
+        crypto.Key.generate(crypto.key_algorithm_hmac_sha256(), true, -2);
+    switch (bad_ttl) {
+        case Result.Ok(crypto.Key key): { return false; }
+        case Result.Err(crypto.CryptoError error): {
+            if (!error_is(error, crypto.CryptoError.InvalidArgument)) { return false; }
+        }
+    }
+    return true;
+}
+
+bool function test_derive_hkdf() {
+    let list.List<uint8> parent_bytes = unhex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
+    let list.List<uint8> salt = unhex("000102030405060708090a0b0c");
+    let list.List<uint8> info = unhex("f0f1f2f3f4f5f6f7f8f9");
+    let result.Result<crypto.Key, crypto.CryptoError> parent =
+        crypto.Key.from_bytes(crypto.key_algorithm_hmac_sha256(), &parent_bytes, true, -1);
+    switch (parent) {
+        case Result.Ok(crypto.Key parent_key): {
+            let result.Result<crypto.Key, crypto.CryptoError> child =
+                parent_key.derive_hkdf(&salt, &info, crypto.key_algorithm_hmac_sha256(), true, 5000);
+            switch (child) {
+                case Result.Ok(crypto.Key child_key): {
+                    if (child_key.status() != crypto.key_status_active()) { return false; }
+                    let result.Result<list.List<uint8>, crypto.CryptoError> child_export =
+                        child_key.export_bytes();
+                    let result.Result<list.List<uint8>, crypto.CryptoError> expected =
+                        crypto.hkdf_sha256(&salt, &parent_bytes, &info, 32);
+                    switch (child_export) {
+                        case Result.Ok(list.List<uint8> actual): {
+                            switch (expected) {
+                                case Result.Ok(list.List<uint8> wanted): {
+                                    if (!crypto.constant_time_equal(&actual, &wanted)) {
+                                        return false;
+                                    }
+                                }
+                                case Result.Err(crypto.CryptoError error): { return false; }
+                            }
+                        }
+                        case Result.Err(crypto.CryptoError error): { return false; }
+                    }
+                    let result.Result<crypto.Key, crypto.CryptoError> aes_child =
+                        parent_key.derive_hkdf(&salt, &info, crypto.key_algorithm_aes256_gcm(), false, 5000);
+                    switch (aes_child) {
+                        case Result.Ok(crypto.Key derived_aes): {
+                            let result.Result<list.List<uint8>, crypto.CryptoError> no_export =
+                                derived_aes.export_bytes();
+                            switch (no_export) {
+                                case Result.Ok(list.List<uint8> bytes): { return false; }
+                                case Result.Err(crypto.CryptoError error): {
+                                    if (!error_is(error, crypto.CryptoError.NotExportable)) {
+                                        return false;
+                                    }
+                                }
+                            }
+                            let list.List<uint8> nonce = unhex("000000000000000000000000");
+                            let list.List<uint8> empty_aad = list.list_new<uint8>(0);
+                            let list.List<uint8> empty_plain = list.list_new<uint8>(0);
+                            let result.Result<crypto.Sealed, crypto.CryptoError> sealed =
+                                derived_aes.aead_seal(&nonce, &empty_aad, &empty_plain);
+                            switch (sealed) {
+                                case Result.Ok(crypto.Sealed box): {
+                                    let list.List<uint8> open_aad = list.list_new<uint8>(0);
+                                    let result.Result<list.List<uint8>, crypto.CryptoError> opened =
+                                        derived_aes.aead_open(&nonce, &open_aad, &box.ciphertext, &box.tag);
+                                    switch (opened) {
+                                        case Result.Ok(list.List<uint8> bytes): {
+                                            if (bytes.len != 0) { return false; }
+                                        }
+                                        case Result.Err(crypto.CryptoError error): { return false; }
+                                    }
+                                }
+                                case Result.Err(crypto.CryptoError error): { return false; }
+                            }
+                        }
+                        case Result.Err(crypto.CryptoError error): { return false; }
+                    }
+                }
+                case Result.Err(crypto.CryptoError error): { return false; }
+            }
+            let result.Result<bool, crypto.CryptoError> revoked = parent_key.revoke();
+            switch (revoked) {
+                case Result.Ok(bool value): { if (!value) { return false; } }
+                case Result.Err(crypto.CryptoError error): { return false; }
+            }
+            let result.Result<crypto.Key, crypto.CryptoError> revoked_parent =
+                parent_key.derive_hkdf(&salt, &info, crypto.key_algorithm_hmac_sha256(), true, -1);
+            switch (revoked_parent) {
+                case Result.Ok(crypto.Key child_key): { return false; }
+                case Result.Err(crypto.CryptoError error): {
+                    return error_is(error, crypto.CryptoError.KeyRevoked);
+                }
+            }
+        }
+        case Result.Err(crypto.CryptoError error): { return false; }
+    }
+    return false;
+}
+
+bool function test_ttl_and_expiry() {
+    let result.Result<crypto.Key, crypto.CryptoError> immediate =
+        crypto.Key.generate(crypto.key_algorithm_hmac_sha256(), true, 0);
+    switch (immediate) {
+        case Result.Ok(crypto.Key key): {
+            if (key.status() != crypto.key_status_expired()) { return false; }
+            let list.List<uint8> message = unhex("616263");
+            let result.Result<list.List<uint8>, crypto.CryptoError> use =
+                key.hmac_sha256(&message);
+            switch (use) {
+                case Result.Ok(list.List<uint8> digest): { return false; }
+                case Result.Err(crypto.CryptoError error): {
+                    if (!error_is(error, crypto.CryptoError.KeyExpired)) { return false; }
+                }
+            }
+        }
+        case Result.Err(crypto.CryptoError error): { return false; }
+    }
+    let list.List<uint8> parent_bytes = unhex("0101010101010101010101010101010101010101010101010101010101010101");
+    let result.Result<crypto.Key, crypto.CryptoError> parent =
+        crypto.Key.from_bytes(crypto.key_algorithm_hmac_sha256(), &parent_bytes, true, 25);
+    switch (parent) {
+        case Result.Ok(crypto.Key parent_key): {
+            let list.List<uint8> salt = unhex("000102");
+            let list.List<uint8> info = unhex("f0f1");
+            let result.Result<crypto.Key, crypto.CryptoError> extending =
+                parent_key.derive_hkdf(&salt, &info, crypto.key_algorithm_hmac_sha256(), true, 5000);
+            switch (extending) {
+                case Result.Ok(crypto.Key rejected_child): { return false; }
+                case Result.Err(crypto.CryptoError error): {
+                    if (!error_is(error, crypto.CryptoError.InvalidArgument)) { return false; }
+                }
+            }
+            let result.Result<crypto.Key, crypto.CryptoError> child =
+                parent_key.derive_hkdf(&salt, &info, crypto.key_algorithm_hmac_sha256(), true, -1);
+            switch (child) {
+                case Result.Ok(crypto.Key child_key): {
+                    time.sleep_ms(80 as int32);
+                    if (child_key.status() != crypto.key_status_expired()) { return false; }
+                    if (parent_key.status() != crypto.key_status_expired()) { return false; }
+                    let list.List<uint8> message = unhex("616263");
+                    let result.Result<list.List<uint8>, crypto.CryptoError> use_child =
+                        child_key.hmac_sha256(&message);
+                    switch (use_child) {
+                        case Result.Ok(list.List<uint8> digest): { return false; }
+                        case Result.Err(crypto.CryptoError error): {
+                            if (!error_is(error, crypto.CryptoError.KeyExpired)) { return false; }
+                        }
+                    }
+                }
+                case Result.Err(crypto.CryptoError error): { return false; }
+            }
+        }
+        case Result.Err(crypto.CryptoError error): { return false; }
+    }
+    return true;
+}
+
+bool function test_rotate() {
+    let result.Result<crypto.Key, crypto.CryptoError> made =
+        crypto.Key.generate(crypto.key_algorithm_hmac_sha256(), true, -1);
+    switch (made) {
+        case Result.Ok(crypto.Key old_key): {
+            let result.Result<list.List<uint8>, crypto.CryptoError> old_export =
+                old_key.export_bytes();
+            switch (old_export) {
+                case Result.Ok(list.List<uint8> old_bytes): {
+                    let result.Result<crypto.Key, crypto.CryptoError> rotated =
+                        old_key.rotate(true, -1);
+                    switch (rotated) {
+                        case Result.Ok(crypto.Key new_key): {
+                            if (old_key.status() != crypto.key_status_revoked()) { return false; }
+                            if (new_key.status() != crypto.key_status_active()) { return false; }
+                            let list.List<uint8> message = unhex("616263");
+                            let result.Result<list.List<uint8>, crypto.CryptoError> old_use =
+                                old_key.hmac_sha256(&message);
+                            switch (old_use) {
+                                case Result.Ok(list.List<uint8> digest): { return false; }
+                                case Result.Err(crypto.CryptoError error): {
+                                    if (!error_is(error, crypto.CryptoError.KeyRevoked)) {
+                                        return false;
+                                    }
+                                }
+                            }
+                            let result.Result<list.List<uint8>, crypto.CryptoError> new_export =
+                                new_key.export_bytes();
+                            switch (new_export) {
+                                case Result.Ok(list.List<uint8> new_bytes): {
+                                    if (crypto.constant_time_equal(&old_bytes, &new_bytes)) {
+                                        return false;
+                                    }
+                                }
+                                case Result.Err(crypto.CryptoError error): { return false; }
+                            }
+                            let result.Result<list.List<uint8>, crypto.CryptoError> new_use =
+                                new_key.hmac_sha256(&message);
+                            switch (new_use) {
+                                case Result.Ok(list.List<uint8> digest): { return digest.len == 32; }
+                                case Result.Err(crypto.CryptoError error): { return false; }
+                            }
+                        }
+                        case Result.Err(crypto.CryptoError error): { return false; }
+                    }
+                }
+                case Result.Err(crypto.CryptoError error): { return false; }
+            }
+        }
+        case Result.Err(crypto.CryptoError error): { return false; }
+    }
+    return false;
+}
+
+bool function test_generated_aes_and_fingerprint() {
+    let result.Result<crypto.Key, crypto.CryptoError> made =
+        crypto.Key.generate(crypto.key_algorithm_aes256_gcm(), false, -1);
+    switch (made) {
+        case Result.Ok(crypto.Key key): {
+            let result.Result<list.List<uint8>, crypto.CryptoError> fp =
+                key.fingerprint_sha256();
+            switch (fp) {
+                case Result.Ok(list.List<uint8> fingerprint): {
+                    if (fingerprint.len != 32) { return false; }
+                }
+                case Result.Err(crypto.CryptoError error): { return false; }
+            }
+            let list.List<uint8> nonce = unhex("a0a1a2a3a4a5a6a7a8a9aaab");
+            let list.List<uint8> aad = list.list_new<uint8>(0);
+            let list.List<uint8> plaintext = unhex("deadbeef");
+            let result.Result<crypto.Sealed, crypto.CryptoError> sealed =
+                key.aead_seal(&nonce, &aad, &plaintext);
+            switch (sealed) {
+                case Result.Ok(crypto.Sealed box): {
+                    let result.Result<list.List<uint8>, crypto.CryptoError> opened =
+                        key.aead_open(&nonce, &aad, &box.ciphertext, &box.tag);
+                    switch (opened) {
+                        case Result.Ok(list.List<uint8> roundtrip): {
+                            return bytes_equal_hex(&roundtrip, "deadbeef");
+                        }
+                        case Result.Err(crypto.CryptoError error): { return false; }
+                    }
+                }
+                case Result.Err(crypto.CryptoError error): { return false; }
+            }
+        }
+        case Result.Err(crypto.CryptoError error): { return false; }
+    }
+    return false;
+}
+
+int function main() {
+    var bool ok = true;
+    if (!test_hmac_key_lifecycle()) { ok = false; print("fail:hmac"); }
+    if (!test_nonexportable_aes()) { ok = false; print("fail:aes"); }
+    if (!test_invalid_imports()) { ok = false; print("fail:imports"); }
+    if (!test_derive_hkdf()) { ok = false; print("fail:derive"); }
+    if (!test_ttl_and_expiry()) { ok = false; print("fail:ttl"); }
+    if (!test_rotate()) { ok = false; print("fail:rotate"); }
+    if (!test_generated_aes_and_fingerprint()) { ok = false; print("fail:genaes"); }
+    if (ok) {
+        print("crypto_keys_ok");
+        return 0;
+    }
+    print("crypto_keys_failed");
+    return 1;
+}
