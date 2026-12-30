@@ -1963,6 +1963,54 @@ static void* spawn_task(const void* initial_frame, size_t frame_size,
   sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
   attach_task_to_current_scope(task);
 
+  // Child tasks inherit a parent task's deadline and can only narrow it. The
+  // bound is armed before the task enters a worker queue, so nested work can
+  // never silently run past the inherited deadline.
+  int64_t inherited_deadline = 0;
+  if (tls_current_task != nullptr) {
+    std::lock_guard<std::mutex> parent_lock(tls_current_task->mutex);
+    inherited_deadline = tls_current_task->deadline_ns;
+  }
+  if (inherited_deadline > 0) {
+    const int64_t now = nrq_monotonic_ns();
+    bool expired_now = false;
+    {
+      std::lock_guard<std::mutex> task_lock(task->mutex);
+      task->deadline_ns = inherited_deadline;
+      if (inherited_deadline <= now) {
+        task->deadline_expired = true;
+        expired_now = true;
+      }
+    }
+    if (expired_now) {
+      set_task_cancel_reason(task, NRQ_CANCEL_REASON_DEADLINE);
+      task->cancel_requested.store(true, std::memory_order_release);
+    } else {
+      DeadlineWatch* watch = new DeadlineWatch();
+      watch->target = task;
+      {
+        std::lock_guard<std::mutex> task_lock(task->mutex);
+        task->deadline_watch = watch;
+      }
+      const uint64_t remaining =
+          static_cast<uint64_t>(inherited_deadline - now);
+      uint64_t delay = remaining / 1000000u;
+      if (remaining % 1000000u != 0) ++delay;
+      if (delay == 0) delay = 1;
+      if (delay > 0x7fffffffffffffffULL) delay = 0x7fffffffffffffffULL;
+      Task* timer = spawn_deadline_timer(static_cast<int64_t>(delay), watch);
+      if (timer == nullptr ||
+          nrq_task_status(static_cast<void*>(timer)) ==
+              NRQ_TASK_STATUS_CANCELLED) {
+        if (timer != nullptr) {
+          nrq_task_release(static_cast<void*>(timer));
+        }
+        DeadlineWatch* leftover = take_task_deadline_watch(task);
+        if (leftover != nullptr) release_deadline_watch(leftover);
+      }
+    }
+  }
+
   // Retain one ref for the worker queue (caller owns the initial ref).
   retain_task(task);
   task->exec_state.store(ExecScheduled, std::memory_order_release);
