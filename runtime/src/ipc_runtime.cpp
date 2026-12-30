@@ -420,4 +420,655 @@ int32_t session_hmac(Session* s, bool sending, const uint8_t* data,
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+// Handshake
+// ---------------------------------------------------------------------------
+
+struct HandshakeResult {
+  uint8_t session_id[NRQ_IPC_SESSION_ID_BYTES] = {};
+  void* c2s_key = nullptr;
+  void* s2c_key = nullptr;
+  uint64_t timeout_ms = 0;
+  uint32_t max_payload = 0;
+};
+
+const char* hs_reason(int32_t rc) {
+  switch (rc) {
+    case -NRQ_IPC_ERR_TIMEOUT:
+      return "handshake_timeout";
+    case -NRQ_IPC_ERR_AUTH:
+      return "authentication_failed";
+    case -NRQ_IPC_ERR_UNSUPPORTED:
+      return "unsupported_protocol";
+    case -NRQ_IPC_ERR_OVERSIZED:
+      return "oversized_handshake";
+    case -NRQ_IPC_ERR_PROTOCOL:
+      return "malformed_handshake";
+    case -NRQ_IPC_ERR_STORAGE:
+      return "transport_error";
+    case -NRQ_IPC_ERR_CRYPTO:
+      return "crypto_error";
+    default:
+      return "handshake_failed";
+  }
+}
+
+int32_t hs_fail(const TrustPolicy& trust, const std::string& endpoint,
+                uint64_t label, const char* reason, int32_t status) {
+  (void)trust;
+  int32_t emit = emit_ipc_event("runtime.ipc_auth_failed", "denied", reason,
+                                "ipc.authenticate", endpoint,
+                                session_label(label));
+  if (audit_blocks(emit)) return -NRQ_IPC_ERR_AUDIT;
+  return status;
+}
+
+int32_t send_hs_frame(void* conn, const uint8_t key[32], FrameType type,
+                      const std::vector<uint8_t>& payload,
+                      Clock::time_point deadline) {
+  int64_t timeout = remaining_deadline_ms(deadline);
+  if (timeout <= 0) return -NRQ_IPC_ERR_TIMEOUT;
+  FrameHeader header;
+  header.version = kProtocolVersion;
+  header.type = type;
+  header.flags = 0;
+  header.epoch = 0;
+  header.sequence = 0;
+  std::memset(header.session_id, 0, sizeof(header.session_id));
+  header.reserved = 0;
+  std::vector<uint8_t> wire;
+  int32_t rc = build_frame_wire(header, payload.data(), payload.size(),
+                                kMaxHandshakePayloadBytes, wire);
+  if (rc != 0) return rc;
+  uint8_t mac[kMacBytes];
+  rc = handshake_frame_mac(key, wire.data(), wire.size(), mac);
+  if (rc != 0) return rc;
+  wire.insert(wire.end(), mac, mac + kMacBytes);
+  return transport::write_all(conn, wire.data(), wire.size(), timeout);
+}
+
+int32_t recv_hs_frame(void* conn, const uint8_t key[32],
+                      FrameType expected_type,
+                      Clock::time_point deadline,
+                      std::vector<uint8_t>& out_payload) {
+  out_payload.clear();
+  uint8_t header_bytes[kHeaderBytes];
+  int64_t timeout = remaining_deadline_ms(deadline);
+  if (timeout <= 0) return -NRQ_IPC_ERR_TIMEOUT;
+  size_t got = 0;
+  int32_t rc = transport::read_exact(conn, header_bytes, kHeaderBytes,
+                                     timeout, &got);
+  if (rc != 0) {
+    if (rc == -NRQ_IPC_ERR_TIMEOUT) {
+      if (got > 0) return -NRQ_IPC_ERR_PROTOCOL;
+      return -NRQ_IPC_ERR_TIMEOUT;
+    }
+    if (rc == -NRQ_IPC_ERR_CLOSED) return -NRQ_IPC_ERR_AUTH;
+    return rc == -NRQ_IPC_ERR_STORAGE ? -NRQ_IPC_ERR_STORAGE
+                                      : -NRQ_IPC_ERR_PROTOCOL;
+  }
+  FrameHeader header;
+  DecodeStatus status = decode_header(header_bytes, header);
+  if (status != DecodeStatus::Ok) {
+    if (status == DecodeStatus::UnsupportedVersion)
+      return -NRQ_IPC_ERR_UNSUPPORTED;
+    if (status == DecodeStatus::Oversized) return -NRQ_IPC_ERR_OVERSIZED;
+    return -NRQ_IPC_ERR_PROTOCOL;
+  }
+  if (header.type != expected_type) return -NRQ_IPC_ERR_PROTOCOL;
+  if (header.epoch != 0 || header.sequence != 0 ||
+      !zero_session_id(header.session_id) || header.flags != 0 ||
+      header.reserved != 0)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (header.payload_len > kMaxHandshakePayloadBytes)
+    return -NRQ_IPC_ERR_OVERSIZED;
+  std::vector<uint8_t> wire;
+  try {
+    wire.resize(kHeaderBytes + header.payload_len + kMacBytes);
+  } catch (...) {
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  std::memcpy(wire.data(), header_bytes, kHeaderBytes);
+  timeout = remaining_deadline_ms(deadline);
+  if (timeout <= 0) return -NRQ_IPC_ERR_TIMEOUT;
+  rc = transport::read_exact(conn, wire.data() + kHeaderBytes,
+                             header.payload_len + kMacBytes, timeout, &got);
+  if (rc != 0) {
+    if (rc == -NRQ_IPC_ERR_TIMEOUT) return -NRQ_IPC_ERR_TIMEOUT;
+    if (rc == -NRQ_IPC_ERR_CLOSED) return -NRQ_IPC_ERR_AUTH;
+    return rc;
+  }
+  uint8_t expected_mac[kMacBytes];
+  rc = handshake_frame_mac(key, wire.data(),
+                           kHeaderBytes + header.payload_len, expected_mac);
+  if (rc != 0) return rc;
+  if (!constant_time_equal(expected_mac,
+                           wire.data() + kHeaderBytes + header.payload_len,
+                           kMacBytes))
+    return -NRQ_IPC_ERR_AUTH;
+  out_payload.assign(wire.begin() + kHeaderBytes,
+                     wire.begin() + kHeaderBytes + header.payload_len);
+  return 0;
+}
+
+int32_t perform_handshake(void* conn, bool is_server, const TrustPolicy& trust,
+                          const std::string& endpoint,
+                          uint64_t server_timeout_ms,
+                          uint32_t server_max_payload,
+                          const transport::PeerIdentity& peer,
+                          const transport::PeerIdentity& self,
+                          uint64_t label, int64_t budget_ms,
+                          HandshakeResult& out) {
+  uint64_t budget = budget_ms < 0 ? NRQ_IPC_HANDSHAKE_TIMEOUT_MS
+                                  : static_cast<uint64_t>(budget_ms);
+  if (budget > NRQ_IPC_HANDSHAKE_TIMEOUT_MS)
+    budget = NRQ_IPC_HANDSHAKE_TIMEOUT_MS;
+  if (budget == 0)
+    return hs_fail(trust, endpoint, label, "handshake_timeout",
+                   -NRQ_IPC_ERR_TIMEOUT);
+  Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(budget);
+
+  HandshakeData hs;
+  hs.endpoint = endpoint;
+  if (is_server) {
+    hs.client = peer;
+    hs.server = self;
+    hs.timeout_ms = server_timeout_ms;
+    hs.max_payload = server_max_payload;
+  } else {
+    hs.client = self;
+    hs.server = peer;
+  }
+  struct SecretGuard {
+    HandshakeData* hs;
+    ~SecretGuard() {
+      secure_zero(hs->c2s_key, sizeof(hs->c2s_key));
+      secure_zero(hs->s2c_key, sizeof(hs->s2c_key));
+      secure_zero(hs->server_proof, sizeof(hs->server_proof));
+      secure_zero(hs->client_proof, sizeof(hs->client_proof));
+    }
+  } guard{&hs};
+
+  int32_t rc = 0;
+  if (is_server) {
+    std::vector<uint8_t> payload;
+    rc = recv_hs_frame(conn, trust.key, FrameType::Hello, deadline, payload);
+    if (rc != 0)
+      return hs_fail(trust, endpoint, label, hs_reason(rc), rc);
+    uint8_t client_nonce[NRQ_IPC_NONCE_BYTES];
+    std::string hello_endpoint;
+    transport::PeerIdentity claimed;
+    rc = decode_hello_payload(payload.data(), payload.size(), hello_endpoint,
+                              client_nonce, claimed);
+    if (rc != 0)
+      return hs_fail(trust, endpoint, label, "malformed_handshake", rc);
+    if (hello_endpoint != endpoint)
+      return hs_fail(trust, endpoint, label, "endpoint_mismatch",
+                     -NRQ_IPC_ERR_AUTH);
+    if (claimed.pid != peer.pid || claimed.user_id != peer.user_id ||
+        claimed.image_hash != peer.image_hash)
+      return hs_fail(trust, endpoint, label, "identity_mismatch",
+                     -NRQ_IPC_ERR_AUTH);
+    std::memcpy(hs.client_nonce, client_nonce, NRQ_IPC_NONCE_BYTES);
+    if (nrq_crypto_random_bytes(hs.server_nonce, NRQ_IPC_NONCE_BYTES) !=
+        NRQ_CRYPTO_OK)
+      return hs_fail(trust, endpoint, label, "crypto_entropy_failure",
+                     -NRQ_IPC_ERR_CRYPTO);
+    rc = compute_server_proof(trust.key, hs, hs.server_proof);
+    if (rc != 0)
+      return hs_fail(trust, endpoint, label, "crypto_error", rc);
+    std::vector<uint8_t> challenge;
+    rc = encode_challenge_payload(hs, challenge);
+    if (rc != 0)
+      return hs_fail(trust, endpoint, label, "challenge_encode_failed", rc);
+    rc = send_hs_frame(conn, trust.key, FrameType::Challenge, challenge,
+                       deadline);
+    if (rc != 0)
+      return hs_fail(trust, endpoint, label, hs_reason(rc), rc);
+
+    payload.clear();
+    rc = recv_hs_frame(conn, trust.key, FrameType::ClientAuth, deadline,
+                       payload);
+    if (rc != 0)
+      return hs_fail(trust, endpoint, label, hs_reason(rc), rc);
+    uint8_t received_proof[kMacBytes];
+    rc = decode_client_auth_payload(payload.data(), payload.size(),
+                                    received_proof);
+    if (rc != 0)
+      return hs_fail(trust, endpoint, label, "malformed_handshake", rc);
+    uint8_t expected_proof[kMacBytes];
+    rc = compute_client_proof(trust.key, hs, expected_proof);
+    if (rc != 0)
+      return hs_fail(trust, endpoint, label, "crypto_error", rc);
+    if (!constant_time_equal(expected_proof, received_proof, kMacBytes))
+      return hs_fail(trust, endpoint, label, "client_proof_invalid",
+                     -NRQ_IPC_ERR_AUTH);
+    rc = derive_session_material(trust.key, hs);
+    if (rc != 0)
+      return hs_fail(trust, endpoint, label, "crypto_error", rc);
+    void* c2s = nullptr;
+    void* s2c = nullptr;
+    rc = import_hmac_key(hs.c2s_key, &c2s);
+    if (rc == 0) rc = import_hmac_key(hs.s2c_key, &s2c);
+    if (rc != 0) {
+      destroy_key(c2s);
+      destroy_key(s2c);
+      return hs_fail(trust, endpoint, label, "key_import_failed", rc);
+    }
+    std::vector<uint8_t> ready;
+    rc = encode_ready_payload(hs.session_id, hs.timeout_ms, hs.max_payload,
+                              ready);
+    if (rc == 0)
+      rc = send_hs_frame(conn, trust.key, FrameType::Ready, ready, deadline);
+    if (rc != 0) {
+      destroy_key(c2s);
+      destroy_key(s2c);
+      return hs_fail(trust, endpoint, label, "ready_send_failed", rc);
+    }
+    int32_t emit = emit_ipc_event("runtime.ipc_auth_success", "success",
+                                  "mutual_handshake", "ipc.authenticate",
+                                  endpoint, session_label(label));
+    if (audit_blocks(emit)) {
+      destroy_key(c2s);
+      destroy_key(s2c);
+      return -NRQ_IPC_ERR_AUDIT;
+    }
+    std::memcpy(out.session_id, hs.session_id, NRQ_IPC_SESSION_ID_BYTES);
+    out.c2s_key = c2s;
+    out.s2c_key = s2c;
+    out.timeout_ms = hs.timeout_ms;
+    out.max_payload = hs.max_payload;
+    return 0;
+  }
+
+  // Client side.
+  if (nrq_crypto_random_bytes(hs.client_nonce, NRQ_IPC_NONCE_BYTES) !=
+      NRQ_CRYPTO_OK)
+    return hs_fail(trust, endpoint, label, "crypto_entropy_failure",
+                   -NRQ_IPC_ERR_CRYPTO);
+  std::vector<uint8_t> hello;
+  rc = encode_hello_payload(hs, hello);
+  if (rc != 0)
+    return hs_fail(trust, endpoint, label, "hello_encode_failed", rc);
+  rc = send_hs_frame(conn, trust.key, FrameType::Hello, hello, deadline);
+  if (rc != 0)
+    return hs_fail(trust, endpoint, label, hs_reason(rc), rc);
+
+  std::vector<uint8_t> challenge_payload;
+  rc = recv_hs_frame(conn, trust.key, FrameType::Challenge, deadline,
+                     challenge_payload);
+  if (rc != 0)
+    return hs_fail(trust, endpoint, label, hs_reason(rc), rc);
+  uint8_t server_nonce[NRQ_IPC_NONCE_BYTES];
+  transport::PeerIdentity claimed;
+  uint64_t timeout_ms = 0;
+  uint32_t max_payload = 0;
+  uint8_t server_proof[kMacBytes];
+  rc = decode_challenge_payload(challenge_payload.data(),
+                                challenge_payload.size(), server_nonce,
+                                claimed, timeout_ms, max_payload,
+                                server_proof);
+  if (rc != 0)
+    return hs_fail(trust, endpoint, label, "malformed_handshake", rc);
+  if (claimed.pid != peer.pid || claimed.user_id != peer.user_id ||
+      claimed.image_hash != peer.image_hash)
+    return hs_fail(trust, endpoint, label, "identity_mismatch",
+                   -NRQ_IPC_ERR_AUTH);
+  if (claimed.pid != hs.server.pid || claimed.user_id != hs.server.user_id ||
+      claimed.image_hash != hs.server.image_hash)
+    return hs_fail(trust, endpoint, label, "identity_mismatch",
+                   -NRQ_IPC_ERR_AUTH);
+  std::memcpy(hs.server_nonce, server_nonce, NRQ_IPC_NONCE_BYTES);
+  hs.timeout_ms = timeout_ms;
+  hs.max_payload = max_payload;
+  std::memcpy(hs.server_proof, server_proof, kMacBytes);
+  uint8_t expected_server_proof[kMacBytes];
+  rc = compute_server_proof(trust.key, hs, expected_server_proof);
+  if (rc != 0)
+    return hs_fail(trust, endpoint, label, "crypto_error", rc);
+  if (!constant_time_equal(expected_server_proof, server_proof, kMacBytes))
+    return hs_fail(trust, endpoint, label, "server_proof_invalid",
+                   -NRQ_IPC_ERR_AUTH);
+  rc = compute_client_proof(trust.key, hs, hs.client_proof);
+  if (rc != 0)
+    return hs_fail(trust, endpoint, label, "crypto_error", rc);
+  rc = derive_session_material(trust.key, hs);
+  if (rc != 0)
+    return hs_fail(trust, endpoint, label, "crypto_error", rc);
+  std::vector<uint8_t> auth_payload;
+  rc = encode_client_auth_payload(hs.client_proof, auth_payload);
+  if (rc == 0)
+    rc = send_hs_frame(conn, trust.key, FrameType::ClientAuth, auth_payload,
+                       deadline);
+  if (rc != 0)
+    return hs_fail(trust, endpoint, label, "client_auth_send_failed", rc);
+
+  std::vector<uint8_t> ready_payload;
+  rc = recv_hs_frame(conn, trust.key, FrameType::Ready, deadline,
+                     ready_payload);
+  if (rc != 0)
+    return hs_fail(trust, endpoint, label, hs_reason(rc), rc);
+  uint8_t ready_session_id[NRQ_IPC_SESSION_ID_BYTES];
+  uint64_t ready_timeout = 0;
+  uint32_t ready_max_payload = 0;
+  rc = decode_ready_payload(ready_payload.data(), ready_payload.size(),
+                            ready_session_id, ready_timeout,
+                            ready_max_payload);
+  if (rc != 0)
+    return hs_fail(trust, endpoint, label, "malformed_handshake", rc);
+  if (!constant_time_equal(ready_session_id, hs.session_id,
+                           NRQ_IPC_SESSION_ID_BYTES) ||
+      ready_timeout != timeout_ms || ready_max_payload != max_payload)
+    return hs_fail(trust, endpoint, label, "ready_mismatch",
+                   -NRQ_IPC_ERR_AUTH);
+
+  void* c2s = nullptr;
+  void* s2c = nullptr;
+  rc = import_hmac_key(hs.c2s_key, &c2s);
+  if (rc == 0) rc = import_hmac_key(hs.s2c_key, &s2c);
+  if (rc != 0) {
+    destroy_key(c2s);
+    destroy_key(s2c);
+    return hs_fail(trust, endpoint, label, "key_import_failed", rc);
+  }
+  int32_t emit = emit_ipc_event("runtime.ipc_auth_success", "success",
+                                "mutual_handshake", "ipc.authenticate",
+                                endpoint, session_label(label));
+  if (audit_blocks(emit)) {
+    destroy_key(c2s);
+    destroy_key(s2c);
+    return -NRQ_IPC_ERR_AUDIT;
+  }
+  std::memcpy(out.session_id, hs.session_id, NRQ_IPC_SESSION_ID_BYTES);
+  out.c2s_key = c2s;
+  out.s2c_key = s2c;
+  out.timeout_ms = hs.timeout_ms;
+  out.max_payload = hs.max_payload;
+  return 0;
+}
+
+Session* create_session(void* conn, bool is_server,
+                        std::shared_ptr<ServerCore> core, bool reservation,
+                        const std::string& endpoint,
+                        const transport::PeerIdentity& peer, uint64_t label,
+                        const HandshakeResult& hr) {
+  auto* s = new (std::nothrow) Session();
+  if (s == nullptr) return nullptr;
+  s->conn = conn;
+  s->is_server = is_server;
+  s->core = std::move(core);
+  s->reservation_held = reservation;
+  s->endpoint = endpoint;
+  s->peer = peer;
+  s->label = label;
+  s->timeout_ms = hr.timeout_ms;
+  s->max_payload = hr.max_payload;
+  s->expires_at = Clock::now() + std::chrono::milliseconds(hr.timeout_ms);
+  std::memcpy(s->session_id, hr.session_id, NRQ_IPC_SESSION_ID_BYTES);
+  s->c2s_key = hr.c2s_key;
+  s->s2c_key = hr.s2c_key;
+  s->recv_guard.expected_sequence = 1;
+  s->recv_guard.expected_epoch = 1;
+  s->epoch.store(1);
+  return s;
+}
+
+void discard_session_creation(Session* s) {
+  if (s == nullptr) return;
+  if (s->conn != nullptr) {
+    transport::close_connection(s->conn);
+    transport::free_connection(s->conn);
+    s->conn = nullptr;
+  }
+  destroy_key(s->c2s_key);
+  destroy_key(s->s2c_key);
+  if (s->core != nullptr && s->reservation_held) {
+    bool held = true;
+    release_reservation(s->core.get(), held);
+  }
+  s->magic = 0;
+  delete s;
+}
+
+int32_t session_established_audit(Session* s) {
+  int32_t emit = emit_ipc_event("runtime.ipc_session_established", "success",
+                                "authenticated", "ipc.session",
+                                s->endpoint, session_label(s->label));
+  if (audit_blocks(emit)) return -NRQ_IPC_ERR_AUDIT;
+  return 0;
+}
+
+void fail_rejected_frame(Session* s, const char* reason, int32_t error,
+                         const char* event_name) {
+  if (event_name != nullptr) {
+    (void)emit_ipc_event(event_name, "denied", reason, "ipc.receive",
+                         s->endpoint, session_label(s->label));
+  }
+  terminate_session(s, TermKind::Failure, error, "runtime.ipc_session_closed",
+                    reason, true);
+}
+
+// Reads one full authenticated frame and enforces structural checks, MAC,
+// epoch and strict sequence ordering. Caller holds s->recv_mutex.
+int32_t read_verified_frame_locked(Session* s, int64_t timeout_ms, Frame& out) {
+  int64_t eff = 0;
+  int32_t rc = bounded_timeout(s, timeout_ms, eff);
+  if (rc != 0) return rc;
+  void* conn = s->conn;
+  if (conn == nullptr) {
+    int32_t te = terminal_error(s);
+    return te != 0 ? te : -NRQ_IPC_ERR_CLOSED;
+  }
+  Clock::time_point deadline =
+      Clock::now() + std::chrono::milliseconds(eff);
+  uint8_t header_bytes[kHeaderBytes];
+  size_t got = 0;
+  int64_t wait_ms = eff == 0 ? 0 : remaining_deadline_ms(deadline);
+  rc = transport::read_exact(conn, header_bytes, kHeaderBytes, wait_ms, &got);
+  if (rc != 0) {
+    if (rc == -NRQ_IPC_ERR_TIMEOUT) {
+      if (got == 0) return -NRQ_IPC_ERR_TIMEOUT;
+      fail_rejected_frame(s, "partial_header_timeout", -NRQ_IPC_ERR_TIMEOUT,
+                          "runtime.ipc_message_rejected");
+      return -NRQ_IPC_ERR_TIMEOUT;
+    }
+    if (rc == -NRQ_IPC_ERR_CLOSED) {
+      if (got == 0) {
+        terminate_session(s, TermKind::PeerClosed, -NRQ_IPC_ERR_CLOSED,
+                          "runtime.ipc_session_closed", "peer_disconnected",
+                          true);
+      } else {
+        fail_rejected_frame(s, "truncated_header", -NRQ_IPC_ERR_CLOSED,
+                            "runtime.ipc_message_rejected");
+      }
+      return -NRQ_IPC_ERR_CLOSED;
+    }
+    terminate_session(s, TermKind::Failure, -NRQ_IPC_ERR_STORAGE,
+                      "runtime.ipc_session_closed", "transport_error", true);
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  FrameHeader header;
+  DecodeStatus status = decode_header(header_bytes, header);
+  if (status != DecodeStatus::Ok) {
+    int32_t mapped = -NRQ_IPC_ERR_PROTOCOL;
+    const char* reason = "malformed_header";
+    if (status == DecodeStatus::UnsupportedVersion) {
+      mapped = -NRQ_IPC_ERR_UNSUPPORTED;
+      reason = "unsupported_version";
+    } else if (status == DecodeStatus::Oversized) {
+      mapped = -NRQ_IPC_ERR_OVERSIZED;
+      reason = "oversized_header";
+    } else if (status == DecodeStatus::InvalidType) {
+      reason = "unknown_frame_type";
+    } else if (status == DecodeStatus::InvalidFlags) {
+      reason = "invalid_flags";
+    }
+    fail_rejected_frame(s, reason, mapped, "runtime.ipc_message_rejected");
+    return mapped;
+  }
+  const uint16_t type_value = static_cast<uint16_t>(header.type);
+  if (type_value < static_cast<uint16_t>(FrameType::Data)) {
+    fail_rejected_frame(s, "handshake_frame_after_auth",
+                        -NRQ_IPC_ERR_PROTOCOL,
+                        "runtime.ipc_message_rejected");
+    return -NRQ_IPC_ERR_PROTOCOL;
+  }
+  if (header.payload_len > s->max_payload) {
+    fail_rejected_frame(s, "payload_limit_exceeded",
+                        -NRQ_IPC_ERR_OVERSIZED,
+                        "runtime.ipc_message_rejected");
+    return -NRQ_IPC_ERR_OVERSIZED;
+  }
+  if (!constant_time_equal(header.session_id, s->session_id,
+                           NRQ_IPC_SESSION_ID_BYTES)) {
+    fail_rejected_frame(s, "session_mismatch", -NRQ_IPC_ERR_PROTOCOL,
+                        "runtime.ipc_message_rejected");
+    return -NRQ_IPC_ERR_PROTOCOL;
+  }
+  std::vector<uint8_t> wire;
+  try {
+    wire.resize(kHeaderBytes + header.payload_len + kMacBytes);
+  } catch (...) {
+    fail_rejected_frame(s, "allocation_failed", -NRQ_IPC_ERR_STORAGE,
+                        "runtime.ipc_message_rejected");
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  std::memcpy(wire.data(), header_bytes, kHeaderBytes);
+  wait_ms = eff == 0 ? 0 : remaining_deadline_ms(deadline);
+  got = 0;
+  rc = transport::read_exact(conn, wire.data() + kHeaderBytes,
+                             header.payload_len + kMacBytes, wait_ms, &got);
+  if (rc != 0) {
+    if (rc == -NRQ_IPC_ERR_TIMEOUT) {
+      fail_rejected_frame(s, "partial_payload_timeout",
+                          -NRQ_IPC_ERR_TIMEOUT,
+                          "runtime.ipc_message_rejected");
+      return -NRQ_IPC_ERR_TIMEOUT;
+    }
+    if (rc == -NRQ_IPC_ERR_CLOSED) {
+      fail_rejected_frame(s, "truncated_frame", -NRQ_IPC_ERR_CLOSED,
+                          "runtime.ipc_message_rejected");
+      return -NRQ_IPC_ERR_CLOSED;
+    }
+    terminate_session(s, TermKind::Failure, -NRQ_IPC_ERR_STORAGE,
+                      "runtime.ipc_session_closed", "transport_error", true);
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  uint8_t expected_mac[kMacBytes];
+  rc = session_hmac(s, false, wire.data(),
+                    kHeaderBytes + header.payload_len, expected_mac);
+  if (rc != 0) {
+    int32_t te = terminal_error(s);
+    if (te != 0) return te;
+    fail_rejected_frame(s, "frame_mac", -NRQ_IPC_ERR_INTEGRITY,
+                        "runtime.ipc_integrity_failure");
+    return -NRQ_IPC_ERR_INTEGRITY;
+  }
+  if (!constant_time_equal(expected_mac,
+                           wire.data() + kHeaderBytes + header.payload_len,
+                           kMacBytes)) {
+    fail_rejected_frame(s, "frame_mac", -NRQ_IPC_ERR_INTEGRITY,
+                        "runtime.ipc_integrity_failure");
+    return -NRQ_IPC_ERR_INTEGRITY;
+  }
+  rc = s->recv_guard.check(header.sequence, header.epoch);
+  if (rc != 0) {
+    if (rc == -NRQ_IPC_ERR_REPLAY) {
+      const char* reason = header.epoch < s->recv_guard.expected_epoch
+                               ? "stale_key_epoch"
+                               : "duplicate_or_old_sequence";
+      (void)emit_ipc_event("runtime.ipc_replay_rejected", "denied", reason,
+                           "ipc.receive", s->endpoint,
+                           session_label(s->label),
+                           static_cast<int64_t>(header.sequence));
+      terminate_session(s, TermKind::Failure, -NRQ_IPC_ERR_REPLAY,
+                        "runtime.ipc_session_closed", reason, true);
+      return -NRQ_IPC_ERR_REPLAY;
+    }
+    if (rc == -NRQ_IPC_ERR_ORDER) {
+      fail_rejected_frame(s, "out_of_order_sequence", -NRQ_IPC_ERR_ORDER,
+                          "runtime.ipc_message_rejected");
+      return -NRQ_IPC_ERR_ORDER;
+    }
+    if (rc == -NRQ_IPC_ERR_LIMIT) {
+      fail_rejected_frame(s, "sequence_exhausted", -NRQ_IPC_ERR_LIMIT,
+                          "runtime.ipc_message_rejected");
+      return -NRQ_IPC_ERR_LIMIT;
+    }
+    fail_rejected_frame(s, "unexpected_key_epoch", -NRQ_IPC_ERR_PROTOCOL,
+                        "runtime.ipc_message_rejected");
+    return -NRQ_IPC_ERR_PROTOCOL;
+  }
+  s->recv_guard.advance();
+  s->recv_seq.store(header.sequence, std::memory_order_relaxed);
+  out.header = header;
+  out.payload.assign(wire.begin() + kHeaderBytes,
+                     wire.begin() + kHeaderBytes + header.payload_len);
+  std::memcpy(out.mac, wire.data() + kHeaderBytes + header.payload_len,
+              kMacBytes);
+  out.wire = std::move(wire);
+  return 0;
+}
+
+// Sends one frame. Caller holds s->send_mutex and passes an effective timeout.
+int32_t send_frame_locked(Session* s, FrameType type, const uint8_t* payload,
+                          size_t payload_len, int64_t timeout_ms,
+                          bool fail_on_error = true) {
+  if (s->terminated) return terminal_error(s);
+  uint64_t seq = s->send_seq.load(std::memory_order_relaxed) + 1;
+  if (seq == 0) return -NRQ_IPC_ERR_LIMIT;
+  uint16_t epoch = s->epoch.load(std::memory_order_relaxed);
+  FrameHeader header;
+  header.version = kProtocolVersion;
+  header.type = type;
+  header.flags = 0;
+  header.epoch = epoch;
+  header.sequence = seq;
+  std::memcpy(header.session_id, s->session_id, NRQ_IPC_SESSION_ID_BYTES);
+  header.reserved = 0;
+  std::vector<uint8_t> wire;
+  int32_t rc = build_frame_wire(header, payload, payload_len,
+                                s->max_payload, wire);
+  if (rc != 0) {
+    if (fail_on_error)
+      fail_rejected_frame(s, "frame_encode_failed", rc, nullptr);
+    return rc;
+  }
+  uint8_t mac[kMacBytes];
+  rc = session_hmac(s, true, wire.data(), wire.size(), mac);
+  if (rc != 0) {
+    if (fail_on_error)
+      fail_rejected_frame(s, "frame_mac_failed", rc, nullptr);
+    return rc;
+  }
+  wire.insert(wire.end(), mac, mac + kMacBytes);
+  void* conn = s->conn;
+  if (conn == nullptr) {
+    int32_t te = terminal_error(s);
+    return te != 0 ? te : -NRQ_IPC_ERR_CLOSED;
+  }
+  rc = transport::write_all(conn, wire.data(), wire.size(), timeout_ms);
+  if (rc != 0) {
+    if (fail_on_error) {
+      const char* reason = rc == -NRQ_IPC_ERR_TIMEOUT ? "write_timeout"
+                                                      : "write_failed";
+      terminate_session(s, TermKind::Failure, rc,
+                        "runtime.ipc_session_closed", reason, true);
+    }
+    return rc;
+  }
+  s->send_seq.store(seq, std::memory_order_relaxed);
+  return 0;
+}
+
+int32_t send_close_frame(Session* s) {
+  int64_t eff = 0;
+  int32_t rc = bounded_timeout(s, 1000, eff);
+  if (rc != 0) return rc;
+  std::lock_guard<std::mutex> lock(s->send_mutex);
+  if (s->terminated) return 0;
+  return send_frame_locked(s, FrameType::Close, nullptr, 0, eff, false);
+}
+
+
 }  // namespace
