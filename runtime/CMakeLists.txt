@@ -211,7 +211,7 @@ function(nirqoba_add_runtime_target target)
     # Winsock for sockets/DNS, Crypt32 for certificate-chain verification,
     # Secur32 for Schannel TLS credentials/handshakes, and User32 for the
     # ScreenToClient conversion used by the window mouse-wheel decoder.
-    target_link_libraries(${target} PUBLIC dxgi ws2_32 crypt32 secur32 user32 bcrypt)
+    target_link_libraries(${target} PUBLIC advapi32 dxgi ws2_32 crypt32 secur32 user32 bcrypt)
   else()
     set_property(TARGET ${target} PROPERTY POSITION_INDEPENDENT_CODE ON)
     target_link_libraries(${target} PUBLIC
