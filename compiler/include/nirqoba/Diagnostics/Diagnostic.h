@@ -230,6 +230,10 @@ inline constexpr const char* kSecretLifecycleViolation = "NRQ3075";
 // domain, non-secure or read-only target, invalid range, or failed cleanup
 // ordering (S3 1.242-beta).
 inline constexpr const char* kSecureMemoryViolation = "NRQ3076";
+// A declared dependency version or tree digest pin does not match the actual
+// dependency project, or two paths pin the same dependency inconsistently
+// (S6 1.262-beta).
+inline constexpr const char* kDependencyPinViolation = "NRQ3077";
 // A `@cfg(...)` annotation uses a predicate the language does not define.
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.
@@ -349,6 +353,26 @@ inline constexpr const char* kCrossTargetLinkUnsupported = "NRQ5015";
 // `--dep-info <path>` could not be written (missing parent directory, read-only
 // destination, or an I/O error).
 inline constexpr const char* kDependencyInfoFailed = "NRQ5016";
+// A supply-chain policy required evidence or a signature/algorithm the build or
+// artifact does not satisfy (S6 1.262-beta).
+inline constexpr const char* kSupplyChainPolicyViolation = "NRQ5017";
+// Supply-chain evidence could not be verified: malformed canonical document,
+// tampered footer, unknown/revoked key, or artifact/provenance mismatch
+// (S6 1.262-beta).
+inline constexpr const char* kSupplyChainVerificationFailed = "NRQ5018";
+// The recorded `Nirqoba.lock` does not match the current project tree or
+// dependency pins (S6 1.262-beta).
+inline constexpr const char* kSupplyChainLockfileMismatch = "NRQ5019";
+// The authenticated rollback record rejected a lower version or a same-version
+// artifact with a different digest (S6 1.262-beta).
+inline constexpr const char* kSupplyChainRollbackRejected = "NRQ5020";
+// Supply-chain evidence (provenance, attestation, lockfile or rollback state)
+// could not be written atomically (S6 1.262-beta).
+inline constexpr const char* kSupplyChainEvidenceWriteFailed = "NRQ5021";
+// A configured audit sink failed to accept a supply-chain security decision;
+// the operation fails closed rather than reporting unrecorded success
+// (S6 1.262-beta).
+inline constexpr const char* kSupplyChainAuditFailed = "NRQ5022";
 }  // namespace diag
 
 struct Diagnostic {
