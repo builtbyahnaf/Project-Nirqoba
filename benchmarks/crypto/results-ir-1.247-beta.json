@@ -1,0 +1,99 @@
+{
+  "name": "crypto-ir-and-machine-retention",
+  "milestone": "NVE S4 cryptography and secure communication (1.247-beta)",
+  "generated_at_utc": "2026-12-30T14:14:38.347611+00:00",
+  "compiler_version": "Nirqoba version 1.242-beta\n\nCopyright (c) Muhammad Tahmid Ahnaf\n\nThis project is dual-licensed under both the MIT License and the Apache License, Version 2.0 with LLVM Exceptions.\n\nUsing LLVM/MLIR: version 23.1.4\nVariant target: x86_64-pc-windows-msvc",
+  "platform": "win32",
+  "machine": "AMD64",
+  "source": "generated program: key generate -> key HMAC -> key destroy -> post-destroy HMAC -> secure allocate/copy/zero/release",
+  "symbols": [
+    "nrq_crypto_key_generate",
+    "nrq_crypto_key_destroy",
+    "nrq_crypto_key_hmac_sha256",
+    "nrq_memory_secure_allocate",
+    "nrq_memory_secure_zero",
+    "nrq_memory_secure_release"
+  ],
+  "modes": {
+    "o2": {
+      "optimization": [
+        "-O2"
+      ],
+      "ir_call_counts": {
+        "nrq_crypto_key_generate": 1,
+        "nrq_crypto_key_destroy": 2,
+        "nrq_crypto_key_hmac_sha256": 2,
+        "nrq_memory_secure_allocate": 1,
+        "nrq_memory_secure_zero": 1,
+        "nrq_memory_secure_release": 1
+      },
+      "machine_relocations": {
+        "nrq_crypto_key_generate": 1,
+        "nrq_crypto_key_destroy": 2,
+        "nrq_crypto_key_hmac_sha256": 1,
+        "nrq_memory_secure_allocate": 1,
+        "nrq_memory_secure_zero": 1,
+        "nrq_memory_secure_release": 1
+      },
+      "checks": {
+        "ir_key_generate_present": true,
+        "ir_key_hmac_present": true,
+        "ir_key_destroy_present": true,
+        "ir_secure_allocate_present": true,
+        "ir_secure_zero_present": true,
+        "ir_secure_release_present": true,
+        "ir_secure_call_order_preserved": true,
+        "ir_key_destroy_after_generate": true,
+        "machine_relocations_checked": true,
+        "machine_key_generate_present": true,
+        "machine_key_hmac_present": true,
+        "machine_key_destroy_present": true,
+        "machine_secure_allocate_present": true,
+        "machine_secure_zero_present": true,
+        "machine_secure_release_present": true
+      },
+      "passed": true
+    },
+    "o2_ipo_aggressive": {
+      "optimization": [
+        "-O2",
+        "--ipo=aggressive"
+      ],
+      "ir_call_counts": {
+        "nrq_crypto_key_generate": 1,
+        "nrq_crypto_key_destroy": 2,
+        "nrq_crypto_key_hmac_sha256": 4,
+        "nrq_memory_secure_allocate": 1,
+        "nrq_memory_secure_zero": 1,
+        "nrq_memory_secure_release": 1
+      },
+      "machine_relocations": {
+        "nrq_crypto_key_generate": 1,
+        "nrq_crypto_key_destroy": 2,
+        "nrq_crypto_key_hmac_sha256": 2,
+        "nrq_memory_secure_allocate": 1,
+        "nrq_memory_secure_zero": 1,
+        "nrq_memory_secure_release": 1
+      },
+      "checks": {
+        "ir_key_generate_present": true,
+        "ir_key_hmac_present": true,
+        "ir_key_destroy_present": true,
+        "ir_secure_allocate_present": true,
+        "ir_secure_zero_present": true,
+        "ir_secure_release_present": true,
+        "ir_secure_call_order_preserved": true,
+        "ir_key_destroy_after_generate": true,
+        "machine_relocations_checked": true,
+        "machine_key_generate_present": true,
+        "machine_key_hmac_present": true,
+        "machine_key_destroy_present": true,
+        "machine_secure_allocate_present": true,
+        "machine_secure_zero_present": true,
+        "machine_secure_release_present": true
+      },
+      "passed": true
+    }
+  },
+  "passed": true
+}
