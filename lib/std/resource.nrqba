@@ -6,18 +6,30 @@ module resource;
 //   - Budget:   tracks a bounded counter of a given resource kind
 //               (0 = alloc, 1 = stack, 2 = heap, 3 = exec, 4 = recursion).
 //   - Deadline: captures a monotonic start timestamp and millisecond budget.
-//   - tmr<T>:   terminated/typed resource result carrying an ok flag and
-//               status code:
-//                 0 = ok
-//                 1 = memory/alloc exhausted
-//                 2 = exec exhausted
-//                 3 = deadline expired
-//                 4 = recursion exceeded
-//                 5 = lock-order/deadlock violation
-//                 6 = invalid/overflow
+//   - tmr<T>:   typed monitored result carrying a value, ok flag, resource
+//               status code, lifecycle state, failure category, cancellation
+//               reason and error code. The original status codes 0..6 remain
+//               unchanged (see the table below); S9 adds terminal state and
+//               failure metadata without changing the plain-value type:
+//                 state:    0 = active/pending, 1 = completed, 2 = failed,
+//                           3 = cancelled, 4 = timed_out
+//                 status:   0 = ok, 1 = alloc/stack exhausted, 2 = heap,
+//                           3 = stack/exec, 4 = exec, 5 = recursion,
+//                           6 = deadline/timed_out, 7 = cancelled,
+//                           8 = task/operation failed
+//                 category: 0 none, 1 cancelled, 2 deadline, 3 exhausted,
+//                           4 allocation, 5 io, 6 ipc, 7 task,
+//                           8 unavailable, 9 corrupt, 10 partial,
+//                           11 security, 12 supervision
+//                 cancel_reason: 0 none, 1 explicit, 2 parent, 3 deadline,
+//                           4 shutdown, 5 failure, 6 supervisor
 //
-// Runtime bridge functions delegate to the process-global atomic counters and
-// per-thread stacks in runtime/src/nve_runtime.cpp.
+// tmr<T> is a plain value with no hidden runtime metadata. Owning payloads
+// follow ordinary Nirqoba ownership/move rules; inspection helpers take the
+// result by value and return a value or fallback. A failure, cancellation or
+// deadline never transfers a fallback as a successful value. Runtime bridge
+// functions delegate to the process-global atomic counters and per-thread
+// stacks in runtime/src/nve_runtime.cpp.
 
 extern "C" __cdecl int32 function nrq_nve_alloc_budget_ok();
 extern "C" __cdecl int32 function nrq_nve_alloc_charge(int64 bytes);
@@ -53,6 +65,10 @@ public struct tmr<T> {
     public T value;
     public bool ok;
     public int status;
+    public int state;
+    public int category;
+    public int cancel_reason;
+    public int error_code;
 }
 
 // ---------------------------------------------------------------------------
@@ -191,11 +207,133 @@ public bool function deadline_require(Deadline d) {
 // ---------------------------------------------------------------------------
 
 public tmr<T> function tmr_ok<T>(T value) {
-    return tmr<T> { value: value, ok: true, status: 0 };
+    return tmr<T> {
+        value: value,
+        ok: true,
+        status: 0,
+        state: 1,
+        category: 0,
+        cancel_reason: 0,
+        error_code: 0
+    };
 }
 
 public tmr<T> function tmr_exhausted<T>(int status) {
-    return tmr<T> { value: 0 as T, ok: false, status: status };
+    var category = 3;
+    if (status == 6) {
+        category = 2;
+    }
+    return tmr<T> {
+        value: 0 as T,
+        ok: false,
+        status: status,
+        state: 2,
+        category: category,
+        cancel_reason: 0,
+        error_code: status
+    };
+}
+
+// An active (not yet terminal) result placeholder.
+public tmr<T> function tmr_active<T>() {
+    return tmr<T> {
+        value: 0 as T,
+        ok: false,
+        status: 0,
+        state: 0,
+        category: 0,
+        cancel_reason: 0,
+        error_code: 0
+    };
+}
+
+// Request-recorded cancellation result. This reports a terminal cancelled
+// state, not merely a cancellation request.
+public tmr<T> function tmr_cancelled<T>(int reason) {
+    return tmr<T> {
+        value: 0 as T,
+        ok: false,
+        status: 7,
+        state: 3,
+        category: 1,
+        cancel_reason: reason,
+        error_code: 0
+    };
+}
+
+// Deadline expiration result (distinct from explicit cancellation).
+public tmr<T> function tmr_timed_out<T>() {
+    return tmr<T> {
+        value: 0 as T,
+        ok: false,
+        status: 6,
+        state: 4,
+        category: 2,
+        cancel_reason: 3,
+        error_code: 0
+    };
+}
+
+public tmr<T> function tmr_failed<T>(int status, int category, int error_code) {
+    return tmr<T> {
+        value: 0 as T,
+        ok: false,
+        status: status,
+        state: 2,
+        category: category,
+        cancel_reason: 0,
+        error_code: error_code
+    };
+}
+
+// Builds a tmr<T> from a runtime task status snapshot (state 0..4, category,
+// cancellation reason and error code). Only a completed state carries the
+// supplied value; failure, cancellation and timeout never expose it as a
+// successful result.
+public tmr<T> function tmr_from_task<T>(
+    int task_state,
+    int task_category,
+    int task_cancel_reason,
+    int task_error_code,
+    T value
+) {
+    if (task_state == 1) {
+        return tmr_ok<T>(value);
+    }
+    if (task_state == 3) {
+        return tmr<T> {
+            value: 0 as T,
+            ok: false,
+            status: 7,
+            state: 3,
+            category: 1,
+            cancel_reason: task_cancel_reason,
+            error_code: task_error_code
+        };
+    }
+    if (task_state == 4) {
+        return tmr<T> {
+            value: 0 as T,
+            ok: false,
+            status: 6,
+            state: 4,
+            category: 2,
+            cancel_reason: 3,
+            error_code: task_error_code
+        };
+    }
+    if (task_state == 0) {
+        return tmr_active<T>();
+    }
+    return tmr<T> {
+        value: 0 as T,
+        ok: false,
+        status: 8,
+        state: 2,
+        category: task_category,
+        cancel_reason: task_cancel_reason,
+        error_code: task_error_code
+    };
 }
 
 public bool function tmr_is_ok<T>(tmr<T> r) {
@@ -206,12 +344,75 @@ public int function tmr_status<T>(tmr<T> r) {
     return r.status;
 }
 
+public int function tmr_state<T>(tmr<T> r) {
+    return r.state;
+}
+
+public bool function tmr_is_terminal<T>(tmr<T> r) {
+    return r.state == 1 || r.state == 2 || r.state == 3 || r.state == 4;
+}
+
+public bool function tmr_is_active<T>(tmr<T> r) {
+    return r.state == 0;
+}
+
+public bool function tmr_completed<T>(tmr<T> r) {
+    return r.ok && r.state == 1;
+}
+
+public bool function tmr_failed_result<T>(tmr<T> r) {
+    return r.state == 2;
+}
+
+public bool function tmr_is_cancelled<T>(tmr<T> r) {
+    return r.state == 3;
+}
+
+public bool function tmr_timed_out_result<T>(tmr<T> r) {
+    return r.state == 4;
+}
+
+public int function tmr_category<T>(tmr<T> r) {
+    return r.category;
+}
+
+public int function tmr_cancel_reason<T>(tmr<T> r) {
+    return r.cancel_reason;
+}
+
+public int function tmr_error_code<T>(tmr<T> r) {
+    return r.error_code;
+}
+
 public T function tmr_unwrap_or<T>(tmr<T> r, T fallback) {
     if (r.ok) {
         return r.value;
     }
     return fallback;
 }
+
+// Composition: the first non-success result wins so failure, cancellation and
+// deadline status propagate deterministically instead of being overwritten by
+// a later success. Both inputs are plain values.
+public tmr<T> function tmr_propagate<T>(tmr<T> first, tmr<T> second) {
+    if (!first.ok) {
+        return first;
+    }
+    return second;
+}
+
+public int function tmr_status_cancelled() { return 7; }
+public int function tmr_status_failed() { return 8; }
+public int function tmr_category_cancelled() { return 1; }
+public int function tmr_category_deadline() { return 2; }
+public int function tmr_category_exhausted() { return 3; }
+public int function tmr_category_task() { return 7; }
+public int function tmr_category_security() { return 11; }
+public int function tmr_cancel_reason_explicit() { return 1; }
+public int function tmr_cancel_reason_parent() { return 2; }
+public int function tmr_cancel_reason_deadline() { return 3; }
+public int function tmr_cancel_reason_failure() { return 5; }
+public int function tmr_cancel_reason_supervisor() { return 6; }
 
 // ---------------------------------------------------------------------------
 // Runtime bridge functions
