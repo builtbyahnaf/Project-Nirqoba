@@ -198,6 +198,15 @@ set_tests_properties(nirqoba_unit_tests PROPERTIES TIMEOUT 120)
 # initializer before main. Runtime enforcement is currently qualified only on
 # Windows x86_64.
 if(WIN32)
+  # Blocks without arguments so isolated-run revocation/expiry tests observe a
+  # live child process tree.
+  add_executable(nirqoba_isolation_sleeper
+    unit/isolation_sleeper_helper.cpp
+  )
+  set_property(TARGET nirqoba_isolation_sleeper PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_isolation_sleeper PROPERTY CXX_STANDARD_REQUIRED ON)
+  nirqoba_set_target_warnings(nirqoba_isolation_sleeper)
+
   add_executable(nirqoba_capability_runtime_test
     support/unit_test_main.cpp
     unit/capability_runtime_behavior_test.cpp
@@ -216,6 +225,7 @@ if(WIN32)
     PRIVATE
       nirqoba_runtime_debug
   )
+  add_dependencies(nirqoba_capability_runtime_test nirqoba_isolation_sleeper)
   add_test(
     NAME nirqoba_capability_runtime_test
     COMMAND nirqoba_capability_runtime_test
