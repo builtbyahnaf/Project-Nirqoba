@@ -6,6 +6,9 @@
     Checks every prerequisite named in toolchain/versions.lock.json, downloads the pinned
     LLVM/MLIR SDK if it is absent, verifies its SHA-256, extracts it, and writes
     toolchain/toolchain.json describing where the compiler, linker and SDK live.
+    The resolved toolchain.json also records the size and SHA-256 of key build inputs
+    (mlir-tblgen, LLVM/MLIR CMake config, lld-link, cl.exe) so scripts/verify_toolchain.ps1
+    can detect drift or tampering of the installed toolchain after bootstrap.
 
     The script is idempotent: a complete toolchain is reported and left alone unless -Force is used.
 
@@ -278,6 +281,32 @@ if (-not $SkipToolchain) {
 }
 
 # --- Record the resolved toolchain -------------------------------------------
+# Key build-input digests. These are recorded from the toolchain present on this
+# machine and are re-checked by scripts/verify_toolchain.ps1 before every build
+# and in CI. They detect local drift or tampering after bootstrap; they are not
+# a signature and do not replace the archive SHA-256 check above.
+$inputDigestSources = @(
+    @{ name = 'mlir-tblgen'; path = $mlirTblgen },
+    @{ name = 'MLIRConfig.cmake'; path = $mlirConfig },
+    @{ name = 'LLVMConfig.cmake'; path = (Join-Path $llvmDir 'LLVMConfig.cmake') },
+    @{ name = 'cl.exe'; path = $clExe }
+)
+if (Test-Path -LiteralPath $lldLink -PathType Leaf) {
+    $inputDigestSources += @{ name = 'lld-link'; path = $lldLink }
+}
+$inputDigests = @()
+foreach ($source in $inputDigestSources) {
+    if (-not (Test-Path -LiteralPath $source.path -PathType Leaf)) {
+        Stop-WithError "Required toolchain input '$($source.name)' is missing at $($source.path)."
+    }
+    $inputDigests += [ordered]@{
+        name   = $source.name
+        path   = $source.path
+        bytes  = [int64](Get-Item -LiteralPath $source.path).Length
+        sha256 = (Get-FileHash -LiteralPath $source.path -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+}
+
 $toolchain = [ordered]@{
     schema         = 1
     generatedAt    = (Get-Date).ToString('o')
@@ -299,6 +328,7 @@ $toolchain = [ordered]@{
     ninjaVersion   = $ninjaVersion
     ninjaExe       = $ninjaPath
     pythonVersion  = $pythonVersion
+    inputDigests   = $inputDigests
 }
 $toolchain | ConvertTo-Json -Depth 5 | Set-Content -Path $ToolchainJson -Encoding utf8
 Write-Ok "wrote $ToolchainJson"
