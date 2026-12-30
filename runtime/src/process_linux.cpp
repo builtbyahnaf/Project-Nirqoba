@@ -12,6 +12,7 @@
 #include "nirqoba/runtime/process.h"
 
 #include "env_sync.h"
+#include "isolation_internal.h"
 #include "posix_errno_win32.h"
 #include "win32_errors_linux.h"
 
@@ -32,6 +33,8 @@
 #include <new>
 #include <poll.h>
 #include <string>
+#include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -151,6 +154,24 @@ struct Process {
     int64_t exit_code = 0;
     bool abnormal = false;
     bool terminated = false;
+
+    // S7 isolation state. Defaults preserve the historical non-isolated path.
+    bool isolated = false;
+    uint64_t output_limit_bytes = kMaxCapturedStreamBytes;
+    uint64_t wall_timeout_ms = 0;
+    uint64_t max_memory_bytes = 0;
+    uint64_t max_cpu_time_ms = 0;
+    uint32_t max_processes = 0;
+    int32_t env_mode = NRQ_ISO_ENV_CLEAR;
+    int32_t network_mode = NRQ_ISO_NETWORK_ALLOW;
+    bool has_fs_roots = false;
+    uint64_t root_process_id = 0;
+    std::atomic<bool> wall_timed_out{false};
+    std::atomic<int32_t> termination_reason{NRQ_ISO_REASON_NONE};
+    std::atomic<bool> watchdog_stop{false};
+    std::thread watchdog_thread;
+    bool watchdog_thread_started = false;
+    std::string audit_resource;
 };
 
 void close_fd(int& fd) {
@@ -506,10 +527,10 @@ void reader_loop(int fd, Process* process, bool is_stderr) {
                                                   : process->stdout_consumed;
                     const uint64_t backlog =
                         produced >= consumed ? produced - consumed : 0;
-                    const size_t room = backlog < kMaxSpoolBacklogBytes
-                                            ? static_cast<size_t>(
-                                                  kMaxSpoolBacklogBytes -
-                                                  backlog)
+                    const uint64_t output_limit = process->output_limit_bytes;
+                    const size_t room = backlog < output_limit
+                                            ? static_cast<size_t>(output_limit -
+                                                                  backlog)
                                             : 0;
                     const size_t take =
                         std::min(room, static_cast<size_t>(got));
@@ -538,8 +559,10 @@ void reader_loop(int fd, Process* process, bool is_stderr) {
             std::lock_guard<std::mutex> lock(process->output_mutex);
             std::string& output =
                 is_stderr ? process->stderr_buffer : process->stdout_buffer;
-            const size_t room = output.size() < kMaxCapturedStreamBytes
-                                    ? kMaxCapturedStreamBytes - output.size()
+            const size_t room = output.size() < process->output_limit_bytes
+                                    ? static_cast<size_t>(
+                                          process->output_limit_bytes -
+                                          output.size())
                                     : 0;
             const size_t take =
                 std::min(room, static_cast<size_t>(got));
@@ -614,6 +637,20 @@ int32_t update_status_locked(Process* process, bool block, bool* running) {
         process->abnormal = false;
     }
     process->pid = -1;
+    if (process->watchdog_thread_started) {
+        process->watchdog_stop.store(true, std::memory_order_release);
+        process->watchdog_thread.join();
+        process->watchdog_thread_started = false;
+    }
+    if (process->isolated &&
+        process->termination_reason.load(std::memory_order_acquire) ==
+            NRQ_ISO_REASON_NONE) {
+        process->termination_reason.store(
+            process->wall_timed_out.load(std::memory_order_acquire)
+                ? NRQ_ISO_REASON_WALL_TIMEOUT
+                : NRQ_ISO_REASON_EXITED,
+            std::memory_order_release);
+    }
     {
         std::lock_guard<std::mutex> stdin_lock(process->stdin_mutex);
         close_fd(process->stdin_fd);
@@ -729,6 +766,583 @@ int32_t copy_process_output_text(void* handle, bool is_stderr,
     return copy_buffer_to_malloc(
         is_stderr ? process->stderr_buffer : process->stdout_buffer, true,
         out_str, nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// S7 isolation helpers (Linux source mirror)
+// ---------------------------------------------------------------------------
+
+bool linux_has_dotdot(const std::string& path) {
+    size_t start = 0;
+    while (start <= path.size()) {
+        size_t end = path.find('/', start);
+        if (end == std::string::npos) end = path.size();
+        if (end - start == 2 && path[start] == '.' && path[start + 1] == '.') {
+            return true;
+        }
+        if (end == path.size()) break;
+        start = end + 1;
+    }
+    return false;
+}
+
+bool linux_normalize_absolute(const std::string& input, std::string& out) {
+    out.clear();
+    if (input.empty()) return false;
+    std::string raw = input;
+    if (raw[0] != '/') {
+        char cwd[4096];
+        if (::getcwd(cwd, sizeof(cwd)) == nullptr) return false;
+        std::string base(cwd);
+        if (base.empty() || base.back() != '/') base.push_back('/');
+        raw = base + raw;
+    }
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (start <= raw.size()) {
+        size_t end = raw.find('/', start);
+        if (end == std::string::npos) end = raw.size();
+        const std::string segment = raw.substr(start, end - start);
+        if (!segment.empty() && segment != ".") {
+            if (segment == "..") {
+                if (parts.empty()) return false;
+                parts.pop_back();
+            } else {
+                parts.push_back(segment);
+            }
+        }
+        if (end == raw.size()) break;
+        start = end + 1;
+    }
+    out.clear();
+    if (parts.empty()) {
+        out = "/";
+        return true;
+    }
+    for (const std::string& part : parts) {
+        out.push_back('/');
+        out += part;
+    }
+    return true;
+}
+
+bool linux_path_has_symlink(const std::string& absolute) {
+    if (absolute.empty() || absolute[0] != '/') return false;
+    std::string prefix;
+    size_t start = 1;
+    while (start <= absolute.size()) {
+        size_t end = absolute.find('/', start);
+        if (end == std::string::npos) end = absolute.size();
+        if (end > start) {
+            prefix.push_back('/');
+            prefix += absolute.substr(start, end - start);
+            struct stat info {};
+            if (::lstat(prefix.c_str(), &info) == 0) {
+                if (S_ISLNK(info.st_mode)) return true;
+            } else if (errno == ENOENT || errno == ENOTDIR) {
+                return false;
+            }
+        }
+        if (end == absolute.size()) break;
+        start = end + 1;
+    }
+    return false;
+}
+
+bool linux_path_matches_root(const std::string& path,
+                             const std::string& root) {
+    if (root.empty() || path.empty() || path.size() < root.size()) return false;
+    if (root == "/") return path[0] == '/';
+    if (path.compare(0, root.size(), root) != 0) return false;
+    return path.size() == root.size() || path[root.size()] == '/';
+}
+
+bool linux_within_roots(const std::string& absolute,
+                        const nirq::isolation::Policy& policy,
+                        int32_t required_mode) {
+    for (const auto& root : policy.roots) {
+        if ((root.mode & required_mode) == 0) continue;
+        std::string root_abs;
+        if (!linux_normalize_absolute(root.path, root_abs)) continue;
+        if (linux_path_has_symlink(root_abs)) continue;
+        if (linux_path_has_symlink(absolute)) continue;
+        if (linux_path_matches_root(absolute, root_abs)) return true;
+    }
+    return false;
+}
+
+bool linux_resolve_program_for_policy(const std::string& program,
+                                      const std::vector<std::string>& env_entries,
+                                      const std::string& working_dir,
+                                      std::string& absolute) {
+    if (program.find('/') != std::string::npos) {
+        return linux_normalize_absolute(program, absolute);
+    }
+    const std::string path = environment_path(env_entries);
+    size_t start = 0;
+    while (start <= path.size()) {
+        const size_t end = path.find(':', start);
+        const std::string raw_directory =
+            end == std::string::npos ? path.substr(start)
+                                     : path.substr(start, end - start);
+        const std::string directory =
+            resolve_path_directory(raw_directory, working_dir);
+        const std::string candidate = directory + "/" + program;
+        std::string candidate_abs;
+        if (linux_normalize_absolute(candidate, candidate_abs)) {
+            struct stat info {};
+            if (::stat(candidate_abs.c_str(), &info) == 0 &&
+                S_ISREG(info.st_mode) &&
+                ::access(candidate_abs.c_str(), X_OK) == 0) {
+                absolute = candidate_abs;
+                return true;
+            }
+        }
+        if (end == std::string::npos) break;
+        start = end + 1;
+    }
+    return false;
+}
+
+bool validate_launch_paths_linux(
+    const Command& command, const std::vector<std::string>& env_entries,
+    const nirq::isolation::Policy& policy, std::string& reason) {
+    if (policy.roots.empty()) return true;
+    if (linux_has_dotdot(command.program) ||
+        (command.has_working_dir && linux_has_dotdot(command.working_dir))) {
+        reason = "path_traversal";
+        return false;
+    }
+    for (int stream = 1; stream <= 2; ++stream) {
+        if (command.stdio[stream] == 4 &&
+            linux_has_dotdot(command.output_file[stream])) {
+            reason = "path_traversal";
+            return false;
+        }
+    }
+    std::string working_dir;
+    if (command.has_working_dir) working_dir = command.working_dir;
+    std::string program_abs;
+    if (!linux_resolve_program_for_policy(command.program, env_entries,
+                                          working_dir, program_abs) ||
+        !linux_within_roots(program_abs, policy, NRQ_ISO_FS_READ)) {
+        reason = "program_outside_roots";
+        return false;
+    }
+    if (command.has_working_dir) {
+        std::string cwd_abs;
+        if (!linux_normalize_absolute(command.working_dir, cwd_abs) ||
+            !linux_within_roots(cwd_abs, policy, NRQ_ISO_FS_READ)) {
+            reason = "working_directory_outside_roots";
+            return false;
+        }
+    }
+    for (int stream = 1; stream <= 2; ++stream) {
+        if (command.stdio[stream] != 4) continue;
+        std::string output_abs;
+        if (!linux_normalize_absolute(command.output_file[stream],
+                                      output_abs) ||
+            !linux_within_roots(output_abs, policy, NRQ_ISO_FS_WRITE)) {
+            reason = "output_path_outside_roots";
+            return false;
+        }
+    }
+    return true;
+}
+
+int apply_linux_isolation(const nirq::isolation::Policy& policy) {
+    if (::setsid() < 0) return errno;
+    if (::prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0) return errno;
+    if (::prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) return errno;
+    const auto clamp_value = [](uint64_t value) -> rlim_t {
+        const rlim_t maximum = static_cast<rlim_t>(~static_cast<rlim_t>(0));
+        return value > static_cast<uint64_t>(maximum)
+                   ? maximum
+                   : static_cast<rlim_t>(value);
+    };
+    const auto apply = [](int resource, rlim_t value) -> int {
+        struct rlimit limit {};
+        limit.rlim_cur = value;
+        limit.rlim_max = value;
+        return ::setrlimit(resource, &limit) == 0 ? 0 : errno;
+    };
+    if (policy.memory_bytes > 0) {
+        const int error = apply(RLIMIT_AS, clamp_value(policy.memory_bytes));
+        if (error != 0) return error;
+    }
+    if (policy.cpu_time_ms > 0) {
+        uint64_t seconds = (policy.cpu_time_ms + 999u) / 1000u;
+        if (seconds == 0) seconds = 1;
+        const int error = apply(RLIMIT_CPU, clamp_value(seconds));
+        if (error != 0) return error;
+    }
+    if (policy.max_output_bytes > 0) {
+        const int error =
+            apply(RLIMIT_FSIZE, clamp_value(policy.max_output_bytes));
+        if (error != 0) return error;
+    }
+    if (policy.max_processes > 0) {
+        const int error =
+            apply(RLIMIT_NPROC, clamp_value(policy.max_processes));
+        if (error != 0) return error;
+    }
+    return 0;
+}
+
+void linux_watchdog(pid_t root_pid, Process* process, uint64_t timeout_ms) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeout_ms);
+    while (!process->watchdog_stop.load(std::memory_order_acquire)) {
+        if (std::chrono::steady_clock::now() >= deadline) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (process->watchdog_stop.load(std::memory_order_acquire)) return;
+    if (::kill(root_pid, 0) != 0 && errno == ESRCH) return;
+    process->wall_timed_out.store(true, std::memory_order_release);
+    process->termination_reason.store(NRQ_ISO_REASON_WALL_TIMEOUT,
+                                      std::memory_order_release);
+    (void)::kill(-root_pid, SIGKILL);
+    (void)::kill(root_pid, SIGKILL);
+    (void)nirq::isolation::emit_event(
+        "runtime.isolation_limit_exceeded", "denied", "wall_timeout",
+        "process.isolated", process->audit_resource.c_str(), "isolation", 124);
+}
+
+int32_t spawn_command(const Command* input,
+                      const nirq::isolation::Policy* policy,
+                      void** out_process) {
+    if (out_process == nullptr) return ERROR_INVALID_PARAMETER;
+    *out_process = nullptr;
+    if (input == nullptr) return ERROR_INVALID_PARAMETER;
+    const bool isolated = policy != nullptr;
+    Command isolated_command;
+    const Command* command = input;
+    std::string audit_resource;
+    try {
+        if (isolated) {
+            isolated_command = *input;
+            isolated_command.inherit_env =
+                policy->env_mode == NRQ_ISO_ENV_INHERIT;
+            command = &isolated_command;
+        }
+        audit_resource = command->program;
+    } catch (...) {
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    if (isolated) {
+        const int32_t valid = nirq::isolation::validate_policy(*policy);
+        if (valid != 0) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_policy_denied", "denied", "policy_invalid",
+                "process.isolated", audit_resource.c_str(), "isolation",
+                valid);
+            return valid;
+        }
+    }
+
+    std::vector<std::string> env_entries;
+    std::vector<std::string> argv_storage;
+    std::vector<char*> argv;
+    std::vector<char*> envp;
+    int executable_fd = -1;
+    std::string working_dir;
+
+    try {
+        if (command->has_working_dir) working_dir = command->working_dir;
+        build_environment(*command, env_entries);
+        if (isolated) {
+            std::string reason;
+            if (!validate_launch_paths_linux(*command, env_entries, *policy,
+                                             reason)) {
+                (void)nirq::isolation::emit_event(
+                    "runtime.isolation_policy_denied", "denied",
+                    reason.c_str(), "process.isolated",
+                    audit_resource.c_str(), "isolation", 0);
+                return -NRQ_ISO_ERR_DENIED;
+            }
+            const int32_t emit_status = nirq::isolation::emit_event(
+                "runtime.isolation_launch", "transition", "launching",
+                "process.isolated", audit_resource.c_str(), "isolation", 0);
+            if (nirq::isolation::audit_blocks(emit_status)) {
+                return -NRQ_ISO_ERR_AUDIT;
+            }
+        }
+        const int32_t resolve_status = open_program(
+            command->program, env_entries, working_dir, executable_fd);
+        if (resolve_status != 0) {
+            if (isolated) {
+                (void)nirq::isolation::emit_event(
+                    "runtime.isolation_launch_failed", "failure",
+                    "resolve_failed", "process.isolated",
+                    audit_resource.c_str(), "isolation", resolve_status);
+            }
+            return resolve_status;
+        }
+        argv_storage.reserve(command->args.size() + 1);
+        argv_storage.push_back(command->program);
+        for (const std::string& arg : command->args) argv_storage.push_back(arg);
+        argv.reserve(argv_storage.size() + 1);
+        for (std::string& item : argv_storage) argv.push_back(item.data());
+        argv.push_back(nullptr);
+        envp.reserve(env_entries.size() + 1);
+        for (std::string& item : env_entries) envp.push_back(item.data());
+        envp.push_back(nullptr);
+    } catch (...) {
+        close_fd(executable_fd);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    StreamSetup stdin_setup, stdout_setup, stderr_setup;
+    int32_t stream_error =
+        setup_stream(command->stdio[0], true, 0, nullptr, stdin_setup);
+    if (stream_error == 0) {
+        stream_error = setup_stream(command->stdio[1], false, 1,
+                                    &command->output_file[1], stdout_setup);
+    }
+    if (stream_error == 0) {
+        stream_error = setup_stream(command->stdio[2], false, 2,
+                                    &command->output_file[2], stderr_setup);
+    }
+    if (stream_error != 0) {
+        close_fd(executable_fd);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        if (isolated) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_launch_failed", "failure", "stdio_setup",
+                "process.isolated", audit_resource.c_str(), "isolation",
+                stream_error);
+        }
+        return stream_error;
+    }
+
+    for (int which = 0; which < 3; ++which) {
+        StreamSetup& setup = which == 0 ? stdin_setup
+                                        : (which == 1 ? stdout_setup
+                                                      : stderr_setup);
+        if (!setup.child_owned) {
+            if (::fcntl(setup.child_fd, F_GETFD) == -1) {
+                const int replacement = open_dev_null(which == 0);
+                if (replacement < 0) {
+                    stream_error = nirq::posix::win32_from_last_errno();
+                    close_fd(executable_fd);
+                    cleanup_stream(stdin_setup);
+                    cleanup_stream(stdout_setup);
+                    cleanup_stream(stderr_setup);
+                    return stream_error;
+                }
+                setup.child_fd = replacement;
+                setup.child_owned = true;
+            }
+        }
+    }
+
+    int error_pipe[2] = {-1, -1};
+    if (::pipe2(error_pipe, O_CLOEXEC) != 0) {
+        stream_error = nirq::posix::win32_from_last_errno();
+        close_fd(executable_fd);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        return stream_error;
+    }
+
+    const pid_t pid = ::fork();
+    if (pid < 0) {
+        stream_error = nirq::posix::win32_from_last_errno();
+        ::close(error_pipe[0]);
+        ::close(error_pipe[1]);
+        close_fd(executable_fd);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        return stream_error;
+    }
+
+    if (pid == 0) {
+        ::close(error_pipe[0]);
+        if (stdin_setup.parent_fd >= 0) ::close(stdin_setup.parent_fd);
+        if (stdout_setup.parent_fd >= 0) ::close(stdout_setup.parent_fd);
+        if (stderr_setup.parent_fd >= 0) ::close(stderr_setup.parent_fd);
+        if (isolated) {
+            const int isolation_error = apply_linux_isolation(*policy);
+            if (isolation_error != 0) {
+                (void)::write(error_pipe[1], &isolation_error,
+                              sizeof(isolation_error));
+                ::_exit(127);
+            }
+        }
+        if (!working_dir.empty() && ::chdir(working_dir.c_str()) != 0) {
+            const int error = errno;
+            const int reported =
+                (error == ENOENT || error == ENOTDIR)
+                    ? -static_cast<int>(ERROR_DIRECTORY)
+                    : error;
+            (void)::write(error_pipe[1], &reported, sizeof(reported));
+            ::_exit(127);
+        }
+        const int child_fds[3] = {stdin_setup.child_fd, stdout_setup.child_fd,
+                                  stderr_setup.child_fd};
+        for (int which = 0; which < 3; ++which) {
+            if (child_fds[which] != which) {
+                if (::dup2(child_fds[which], which) < 0) {
+                    const int error = errno;
+                    (void)::write(error_pipe[1], &error, sizeof(error));
+                    ::_exit(127);
+                }
+            }
+        }
+        for (int which = 0; which < 3; ++which) {
+            if (child_fds[which] > 2) ::close(child_fds[which]);
+        }
+        ::execveat(executable_fd, "", argv.data(), envp.data(), AT_EMPTY_PATH);
+        int error = errno;
+        if (error == ENOENT) {
+            (void)::fcntl(executable_fd, F_SETFD, 0);
+            ::execveat(executable_fd, "", argv.data(), envp.data(),
+                       AT_EMPTY_PATH);
+            error = errno;
+        }
+        (void)::write(error_pipe[1], &error, sizeof(error));
+        ::_exit(127);
+    }
+
+    close_fd(executable_fd);
+    ::close(error_pipe[1]);
+    if (stdin_setup.child_owned) close_fd(stdin_setup.child_fd);
+    if (stdout_setup.child_owned) close_fd(stdout_setup.child_fd);
+    if (stderr_setup.child_owned) close_fd(stderr_setup.child_fd);
+
+    int32_t exec_error = 0;
+    int child_errno = 0;
+    size_t got = 0;
+    while (got < sizeof(child_errno)) {
+        const ssize_t n = ::read(error_pipe[0],
+                                 reinterpret_cast<char*>(&child_errno) + got,
+                                 sizeof(child_errno) - got);
+        if (n > 0) {
+            got += static_cast<size_t>(n);
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        break;
+    }
+    ::close(error_pipe[0]);
+    if (got == sizeof(child_errno)) {
+        while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+        }
+        exec_error = child_errno < 0
+                         ? static_cast<int32_t>(-child_errno)
+                         : nirq::posix::win32_from_errno(child_errno);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        if (isolated) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_launch_failed", "failure", "exec_failed",
+                "process.isolated", audit_resource.c_str(), "isolation",
+                exec_error);
+        }
+        return status_from(exec_error);
+    }
+    if (got != 0) {
+        while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+        }
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        return ERROR_GEN_FAILURE;
+    }
+
+    auto* process = new (std::nothrow) Process();
+    if (process == nullptr) {
+        (void)::kill(-pid, SIGKILL);
+        (void)::kill(pid, SIGKILL);
+        while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
+        }
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    process->pid = pid;
+    process->root_process_id = static_cast<uint64_t>(pid);
+    process->stdin_fd = stdin_setup.parent_fd;
+    process->stdout_fd = stdout_setup.parent_fd;
+    process->stderr_fd = stderr_setup.parent_fd;
+    stdin_setup.parent_fd = -1;
+    stdout_setup.parent_fd = -1;
+    stderr_setup.parent_fd = -1;
+    process->stdout_streaming = command->stdio[1] == 3;
+    process->stderr_streaming = command->stdio[2] == 3;
+    process->stdout_spool.fd = stdout_setup.spool.fd;
+    process->stderr_spool.fd = stderr_setup.spool.fd;
+    stdout_setup.spool.fd = -1;
+    stderr_setup.spool.fd = -1;
+    process->isolated = isolated;
+    if (isolated) {
+        process->output_limit_bytes = policy->max_output_bytes;
+        process->wall_timeout_ms = policy->wall_timeout_ms;
+        process->max_memory_bytes = policy->memory_bytes;
+        process->max_cpu_time_ms = policy->cpu_time_ms;
+        process->max_processes = policy->max_processes;
+        process->env_mode = policy->env_mode;
+        process->network_mode = policy->network_mode;
+        process->has_fs_roots = !policy->roots.empty();
+        process->audit_resource = audit_resource;
+    }
+
+    try {
+        if (process->stdout_fd >= 0) {
+            process->stdout_thread = std::thread(
+                reader_loop, process->stdout_fd, process, false);
+            process->stdout_thread_started = true;
+        }
+        if (process->stderr_fd >= 0) {
+            process->stderr_thread = std::thread(
+                reader_loop, process->stderr_fd, process, true);
+            process->stderr_thread_started = true;
+        }
+    } catch (...) {
+        (void)::kill(-process->pid, SIGKILL);
+        (void)::kill(process->pid, SIGKILL);
+        bool running = false;
+        update_status_locked(process, true, &running);
+        nrq_process_free(process);
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    if (isolated && policy->wall_timeout_ms > 0) {
+        try {
+            process->watchdog_thread = std::thread(
+                linux_watchdog, pid, process, policy->wall_timeout_ms);
+            process->watchdog_thread_started = true;
+        } catch (...) {
+            nrq_process_close(process);
+            nrq_process_free(process);
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_launch_failed", "failure",
+                "watchdog_thread_failed", "process.isolated",
+                audit_resource.c_str(), "isolation", ERROR_NOT_ENOUGH_MEMORY);
+            return ERROR_NOT_ENOUGH_MEMORY;
+        }
+    }
+
+    if (isolated) {
+        const int32_t emit_status = nirq::isolation::emit_event(
+            "runtime.isolation_launch", "success", "launched",
+            "process.isolated", audit_resource.c_str(), "isolation",
+            static_cast<int64_t>(process->root_process_id));
+        if (nirq::isolation::audit_blocks(emit_status)) {
+            nrq_process_close(process);
+            nrq_process_free(process);
+            return -NRQ_ISO_ERR_AUDIT;
+        }
+    }
+
+    *out_process = process;
+    return 0;
 }
 
 }  // namespace
@@ -864,247 +1478,15 @@ void nrq_process_command_free(void* handle) {
 }
 
 int32_t nrq_process_spawn(void* handle, void** out_process) {
-    if (out_process == nullptr) return ERROR_INVALID_PARAMETER;
-    *out_process = nullptr;
     if (handle == nullptr) return ERROR_INVALID_PARAMETER;
-    const auto* command = static_cast<const Command*>(handle);
+    return spawn_command(static_cast<const Command*>(handle), nullptr, out_process);
+}
 
-    std::vector<std::string> env_entries;
-    std::vector<std::string> argv_storage;
-    std::vector<char*> argv;
-    std::vector<char*> envp;
-    int executable_fd = -1;
-    std::string working_dir;
-
-    try {
-        if (command->has_working_dir) working_dir = command->working_dir;
-        build_environment(*command, env_entries);
-        const int32_t resolve_status = open_program(
-            command->program, env_entries, working_dir, executable_fd);
-        if (resolve_status != 0) return resolve_status;
-        argv_storage.reserve(command->args.size() + 1);
-        argv_storage.push_back(command->program);
-        for (const std::string& arg : command->args) argv_storage.push_back(arg);
-        argv.reserve(argv_storage.size() + 1);
-        for (std::string& item : argv_storage) argv.push_back(item.data());
-        argv.push_back(nullptr);
-        envp.reserve(env_entries.size() + 1);
-        for (std::string& item : env_entries) envp.push_back(item.data());
-        envp.push_back(nullptr);
-    } catch (...) {
-        close_fd(executable_fd);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-
-    StreamSetup stdin_setup, stdout_setup, stderr_setup;
-    int32_t stream_error =
-        setup_stream(command->stdio[0], true, 0, nullptr, stdin_setup);
-    if (stream_error == 0) {
-        stream_error = setup_stream(command->stdio[1], false, 1,
-                                    &command->output_file[1], stdout_setup);
-    }
-    if (stream_error == 0) {
-        stream_error = setup_stream(command->stdio[2], false, 2,
-                                    &command->output_file[2], stderr_setup);
-    }
-    if (stream_error != 0) {
-        close_fd(executable_fd);
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return stream_error;
-    }
-
-    // Mode 0 inherits the parent's descriptor; replace an unusable standard
-    // stream with /dev/null so the child always starts with valid fds 0..2.
-    for (int which = 0; which < 3; ++which) {
-        StreamSetup& setup = which == 0 ? stdin_setup
-                                        : (which == 1 ? stdout_setup
-                                                      : stderr_setup);
-        if (!setup.child_owned) {
-            if (::fcntl(setup.child_fd, F_GETFD) == -1) {
-                const int replacement = open_dev_null(which == 0);
-                if (replacement < 0) {
-                    stream_error = nirq::posix::win32_from_last_errno();
-                    close_fd(executable_fd);
-                    cleanup_stream(stdin_setup);
-                    cleanup_stream(stdout_setup);
-                    cleanup_stream(stderr_setup);
-                    return stream_error;
-                }
-                setup.child_fd = replacement;
-                setup.child_owned = true;
-            }
-        }
-    }
-
-    int error_pipe[2] = {-1, -1};
-    if (::pipe2(error_pipe, O_CLOEXEC) != 0) {
-        stream_error = nirq::posix::win32_from_last_errno();
-        close_fd(executable_fd);
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return stream_error;
-    }
-
-    const pid_t pid = ::fork();
-    if (pid < 0) {
-        stream_error = nirq::posix::win32_from_last_errno();
-        ::close(error_pipe[0]);
-        ::close(error_pipe[1]);
-        close_fd(executable_fd);
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return stream_error;
-    }
-
-    if (pid == 0) {
-        // Child: async-signal-safe calls only.
-        ::close(error_pipe[0]);
-        // Close the parent's ends of the pipes.
-        if (stdin_setup.parent_fd >= 0) ::close(stdin_setup.parent_fd);
-        if (stdout_setup.parent_fd >= 0) ::close(stdout_setup.parent_fd);
-        if (stderr_setup.parent_fd >= 0) ::close(stderr_setup.parent_fd);
-        if (!working_dir.empty() && ::chdir(working_dir.c_str()) != 0) {
-            const int error = errno;
-            // Report a missing or non-directory working directory as the
-            // specific Win32 status std.process classifies, rather than the
-            // generic ENOENT/ENOTDIR file lookup failure. Negative values carry
-            // an already-translated Win32 code through the error pipe.
-            const int reported =
-                (error == ENOENT || error == ENOTDIR)
-                    ? -static_cast<int>(ERROR_DIRECTORY)
-                    : error;
-            (void)::write(error_pipe[1], &reported, sizeof(reported));
-            ::_exit(127);
-        }
-        const int child_fds[3] = {stdin_setup.child_fd, stdout_setup.child_fd,
-                                  stderr_setup.child_fd};
-        for (int which = 0; which < 3; ++which) {
-            if (child_fds[which] != which) {
-                if (::dup2(child_fds[which], which) < 0) {
-                    const int error = errno;
-                    (void)::write(error_pipe[1], &error, sizeof(error));
-                    ::_exit(127);
-                }
-            }
-        }
-        for (int which = 0; which < 3; ++which) {
-            if (child_fds[which] > 2) ::close(child_fds[which]);
-        }
-        // Execute the exact object validated in the parent; no path is looked
-        // up again here, so replacing a PATH entry after validation cannot
-        // redirect the launch.
-        ::execveat(executable_fd, "", argv.data(), envp.data(), AT_EMPTY_PATH);
-        int error = errno;
-        if (error == ENOENT) {
-            // Platform limit: Linux refuses to start a shebang script from a
-            // close-on-exec descriptor because the interpreter receives
-            // /dev/fd/N as the script name and must reopen it after exec (the
-            // same restriction glibc's fexecve documents for O_CLOEXEC
-            // descriptors). Retry that same descriptor with FD_CLOEXEC cleared
-            // rather than re-looking up the path; for such scripts the
-            // descriptor stays open in the interpreter and $0 is /dev/fd/N.
-            // ELF binaries succeed on the first call and keep FD_CLOEXEC.
-            (void)::fcntl(executable_fd, F_SETFD, 0);
-            ::execveat(executable_fd, "", argv.data(), envp.data(),
-                       AT_EMPTY_PATH);
-            error = errno;
-        }
-        (void)::write(error_pipe[1], &error, sizeof(error));
-        ::_exit(127);
-    }
-
-    // Parent: close the child's ends and wait for exec to succeed or report.
-    close_fd(executable_fd);
-    ::close(error_pipe[1]);
-    if (stdin_setup.child_owned) close_fd(stdin_setup.child_fd);
-    if (stdout_setup.child_owned) close_fd(stdout_setup.child_fd);
-    if (stderr_setup.child_owned) close_fd(stderr_setup.child_fd);
-
-    int32_t exec_error = 0;
-    int child_errno = 0;
-    size_t got = 0;
-    while (got < sizeof(child_errno)) {
-        const ssize_t n = ::read(error_pipe[0],
-                                 reinterpret_cast<char*>(&child_errno) + got,
-                                 sizeof(child_errno) - got);
-        if (n > 0) {
-            got += static_cast<size_t>(n);
-            continue;
-        }
-        if (n < 0 && errno == EINTR) continue;
-        break;
-    }
-    ::close(error_pipe[0]);
-    if (got == sizeof(child_errno)) {
-        while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
-        }
-        exec_error = child_errno < 0
-                         ? static_cast<int32_t>(-child_errno)
-                         : nirq::posix::win32_from_errno(child_errno);
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return status_from(exec_error);
-    }
-    // A partial write is not produced by a single atomic write of an int.
-    if (got != 0) {
-        while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
-        }
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return ERROR_GEN_FAILURE;
-    }
-
-    auto* process = new (std::nothrow) Process();
-    if (process == nullptr) {
-        ::kill(pid, SIGKILL);
-        while (::waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {
-        }
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-    process->pid = pid;
-    process->stdin_fd = stdin_setup.parent_fd;
-    process->stdout_fd = stdout_setup.parent_fd;
-    process->stderr_fd = stderr_setup.parent_fd;
-    stdin_setup.parent_fd = -1;
-    stdout_setup.parent_fd = -1;
-    stderr_setup.parent_fd = -1;
-    process->stdout_streaming = command->stdio[1] == 3;
-    process->stderr_streaming = command->stdio[2] == 3;
-    process->stdout_spool.fd = stdout_setup.spool.fd;
-    process->stderr_spool.fd = stderr_setup.spool.fd;
-    stdout_setup.spool.fd = -1;
-    stderr_setup.spool.fd = -1;
-
-    try {
-        if (process->stdout_fd >= 0) {
-            process->stdout_thread = std::thread(
-                reader_loop, process->stdout_fd, process, false);
-            process->stdout_thread_started = true;
-        }
-        if (process->stderr_fd >= 0) {
-            process->stderr_thread = std::thread(
-                reader_loop, process->stderr_fd, process, true);
-            process->stderr_thread_started = true;
-        }
-    } catch (...) {
-        ::kill(process->pid, SIGKILL);
-        bool running = false;
-        update_status_locked(process, true, &running);
-        nrq_process_free(process);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-
-    *out_process = process;
-    return 0;
+int32_t nrq_process_spawn_isolated(void* handle, void* policy, void** out_process) {
+    if (handle == nullptr || policy == nullptr) return -NRQ_ISO_ERR_INVALID;
+    return spawn_command(static_cast<const Command*>(handle),
+                         static_cast<const nirq::isolation::Policy*>(policy),
+                         out_process);
 }
 
 int32_t nrq_process_wait(void* handle) {
@@ -1182,6 +1564,12 @@ int32_t nrq_process_terminate(void* handle, int32_t* out_requested) {
     if (status != 0) return status;
     if (!running) return 0;
     process->terminated = true;
+    if (process->isolated &&
+        process->termination_reason.load(std::memory_order_acquire) ==
+            NRQ_ISO_REASON_NONE) {
+        process->termination_reason.store(NRQ_ISO_REASON_TERMINATED,
+                                          std::memory_order_release);
+    }
     if (::kill(process->pid, SIGKILL) != 0 && errno != ESRCH) {
         return status_from(nirq::posix::win32_from_last_errno());
     }
@@ -1189,11 +1577,38 @@ int32_t nrq_process_terminate(void* handle, int32_t* out_requested) {
     return 0;
 }
 
-// Linux source mirror for tree termination. Not validated on Linux; the POSIX
-// backend does not create process groups, so this currently terminates only
-// the direct child. Tracked in TODO_FOR_LINUX.md.
+// Isolated processes call setsid() before exec, so their PID is also the
+// process-group ID. Tree termination signals the whole group; the
+// non-isolated path keeps direct-child termination behavior.
 int32_t nrq_process_terminate_tree(void* handle, int32_t* out_requested) {
-    return nrq_process_terminate(handle, out_requested);
+    if (out_requested != nullptr) *out_requested = 0;
+    if (handle == nullptr) return ERROR_INVALID_PARAMETER;
+    auto* process = static_cast<Process*>(handle);
+    std::lock_guard<std::mutex> lock(process->state_mutex);
+    if (process->exited || process->pid <= 0) return 0;
+    bool running = false;
+    const int32_t status = update_status_locked(process, false, &running);
+    if (status != 0) return status;
+    if (!running) return 0;
+    if (!process->isolated) {
+        process->terminated = true;
+        if (::kill(process->pid, SIGKILL) != 0 && errno != ESRCH) {
+            return status_from(nirq::posix::win32_from_last_errno());
+        }
+        if (out_requested != nullptr) *out_requested = 1;
+        return 0;
+    }
+    process->terminated = true;
+    if (process->termination_reason.load(std::memory_order_acquire) ==
+        NRQ_ISO_REASON_NONE) {
+        process->termination_reason.store(NRQ_ISO_REASON_TERMINATED,
+                                          std::memory_order_release);
+    }
+    if (::kill(-process->pid, SIGKILL) != 0 && errno != ESRCH) {
+        return status_from(nirq::posix::win32_from_last_errno());
+    }
+    if (out_requested != nullptr) *out_requested = 1;
+    return 0;
 }
 
 int32_t nrq_process_write_stdin(void* handle, const void* data, int64_t len) {
@@ -1476,6 +1891,15 @@ int32_t nrq_process_close(void* handle) {
         result = update_status_locked(process, false, &running);
         if (result == 0 && running && process->pid > 0) {
             process->terminated = true;
+            if (process->isolated &&
+                process->termination_reason.load(std::memory_order_acquire) ==
+                    NRQ_ISO_REASON_NONE) {
+                process->termination_reason.store(NRQ_ISO_REASON_TERMINATED,
+                                                  std::memory_order_release);
+            }
+            if (process->isolated) {
+                (void)::kill(-process->pid, SIGKILL);
+            }
             if (::kill(process->pid, SIGKILL) != 0 && errno != ESRCH) {
                 result = status_from(nirq::posix::win32_from_last_errno());
             } else {
@@ -1490,8 +1914,19 @@ void nrq_process_free(void* handle) {
     if (handle == nullptr) return;
     auto* process = static_cast<Process*>(handle);
     nrq_process_close(process);
+    if (process->watchdog_thread_started) {
+        process->watchdog_stop.store(true, std::memory_order_release);
+        process->watchdog_thread.join();
+        process->watchdog_thread_started = false;
+    }
     close_fd(process->stdout_spool.fd);
     close_fd(process->stderr_spool.fd);
+    if (process->isolated) {
+        (void)nirq::isolation::emit_event(
+            "runtime.isolation_cleanup", "success", "released",
+            "process.isolated", process->audit_resource.c_str(), "isolation",
+            process->exit_code);
+    }
     delete process;
 }
 
@@ -1524,6 +1959,63 @@ int32_t nrq_process_current_executable(void** out_path) {
     return 0;
 }
 
+int32_t nrq_isolation_process_info(void* handle,
+                                           NrqIsolationBoundaryInfo* out_info) {
+    if (handle == nullptr || out_info == nullptr) return -NRQ_ISO_ERR_INVALID;
+    auto* process = static_cast<Process*>(handle);
+    if (!process->isolated) return -NRQ_ISO_ERR_INVALID;
+    int32_t running = 0;
+    int64_t exit_code = 0;
+    int32_t abnormal = 0;
+    const int32_t status =
+        nrq_process_status(handle, &running, &exit_code, &abnormal);
+    if (status != 0) return status;
+    std::memset(out_info, 0, sizeof(*out_info));
+    out_info->struct_size = sizeof(NrqIsolationBoundaryInfo);
+    std::lock_guard<std::mutex> lock(process->state_mutex);
+    out_info->root_process_id = process->root_process_id;
+    out_info->exit_code = exit_code;
+    out_info->running = running;
+    out_info->max_processes = process->max_processes;
+    out_info->max_memory_bytes = process->max_memory_bytes;
+    out_info->max_cpu_time_ms = process->max_cpu_time_ms;
+    out_info->wall_timeout_ms = process->wall_timeout_ms;
+    out_info->max_output_bytes = process->output_limit_bytes;
+    int32_t reason = process->termination_reason.load();
+    if (running == 0 && reason == NRQ_ISO_REASON_NONE) {
+        reason = process->wall_timed_out.load()
+                     ? NRQ_ISO_REASON_WALL_TIMEOUT
+                     : NRQ_ISO_REASON_EXITED;
+    }
+    out_info->termination_reason = reason;
+    uint32_t flags = NRQ_ISO_INFO_ISOLATED | NRQ_ISO_INFO_HARD_LIMITS;
+    if (process->env_mode == NRQ_ISO_ENV_CLEAR) {
+        flags |= NRQ_ISO_INFO_ENV_CLEARED;
+    }
+    if (process->network_mode == NRQ_ISO_NETWORK_DENY) {
+        flags |= NRQ_ISO_INFO_NETWORK_DENIED;
+    }
+    if (process->has_fs_roots) flags |= NRQ_ISO_INFO_FS_ROOTS;
+    const bool truncated = process->stdout_truncated.load() ||
+                           process->stderr_truncated.load();
+    if (truncated) {
+        flags |= NRQ_ISO_INFO_OUTPUT_TRUNCATED;
+        out_info->output_truncated = 1;
+        if (reason == NRQ_ISO_REASON_OUTPUT_TRUNCATED ||
+            (running == 0 && reason == NRQ_ISO_REASON_EXITED)) {
+            out_info->termination_reason = NRQ_ISO_REASON_OUTPUT_TRUNCATED;
+        }
+    }
+    if (reason == NRQ_ISO_REASON_WALL_TIMEOUT) {
+        flags |= NRQ_ISO_INFO_WALL_TIMED_OUT;
+    }
+    if (reason == NRQ_ISO_REASON_CAPABILITY_REVOKED) {
+        flags |= NRQ_ISO_INFO_REVOKED;
+    }
+    out_info->flags = flags;
+    return 0;
+}
+
 int32_t nrq_process_error_message(int32_t code, void** out_str) {
     if (out_str == nullptr) return ERROR_INVALID_PARAMETER;
     *out_str = nullptr;
@@ -1535,3 +2027,32 @@ int32_t nrq_process_error_message(int32_t code, void** out_str) {
 }
 
 }  // extern "C"
+
+namespace nirq::isolation {
+
+bool terminate_for_revocation(void* handle, int32_t* out_requested) {
+    if (out_requested != nullptr) *out_requested = 0;
+    if (handle == nullptr) return false;
+    auto* process = static_cast<Process*>(handle);
+    std::lock_guard<std::mutex> lock(process->state_mutex);
+    if (process->exited || process->pid <= 0) return false;
+    if (process->termination_reason.load(std::memory_order_acquire) ==
+        NRQ_ISO_REASON_NONE) {
+        process->termination_reason.store(NRQ_ISO_REASON_CAPABILITY_REVOKED,
+                                          std::memory_order_release);
+    }
+    bool terminated = false;
+    if (process->isolated) {
+        terminated = ::kill(-process->pid, SIGKILL) == 0 || errno == ESRCH;
+    }
+    if (::kill(process->pid, SIGKILL) == 0 || errno == ESRCH) {
+        terminated = true;
+    }
+    if (terminated && out_requested != nullptr) *out_requested = 1;
+    (void)emit_event("runtime.isolation_capability_revoked", "denied",
+                     "revoked", "process.isolated",
+                     process->audit_resource.c_str(), "isolation", 125);
+    return terminated;
+}
+
+}  // namespace nirq::isolation
