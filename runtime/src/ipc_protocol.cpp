@@ -258,4 +258,237 @@ int32_t raw_session_frame_mac(const uint8_t session_key[32],
   return rc == NRQ_CRYPTO_OK ? 0 : -NRQ_IPC_ERR_CRYPTO;
 }
 
+int32_t encode_hello_payload(const HandshakeData& hs,
+                             std::vector<uint8_t>& out) {
+  if (validate_identity(hs.client) != 0) return -NRQ_IPC_ERR_INVALID;
+  if (hs.endpoint.empty() ||
+      hs.endpoint.size() > NRQ_IPC_MAX_ENDPOINT_NAME_BYTES)
+    return -NRQ_IPC_ERR_INVALID;
+  Writer w;
+  w.u16(kProtocolVersion);
+  w.bytes(hs.client_nonce, NRQ_IPC_NONCE_BYTES);
+  write_identity(w, hs.client);
+  w.string16(hs.endpoint);
+  out = w.data();
+  return out.size() <= kMaxHandshakePayloadBytes ? 0 : -NRQ_IPC_ERR_OVERSIZED;
+}
+
+int32_t decode_hello_payload(const uint8_t* data, size_t len,
+                             std::string& endpoint, uint8_t nonce[16],
+                             transport::PeerIdentity& identity) {
+  if (data == nullptr && len != 0) return -NRQ_IPC_ERR_INVALID;
+  Reader r(data, len);
+  uint16_t version = 0;
+  if (!r.u16(version) || version != kProtocolVersion)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (!r.bytes(nonce, NRQ_IPC_NONCE_BYTES)) return -NRQ_IPC_ERR_PROTOCOL;
+  if (!read_identity(r, identity)) return -NRQ_IPC_ERR_PROTOCOL;
+  if (!r.string16(endpoint, NRQ_IPC_MAX_ENDPOINT_NAME_BYTES) ||
+      endpoint.empty() || !r.remaining())
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (validate_identity(identity) != 0) return -NRQ_IPC_ERR_PROTOCOL;
+  return 0;
+}
+
+int32_t encode_challenge_payload(const HandshakeData& hs,
+                                 std::vector<uint8_t>& out) {
+  if (validate_identity(hs.server) != 0) return -NRQ_IPC_ERR_INVALID;
+  if (hs.timeout_ms == 0 || hs.timeout_ms > NRQ_IPC_MAX_SESSION_TIMEOUT_MS)
+    return -NRQ_IPC_ERR_INVALID;
+  if (hs.max_payload == 0 || hs.max_payload > NRQ_IPC_MAX_PAYLOAD_BYTES)
+    return -NRQ_IPC_ERR_INVALID;
+  Writer w;
+  w.u16(kProtocolVersion);
+  w.bytes(hs.server_nonce, NRQ_IPC_NONCE_BYTES);
+  write_identity(w, hs.server);
+  w.u64(hs.timeout_ms);
+  w.u32(hs.max_payload);
+  w.bytes(hs.server_proof, kMacBytes);
+  out = w.data();
+  return out.size() <= kMaxHandshakePayloadBytes ? 0 : -NRQ_IPC_ERR_OVERSIZED;
+}
+
+int32_t decode_challenge_payload(const uint8_t* data, size_t len,
+                                 uint8_t nonce[16],
+                                 transport::PeerIdentity& identity,
+                                 uint64_t& timeout_ms, uint32_t& max_payload,
+                                 uint8_t proof[kMacBytes]) {
+  if (data == nullptr && len != 0) return -NRQ_IPC_ERR_INVALID;
+  Reader r(data, len);
+  uint16_t version = 0;
+  if (!r.u16(version) || version != kProtocolVersion)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (!r.bytes(nonce, NRQ_IPC_NONCE_BYTES)) return -NRQ_IPC_ERR_PROTOCOL;
+  if (!read_identity(r, identity)) return -NRQ_IPC_ERR_PROTOCOL;
+  if (!r.u64(timeout_ms) || !r.u32(max_payload) ||
+      !r.bytes(proof, kMacBytes) || !r.remaining())
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (validate_identity(identity) != 0) return -NRQ_IPC_ERR_PROTOCOL;
+  if (timeout_ms == 0 || timeout_ms > NRQ_IPC_MAX_SESSION_TIMEOUT_MS)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (max_payload == 0 || max_payload > NRQ_IPC_MAX_PAYLOAD_BYTES)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  return 0;
+}
+
+int32_t encode_client_auth_payload(const uint8_t proof[kMacBytes],
+                                   std::vector<uint8_t>& out) {
+  if (proof == nullptr) return -NRQ_IPC_ERR_INVALID;
+  Writer w;
+  w.u16(kProtocolVersion);
+  w.bytes(proof, kMacBytes);
+  out = w.data();
+  return 0;
+}
+
+int32_t decode_client_auth_payload(const uint8_t* data, size_t len,
+                                   uint8_t proof[kMacBytes]) {
+  if (data == nullptr || proof == nullptr) return -NRQ_IPC_ERR_INVALID;
+  Reader r(data, len);
+  uint16_t version = 0;
+  if (!r.u16(version) || version != kProtocolVersion)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (!r.bytes(proof, kMacBytes) || !r.remaining())
+    return -NRQ_IPC_ERR_PROTOCOL;
+  return 0;
+}
+
+int32_t encode_ready_payload(const uint8_t session_id[16], uint64_t timeout_ms,
+                             uint32_t max_payload, std::vector<uint8_t>& out) {
+  if (session_id == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (timeout_ms == 0 || timeout_ms > NRQ_IPC_MAX_SESSION_TIMEOUT_MS)
+    return -NRQ_IPC_ERR_INVALID;
+  if (max_payload == 0 || max_payload > NRQ_IPC_MAX_PAYLOAD_BYTES)
+    return -NRQ_IPC_ERR_INVALID;
+  Writer w;
+  w.u16(kProtocolVersion);
+  w.bytes(session_id, NRQ_IPC_SESSION_ID_BYTES);
+  w.u64(timeout_ms);
+  w.u32(max_payload);
+  out = w.data();
+  return 0;
+}
+
+int32_t decode_ready_payload(const uint8_t* data, size_t len,
+                             uint8_t session_id[16], uint64_t& timeout_ms,
+                             uint32_t& max_payload) {
+  if (data == nullptr || session_id == nullptr) return -NRQ_IPC_ERR_INVALID;
+  Reader r(data, len);
+  uint16_t version = 0;
+  if (!r.u16(version) || version != kProtocolVersion)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (!r.bytes(session_id, NRQ_IPC_SESSION_ID_BYTES) ||
+      !r.u64(timeout_ms) || !r.u32(max_payload) || !r.remaining())
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (timeout_ms == 0 || timeout_ms > NRQ_IPC_MAX_SESSION_TIMEOUT_MS)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  if (max_payload == 0 || max_payload > NRQ_IPC_MAX_PAYLOAD_BYTES)
+    return -NRQ_IPC_ERR_PROTOCOL;
+  return 0;
+}
+
+std::vector<uint8_t> build_transcript(const HandshakeData& hs) {
+  Writer w;
+  w.bytes(reinterpret_cast<const uint8_t*>(kTranscriptDomain),
+          std::strlen(kTranscriptDomain));
+  w.u16(kProtocolVersion);
+  w.string16(hs.endpoint);
+  w.bytes(hs.client_nonce, NRQ_IPC_NONCE_BYTES);
+  w.bytes(hs.server_nonce, NRQ_IPC_NONCE_BYTES);
+  write_identity(w, hs.client);
+  write_identity(w, hs.server);
+  w.u64(hs.timeout_ms);
+  w.u32(hs.max_payload);
+  return w.data();
+}
+
+int32_t compute_server_proof(const uint8_t channel_key[32],
+                             const HandshakeData& hs, uint8_t out[32]) {
+  if (channel_key == nullptr || out == nullptr) return -NRQ_IPC_ERR_INVALID;
+  std::vector<uint8_t> transcript = build_transcript(hs);
+  return hmac_domain(channel_key, kServerProofDomain, transcript.data(),
+                     transcript.size(), out);
+}
+
+int32_t compute_client_proof(const uint8_t channel_key[32],
+                             const HandshakeData& hs, uint8_t out[32]) {
+  if (channel_key == nullptr || out == nullptr) return -NRQ_IPC_ERR_INVALID;
+  std::vector<uint8_t> transcript = build_transcript(hs);
+  std::vector<uint8_t> input;
+  const size_t dlen = std::strlen(kClientProofDomain);
+  try {
+    input.resize(dlen + transcript.size() + kMacBytes);
+  } catch (...) {
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  std::memcpy(input.data(), kClientProofDomain, dlen);
+  std::memcpy(input.data() + dlen, transcript.data(), transcript.size());
+  std::memcpy(input.data() + dlen + transcript.size(), hs.server_proof,
+              kMacBytes);
+  int32_t rc = nrq_crypto_hmac_sha256(channel_key, 32, input.data(),
+                                       input.size(), out);
+  return rc == NRQ_CRYPTO_OK ? 0 : -NRQ_IPC_ERR_CRYPTO;
+}
+
+int32_t derive_session_material(const uint8_t channel_key[32],
+                                HandshakeData& hs) {
+  if (channel_key == nullptr) return -NRQ_IPC_ERR_INVALID;
+  std::vector<uint8_t> transcript = build_transcript(hs);
+  // Salt = SHA-256(domain || transcript).
+  std::vector<uint8_t> salt_input;
+  const size_t sdlen = std::strlen(kKdfSaltDomain);
+  try {
+    salt_input.resize(sdlen + transcript.size());
+  } catch (...) {
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  std::memcpy(salt_input.data(), kKdfSaltDomain, sdlen);
+  std::memcpy(salt_input.data() + sdlen, transcript.data(), transcript.size());
+  uint8_t salt[32];
+  if (nrq_crypto_hash_sha256(salt_input.data(), salt_input.size(), salt) !=
+      NRQ_CRYPTO_OK)
+    return -NRQ_IPC_ERR_CRYPTO;
+  std::vector<uint8_t> info;
+  const size_t idlen = std::strlen(kSessionKeysDomain);
+  try {
+    info.resize(idlen + transcript.size());
+  } catch (...) {
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  std::memcpy(info.data(), kSessionKeysDomain, idlen);
+  std::memcpy(info.data() + idlen, transcript.data(), transcript.size());
+  uint8_t keys[64];
+  int32_t rc = nrq_crypto_hkdf_sha256(salt, sizeof(salt), channel_key, 32,
+                                       info.data(), info.size(), keys,
+                                       sizeof(keys));
+  if (rc != NRQ_CRYPTO_OK) return -NRQ_IPC_ERR_CRYPTO;
+  std::memcpy(hs.c2s_key, keys, 32);
+  std::memcpy(hs.s2c_key, keys + 32, 32);
+  secure_zero(keys, sizeof(keys));
+
+  std::vector<uint8_t> sid_input;
+  const size_t sidlen = std::strlen(kSessionIdDomain);
+  try {
+    sid_input.resize(sidlen + transcript.size());
+  } catch (...) {
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  std::memcpy(sid_input.data(), kSessionIdDomain, sidlen);
+  std::memcpy(sid_input.data() + sidlen, transcript.data(), transcript.size());
+  uint8_t sid_hash[32];
+  if (nrq_crypto_hash_sha256(sid_input.data(), sid_input.size(), sid_hash) !=
+      NRQ_CRYPTO_OK)
+    return -NRQ_IPC_ERR_CRYPTO;
+  std::memcpy(hs.session_id, sid_hash, NRQ_IPC_SESSION_ID_BYTES);
+  secure_zero(sid_hash, sizeof(sid_hash));
+  secure_zero(salt, sizeof(salt));
+  return 0;
+}
+
+void secure_zero(void* data, size_t length) {
+  if (data == nullptr || length == 0) return;
+  volatile uint8_t* p = static_cast<volatile uint8_t*>(data);
+  for (size_t i = 0; i < length; ++i) p[i] = 0;
+}
+
 }  // namespace nirq::ipc
