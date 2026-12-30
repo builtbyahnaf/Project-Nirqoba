@@ -1,0 +1,19 @@
+import crypto;
+import hash;
+import list;
+import result;
+
+int function main() {
+    let result.Result<list.List<uint8>, crypto.CryptoError> generated =
+        crypto.random_bytes(16);
+    switch (generated) {
+        case Result.Ok(list.List<uint8> bytes): {
+            let string_owned hex = hash.hex_encode(&bytes);
+            print(hex);
+        }
+        case Result.Err(crypto.CryptoError error): {
+            print(crypto.error_name(error));
+        }
+    }
+    return 0;
+}
