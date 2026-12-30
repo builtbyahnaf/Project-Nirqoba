@@ -65,6 +65,9 @@ if(WIN32)
     src/glob_windows.cpp
     src/process_windows.cpp
     src/isolation_common.cpp
+    src/ipc_protocol.cpp
+    src/ipc_runtime.cpp
+    src/ipc_transport_windows.cpp
     src/time.cpp
     src/unicode.cpp
     src/unicode_tables.inc
