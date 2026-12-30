@@ -145,11 +145,208 @@ public string_owned function error_name(CryptoError error) {
     };
 }
 
-ptr byte function list_data_ptr(borrow ptr list.List<uint8> data) {
-    if (data == nullptr || (*data).len <= 0) {
-        return nullptr;
+// Runtime call helpers. These pass borrowed list storage directly to the C ABI
+// without copying; nullable locals keep empty spans explicit as nullptr + 0.
+int32 function random_into(
+    borrow mut ptr list.List<uint8> out,
+    int length
+) {
+    return nrq_crypto_random_bytes(&(*out).items[0], length as int64);
+}
+
+int32 function hmac_sha256_into(
+    borrow ptr list.List<uint8> key,
+    borrow ptr list.List<uint8> data,
+    borrow mut ptr list.List<uint8> out
+) {
+    let int key_len = (*key).len;
+    let int data_len = (*data).len;
+    if (key_len > 0 && data_len > 0) {
+        return nrq_crypto_hmac_sha256(
+            &(*key).items[0], key_len as int64,
+            &(*data).items[0], data_len as int64,
+            &(*out).items[0]
+        );
     }
-    return &(*data).items[0];
+    if (key_len > 0) {
+        return nrq_crypto_hmac_sha256(
+            &(*key).items[0], key_len as int64,
+            nullptr, 0 as int64,
+            &(*out).items[0]
+        );
+    }
+    if (data_len > 0) {
+        return nrq_crypto_hmac_sha256(
+            nullptr, 0 as int64,
+            &(*data).items[0], data_len as int64,
+            &(*out).items[0]
+        );
+    }
+    return nrq_crypto_hmac_sha256(
+        nullptr, 0 as int64,
+        nullptr, 0 as int64,
+        &(*out).items[0]
+    );
+}
+
+int32 function hmac_sha512_into(
+    borrow ptr list.List<uint8> key,
+    borrow ptr list.List<uint8> data,
+    borrow mut ptr list.List<uint8> out
+) {
+    let int key_len = (*key).len;
+    let int data_len = (*data).len;
+    if (key_len > 0 && data_len > 0) {
+        return nrq_crypto_hmac_sha512(
+            &(*key).items[0], key_len as int64,
+            &(*data).items[0], data_len as int64,
+            &(*out).items[0]
+        );
+    }
+    if (key_len > 0) {
+        return nrq_crypto_hmac_sha512(
+            &(*key).items[0], key_len as int64,
+            nullptr, 0 as int64,
+            &(*out).items[0]
+        );
+    }
+    if (data_len > 0) {
+        return nrq_crypto_hmac_sha512(
+            nullptr, 0 as int64,
+            &(*data).items[0], data_len as int64,
+            &(*out).items[0]
+        );
+    }
+    return nrq_crypto_hmac_sha512(
+        nullptr, 0 as int64,
+        nullptr, 0 as int64,
+        &(*out).items[0]
+    );
+}
+
+int32 function hkdf_sha256_into(
+    borrow ptr list.List<uint8> salt,
+    borrow ptr list.List<uint8> ikm,
+    borrow ptr list.List<uint8> info,
+    borrow mut ptr list.List<uint8> out
+) {
+    let int salt_len = (*salt).len;
+    let int ikm_len = (*ikm).len;
+    let int info_len = (*info).len;
+    let int64 out_len = (*out).cap as int64;
+    if (salt_len > 0 && ikm_len > 0 && info_len > 0) {
+        return nrq_crypto_hkdf_sha256(&(*salt).items[0], salt_len as int64, &(*ikm).items[0], ikm_len as int64, &(*info).items[0], info_len as int64, &(*out).items[0], out_len);
+    }
+    if (salt_len > 0 && ikm_len > 0) {
+        return nrq_crypto_hkdf_sha256(&(*salt).items[0], salt_len as int64, &(*ikm).items[0], ikm_len as int64, nullptr, 0 as int64, &(*out).items[0], out_len);
+    }
+    if (salt_len > 0 && info_len > 0) {
+        return nrq_crypto_hkdf_sha256(&(*salt).items[0], salt_len as int64, nullptr, 0 as int64, &(*info).items[0], info_len as int64, &(*out).items[0], out_len);
+    }
+    if (ikm_len > 0 && info_len > 0) {
+        return nrq_crypto_hkdf_sha256(nullptr, 0 as int64, &(*ikm).items[0], ikm_len as int64, &(*info).items[0], info_len as int64, &(*out).items[0], out_len);
+    }
+    if (salt_len > 0) {
+        return nrq_crypto_hkdf_sha256(&(*salt).items[0], salt_len as int64, nullptr, 0 as int64, nullptr, 0 as int64, &(*out).items[0], out_len);
+    }
+    if (ikm_len > 0) {
+        return nrq_crypto_hkdf_sha256(nullptr, 0 as int64, &(*ikm).items[0], ikm_len as int64, nullptr, 0 as int64, &(*out).items[0], out_len);
+    }
+    if (info_len > 0) {
+        return nrq_crypto_hkdf_sha256(nullptr, 0 as int64, nullptr, 0 as int64, &(*info).items[0], info_len as int64, &(*out).items[0], out_len);
+    }
+    return nrq_crypto_hkdf_sha256(nullptr, 0 as int64, nullptr, 0 as int64, nullptr, 0 as int64, &(*out).items[0], out_len);
+}
+
+int32 function seal_into(
+    borrow ptr list.List<uint8> key,
+    borrow ptr list.List<uint8> nonce,
+    borrow ptr list.List<uint8> aad,
+    borrow ptr list.List<uint8> plain,
+    borrow mut ptr list.List<uint8> cipher,
+    borrow mut ptr list.List<uint8> tag
+) {
+    let int aad_len = (*aad).len;
+    let int plain_len = (*plain).len;
+    let int64 cipher_cap = (*cipher).cap as int64;
+    if (aad_len > 0 && plain_len > 0) {
+        return nrq_crypto_aead_aes256_gcm_seal(&(*key).items[0], &(*nonce).items[0], &(*aad).items[0], aad_len as int64, &(*plain).items[0], plain_len as int64, &(*cipher).items[0], cipher_cap, &(*tag).items[0]);
+    }
+    if (aad_len > 0) {
+        return nrq_crypto_aead_aes256_gcm_seal(&(*key).items[0], &(*nonce).items[0], &(*aad).items[0], aad_len as int64, nullptr, 0 as int64, nullptr, 0 as int64, &(*tag).items[0]);
+    }
+    if (plain_len > 0) {
+        return nrq_crypto_aead_aes256_gcm_seal(&(*key).items[0], &(*nonce).items[0], nullptr, 0 as int64, &(*plain).items[0], plain_len as int64, &(*cipher).items[0], cipher_cap, &(*tag).items[0]);
+    }
+    return nrq_crypto_aead_aes256_gcm_seal(&(*key).items[0], &(*nonce).items[0], nullptr, 0 as int64, nullptr, 0 as int64, nullptr, 0 as int64, &(*tag).items[0]);
+}
+
+int32 function open_into(
+    borrow ptr list.List<uint8> key,
+    borrow ptr list.List<uint8> nonce,
+    borrow ptr list.List<uint8> aad,
+    borrow ptr list.List<uint8> cipher,
+    borrow ptr list.List<uint8> tag,
+    borrow mut ptr list.List<uint8> plain,
+    borrow mut ptr int64 out_len
+) {
+    let int aad_len = (*aad).len;
+    let int cipher_len = (*cipher).len;
+    let int64 plain_cap = (*plain).cap as int64;
+    if (aad_len > 0 && cipher_len > 0) {
+        return nrq_crypto_aead_aes256_gcm_open(&(*key).items[0], &(*nonce).items[0], &(*aad).items[0], aad_len as int64, &(*cipher).items[0], cipher_len as int64, &(*tag).items[0], &(*plain).items[0], plain_cap, out_len);
+    }
+    if (aad_len > 0) {
+        return nrq_crypto_aead_aes256_gcm_open(&(*key).items[0], &(*nonce).items[0], &(*aad).items[0], aad_len as int64, nullptr, 0 as int64, &(*tag).items[0], nullptr, 0 as int64, out_len);
+    }
+    if (cipher_len > 0) {
+        return nrq_crypto_aead_aes256_gcm_open(&(*key).items[0], &(*nonce).items[0], nullptr, 0 as int64, &(*cipher).items[0], cipher_len as int64, &(*tag).items[0], &(*plain).items[0], plain_cap, out_len);
+    }
+    return nrq_crypto_aead_aes256_gcm_open(&(*key).items[0], &(*nonce).items[0], nullptr, 0 as int64, nullptr, 0 as int64, &(*tag).items[0], nullptr, 0 as int64, out_len);
+}
+
+int32 function constant_time_equal_into(
+    borrow ptr list.List<uint8> left,
+    borrow ptr list.List<uint8> right
+) {
+    if ((*left).len != (*right).len) {
+        return 0 as int32;
+    }
+    if ((*left).len == 0) {
+        return nrq_crypto_constant_time_equal(nullptr, 0 as int64, nullptr, 0 as int64);
+    }
+    return nrq_crypto_constant_time_equal(
+        &(*left).items[0],
+        (*left).len as int64,
+        &(*right).items[0],
+        (*right).len as int64
+    );
+}
+
+int32 function verify_rsa_pss_into(
+    borrow ptr list.List<uint8> spki_der,
+    borrow ptr list.List<uint8> data,
+    borrow ptr list.List<uint8> signature
+) {
+    let int data_len = (*data).len;
+    if (data_len > 0) {
+        return nrq_crypto_verify_rsa_pss_sha256(
+            &(*spki_der).items[0],
+            (*spki_der).len as int64,
+            &(*data).items[0],
+            data_len as int64,
+            &(*signature).items[0],
+            (*signature).len as int64
+        );
+    }
+    return nrq_crypto_verify_rsa_pss_sha256(
+        &(*spki_der).items[0],
+        (*spki_der).len as int64,
+        nullptr,
+        0 as int64,
+        &(*signature).items[0],
+        (*signature).len as int64
+    );
 }
 
 list.List<uint8> function empty_bytes() {
@@ -158,7 +355,7 @@ list.List<uint8> function empty_bytes() {
     return out;
 }
 
-// Provider identity: 1 = Windows CNG, 2 = OpenSSL. Returns 0 after failure.
+// Provider identity: 1 = Windows CNG, 2 = OpenSSL. Returns -1 after failure.
 public int function provider_id() {
     var int32 provider = 0 as int32;
     var uint32 caps = 0 as uint32;
@@ -168,7 +365,7 @@ public int function provider_id() {
         nullptr,
         &caps
     );
-    if (status != 0) {
+    if (status != (0 as int32)) {
         return -1;
     }
     return provider as int;
@@ -190,7 +387,7 @@ public int function provider_capabilities() {
         nullptr,
         &caps
     );
-    if (status != 0) {
+    if (status != (0 as int32)) {
         return 0;
     }
     return caps as int;
@@ -259,11 +456,8 @@ public result.Result<list.List<uint8>, CryptoError> function random_bytes(int le
     if (out.cap < length || out.items == nullptr) {
         return result.err(CryptoError.ConfigurationError);
     }
-    let int32 status = nrq_crypto_random_bytes(
-        &out.items[0],
-        length as int64
-    );
-    if (status != 0) {
+    let int32 status = random_into(&out, length);
+    if (status != (0 as int32)) {
         return result.err(error_from_status(status as int));
     }
     out.len = length;
@@ -292,7 +486,8 @@ public result.Result<uint64, CryptoError> function random_u64() {
             var uint64 value = 0 as uint64;
             var int i = 0;
             while (i < 8) {
-                value = value | (((bytes.items[i] as uint64) & 255) << ((i * 8) as uint64));
+                let uint8 current = list.list_get<uint8>(&bytes, i);
+                value = value | (((current as uint64) & (255 as uint64)) << ((i * 8) as uint64));
                 i = i + 1;
             }
             return result.ok(value);
@@ -319,14 +514,8 @@ public result.Result<list.List<uint8>, CryptoError> function hmac_sha256(
     if (out.cap < 32 || out.items == nullptr) {
         return result.err(CryptoError.ConfigurationError);
     }
-    let int32 status = nrq_crypto_hmac_sha256(
-        list_data_ptr(key),
-        (*key).len as int64,
-        list_data_ptr(data),
-        (*data).len as int64,
-        &out.items[0]
-    );
-    if (status != 0) {
+    let int32 status = hmac_sha256_into(key, data, &out);
+    if (status != (0 as int32)) {
         return result.err(error_from_status(status as int));
     }
     out.len = 32;
@@ -344,14 +533,8 @@ public result.Result<list.List<uint8>, CryptoError> function hmac_sha512(
     if (out.cap < 64 || out.items == nullptr) {
         return result.err(CryptoError.ConfigurationError);
     }
-    let int32 status = nrq_crypto_hmac_sha512(
-        list_data_ptr(key),
-        (*key).len as int64,
-        list_data_ptr(data),
-        (*data).len as int64,
-        &out.items[0]
-    );
-    if (status != 0) {
+    let int32 status = hmac_sha512_into(key, data, &out);
+    if (status != (0 as int32)) {
         return result.err(error_from_status(status as int));
     }
     out.len = 64;
@@ -372,17 +555,8 @@ public result.Result<list.List<uint8>, CryptoError> function hkdf_sha256(
     if (out.cap < output_length || out.items == nullptr) {
         return result.err(CryptoError.ConfigurationError);
     }
-    let int32 status = nrq_crypto_hkdf_sha256(
-        list_data_ptr(salt),
-        (*salt).len as int64,
-        list_data_ptr(ikm),
-        (*ikm).len as int64,
-        list_data_ptr(info),
-        (*info).len as int64,
-        &out.items[0],
-        output_length as int64
-    );
-    if (status != 0) {
+    let int32 status = hkdf_sha256_into(salt, ikm, info, &out);
+    if (status != (0 as int32)) {
         return result.err(error_from_status(status as int));
     }
     out.len = output_length;
@@ -419,18 +593,8 @@ public result.Result<Sealed, CryptoError> function aead_aes256_gcm_seal(
     if (plain_len > 0 && (cipher.cap < plain_len || cipher.items == nullptr)) {
         return result.err(CryptoError.ConfigurationError);
     }
-    let int32 status = nrq_crypto_aead_aes256_gcm_seal(
-        &(*key).items[0],
-        &(*nonce).items[0],
-        list_data_ptr(aad),
-        (*aad).len as int64,
-        list_data_ptr(plaintext),
-        plain_len as int64,
-        plain_len > 0 ? &cipher.items[0] : nullptr,
-        plain_len as int64,
-        &tag.items[0]
-    );
-    if (status != 0) {
+    let int32 status = seal_into(key, nonce, aad, plaintext, &cipher, &tag);
+    if (status != (0 as int32)) {
         return result.err(error_from_status(status as int));
     }
     cipher.len = plain_len;
@@ -461,22 +625,19 @@ public result.Result<list.List<uint8>, CryptoError> function aead_aes256_gcm_ope
         return result.err(CryptoError.ConfigurationError);
     }
     var int64 out_len = 0 as int64;
-    let int32 status = nrq_crypto_aead_aes256_gcm_open(
-        &(*key).items[0],
-        &(*nonce).items[0],
-        list_data_ptr(aad),
-        (*aad).len as int64,
-        list_data_ptr(ciphertext),
-        cipher_len as int64,
-        &(*tag).items[0],
-        cipher_len > 0 ? &plain.items[0] : nullptr,
-        cipher_len as int64,
+    let int32 status = open_into(
+        key,
+        nonce,
+        aad,
+        ciphertext,
+        tag,
+        &plain,
         &out_len
     );
-    if (status != 0) {
+    if (status != (0 as int32)) {
         return result.err(error_from_status(status as int));
     }
-    if (out_len < 0 || out_len > (cipher_len as int64)) {
+    if (out_len < (0 as int64) || out_len > (cipher_len as int64)) {
         return result.err(CryptoError.ProviderFailure);
     }
     plain.len = out_len as int;
@@ -493,12 +654,7 @@ public bool function constant_time_equal(
     if (left == nullptr || right == nullptr) {
         return false;
     }
-    let int32 equal = nrq_crypto_constant_time_equal(
-        list_data_ptr(left),
-        (*left).len as int64,
-        list_data_ptr(right),
-        (*right).len as int64
-    );
+    let int32 equal = constant_time_equal_into(left, right);
     return equal == (1 as int32);
 }
 
@@ -521,10 +677,10 @@ public result.Result<bool, CryptoError> function verify_certificate(
         roots_pem.length as int64,
         hostname
     );
-    if (status == 0) {
+    if (status == (0 as int32)) {
         return result.ok(true);
     }
-    if (status == 12) {
+    if (status == (12 as int32)) {
         return result.err(CryptoError.VerificationFailed);
     }
     return result.err(error_from_status(status as int));
@@ -539,18 +695,11 @@ public result.Result<bool, CryptoError> function verify_rsa_pss_sha256(
         (*spki_der).len == 0 || (*signature).len == 0) {
         return result.err(CryptoError.InvalidArgument);
     }
-    let int32 status = nrq_crypto_verify_rsa_pss_sha256(
-        list_data_ptr(spki_der),
-        (*spki_der).len as int64,
-        list_data_ptr(data),
-        (*data).len as int64,
-        list_data_ptr(signature),
-        (*signature).len as int64
-    );
-    if (status == 0) {
+    let int32 status = verify_rsa_pss_into(spki_der, data, signature);
+    if (status == (0 as int32)) {
         return result.ok(true);
     }
-    if (status == 12) {
+    if (status == (12 as int32)) {
         return result.err(CryptoError.VerificationFailed);
     }
     return result.err(error_from_status(status as int));
