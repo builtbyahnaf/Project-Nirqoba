@@ -356,6 +356,8 @@ add_library(nirqoba_supply_chain_kernel STATIC
   lib/SupplyChain/Lockfile.cpp
   lib/SupplyChain/RollbackState.cpp
   lib/SupplyChain/ArtifactManifest.cpp
+  lib/SupplyChain/EvidenceIO.cpp
+  lib/SupplyChain/AuditEmitter.cpp
 )
 target_include_directories(nirqoba_supply_chain_kernel PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
