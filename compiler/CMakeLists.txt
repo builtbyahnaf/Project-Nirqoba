@@ -344,6 +344,32 @@ set_target_properties(nirqoba-dep-check PROPERTIES
 )
 
 # ---------------------------------------------------------------------------
+# S6 Supply-chain metadata kernel (zero LLVM/MLIR/AI, links proof kernel only)
+# ---------------------------------------------------------------------------
+add_library(nirqoba_supply_chain_kernel STATIC
+  lib/SupplyChain/Canonical.cpp
+  lib/SupplyChain/Digest.cpp
+  lib/SupplyChain/BuildProvenance.cpp
+  lib/SupplyChain/Attestation.cpp
+  lib/SupplyChain/Signature.cpp
+  lib/SupplyChain/Policy.cpp
+  lib/SupplyChain/Lockfile.cpp
+  lib/SupplyChain/RollbackState.cpp
+  lib/SupplyChain/ArtifactManifest.cpp
+)
+target_include_directories(nirqoba_supply_chain_kernel PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+  "${CMAKE_SOURCE_DIR}/runtime/include"
+)
+target_link_libraries(nirqoba_supply_chain_kernel PUBLIC nirqoba_proof_kernel)
+set_property(TARGET nirqoba_supply_chain_kernel PROPERTY CXX_STANDARD 20)
+set_property(TARGET nirqoba_supply_chain_kernel PROPERTY CXX_STANDARD_REQUIRED ON)
+if(NOT WIN32)
+  set_property(TARGET nirqoba_supply_chain_kernel PROPERTY POSITION_INDEPENDENT_CODE ON)
+endif()
+nirqoba_set_target_warnings(nirqoba_supply_chain_kernel)
+
+# ---------------------------------------------------------------------------
 # Driver executable
 # ---------------------------------------------------------------------------
 
@@ -361,6 +387,7 @@ target_link_libraries(nirqoba
     nirqoba_compiler_lib
     nirqoba_dep_trust_kernel
     nirqoba_proof_kernel
+    nirqoba_supply_chain_kernel
     nirqoba_runtime
 )
 
