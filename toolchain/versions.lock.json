@@ -18,6 +18,17 @@
       "MSVC ABI with the dynamic Release CRT; a debug-CRT build cannot link against it."
     ]
   },
+  "llvm_linux": {
+    "version": "23.1.4",
+    "release_tag": "2026.10.28",
+    "asset": "llvm-mlir_llvmorg-23.1.4_x86_64-unknown-linux-gnu_noassert.tar.zst",
+    "url": "https://github.com/munich-quantum-software/portable-mlir-toolchain/releases/download/2026.10.28/llvm-mlir_llvmorg-23.1.4_x86_64-unknown-linux-gnu_noassert.tar.zst",
+    "sha256": "653baa5dceff51cb6df5116407bb8ca425885f8bf87995c9d7bd2a172bff8b13",
+    "bytes": 289170902,
+    "install_dir": "toolchain/llvm-23.1.4-linux",
+    "abi": "gnu",
+    "why": "Pinned Linux x86_64 LLVM/MLIR SDK used by the CI workflows; scripts/fetch_llvm_linux.sh verifies the archive size and SHA-256 before extraction."
+  },
   "cmake": { "minimum": "3.28", "pinned": "4.5.0", "note": "Local 4.5.0-rc2 is accepted if the minimum is met; bootstrap records the exact version used." },
   "ninja": { "minimum": "1.11" },
   "python": { "minimum": "3.10" },
