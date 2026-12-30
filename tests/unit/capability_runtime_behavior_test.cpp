@@ -915,6 +915,145 @@ TEST(CapabilityRuntimeTest, AuditCoversAttenuateDenyRevokeAndRelease) {
   nrq_audit_forget_keys();
 }
 
+TEST(CapabilityRuntimeTest, AuditDenialsAndReadFailuresAreAudited) {
+  TempDir tmp;
+  const std::string log = tmp.file(L"audit-denial.log");
+  const std::string anchor = tmp.file(L"audit-denial-anchor.json");
+  const std::string missing = tmp.file(L"missing-audit.log");
+  const std::string key =
+      "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff";
+  void* configure = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.configure", log.c_str(), -1, &configure),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), key.c_str(), nullptr,
+                                    nullptr, 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{0});
+
+  void* reader = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.read", log.c_str(), -1, &reader), int32_t{0});
+  void* wrong_reader = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.read", anchor.c_str(), -1, &wrong_reader),
+            int32_t{0});
+  void* missing_reader = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.read", missing.c_str(), -1, &missing_reader),
+            int32_t{0});
+  void* status_handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.status", "status", -1, &status_handle),
+            int32_t{0});
+  void* released = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.read", log.c_str(), -1, &released), int32_t{0});
+  ASSERT_EQ(nrq_cap_release(released), int32_t{0});
+  void* revoked = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.read", log.c_str(), -1, &revoked), int32_t{0});
+  ASSERT_EQ(nrq_cap_revoke(revoked), int32_t{0});
+
+  void* raw = nullptr;
+  size_t length = 0;
+  // Missing log read records an explicit operation failure.
+  ASSERT_EQ(nrq_cap_audit_read(missing_reader, missing.c_str(), &raw, &length),
+            int32_t{NRQ_AUDIT_ERR_STORAGE});
+  ASSERT_TRUE(raw == nullptr);
+  ASSERT_EQ(length, size_t{0});
+  // Wrong operation, wrong resource, released and revoked authorities deny.
+  ASSERT_EQ(nrq_cap_audit_read(configure, log.c_str(), &raw, &length),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  ASSERT_EQ(nrq_cap_audit_read(wrong_reader, log.c_str(), &raw, &length),
+            -NRQ_CAP_ERR_WRONG_RESOURCE);
+  ASSERT_EQ(nrq_cap_audit_read(released, log.c_str(), &raw, &length),
+            -NRQ_CAP_ERR_RELEASED);
+  ASSERT_EQ(nrq_cap_audit_read(revoked, log.c_str(), &raw, &length),
+            -NRQ_CAP_ERR_REVOKED);
+  ASSERT_EQ(nrq_cap_audit_status(reader, nullptr, nullptr, nullptr, nullptr,
+                                 nullptr, nullptr, nullptr),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  ASSERT_EQ(nrq_cap_audit_read(reader, log.c_str(), nullptr, &length),
+            -NRQ_CAP_ERR_INVALID);
+  ASSERT_EQ(nrq_cap_audit_read(reader, log.c_str(), &raw, nullptr),
+            -NRQ_CAP_ERR_INVALID);
+
+  ASSERT_EQ(nrq_cap_audit_read(reader, log.c_str(), &raw, &length), int32_t{0});
+  ASSERT_TRUE(raw != nullptr);
+  const std::string contents(static_cast<const char*>(raw), length);
+  nrq_fs_free_bytes(raw);
+  ASSERT_TRUE(contents.find("capability.operation_failed") != std::string::npos);
+  ASSERT_TRUE(contents.find("audit_read_failed") != std::string::npos);
+  ASSERT_TRUE(contents.find("wrong_operation") != std::string::npos);
+  ASSERT_TRUE(contents.find("wrong_resource") != std::string::npos);
+  ASSERT_TRUE(contents.find("released") != std::string::npos);
+  ASSERT_TRUE(contents.find("revoked") != std::string::npos);
+  ASSERT_TRUE(contents.find(missing) == std::string::npos);
+  ASSERT_TRUE(contents.find(anchor) == std::string::npos);
+  ASSERT_TRUE(contents.find(log) == std::string::npos);
+  ASSERT_TRUE(contents.find(key) == std::string::npos);
+
+  release_if_handle(released);
+  release_if_handle(revoked);
+  release_if_handle(status_handle);
+  release_if_handle(missing_reader);
+  release_if_handle(wrong_reader);
+  release_if_handle(reader);
+  release_if_handle(configure);
+  nrq_audit_shutdown();
+  nrq_audit_forget_keys();
+}
+
+TEST(CapabilityRuntimeTest, AuditOperationFailuresAndArgumentValidation) {
+  TempDir tmp;
+  const std::string log = tmp.file(L"audit-validation.log");
+  const std::string anchor = tmp.file(L"audit-validation-anchor.json");
+  const std::string key =
+      "22334455667788990011aabbccddeeff22334455667788990011aabbccddeeff";
+  void* configure = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.configure", log.c_str(), -1, &configure),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), key.c_str(), nullptr,
+                                    nullptr, 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{0});
+
+  // Invalid configure arguments fail explicitly and leave the active sink
+  // usable; the failure itself is recorded with a reason code only.
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), key.c_str(),
+                                    anchor.c_str(), nullptr, 0, 0,
+                                    NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{NRQ_AUDIT_ERR_INVALID});
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), key.c_str(), nullptr,
+                                    nullptr, -1, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{NRQ_AUDIT_ERR_INVALID});
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), key.c_str(), nullptr,
+                                    nullptr, 0, 0, 9, 0),
+            int32_t{NRQ_AUDIT_ERR_INVALID});
+  ASSERT_EQ(nrq_cap_audit_configure(configure, nullptr, key.c_str(), nullptr,
+                                    nullptr, 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            -NRQ_CAP_ERR_INVALID);
+  ASSERT_EQ(nrq_cap_audit_configure(nullptr, log.c_str(), key.c_str(), nullptr,
+                                    nullptr, 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            -NRQ_CAP_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_application("app.after_invalid_config", "info", "ok",
+                                       "app.emit", "/private/path", "c"),
+            NRQ_AUDIT_OK);
+
+  void* reader = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.read", log.c_str(), -1, &reader), int32_t{0});
+  void* raw = nullptr;
+  size_t length = 0;
+  ASSERT_EQ(nrq_cap_audit_read(reader, log.c_str(), &raw, &length), int32_t{0});
+  ASSERT_TRUE(raw != nullptr);
+  const std::string contents(static_cast<const char*>(raw), length);
+  nrq_fs_free_bytes(raw);
+  ASSERT_TRUE(contents.find("operation_failed") != std::string::npos);
+  ASSERT_TRUE(contents.find("audit_configure_failed") != std::string::npos);
+  ASSERT_TRUE(contents.find("app.after_invalid_config") != std::string::npos);
+  ASSERT_TRUE(contents.find("/private/path") == std::string::npos);
+  ASSERT_TRUE(contents.find(key) == std::string::npos);
+  NrqAuditVerification verification{};
+  ASSERT_EQ(nrq_audit_verify(&verification), NRQ_AUDIT_OK);
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  release_if_handle(reader);
+  release_if_handle(configure);
+  nrq_audit_shutdown();
+  nrq_audit_forget_keys();
+}
+
 TEST(CapabilityRuntimeTest, RequiredAuditFailureBlocksProtectedOperations) {
   TempDir tmp;
   const std::string log = tmp.file(L"required.log");
