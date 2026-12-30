@@ -622,6 +622,60 @@ TEST(CapabilityRuntimeTest,
   nrq_isolation_policy_free(policy);
 }
 
+
+TEST(CapabilityRuntimeTest,
+     ProcessRunIsolatedRevocationEmitsIsolationAuditEvent) {
+  TempDir tmp;
+  const std::string log = tmp.file(L"isolation-revoke.log");
+  const std::string key =
+      "0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210";
+  void* configure = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.configure", log.c_str(), -1, &configure),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), key.c_str(), nullptr,
+                                    nullptr, 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{0});
+
+  const std::string program = sleeper_program();
+  ASSERT_FALSE(program.empty());
+  void* policy = create_default_isolation_policy();
+  void* handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run.isolated", program.c_str(), -1, &handle),
+            int32_t{0});
+  int32_t exit_code = 0;
+  void* out = nullptr;
+  void* err = nullptr;
+  int32_t result = 0;
+  std::thread runner([&] {
+    result = nrq_cap_process_run_isolated(handle, program.c_str(), policy,
+                                          &exit_code, &out, &err);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  ASSERT_EQ(nrq_cap_revoke(handle), int32_t{0});
+  runner.join();
+  ASSERT_EQ(result, -NRQ_CAP_ERR_REVOKED);
+  ASSERT_EQ(out, nullptr);
+  ASSERT_EQ(err, nullptr);
+  release_if_handle(handle);
+
+  void* reader = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.read", log.c_str(), -1, &reader), int32_t{0});
+  void* raw = nullptr;
+  size_t length = 0;
+  ASSERT_EQ(nrq_cap_audit_read(reader, log.c_str(), &raw, &length), int32_t{0});
+  ASSERT_TRUE(raw != nullptr);
+  const std::string contents(static_cast<const char*>(raw), length);
+  nrq_fs_free_bytes(raw);
+  ASSERT_TRUE(contents.find("runtime.isolation_launch") != std::string::npos);
+  ASSERT_TRUE(contents.find("runtime.isolation_capability_revoked") !=
+              std::string::npos);
+  release_if_handle(reader);
+  release_if_handle(configure);
+  nrq_isolation_policy_free(policy);
+  nrq_audit_shutdown();
+  nrq_audit_forget_keys();
+}
+
 TEST(CapabilityRuntimeTest, ProcessRunIsolatedExpiryTerminatesRunningChild) {
   const std::string program = sleeper_program();
   ASSERT_FALSE(program.empty());
