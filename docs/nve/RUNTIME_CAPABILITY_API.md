@@ -146,6 +146,7 @@ runtime operation name to an arbitrary capability string in source.
 | `env.set` | `env.write` | `env.set_runtime(authority, name, value)` |
 | `env.remove` | `env.write` | `env.remove_runtime(authority, name)` |
 | `net.tcp_connect` | `net.connect` | `net.tcp_connect_runtime(authority, host, port, timeout_ms)` |
+| `tls.connect` | `net.connect` | `tls.TlsStream.connect_runtime(authority, host, port, config)` |
 | `process.run` | `process.exec` | `process.run_runtime(authority, program)` |
 
 Each mediated API passes the authority handle into the runtime call adjacent to
@@ -171,9 +172,14 @@ an enforcement boundary.
 - **Process mediation:** `process.run` binds the exact program path/name and
   passes it to the process runtime. Arguments, environment, working directory
   and inherited handles are not constrained by this grant.
-- **Network mediation:** `net.tcp_connect` binds the exact `host:port`
-  destination. Other destinations and listening/bind permissions are not
-  covered.
+- **Network mediation:** `net.tcp_connect` and the TLS client operation
+  `tls.connect` bind the exact `host:port` destination. A TLS authority is
+  consumed by the same verified TLS connect implementation used by
+  `TlsStream.connect`; verification is not weakened by runtime mediation.
+  Authority, binding, lease and revocation failures return
+  `TlsError.AuthorityDenied(code)` from `connect_runtime`, where `code` is the
+  negative runtime capability error below. Listening/bind permissions and
+  non-mediated network APIs are not covered.
 - **Environment mediation:** grants bind the exact variable name and read or
   write class. Process-wide environment mutation is not thread-synchronized by
   the capability layer beyond the guarded operation.
@@ -219,14 +225,18 @@ code must call the `capability` and mediated standard-library wrappers.
 
 ## 9. Platform qualification and limits
 
-- The runtime capability implementation is qualified on **Windows x86_64**
-  only. Non-Windows builds compile but `runtime_supported()` returns false and
-  explicit runtime operations fail closed with `-5`/`NRQ3073` in require mode.
+- The runtime capability implementation, including runtime-mediated TLS
+  connect, is qualified on **Windows x86_64** only. Non-Windows builds compile
+  but `runtime_supported()` returns false and explicit runtime operations fail
+  closed with `-5`/`NRQ3073` in require mode.
 - Runtime enforcement covers the reviewed operation catalog above only.
   Device/sensor/actuator access, cryptographic key/protected storage, FFI/native
   boundaries, filesystem variants outside the mediated read/write APIs,
   network servers/listening, process arguments/environment/working-directory
-  isolation and inherited handles are **not** mediated.
+  isolation and inherited handles are **not** mediated. Local cryptographic
+  primitives, CSPRNG calls and key handles are provider-backed operations and
+  do not require an S2 capability; a TLS connection that needs network
+  authority uses `tls.connect` as listed above.
 - Where in-process enforcement cannot constrain hostile native code, no
   isolation guarantee is provided. This layer is not a sandbox.
 - Static-only capability code and ordinary code get no runtime capability
