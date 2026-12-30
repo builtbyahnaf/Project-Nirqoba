@@ -244,6 +244,33 @@ TEST(IsolationTest, EnvironmentClearsByDefaultAndInheritsWhenRequested) {
 }
 
 
+
+TEST(IsolationTest, EnvironmentClearKeepsExplicitCommandOverrides) {
+#if defined(_WIN32)
+  const char* name = "NRQ_ISO_OVERRIDE_MARKER";
+  const char* parent_value = "PARENT_SECRET_12345";
+  const char* child_value = "CHILD_OVERRIDE_67890";
+  ASSERT_EQ(nrq_env_set(name, parent_value), int32_t{0});
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  void* command = create_shell(std::string("echo %") + name + "%");
+  ASSERT_EQ(nrq_process_command_set_env(command, name, child_value),
+            int32_t{0});
+  set_captured_stdio(command);
+  void* process = spawn_isolated_or_fail(command, policy);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  const std::string output = read_process_text(process, false);
+  ASSERT_TRUE(output.find(child_value) != std::string::npos);
+  ASSERT_TRUE(output.find(parent_value) == std::string::npos);
+  const NrqIsolationBoundaryInfo info = query_info(process);
+  ASSERT_NE(info.flags & NRQ_ISO_INFO_ENV_CLEARED, 0u);
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+  ASSERT_EQ(nrq_env_remove(name), int32_t{0});
+#endif
+}
+
 TEST(IsolationTest, OutputCapBoundsCaptureAndReportsTruncation) {
 #if defined(_WIN32)
   void* policy = nullptr;
