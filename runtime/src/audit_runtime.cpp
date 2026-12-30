@@ -1618,6 +1618,10 @@ int32_t nrq_audit_emit_compiler_event(const char* event, const char* outcome,
     }
     st.unconfigured_events = true;
     ++st.dropped_mandatory;
+    // A sink that was requested through the environment but failed to
+    // configure is a configured delivery failure, not an absent sink. Report
+    // the recorded failure so the compiler does not misread it as "no sink".
+    if (st.last_error != kNoError) return st.last_error;
     return NRQ_AUDIT_ERR_NOT_CONFIGURED;
   }
   Event probe;

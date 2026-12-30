@@ -151,6 +151,33 @@ int scenario_invalid_config() {
   return 0;
 }
 
+int scenario_compiler_ok() {
+  REQUIRE(nrq_audit_emit_compiler_event(
+              "compiler.lockfile_verified", "success", "lockfile_match",
+              "build", "app.exe", "nirqoba-build", 0) == NRQ_AUDIT_OK);
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_CONFIGURED) != 0);
+  REQUIRE(nrq_audit_shutdown() == NRQ_AUDIT_OK);
+  return 0;
+}
+
+int scenario_compiler_bad_sink() {
+  // The sink path exists but is a directory, so auto-configuration fails.
+  // A compiler event must surface that configured failure rather than
+  // reporting the sink as merely unconfigured.
+  const int32_t rc = nrq_audit_emit_compiler_event(
+      "compiler.lockfile_verified", "success", "lockfile_match", "build",
+      "app.exe", "nirqoba-build", 0);
+  REQUIRE(rc < 0);
+  REQUIRE(rc != NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  REQUIRE(status.last_error == rc);
+  return 0;
+}
+
 void set_env(const char* name, const char* value) {
   _putenv_s(name, value == nullptr ? "" : value);
 }
@@ -411,6 +438,32 @@ int run_parent(const std::string& exe) {
       }) != 0)
     return 1;
 
+  // 9. Compiler-origin events through the environment-configured sink keep
+  //    the compiler origin and contain no key material.
+  clear_audit_env();
+  const std::string compiler_log =
+      (std::filesystem::path(dir) / "compiler.log").string();
+  set_env("NIRQOBA_AUDIT_PATH", compiler_log.c_str());
+  set_env("NIRQOBA_AUDIT_KEY", kOldKeyHex);
+  rc = run_child(exe, "compiler_ok");
+  if (rc != 0) return finish("compiler_ok", rc);
+  log = read_text(compiler_log);
+  if (log.find("\"origin\":\"compiler\"") == std::string::npos ||
+      log.find("compiler.lockfile_verified") == std::string::npos ||
+      log.find(kOldKeyHex) != std::string::npos ||
+      log.find("app.exe") != std::string::npos) {
+    clean();
+    return 1;
+  }
+
+  // 10. A requested sink that fails to configure is reported to the compiler
+  //     as a configured failure, not as an absent sink.
+  clear_audit_env();
+  set_env("NIRQOBA_AUDIT_PATH", dir.c_str());
+  set_env("NIRQOBA_AUDIT_KEY", kOldKeyHex);
+  rc = run_child(exe, "compiler_bad_sink");
+  if (rc != 0) return finish("compiler_bad_sink", rc);
+
   clean();
   return 0;
 }
@@ -425,6 +478,8 @@ int run_scenario(const std::string& scenario) {
   if (scenario == "rotation") return scenario_rotation();
   if (scenario == "invalid_retention") return scenario_invalid_retention();
   if (scenario == "invalid_config") return scenario_invalid_config();
+  if (scenario == "compiler_ok") return scenario_compiler_ok();
+  if (scenario == "compiler_bad_sink") return scenario_compiler_bad_sink();
   return 3;
 }
 
