@@ -97,44 +97,64 @@ void compress_block(std::array<std::uint32_t, 8>& state, const unsigned char* bl
 
 } // namespace
 
-std::string sha256_hex(std::string_view input) {
-    std::array<std::uint32_t, 8> state = {
-        0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
-        0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
-    };
+Sha256::Sha256()
+    : state_{0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
+             0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u},
+      buffer_{} {}
 
-    const auto* data = reinterpret_cast<const unsigned char*>(input.data());
-    std::size_t remaining = input.size();
+void Sha256::compress(const unsigned char* block) {
+    compress_block(state_, block);
+}
+
+void Sha256::update(const void* data, std::size_t length) {
+    if (finalized_ || length == 0) return;
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    if (bytes == nullptr) return;
+    total_bytes_ += static_cast<std::uint64_t>(length);
     std::size_t offset = 0;
-
-    while (remaining >= 64) {
-        compress_block(state, data + offset);
+    if (buffer_len_ != 0) {
+        const std::size_t copy = length < (64 - buffer_len_) ? length : (64 - buffer_len_);
+        std::memcpy(buffer_.data() + buffer_len_, bytes, copy);
+        buffer_len_ += copy;
+        offset += copy;
+        if (buffer_len_ == 64) {
+            compress(buffer_.data());
+            buffer_len_ = 0;
+        }
+    }
+    while (offset + 64 <= length) {
+        compress(bytes + offset);
         offset += 64;
-        remaining -= 64;
     }
-
-    std::array<unsigned char, 64> tail{};
-    if (remaining > 0) {
-        std::memcpy(tail.data(), data + offset, remaining);
+    if (offset < length) {
+        const std::size_t rest = length - offset;
+        std::memcpy(buffer_.data(), bytes + offset, rest);
+        buffer_len_ = rest;
     }
-    tail[remaining] = 0x80u;
+}
 
-    if (remaining + 1 > 56) {
-        compress_block(state, tail.data());
-        tail.fill(0u);
+std::string Sha256::hex_digest() {
+    if (finalized_) return {};
+    finalized_ = true;
+    buffer_[buffer_len_] = 0x80u;
+    ++buffer_len_;
+    if (buffer_len_ > 56) {
+        while (buffer_len_ < 64) buffer_[buffer_len_++] = 0u;
+        compress(buffer_.data());
+        buffer_len_ = 0;
     }
-
-    const std::uint64_t bit_len = static_cast<std::uint64_t>(input.size()) * 8u;
+    while (buffer_len_ < 56) buffer_[buffer_len_++] = 0u;
+    const std::uint64_t bit_len = total_bytes_ * 8u;
     for (std::size_t i = 0; i < 8; ++i) {
-        tail[56 + i] = static_cast<unsigned char>((bit_len >> (56u - i * 8u)) & 0xffu);
+        buffer_[56 + i] = static_cast<unsigned char>((bit_len >> (56u - i * 8u)) & 0xffu);
     }
-    compress_block(state, tail.data());
+    compress(buffer_.data());
 
     static constexpr char kHexDigits[] = "0123456789abcdef";
     std::string out;
     out.resize(64);
     for (std::size_t i = 0; i < 8; ++i) {
-        const std::uint32_t word = state[i];
+        const std::uint32_t word = state_[i];
         out[i * 8 + 0] = kHexDigits[(word >> 28u) & 0x0fu];
         out[i * 8 + 1] = kHexDigits[(word >> 24u) & 0x0fu];
         out[i * 8 + 2] = kHexDigits[(word >> 20u) & 0x0fu];
@@ -145,6 +165,12 @@ std::string sha256_hex(std::string_view input) {
         out[i * 8 + 7] = kHexDigits[word & 0x0fu];
     }
     return out;
+}
+
+std::string sha256_hex(std::string_view input) {
+    Sha256 hasher;
+    hasher.update(input);
+    return hasher.hex_digest();
 }
 
 bool constant_time_equal(std::string_view a, std::string_view b) {
