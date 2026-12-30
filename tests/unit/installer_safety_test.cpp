@@ -5,6 +5,8 @@
 #include <windows.h>
 #include <winioctl.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -351,6 +353,140 @@ TEST(InstallerSafetyTest, RegistryPathManipulationAndErrorMoreDataSafety) {
   ASSERT_TRUE(nirq::installer::ReadRegistryStringValueChecked(
       notFound, {L"Path", L"PATH"}, matchedName, outType, outVal, found));
   ASSERT_FALSE(found);
+}
+
+TEST(InstallerSafetyTest, Sha256MatchesKnownVectors) {
+  using nirq::installer::ComputeSha256Hex;
+  using nirq::installer::Sha256Hasher;
+
+  ASSERT_TRUE(ComputeSha256Hex(nullptr, 0) ==
+              L"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+  const std::string abc = "abc";
+  ASSERT_TRUE(ComputeSha256Hex(reinterpret_cast<const BYTE*>(abc.data()),
+                               abc.size()) ==
+              L"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+  // A 56-byte input requires the two-block padding path.
+  const std::string twoBlock =
+      "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+  const std::wstring twoBlockDigest =
+      L"248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1";
+  ASSERT_TRUE(ComputeSha256Hex(
+                  reinterpret_cast<const BYTE*>(twoBlock.data()),
+                  twoBlock.size()) == twoBlockDigest);
+
+  // Streaming updates in small chunks must produce the same digest.
+  Sha256Hasher chunked;
+  std::size_t offset = 0;
+  std::size_t chunk = 1;
+  while (offset < twoBlock.size()) {
+    const std::size_t take = std::min(chunk, twoBlock.size() - offset);
+    chunked.Update(reinterpret_cast<const uint8_t*>(twoBlock.data()) + offset,
+                   take);
+    offset += take;
+    chunk = (chunk % 7) + 1;
+  }
+  uint8_t digest[32];
+  chunked.Final(digest);
+  static const wchar_t kHexDigits[] = L"0123456789abcdef";
+  std::wstring hex(64, L'0');
+  for (std::size_t i = 0; i < 32; ++i) {
+    hex[2 * i] = kHexDigits[digest[i] >> 4];
+    hex[2 * i + 1] = kHexDigits[digest[i] & 0x0f];
+  }
+  ASSERT_TRUE(hex == twoBlockDigest);
+}
+
+TEST(InstallerSafetyTest, ReleaseVersionParsingAndComparison) {
+  using nirq::installer::CompareReleaseVersions;
+  using nirq::installer::ParseReleaseVersion;
+  using nirq::installer::ParsedReleaseVersion;
+
+  ParsedReleaseVersion parsed;
+  ASSERT_TRUE(ParseReleaseVersion(L"1.262-beta", parsed));
+  ASSERT_EQ(parsed.major, 1u);
+  ASSERT_EQ(parsed.minor, 262u);
+  ASSERT_EQ(parsed.patch, 0u);
+  ASSERT_EQ(parsed.build, 0u);
+  ASSERT_TRUE(parsed.hasPrerelease);
+  ASSERT_TRUE(parsed.prerelease == L"beta");
+
+  ASSERT_TRUE(ParseReleaseVersion(L"1.014-beta", parsed));
+  ASSERT_EQ(parsed.minor, 14u);
+  ASSERT_TRUE(parsed.hasPrerelease);
+
+  ASSERT_TRUE(ParseReleaseVersion(L"2.0.1.3-rc.1", parsed));
+  ASSERT_EQ(parsed.major, 2u);
+  ASSERT_EQ(parsed.minor, 0u);
+  ASSERT_EQ(parsed.patch, 1u);
+  ASSERT_EQ(parsed.build, 3u);
+  ASSERT_TRUE(parsed.prerelease == L"rc.1");
+
+  ASSERT_TRUE(ParseReleaseVersion(L"1.262", parsed));
+  ASSERT_FALSE(parsed.hasPrerelease);
+
+  const wchar_t* invalidLabels[] = {
+      L"",
+      L"1",
+      L"1.2.3.4.5",
+      L"1.2-",
+      L"1.2- beta",
+      L"1.2-beta.",
+      L"1.2-b..eta",
+      L"1.2+meta",
+      L"1.2.3-x_y",
+      L"99999999999.1",
+      L"1.262.0.0.0",
+      L"v1.262",
+      L"1..262",
+      L"1.262-beta-gamma",
+  };
+  for (const wchar_t* label : invalidLabels) {
+    const bool accepted = ParseReleaseVersion(label, parsed);
+    ASSERT_FALSE(accepted);
+  }
+
+  int cmp = 0;
+  ASSERT_TRUE(CompareReleaseVersions(L"1.262-beta", L"1.155-beta", cmp));
+  ASSERT_EQ(cmp, 1);
+  ASSERT_TRUE(CompareReleaseVersions(L"1.014-beta", L"1.155-beta", cmp));
+  ASSERT_EQ(cmp, -1);
+  ASSERT_TRUE(CompareReleaseVersions(L"1.262", L"1.262-beta", cmp));
+  ASSERT_EQ(cmp, 1);
+  ASSERT_TRUE(CompareReleaseVersions(L"1.262-beta", L"1.262", cmp));
+  ASSERT_EQ(cmp, -1);
+  ASSERT_TRUE(CompareReleaseVersions(L"1.262", L"1.262.0.0", cmp));
+  ASSERT_EQ(cmp, 0);
+  ASSERT_TRUE(CompareReleaseVersions(L"1.262-alpha", L"1.262-beta", cmp));
+  ASSERT_EQ(cmp, -1);
+  ASSERT_TRUE(CompareReleaseVersions(L"2.0", L"1.999", cmp));
+  ASSERT_EQ(cmp, 1);
+  ASSERT_TRUE(CompareReleaseVersions(L"1.262-beta", L"1.262-beta", cmp));
+  ASSERT_EQ(cmp, 0);
+  ASSERT_FALSE(CompareReleaseVersions(L"1.262-beta", L"bad", cmp));
+}
+
+TEST(InstallerSafetyTest, InstallVersionPolicyBlocksDowngrades) {
+  using Decision = nirq::installer::InstallVersionDecision;
+  using nirq::installer::EvaluateInstallVersionPolicy;
+
+  ASSERT_TRUE(EvaluateInstallVersionPolicy(L"", L"1.262-beta") ==
+              Decision::kFreshInstall);
+  ASSERT_TRUE(EvaluateInstallVersionPolicy(L"", L"bad") ==
+              Decision::kInvalidCandidate);
+  ASSERT_TRUE(EvaluateInstallVersionPolicy(L"1.262-beta", L"1.300-beta") ==
+              Decision::kUpgrade);
+  ASSERT_TRUE(EvaluateInstallVersionPolicy(L"1.262-beta", L"1.262-beta") ==
+              Decision::kReinstall);
+  ASSERT_TRUE(EvaluateInstallVersionPolicy(L"1.300-beta", L"1.262-beta") ==
+              Decision::kDowngradeRejected);
+  ASSERT_TRUE(EvaluateInstallVersionPolicy(L"1.262", L"1.262-beta") ==
+              Decision::kDowngradeRejected);
+  ASSERT_TRUE(EvaluateInstallVersionPolicy(L"corrupt", L"1.262-beta") ==
+              Decision::kInvalidInstalled);
+  ASSERT_TRUE(EvaluateInstallVersionPolicy(L"1.262-beta", L"") ==
+              Decision::kInvalidCandidate);
 }
 
 }  // namespace
