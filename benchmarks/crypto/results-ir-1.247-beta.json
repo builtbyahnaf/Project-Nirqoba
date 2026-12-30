@@ -1,8 +1,8 @@
 {
   "name": "crypto-ir-and-machine-retention",
   "milestone": "NVE S4 cryptography and secure communication (1.247-beta)",
-  "generated_at_utc": "2026-12-30T14:14:38.347611+00:00",
-  "compiler_version": "Nirqoba version 1.242-beta\n\nCopyright (c) Muhammad Tahmid Ahnaf\n\nThis project is dual-licensed under both the MIT License and the Apache License, Version 2.0 with LLVM Exceptions.\n\nUsing LLVM/MLIR: version 23.1.4\nVariant target: x86_64-pc-windows-msvc",
+  "generated_at_utc": "2026-12-30T14:22:21.511373+00:00",
+  "compiler_version": "Nirqoba version 1.247-beta\n\nCopyright (c) Muhammad Tahmid Ahnaf\n\nThis project is dual-licensed under both the MIT License and the Apache License, Version 2.0 with LLVM Exceptions.\n\nUsing LLVM/MLIR: version 23.1.4\nVariant target: x86_64-pc-windows-msvc",
   "platform": "win32",
   "machine": "AMD64",
   "source": "generated program: key generate -> key HMAC -> key destroy -> post-destroy HMAC -> secure allocate/copy/zero/release",
