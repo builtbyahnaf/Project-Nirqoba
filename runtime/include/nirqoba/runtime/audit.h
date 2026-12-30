@@ -205,6 +205,14 @@ int32_t nrq_audit_checkpoint_info(NrqAuditCheckpointInfo* out);
 // New records continue the same global sequence and MAC chain.
 int32_t nrq_audit_rotate_log(void);
 
+// Scalar status summary for language bindings that do not mirror C structs.
+// All out pointers are optional. Returns NRQ_AUDIT_OK or NRQ_AUDIT_ERR_INVALID.
+int32_t nrq_audit_status_scalars(uint32_t* flags, uint64_t* records,
+                                 uint64_t* dropped_mandatory,
+                                 uint64_t* dropped_optional,
+                                 int32_t* last_error, uint64_t* anchor_seq,
+                                 uint32_t* rotation_count);
+
 // Fills the current status, including explicit counters for mandatory events
 // that could not be delivered because auditing was unconfigured, degraded, or
 // the sink rejected the write. A successful operation status never implies

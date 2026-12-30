@@ -44,4 +44,9 @@ void shutdown();
 int32_t read_log_file(const char* log_path, char** out_text, size_t* out_len);
 void free_read_buffer(void* pointer);
 
+// True when the emit failure must fail the calling protected operation: the
+// sink is configured in required mode and delivery failed. Unconfigured
+// auditing (where the event was not expected to persist) returns false.
+bool delivery_required_failure(int32_t emit_status);
+
 }  // namespace nirq::audit

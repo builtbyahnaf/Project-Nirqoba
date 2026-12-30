@@ -39,6 +39,7 @@ constexpr CatalogEntry kCatalog[] = {
     {"secret", "secret", "secret.secure_allocate_failure"},
     {"secret", "secret", "secret.secure_duplicate"},
     {"secret", "secret", "secret.secure_release"},
+    {"secret", "secret", "secret.secure_zero"},
     {"secret", "secret", "secret.copy"},
     {"secret", "secret", "secret.copy_rejected"},
     {"secret", "secret", "secret.declassify"},

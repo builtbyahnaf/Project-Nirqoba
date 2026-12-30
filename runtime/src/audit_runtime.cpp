@@ -1410,6 +1410,13 @@ void shutdown() {
   (void)nrq_audit_shutdown();
 }
 
+bool delivery_required_failure(int32_t emit_status) {
+  if (emit_status == NRQ_AUDIT_OK) return false;
+  AuditState& st = state();
+  std::lock_guard<std::mutex> lock(st.mutex);
+  return st.required;
+}
+
 int32_t read_log_file(const char* log_path, char** out_text, size_t* out_len) {
   if (out_text == nullptr || out_len == nullptr || log_path == nullptr ||
       log_path[0] == '\0') {
@@ -1704,6 +1711,24 @@ int32_t nrq_audit_rotate_log(void) {
   std::lock_guard<std::mutex> lock(st.mutex);
   if (!st.configured) return NRQ_AUDIT_ERR_NOT_CONFIGURED;
   return rotate_locked(st, true, true);
+}
+
+int32_t nrq_audit_status_scalars(uint32_t* flags, uint64_t* records,
+                                 uint64_t* dropped_mandatory,
+                                 uint64_t* dropped_optional,
+                                 int32_t* last_error, uint64_t* anchor_seq,
+                                 uint32_t* rotation_count) {
+  NrqAuditStatus full{};
+  const int32_t status = nrq_audit_status(&full);
+  if (status != NRQ_AUDIT_OK) return status;
+  if (flags != nullptr) *flags = full.flags;
+  if (records != nullptr) *records = full.records;
+  if (dropped_mandatory != nullptr) *dropped_mandatory = full.dropped_mandatory;
+  if (dropped_optional != nullptr) *dropped_optional = full.dropped_optional;
+  if (last_error != nullptr) *last_error = full.last_error;
+  if (anchor_seq != nullptr) *anchor_seq = full.anchor_seq;
+  if (rotation_count != nullptr) *rotation_count = full.rotation_count;
+  return NRQ_AUDIT_OK;
 }
 
 int32_t nrq_audit_status(NrqAuditStatus* out) {
