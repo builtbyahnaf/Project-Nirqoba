@@ -5,7 +5,9 @@
 // The audit runtime records evidence about security decisions made by other
 // components (runtime capabilities, S3 secret storage, S4 cryptography, NVE
 // runtime guard rejections, runtime lifecycle). Compiler catalog entries are
-// reserved and are not emitted by a compiler component in this milestone. It
+// emitted by the compiler through nrq_audit_emit_compiler_event with origin
+// "compiler" when an audit sink is configured; without a sink the call
+// reports NRQ_AUDIT_ERR_NOT_CONFIGURED and records no event. The audit runtime
 // is not a policy engine: it does not grant, deny, or alter those decisions.
 //
 // A configured sink writes canonical, versioned JSON Lines records. Each

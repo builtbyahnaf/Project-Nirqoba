@@ -60,6 +60,17 @@ constexpr CatalogEntry kCatalog[] = {
     {"compiler", "compiler", "compiler.security_policy_violation"},
     {"compiler", "compiler", "compiler.ffi_trust_failure"},
     {"compiler", "compiler", "compiler.dependency_trust_failure"},
+    {"compiler", "compiler", "compiler.provenance_recorded"},
+    {"compiler", "compiler", "compiler.attestation_verified"},
+    {"compiler", "compiler", "compiler.signature_verified"},
+    {"compiler", "compiler", "compiler.signature_verification_failure"},
+    {"compiler", "compiler", "compiler.lockfile_verified"},
+    {"compiler", "compiler", "compiler.lockfile_mismatch"},
+    {"compiler", "compiler", "compiler.rollback_rejected"},
+    {"compiler", "compiler", "compiler.artifact_verified"},
+    {"compiler", "compiler", "compiler.artifact_verification_failure"},
+    {"compiler", "compiler", "compiler.dependency_pin_failure"},
+    {"compiler", "compiler", "compiler.toolchain_identity_recorded"},
     {"runtime", "runtime", "audit.init"},
     {"runtime", "runtime", "audit.shutdown"},
     {"runtime", "runtime", "audit.recovery"},
@@ -424,7 +435,8 @@ bool validate_event(const Event& event, std::string* reason) {
     return fail("invalid_log_id");
   }
   if (!equals(event.origin.c_str(), "runtime") &&
-      !equals(event.origin.c_str(), "application")) {
+      !equals(event.origin.c_str(), "application") &&
+      !equals(event.origin.c_str(), "compiler")) {
     return fail("invalid_origin");
   }
   const char* expected_category = category_for_component(event.component.c_str());
@@ -455,6 +467,16 @@ bool validate_event(const Event& event, std::string* reason) {
     }
     if (!is_app_event(event.event.c_str())) return fail("invalid_event");
     if (event.authority.size() != 0) return fail("invalid_authority");
+  } else if (event.origin == "compiler") {
+    // Compiler-origin records are restricted to compiler catalog events and
+    // never carry a runtime authority field.
+    if (event.component != "compiler" || event.category != "compiler") {
+      return fail("invalid_origin");
+    }
+    if (event.authority.size() != 0) return fail("invalid_authority");
+    if (!catalog_allows("compiler", "compiler", event.event.c_str())) {
+      return fail("unknown_event");
+    }
   } else if (event.component == "application") {
     return fail("invalid_origin");
   }

@@ -82,9 +82,10 @@ bool valid_outcome(const char* outcome);
 // excluding quote, backslash and control characters, bounded in length.
 bool safe_text(const char* text, std::size_t max_len, bool allow_empty);
 
-// True when a complete event passes schema/catalog validation. `origin` must
-// be "runtime" or "application"; application events are restricted to the
-// application component/category and the "app." prefix.
+// True when a complete event passes schema/catalog validation. `origin` may
+// be "runtime", "application" or "compiler"; application events are
+// restricted to the application component/category and the "app." prefix, and
+// compiler-origin events to compiler catalog entries with no authority.
 bool validate_event(const Event& event, std::string* reason);
 
 // Canonical serialization of the event object only (no integrity envelope).
