@@ -1,8 +1,10 @@
 // runtime/src/audit_internal.h
 // Internal trusted-event bridge used by runtime components (capability, secret
-// storage, crypto, compiler, lifecycle). These functions are intentionally not
-// part of the public C ABI: application code cannot select the runtime origin,
-// reserved components, reserved categories or catalog event names.
+// storage, crypto, runtime lifecycle). The Compiler component is reserved for
+// catalog validation and has no emitter in this milestone. These functions are
+// intentionally not part of the public C ABI: application code cannot select
+// the runtime origin, reserved components, reserved categories or catalog
+// event names.
 #pragma once
 
 #include <cstdint>

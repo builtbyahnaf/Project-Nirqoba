@@ -6,8 +6,9 @@ import result;
 // Structured security auditing and tamper-evident records (NVE Phase S5).
 //
 // The audit runtime records evidence about security decisions made by other
-// components (capabilities, S3 secure memory, S4 cryptography, NVE enforcement,
-// runtime lifecycle). It is not a policy engine and never grants, denies or
+// components (capabilities, S3 secure memory, S4 cryptography, NVE runtime guard
+// enforcement, runtime lifecycle). Compiler catalog entries are reserved and
+// have no emitter in this milestone. It is not a policy engine and never grants, denies or
 // changes an operation decision.
 //
 // Configuration and log reading are runtime-mediated and require an S2

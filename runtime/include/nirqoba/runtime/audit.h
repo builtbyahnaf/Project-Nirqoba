@@ -4,8 +4,9 @@
 //
 // The audit runtime records evidence about security decisions made by other
 // components (runtime capabilities, S3 secret storage, S4 cryptography, NVE
-// compiler enforcement, runtime lifecycle). It is not a policy engine: it does
-// not grant, deny, or alter those decisions.
+// runtime guard rejections, runtime lifecycle). Compiler catalog entries are
+// reserved and are not emitted by a compiler component in this milestone. It
+// is not a policy engine: it does not grant, deny, or alter those decisions.
 //
 // A configured sink writes canonical, versioned JSON Lines records. Each
 // record is chained to the previous record with HMAC-SHA256 using a provider
