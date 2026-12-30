@@ -23,6 +23,16 @@ struct ProjectModule {
   std::filesystem::path file;
 };
 
+// A resolved path dependency with the metadata and content pin the graph
+// verified. `tree_sha256` is the deterministic digest of the dependency's
+// manifest plus its `src/` and `lib/` trees (see SupplyChain/Lockfile.h).
+struct ProjectDependency {
+  std::string name;
+  std::string version;
+  std::string tree_sha256;
+  std::filesystem::path root;
+};
+
 struct ProjectGraph {
   std::filesystem::path root;
   Manifest manifest;
@@ -38,6 +48,8 @@ struct ProjectGraph {
   // are also registered under dotted names (`package.module`), so
   // `import package.module as alias;` names one file directly.
   std::vector<ProjectModule> modules;
+  // Every loaded path dependency, once, with its actual version and digest.
+  std::vector<ProjectDependency> dependencies;
   // Every directory under the project's and its dependencies' `src/` trees. A
   // module in a subdirectory is reached by its own file name.
   std::vector<std::string> module_search_paths;
@@ -50,7 +62,9 @@ struct ProjectGraph {
 
 // Reads `<project_dir>/Nirqoba.toml`, every path dependency it names, and the
 // `src/` trees under all of them. Reports `NRQ5011` for an unusable manifest,
-// `NRQ5012` for a missing entry point and `NRQ5013` for a dependency cycle.
+// `NRQ5012` for a missing entry point, `NRQ5013` for a dependency cycle and
+// `NRQ3077` when a declared `version` or `sha256` pin does not match the
+// dependency or two paths pin the same dependency inconsistently.
 bool load_project_graph(const std::filesystem::path& project_dir,
                         ProjectGraph& out, DiagnosticEngine& diagnostics);
 

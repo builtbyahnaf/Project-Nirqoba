@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "nirqoba/Diagnostics/Diagnostic.h"
+#include "nirqoba/SupplyChain/Lockfile.h"
 
 namespace nirq {
 using namespace std;
@@ -229,10 +230,42 @@ class GraphLoader {
 
       // A diamond (`A -> B -> D` and `A -> C -> D`) reaches the same project
       // twice. Its modules, link flags and transitive dependencies are already
-      // in the graph after the first visit, so the second must skip it instead
-      // of registering the same module twice.
-      if (find(loaded_.begin(), loaded_.end(), dependency_root) != loaded_.end())
+      // in the graph after the first visit, so the second skips registering
+      // them again; its pin must still agree with the one recorded first.
+      if (const auto loaded = find_if(
+              loaded_.begin(), loaded_.end(),
+              [&](const LoadedDependency& entry) {
+                return entry.root == dependency_root;
+              });
+          loaded != loaded_.end()) {
+        if (loaded->record.name != dependency.name) {
+          diagnostics_.error(
+              diag::kDependencyPinViolation, SourceLocation{},
+              "dependency at '" + dependency_root.string() +
+                  "' is named both '" + loaded->record.name + "' and '" +
+                  dependency.name + "'; conflicting dependency names");
+          return false;
+        }
+        if (!dependency.version.empty() &&
+            dependency.version != loaded->record.version) {
+          diagnostics_.error(
+              diag::kDependencyPinViolation, SourceLocation{},
+              "dependency '" + dependency.name + "' is pinned to version '" +
+                  dependency.version + "' here but '" +
+                  loaded->record.version + "' on another path");
+          return false;
+        }
+        if (!dependency.sha256.empty() &&
+            dependency.sha256 != loaded->record.tree_sha256) {
+          diagnostics_.error(
+              diag::kDependencyPinViolation, SourceLocation{},
+              "dependency '" + dependency.name + "' is pinned to sha256 '" +
+                  dependency.sha256 + "' here but '" +
+                  loaded->record.tree_sha256 + "' on another path");
+          return false;
+        }
         continue;
+      }
 
       Manifest dependency_manifest;
       if (!load_manifest(dependency_root, dependency_manifest, diagnostics_))
@@ -259,9 +292,44 @@ class GraphLoader {
                 "'; the key in [dependencies] names the module");
         return false;
       }
+      // Enforce the declared dependency pins against the loaded project: the
+      // version must equal the dependency's own package version and any pin
+      // digest must equal the digest of its manifest plus source/library tree.
+      if (!dependency.version.empty() &&
+          dependency_manifest.version != dependency.version) {
+        diagnostics_.error(
+            diag::kDependencyPinViolation, SourceLocation{},
+            "dependency '" + dependency.name + "' is pinned to version '" +
+                dependency.version + "' but '" + dependency_root.string() +
+                "' declares version '" + dependency_manifest.version + "'");
+        return false;
+      }
+      std::string tree_sha256;
+      std::string digest_error;
+      if (!supplychain::compute_tree_digest(dependency_root, tree_sha256,
+                                            digest_error)) {
+        diagnostics_.error(
+            diag::kDependencyPinViolation, SourceLocation{},
+            "dependency '" + dependency.name +
+                "' could not be digest-verified: " + digest_error);
+        return false;
+      }
+      if (!dependency.sha256.empty() && dependency.sha256 != tree_sha256) {
+        diagnostics_.error(
+            diag::kDependencyPinViolation, SourceLocation{},
+            "dependency '" + dependency.name + "' is pinned to sha256 '" +
+                dependency.sha256 + "' but its manifest and source tree '" +
+                dependency_root.string() + "' digest to '" + tree_sha256 +
+                "'");
+        return false;
+      }
       graph_.modules.push_back(ProjectModule{published, library});
       add_submodule_mappings(published, library, graph_.modules);
-      loaded_.push_back(dependency_root);
+      graph_.dependencies.push_back(ProjectDependency{
+          dependency.name, dependency_manifest.version, tree_sha256,
+          dependency_root});
+      loaded_.push_back(LoadedDependency{dependency_root,
+                                         graph_.dependencies.back()});
       append_unique(graph_.link_libs, dependency_manifest.link_libs);
       append_unique(graph_.link_search_paths,
                     dependency_manifest.link_search_paths);
@@ -297,9 +365,14 @@ class GraphLoader {
     dst.insert(dst.end(), src.begin(), src.end());
   }
 
+  struct LoadedDependency {
+    fs::path root;
+    ProjectDependency record;
+  };
+
   DiagnosticEngine& diagnostics_;
   ProjectGraph& graph_;
-  vector<fs::path> loaded_;
+  vector<LoadedDependency> loaded_;
 };
 
 }  // namespace
