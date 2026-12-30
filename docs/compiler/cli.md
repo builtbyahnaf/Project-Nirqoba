@@ -11,6 +11,9 @@ nirqoba check [file.nrqba...] [options]
 nirqoba test  [options] [-- <args>...]
 nirqoba target [options]
 nirqoba new   <dir>
+nirqoba lock  [options]
+nirqoba sign  <payload> -o <signature> --key-file <key>
+nirqoba verify <artifact> [options]
 nirqoba version | --version
 nirqoba help [command] | -h | --help
 ```
@@ -267,12 +270,24 @@ Path imports support local aliases (`import "path/to/module" as alias;`) to disa
 
 Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`platform`, `list`, `hashmap`, `set`, `text_map`, `io`, `process`, `env`, `file`, `fs`, `path`, `glob`, `hash`, `compression`, `archive`, `json`, `tomlsupport`, `text_codec`, `net`, `tls`, `url`, `http`, `font`, `image`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). `platform` provides compile-time platform queries; `terminal` is guarded by `@cfg(capability("terminal"))` and is therefore empty where the capability is absent (see [platform.md](../runtime/platform.md)). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, `memory.*`, and the compile-time platform builtins (`target_os()`, `has_capability("...")`, and others) are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](../SYNTAX_GUIDELINES.md), [system-programming.md](../runtime/system-programming.md), [io.md](../stdlib/io.md), [serialization.md](../stdlib/serialization.md), [platform.md](../runtime/platform.md), [hashing.md](../stdlib/hashing.md), [compression.md](../stdlib/compression.md), [archive.md](../stdlib/archive.md), [networking.md](../stdlib/networking.md), [win32-api-reference.md](../reference/win32-api-reference.md), and [vulkan-reference.md](../reference/vulkan-reference.md) for the complete API references.
 
+### Supply Chain Commands and Evidence Options
+
+`nirqoba lock`, `nirqoba sign` and `nirqoba verify` manage lockfiles, HMAC
+signatures and evidence verification; `build` and `verify` accept
+`--provenance`, `--attestation`, `--signature`, `--key-file`, `--policy`,
+`--lockfile`, `--require-lockfile`, `--rollback-state`, `--product` and
+`--version`. Formats, trust boundaries, rollback limits and the full option
+reference are in [supply-chain-cli.md](supply-chain-cli.md) and
+[SUPPLY_CHAIN_DESIGN.md](../nve/SUPPLY_CHAIN_DESIGN.md). Supply-chain
+diagnostics are `NRQ3077` and `NRQ5017`-`NRQ5022`; failures exit `1` and usage
+errors exit `2` (`NRQ5002`).
+
 ### Exit Codes
 
 | Code | Meaning |
 |---|---|
 | `0` | Success |
-| `1` | Compilation or linking failure (diagnostics on stderr) |
+| `1` | Compilation, linking or supply-chain verification failure (diagnostics on stderr) |
 | `2` | Invalid command-line usage, including target/capability option errors (`NRQ5002`) and rejection of cross-target executable linking (`NRQ5015`) |
 | `3` | Input / file I/O error |
 | `4` | Environment / toolchain error |
