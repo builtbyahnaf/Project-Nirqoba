@@ -268,6 +268,19 @@ if(WIN32)
   )
   set_tests_properties(nirqoba_ipc_runtime_test PROPERTIES TIMEOUT 240)
 
+  add_executable(nirqoba_ipc_audit_required_test
+    unit/ipc_audit_required_test.cpp
+  )
+  set_property(TARGET nirqoba_ipc_audit_required_test PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_ipc_audit_required_test PROPERTY CXX_STANDARD_REQUIRED ON)
+  nirqoba_set_target_warnings(nirqoba_ipc_audit_required_test)
+  target_link_libraries(nirqoba_ipc_audit_required_test PRIVATE nirqoba_runtime_debug)
+  add_test(
+    NAME nirqoba_ipc_audit_required_test
+    COMMAND nirqoba_ipc_audit_required_test
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+  )
+  set_tests_properties(nirqoba_ipc_audit_required_test PROPERTIES TIMEOUT 60)
 endif()
 
 if(WIN32)
