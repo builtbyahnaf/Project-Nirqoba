@@ -118,6 +118,7 @@ add_executable(nirqoba_unit_tests
   unit/glob_test.cpp
   unit/process_test.cpp
   unit/isolation_test.cpp
+  unit/ipc_protocol_test.cpp
   unit/runtime_shutdown_test.cpp
   unit/input_lifecycle_test.cpp
   unit/input_terminal_test.cpp
@@ -232,6 +233,7 @@ if(WIN32)
     WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
   )
   set_tests_properties(nirqoba_capability_runtime_test PROPERTIES TIMEOUT 120)
+
 endif()
 
 if(WIN32)
