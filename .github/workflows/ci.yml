@@ -7,6 +7,9 @@ on:
     branches: [ "main" ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: windows-latest
@@ -14,6 +17,8 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
+      with:
+        persist-credentials: false
 
     - name: Set up Python
       uses: actions/setup-python@v5
@@ -35,6 +40,11 @@ jobs:
       shell: powershell
       run: |
         .\scripts\bootstrap.ps1
+
+    - name: Verify toolchain integrity
+      shell: powershell
+      run: |
+        .\scripts\verify_toolchain.ps1
 
     - name: Build Nirqoba (RelWithDebInfo)
       shell: powershell
@@ -153,6 +163,8 @@ jobs:
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
+      with:
+        persist-credentials: false
 
     - name: Set up Python
       uses: actions/setup-python@v5
@@ -176,21 +188,10 @@ jobs:
         path: toolchain/llvm-23.1.4-linux
         key: llvm-linux-23.1.4-2026.10.28-${{ hashFiles('toolchain/versions.lock.json') }}
 
-    - name: Download Linux LLVM/MLIR SDK
+    - name: Download and verify Linux LLVM/MLIR SDK
       if: steps.cache-llvm-linux.outputs.cache-hit != 'true'
       run: |
-        mkdir -p toolchain/downloads toolchain/llvm-23.1.4-linux
-        curl -fL --retry 3 \
-          "https://github.com/munich-quantum-software/portable-mlir-toolchain/releases/download/2026.10.28/llvm-mlir_llvmorg-23.1.4_x86_64-unknown-linux-gnu_noassert.tar.zst" \
-          -o toolchain/downloads/llvm-linux.tar.zst
-        zstd -d -f --long=31 toolchain/downloads/llvm-linux.tar.zst -o toolchain/downloads/llvm-linux.tar
-        mkdir -p toolchain/downloads/staging
-        tar -xf toolchain/downloads/llvm-linux.tar -C toolchain/downloads/staging
-        mlir_cfg=$(find toolchain/downloads/staging -name MLIRConfig.cmake -print -quit)
-        test -n "$mlir_cfg"
-        sdk_root=$(dirname "$(dirname "$(dirname "$(dirname "$mlir_cfg")")")")
-        cp -a "$sdk_root"/. toolchain/llvm-23.1.4-linux/
-        rm -rf toolchain/downloads
+        bash scripts/fetch_llvm_linux.sh
 
     - name: Configure and build Nirqoba (Linux RelWithDebInfo)
       run: |
