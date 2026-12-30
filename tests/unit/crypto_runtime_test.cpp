@@ -713,3 +713,217 @@ TEST(CryptoRuntimeTest, ConcurrentDestroyWaitsForInFlightOperations) {
             int32_t{NRQ_CRYPTO_ERR_KEY_DESTROYED});
   key.ptr = nullptr;
 }
+
+TEST(CryptoRuntimeTest, PrimitiveEdgeCasesAndBounds) {
+  // Null pointers with nonzero lengths are rejected; zero-length inputs are
+  // valid and match independent reference vectors.
+  uint8_t digest32[32];
+  uint8_t digest64[64];
+  ASSERT_EQ(nrq_crypto_hash_sha256(nullptr, 1, digest32),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_hash_sha256(nullptr, 0, digest32),
+            int32_t{NRQ_CRYPTO_OK});
+  ASSERT_EQ(to_hex(digest32, sizeof(digest32)),
+            std::string("e3b0c44298fc1c149afbf4c8996fb924"
+                        "27ae41e4649b934ca495991b7852b855"));
+  ASSERT_EQ(nrq_crypto_hash_sha512(nullptr, 0, digest64),
+            int32_t{NRQ_CRYPTO_OK});
+  ASSERT_EQ(to_hex(digest64, 8), std::string("cf83e1357eefb8bd"));
+
+  const uint8_t dummy = 0;
+  ASSERT_EQ(nrq_crypto_hmac_sha256(&dummy, 1, nullptr, 1, digest32),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_hmac_sha256(nullptr, 1, nullptr, 0, digest32),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_hmac_sha256(nullptr, 0, nullptr, 0, digest32),
+            int32_t{NRQ_CRYPTO_OK});
+  ASSERT_EQ(to_hex(digest32, sizeof(digest32)),
+            std::string("b613679a0814d9ec772f95d778c35fc5"
+                        "ff1697c493715653c6c712144292c5ad"));
+  ASSERT_EQ(nrq_crypto_hmac_sha512(nullptr, 0, nullptr, 0, digest64),
+            int32_t{NRQ_CRYPTO_OK});
+  ASSERT_EQ(to_hex(digest64, sizeof(digest64)),
+            std::string("b936cee86c9f87aa5d3c6f2e84cb5a42"
+                        "39a5fe50480a6ec66b70ab5b1f4ac673"
+                        "0c6c515421b327ec1d69402e53dfb49a"
+                        "d7381eb067b338fd7b0cb22247225d47"));
+
+  // RFC 5869 test case 3: zero-length salt and info, 42 bytes of output.
+  std::vector<uint8_t> ikm(22, 0x0b);
+  std::vector<uint8_t> okm(42);
+  ASSERT_EQ(nrq_crypto_hkdf_sha256(nullptr, 0, ikm.data(), ikm.size(),
+                                   nullptr, 0, okm.data(), okm.size()),
+            int32_t{NRQ_CRYPTO_OK});
+  ASSERT_EQ(to_hex(okm.data(), okm.size()),
+            std::string("8da4e775a563c18f715f802a063c5a31"
+                        "b8a11f5c5ee1879ec3454e5f3c738d2d"
+                        "9d201395faa4b61a96c8"));
+  // HKDF output is a prefix stream: a maximum-size request (8160 bytes)
+  // starts with the same 42 bytes and is bounded at 8160.
+  std::vector<uint8_t> max_okm(NRQ_CRYPTO_HKDF_SHA256_MAX_OUTPUT);
+  ASSERT_EQ(nrq_crypto_hkdf_sha256(nullptr, 0, ikm.data(), ikm.size(),
+                                   nullptr, 0, max_okm.data(), max_okm.size()),
+            int32_t{NRQ_CRYPTO_OK});
+  ASSERT_EQ(std::memcmp(max_okm.data(), okm.data(), okm.size()), 0);
+  ASSERT_EQ(nrq_crypto_hkdf_sha256(nullptr, 0, ikm.data(), ikm.size(),
+                                   nullptr, 0, max_okm.data(), 0),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_hkdf_sha256(nullptr, 0, ikm.data(), ikm.size(),
+                                   nullptr, 0, max_okm.data(),
+                                   max_okm.size() + 1),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+
+  // AEAD rejects short buffers, invalid lengths and tampered tags; failed
+  // open leaves the plaintext buffer untouched.
+  const uint8_t key[32] = {7};
+  const uint8_t nonce[12] = {9};
+  const uint8_t aad[3] = {1, 2, 3};
+  const uint8_t plain[5] = {4, 5, 6, 7, 8};
+  uint8_t cipher[5] = {};
+  uint8_t tag[16] = {};
+  ASSERT_EQ(nrq_crypto_aead_aes256_gcm_seal(key, nonce, aad, sizeof(aad),
+                                            plain, sizeof(plain), cipher, 4, tag),
+            int32_t{NRQ_CRYPTO_ERR_BUFFER});
+  ASSERT_EQ(nrq_crypto_aead_aes256_gcm_seal(key, nonce, aad, sizeof(aad),
+                                            plain, sizeof(plain), cipher,
+                                            sizeof(cipher), tag),
+            int32_t{NRQ_CRYPTO_OK});
+  uint8_t opened[5] = {0xAA, 0xAA, 0xAA, 0xAA, 0xAA};
+  size_t plain_len = 0;
+  ASSERT_EQ(nrq_crypto_aead_aes256_gcm_open(key, nonce, nullptr, 0, cipher,
+                                            sizeof(cipher), tag, opened,
+                                            sizeof(opened), &plain_len),
+            int32_t{NRQ_CRYPTO_ERR_AUTH});
+  for (uint8_t byte : opened) ASSERT_EQ(int{byte}, int{0xAA});
+  ASSERT_EQ(nrq_crypto_aead_aes256_gcm_open(key, nonce, aad, sizeof(aad),
+                                            cipher, sizeof(cipher), tag, opened,
+                                            4, &plain_len),
+            int32_t{NRQ_CRYPTO_ERR_BUFFER});
+  tag[0] ^= 1;
+  ASSERT_EQ(nrq_crypto_aead_aes256_gcm_open(key, nonce, aad, sizeof(aad),
+                                            cipher, sizeof(cipher), tag, opened,
+                                            sizeof(opened), &plain_len),
+            int32_t{NRQ_CRYPTO_ERR_AUTH});
+  for (uint8_t byte : opened) ASSERT_EQ(int{byte}, int{0xAA});
+
+  ASSERT_EQ(nrq_crypto_constant_time_equal(nullptr, 0, nullptr, 0),
+            int32_t{1});
+  const uint8_t one[1] = {1};
+  ASSERT_EQ(nrq_crypto_constant_time_equal(one, 1, nullptr, 0), int32_t{0});
+  const uint8_t two[2] = {1, 0};
+  ASSERT_EQ(nrq_crypto_constant_time_equal(one, 1, two, 2), int32_t{0});
+}
+
+TEST(CryptoRuntimeTest, KeyImportBoundsAndImmediateExpiry) {
+  uint8_t raw[129] = {};
+  void* key = nullptr;
+  const uint32_t exportable = NRQ_CRYPTO_KEY_FLAG_EXPORTABLE;
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_AES256_GCM, exportable, -1,
+                                  raw, 31, &key),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_TRUE(key == nullptr);
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_AES256_GCM, exportable, -1,
+                                  raw, 33, &key),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_AES256_GCM, exportable, -1,
+                                  nullptr, 32, &key),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_key_import(99, exportable, -1, raw, 32, &key),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_AES256_GCM, 0x100u, -1, raw,
+                                  32, &key),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_HMAC_SHA256, exportable, -1,
+                                  raw, 0, &key),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_HMAC_SHA256, exportable, -1,
+                                  raw, 65, &key),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_HMAC_SHA512, exportable, -1,
+                                  raw, 129, &key),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+
+  // An immediately-expired key cannot be used, exported or derived from.
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_HMAC_SHA256, exportable, 0,
+                                  raw, 32, &key),
+            int32_t{NRQ_CRYPTO_OK});
+  ScopedPtr expired;
+  expired.ptr = key;
+  ASSERT_EQ(nrq_crypto_key_status(expired.ptr),
+            int32_t{NRQ_CRYPTO_KEY_STATUS_EXPIRED});
+  uint8_t digest[32];
+  ASSERT_EQ(nrq_crypto_key_hmac_sha256(expired.ptr, raw, 1, digest),
+            int32_t{NRQ_CRYPTO_ERR_KEY_EXPIRED});
+  uint8_t out[32];
+  size_t out_len = 0;
+  ASSERT_EQ(nrq_crypto_key_export(expired.ptr, out, sizeof(out), &out_len),
+            int32_t{NRQ_CRYPTO_ERR_KEY_EXPIRED});
+  void* child = nullptr;
+  ASSERT_EQ(nrq_crypto_key_derive_hkdf(expired.ptr, nullptr, 0, nullptr, 0,
+                                       NRQ_CRYPTO_KEY_HMAC_SHA256, 0, -1,
+                                       &child),
+            int32_t{NRQ_CRYPTO_ERR_KEY_EXPIRED});
+  ASSERT_TRUE(child == nullptr);
+}
+
+TEST(CryptoRuntimeTest, VerificationRejectsMalformedAndWeakParameters) {
+  const std::vector<uint8_t> spki = from_hex(kRsaSpkiHex);
+  const std::vector<uint8_t> signature = from_hex(kRsaSignatureHex);
+  const char* message = "nirqoba-s4-signature-test";
+  const uint8_t* message_bytes =
+      reinterpret_cast<const uint8_t*>(message);
+  const size_t message_len = std::strlen(message);
+
+  ASSERT_EQ(nrq_crypto_verify_rsa_pss_sha256(nullptr, spki.size(),
+                                             message_bytes, message_len,
+                                             signature.data(),
+                                             signature.size()),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_verify_rsa_pss_sha256(spki.data(), spki.size(), nullptr,
+                                             message_len, signature.data(),
+                                             signature.size()),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_verify_rsa_pss_sha256(spki.data(), spki.size(),
+                                             message_bytes, message_len,
+                                             nullptr, 0),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_verify_rsa_pss_sha256(spki.data(), spki.size(),
+                                             message_bytes, message_len,
+                                             signature.data(),
+                                             signature.size() - 1),
+            int32_t{NRQ_CRYPTO_ERR_VERIFY});
+  ASSERT_EQ(nrq_crypto_verify_rsa_pss_sha256(spki.data(), spki.size(),
+                                             message_bytes, message_len,
+                                             signature.data(),
+                                             signature.size() + 1),
+            int32_t{NRQ_CRYPTO_ERR_VERIFY});
+
+  // RSA public keys below 2048 bits are rejected rather than accepted weakly.
+  const std::vector<uint8_t> weak_spki = from_hex(
+      "30819f300d06092a864886f70d010101050003818d0030818902818100"
+      "b027169100bef49efc05a5faf993cbe1bf63dc9ebec270bdccb8e6871f73"
+      "76403b2742728a988223d3a24ab7dbd19687a92d7ae6994fa7c8fa98b9"
+      "2ff04f0c1355feebe1bbc4d90a170fe00baf5444fb52e2315d699552a7"
+      "10fefd7b508eb8a45347a49965b41c1c0f22a14c6e0d677373227202d2"
+      "214430c11421911cb3c5470203010001");
+  ASSERT_EQ(nrq_crypto_verify_rsa_pss_sha256(weak_spki.data(),
+                                             weak_spki.size(), message_bytes,
+                                             message_len, signature.data(),
+                                             signature.size()),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+
+  // Malformed trust roots fail closed instead of falling back to system roots.
+  const std::string server = read_fixture("server.pem");
+  const std::string ca = read_fixture("test_ca.pem");
+  const char* garbage = "not a trust root";
+  ASSERT_EQ(nrq_crypto_verify_certificate(server.data(), server.size(),
+                                           garbage, std::strlen(garbage),
+                                           "localhost"),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_verify_certificate(server.data(), server.size(),
+                                           ca.data(), ca.size(), ""),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_verify_certificate(nullptr, 10, ca.data(), ca.size(),
+                                           "localhost"),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+}
