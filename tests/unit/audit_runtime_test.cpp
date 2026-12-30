@@ -1122,6 +1122,79 @@ TEST(AuditRuntimeTest, ReadOnlyLogFailsConfigureAndRecoversAfterRestore) {
 }
 #endif
 
+TEST(AuditRuntimeTest, ReconfigureValidationPreservesActiveSink) {
+  AuditDir dir("reconfigure_validation");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.before.invalid"), NRQ_AUDIT_OK);
+  const NrqAuditStatus before = status();
+  const auto key = key_bytes(1);
+  const auto anchor_key = key_bytes(101);
+  const std::string log = dir.log();
+  const std::string anchor = dir.anchor();
+
+  ASSERT_EQ(nrq_audit_configure(nullptr, key.data(), key.size(),
+                                anchor_key.data(), anchor_key.size(),
+                                anchor.c_str(), 0, 0, NRQ_AUDIT_SYNC_DURABLE,
+                                0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_configure("", key.data(), key.size(), anchor_key.data(),
+                                anchor_key.size(), anchor.c_str(), 0, 0,
+                                NRQ_AUDIT_SYNC_DURABLE, 0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_configure(log.c_str(), nullptr, key.size(),
+                                anchor_key.data(), anchor_key.size(),
+                                anchor.c_str(), 0, 0, NRQ_AUDIT_SYNC_DURABLE,
+                                0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_configure(log.c_str(), key.data(), 15, anchor_key.data(),
+                                anchor_key.size(), anchor.c_str(), 0, 0,
+                                NRQ_AUDIT_SYNC_DURABLE, 0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_configure(log.c_str(), key.data(), key.size(),
+                                anchor_key.data(), anchor_key.size(),
+                                anchor.c_str(), -1, 0, NRQ_AUDIT_SYNC_DURABLE,
+                                0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_configure(log.c_str(), key.data(), key.size(),
+                                anchor_key.data(), anchor_key.size(),
+                                anchor.c_str(), 0, -1, NRQ_AUDIT_SYNC_DURABLE,
+                                0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_configure(log.c_str(), key.data(), key.size(),
+                                anchor_key.data(), anchor_key.size(),
+                                anchor.c_str(), 0, 2, NRQ_AUDIT_SYNC_DURABLE,
+                                0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_configure(log.c_str(), key.data(), key.size(),
+                                anchor_key.data(), anchor_key.size(),
+                                anchor.c_str(), 0, 0, 7, 0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_configure(log.c_str(), key.data(), key.size(), nullptr,
+                                0, anchor.c_str(), 0, 0, NRQ_AUDIT_SYNC_DURABLE,
+                                0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_configure(log.c_str(), key.data(), key.size(),
+                                anchor_key.data(), 15, anchor.c_str(), 0, 0,
+                                NRQ_AUDIT_SYNC_DURABLE, 0),
+            NRQ_AUDIT_ERR_INVALID);
+
+  const NrqAuditStatus after = status();
+  ASSERT_TRUE((after.flags & NRQ_AUDIT_STATUS_CONFIGURED) != 0);
+  ASSERT_TRUE((after.flags & NRQ_AUDIT_STATUS_ANCHORED) != 0);
+  ASSERT_EQ(after.last_error, NRQ_AUDIT_OK);
+  ASSERT_EQ(after.records, before.records);
+  ASSERT_EQ(emit("app.after.invalid"), NRQ_AUDIT_OK);
+  const NrqAuditVerification verification = verify();
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  ASSERT_TRUE((verification.flags & NRQ_AUDIT_VERIFY_ANCHORED) != 0);
+  ASSERT_EQ(verification.records, before.records + 1u);
+  const std::string contents = read_text(log);
+  ASSERT_TRUE(contents.find("app.before.invalid") != std::string::npos);
+  ASSERT_TRUE(contents.find("app.after.invalid") != std::string::npos);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
 TEST(AuditRuntimeTest, ShutdownIsBestEffortWhenCheckpointCannotPersist) {
   AuditDir dir("shutdown_best_effort");
   ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
