@@ -1,0 +1,499 @@
+import crypto;
+import fs;
+import hash;
+import list;
+import result;
+import tls;
+import time;
+
+// S4 cryptographic workload benchmark. Inputs are deterministic; each workload
+// prints total elapsed microseconds, round count and total bytes processed as
+// alternating name/value lines. The runner computes ns/op and MiB/s and records
+// the host, compiler label and configuration in the results JSON.
+//
+// CSPRNG measurements include the std list allocation used to return bytes.
+// TLS measurements use the local verified test server (localhost:19443) and
+// require the runner to start tests/tools/networking/test_servers.py.
+
+void function emit(string name, int64 value) {
+    print(name);
+    print(value);
+}
+
+void function emit_workload(
+    string name,
+    int64 elapsed_us,
+    int64 rounds,
+    int64 bytes_total
+) {
+    emit(name + "_us", elapsed_us);
+    emit(name + "_rounds", rounds);
+    emit(name + "_bytes", bytes_total);
+}
+
+list.List<uint8> function make_pattern(int count) {
+    var list.List<uint8> data = list.list_new<uint8>(count > 0 ? count : 1);
+    var int i = 0;
+    while (i < count) {
+        list.list_push<uint8>(&data, (((i * 37 + 11) % 256)) as uint8);
+        i = i + 1;
+    }
+    return data;
+}
+
+int64 function measure_sha256(borrow ptr list.List<uint8> data, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let hash.HashDigest digest = hash.sha256(data);
+        checksum = checksum + (hash.digest_length(&digest) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_sha256_stream(
+    borrow ptr list.List<uint8> chunk,
+    int chunks,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        var hash.Sha256Context ctx = hash.Sha256Context.create();
+        var int i = 0;
+        while (i < chunks) {
+            ctx.update(chunk);
+            i = i + 1;
+        }
+        let hash.HashDigest digest = ctx.finalize();
+        checksum = checksum + (hash.digest_length(&digest) as int64);
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_hmac_sha256(
+    borrow ptr list.List<uint8> key,
+    borrow ptr list.List<uint8> data,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let result.Result<list.List<uint8>, crypto.CryptoError> mac =
+            crypto.hmac_sha256(key, data);
+        switch (mac) {
+            case Result.Ok(list.List<uint8> bytes): {
+                checksum = checksum + (bytes.len as int64);
+            }
+            case Result.Err(crypto.CryptoError error): { checksum = checksum - 1; }
+        }
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_hkdf(
+    borrow ptr list.List<uint8> salt,
+    borrow ptr list.List<uint8> ikm,
+    borrow ptr list.List<uint8> info,
+    int out_len,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let result.Result<list.List<uint8>, crypto.CryptoError> derived =
+            crypto.hkdf_sha256(salt, ikm, info, out_len);
+        switch (derived) {
+            case Result.Ok(list.List<uint8> bytes): {
+                checksum = checksum + (bytes.len as int64);
+            }
+            case Result.Err(crypto.CryptoError error): { checksum = checksum - 1; }
+        }
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_seal(
+    borrow ptr list.List<uint8> key,
+    borrow ptr list.List<uint8> nonce,
+    borrow ptr list.List<uint8> aad,
+    borrow ptr list.List<uint8> plain,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let result.Result<crypto.Sealed, crypto.CryptoError> sealed =
+            crypto.aead_aes256_gcm_seal(key, nonce, aad, plain);
+        switch (sealed) {
+            case Result.Ok(crypto.Sealed box): {
+                checksum = checksum + (box.ciphertext.len as int64) + (box.tag.len as int64);
+            }
+            case Result.Err(crypto.CryptoError error): { checksum = checksum - 1; }
+        }
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_open(
+    borrow ptr list.List<uint8> key,
+    borrow ptr list.List<uint8> nonce,
+    borrow ptr list.List<uint8> aad,
+    borrow ptr list.List<uint8> cipher,
+    borrow ptr list.List<uint8> tag,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let result.Result<list.List<uint8>, crypto.CryptoError> opened =
+            crypto.aead_aes256_gcm_open(key, nonce, aad, cipher, tag);
+        switch (opened) {
+            case Result.Ok(list.List<uint8> bytes): {
+                checksum = checksum + (bytes.len as int64);
+            }
+            case Result.Err(crypto.CryptoError error): { checksum = checksum - 1; }
+        }
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_random(int length, int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let result.Result<list.List<uint8>, crypto.CryptoError> drawn =
+            crypto.random_bytes(length);
+        switch (drawn) {
+            case Result.Ok(list.List<uint8> bytes): {
+                checksum = checksum + (bytes.len as int64);
+            }
+            case Result.Err(crypto.CryptoError error): { checksum = checksum - 1; }
+        }
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_key_hmac(
+    borrow ptr crypto.Key key,
+    borrow ptr list.List<uint8> data,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let result.Result<list.List<uint8>, crypto.CryptoError> mac =
+            key.hmac_sha256(data);
+        switch (mac) {
+            case Result.Ok(list.List<uint8> bytes): {
+                checksum = checksum + (bytes.len as int64);
+            }
+            case Result.Err(crypto.CryptoError error): { checksum = checksum - 1; }
+        }
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_key_seal(
+    borrow ptr crypto.Key key,
+    borrow ptr list.List<uint8> nonce,
+    borrow ptr list.List<uint8> aad,
+    borrow ptr list.List<uint8> plain,
+    int rounds
+) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let result.Result<crypto.Sealed, crypto.CryptoError> sealed =
+            key.aead_seal(nonce, aad, plain);
+        switch (sealed) {
+            case Result.Ok(crypto.Sealed box): {
+                checksum = checksum + (box.ciphertext.len as int64) + (box.tag.len as int64);
+            }
+            case Result.Err(crypto.CryptoError error): { checksum = checksum - 1; }
+        }
+        r = r + 1;
+    }
+    return checksum;
+}
+
+int64 function measure_key_generate_destroy(int rounds) {
+    var int64 checksum = 0 as int64;
+    var int r = 0;
+    while (r < rounds) {
+        let result.Result<crypto.Key, crypto.CryptoError> made =
+            crypto.Key.generate(crypto.key_algorithm_aes256_gcm(), false, -1);
+        switch (made) {
+            case Result.Ok(crypto.Key key): {
+                let result.Result<bool, crypto.CryptoError> destroyed = key.destroy();
+                switch (destroyed) {
+                    case Result.Ok(bool value): { checksum = checksum + 1; }
+                    case Result.Err(crypto.CryptoError error): { checksum = checksum - 1; }
+                }
+            }
+            case Result.Err(crypto.CryptoError error): { checksum = checksum - 1; }
+        }
+        r = r + 1;
+    }
+    return checksum;
+}
+
+bool function rsa_vector_check(
+    borrow ptr list.List<uint8> spki,
+    borrow ptr list.List<uint8> message,
+    borrow ptr list.List<uint8> signature,
+    int rounds
+) {
+    var int r = 0;
+    while (r < rounds) {
+        let result.Result<bool, crypto.CryptoError> verified =
+            crypto.verify_rsa_pss_sha256(spki, message, signature);
+        switch (verified) {
+            case Result.Ok(bool ok): { if (!ok) { return false; } }
+            case Result.Err(crypto.CryptoError error): { return false; }
+        }
+        r = r + 1;
+    }
+    return true;
+}
+
+int function main() {
+    let list.List<uint8> small = make_pattern(32);
+    let list.List<uint8> medium = make_pattern(65536);
+    let list.List<uint8> large = make_pattern(1048576);
+    let list.List<uint8> key32 = make_pattern(32);
+    let list.List<uint8> nonce = make_pattern(12);
+    let list.List<uint8> aad = make_pattern(16);
+
+    var int64 start = time.monotonic_us();
+    var int64 checksum = measure_sha256(&small, 20000);
+    emit_workload("hash_sha256_32b", time.monotonic_us() - start, 20000, 32 * 20000);
+
+    start = time.monotonic_us();
+    checksum = checksum + measure_sha256(&large, 20);
+    emit_workload("hash_sha256_1mib", time.monotonic_us() - start, 20, 1048576 * 20);
+
+    start = time.monotonic_us();
+    checksum = checksum + measure_sha256_stream(&medium, 16, 20);
+    emit_workload("hash_sha256_stream_64k_x16", time.monotonic_us() - start, 20, 1048576 * 20);
+
+    start = time.monotonic_us();
+    checksum = checksum + measure_hmac_sha256(&key32, &small, 20000);
+    emit_workload("hmac_sha256_32b", time.monotonic_us() - start, 20000, 32 * 20000);
+
+    start = time.monotonic_us();
+    checksum = checksum + measure_hmac_sha256(&key32, &medium, 200);
+    emit_workload("hmac_sha256_64k", time.monotonic_us() - start, 200, 65536 * 200);
+
+    start = time.monotonic_us();
+    checksum = checksum + measure_hkdf(&aad, &key32, &nonce, 32, 10000);
+    emit_workload("hkdf_sha256_32out", time.monotonic_us() - start, 10000, 32 * 10000);
+
+    start = time.monotonic_us();
+    checksum = checksum + measure_hkdf(&aad, &key32, &nonce, 4096, 500);
+    emit_workload("hkdf_sha256_4096out", time.monotonic_us() - start, 500, 4096 * 500);
+
+    start = time.monotonic_us();
+    checksum = checksum + measure_seal(&key32, &nonce, &aad, &small, 20000);
+    emit_workload("aead_seal_32b", time.monotonic_us() - start, 20000, 32 * 20000);
+
+    let result.Result<crypto.Sealed, crypto.CryptoError> sealed_small =
+        crypto.aead_aes256_gcm_seal(&key32, &nonce, &aad, &small);
+    switch (sealed_small) {
+        case Result.Ok(crypto.Sealed box): {
+            start = time.monotonic_us();
+            checksum = checksum + measure_open(&key32, &nonce, &aad, &box.ciphertext, &box.tag, 20000);
+            emit_workload("aead_open_32b", time.monotonic_us() - start, 20000, 32 * 20000);
+        }
+        case Result.Err(crypto.CryptoError error): { emit("aead_open_32b_error", 1); }
+    }
+
+    start = time.monotonic_us();
+    checksum = checksum + measure_seal(&key32, &nonce, &aad, &medium, 100);
+    emit_workload("aead_seal_64k", time.monotonic_us() - start, 100, 65536 * 100);
+
+    let result.Result<crypto.Sealed, crypto.CryptoError> sealed_medium =
+        crypto.aead_aes256_gcm_seal(&key32, &nonce, &aad, &medium);
+    switch (sealed_medium) {
+        case Result.Ok(crypto.Sealed box): {
+            start = time.monotonic_us();
+            checksum = checksum + measure_open(&key32, &nonce, &aad, &box.ciphertext, &box.tag, 100);
+            emit_workload("aead_open_64k", time.monotonic_us() - start, 100, 65536 * 100);
+        }
+        case Result.Err(crypto.CryptoError error): { emit("aead_open_64k_error", 1); }
+    }
+
+    start = time.monotonic_us();
+    checksum = checksum + measure_random(32, 5000);
+    emit_workload("csprng_32b", time.monotonic_us() - start, 5000, 32 * 5000);
+
+    start = time.monotonic_us();
+    checksum = checksum + measure_random(4096, 500);
+    emit_workload("csprng_4096b", time.monotonic_us() - start, 500, 4096 * 500);
+
+    let result.Result<crypto.Key, crypto.CryptoError> hmac_key =
+        crypto.Key.generate(crypto.key_algorithm_hmac_sha256(), false, -1);
+    switch (hmac_key) {
+        case Result.Ok(crypto.Key key): {
+            start = time.monotonic_us();
+            checksum = checksum + measure_key_hmac(&key, &small, 20000);
+            emit_workload("key_hmac_sha256_32b", time.monotonic_us() - start, 20000, 32 * 20000);
+        }
+        case Result.Err(crypto.CryptoError error): { emit("key_hmac_error", 1); }
+    }
+
+    let result.Result<crypto.Key, crypto.CryptoError> aead_key =
+        crypto.Key.generate(crypto.key_algorithm_aes256_gcm(), false, -1);
+    switch (aead_key) {
+        case Result.Ok(crypto.Key key): {
+            start = time.monotonic_us();
+            checksum = checksum + measure_key_seal(&key, &nonce, &aad, &small, 10000);
+            emit_workload("key_aead_seal_32b", time.monotonic_us() - start, 10000, 32 * 10000);
+        }
+        case Result.Err(crypto.CryptoError error): { emit("key_aead_error", 1); }
+    }
+
+    start = time.monotonic_us();
+    checksum = checksum + measure_key_generate_destroy(1000);
+    emit_workload("key_generate_destroy", time.monotonic_us() - start, 1000, 0);
+
+    // RSA-PSS verification vector (same official-style fixture as unit tests).
+    let result.Result<list.List<uint8>, int> spki_parse = hash.hex_decode(
+        "30820122300d06092a864886f70d01010105000382010f003082010a02820101008fab" +
+        "f9aec7a7cdf587cf9d7d34a6c07e95d9f1f78d27777c6f342dbd6698435c4661e1d0" +
+        "58f580d3eb19c88d8ffdea4f4c63504cdef3a9d9226843d991dd2061dc247694d60538" +
+        "846fd277705073f4000ec9c01f5cefff01799153ffb2b2a0eeda3ed981b243b158500" +
+        "88768f9c08cee99dc21059502ae5a020cf877499161461c5730284597c155939a9f27d" +
+        "b8259739188965c67c82d88f5e6f46721c98106b56706513ecffc69503aed1248c52bd" +
+        "444098cf1ec7884c23811ea1d246aceb0461f7e601a12fa552c053c5e5eab3c64db4e5" +
+        "39495239b89177de3e849a73f6e801fefc4de5f3595a0421aaa468eaa78269d4002596" +
+        "bb96e60f1fa4c00aeb8890203010001"
+    );
+    let result.Result<list.List<uint8>, int> sig_parse = hash.hex_decode(
+        "2e3934feea1898c29c95e8080d1544037c1b27dd86082dc8aa0e1a6ed1496c7ca222" +
+        "2f2ce1cf72e9e2d5f47ea7b3d5fa8f6b082e15b3f68a02a8dd0ad5732e6b4020b561" +
+        "45d5b13b44f127374268a25cfe83b2b2d875fa1e5d0a238a6ab6e8a379926f4dc6ff" +
+        "51d07a45c2b2168a9e85203bd60d65c1196d856e20ca157b2b9d8f8f919cca4fc340" +
+        "1ef1c732cc00158bb5a86b2d552d5abaa703c40c42557df2fdd01f113502d68afa6c" +
+        "b39f087e756e453da2915f0ea73b3759aed5a8339b9efdb0846e13e93b6a44084908" +
+        "6826309e5d1b47c189264a5ca8c6d35791a4c8004bd68543de46bd056086cfc908d6" +
+        "878926ebf0aedddb1774bc3188e4f976c367"
+    );
+    let result.Result<list.List<uint8>, int> msg_parse = hash.hex_decode(
+        "6e6972716f62612d73342d7369676e61747572652d74657374"
+    );
+    switch (spki_parse) {
+        case Result.Ok(list.List<uint8> spki): {
+            switch (sig_parse) {
+                case Result.Ok(list.List<uint8> signature): {
+                    switch (msg_parse) {
+                        case Result.Ok(list.List<uint8> message): {
+                            start = time.monotonic_us();
+                            let bool verified = rsa_vector_check(&spki, &message, &signature, 200);
+                            let int64 elapsed = time.monotonic_us() - start;
+                            if (verified) {
+                                emit_workload("rsa_pss_verify", elapsed, 200, 0);
+                            } else {
+                                emit("rsa_pss_verify_error", 1);
+                            }
+                        }
+                        case Result.Err(int code): { emit("rsa_parse_error", 1); }
+                    }
+                }
+                case Result.Err(int code): { emit("rsa_parse_error", 1); }
+            }
+        }
+        case Result.Err(int code): { emit("rsa_parse_error", 1); }
+    }
+
+    // TLS handshake and small verified request against the local test server.
+    let result.Result<string_owned, int> ca_read = fs.read_text(
+        "tests/integration/fixtures/networking/certs/test_ca.pem"
+    );
+    switch (ca_read) {
+        case Result.Ok(string_owned ca): {
+            let result.Result<tls.ClientConfig, tls.TlsError> made =
+                tls.custom_ca_config(ca);
+            switch (made) {
+                case Result.Ok(tls.ClientConfig config): {
+                    start = time.monotonic_us();
+                    var int handshakes = 0;
+                    var int r = 0;
+                    while (r < 20) {
+                        let result.Result<tls.TlsStream, tls.TlsError> connected =
+                            tls.TlsStream.connect("127.0.0.1", 19443, &config);
+                        switch (connected) {
+                            case Result.Ok(tls.TlsStream stream): {
+                                var tls.TlsStream s = stream;
+                                s.close();
+                                handshakes = handshakes + 1;
+                            }
+                            case Result.Err(tls.TlsError error): { }
+                        }
+                        r = r + 1;
+                    }
+                    let int64 elapsed = time.monotonic_us() - start;
+                    if (handshakes == 20) {
+                        emit_workload("tls_handshake", elapsed, 20, 0);
+                    } else {
+                        emit("tls_handshake_error", handshakes);
+                    }
+
+                    start = time.monotonic_us();
+                    var int requests = 0;
+                    r = 0;
+                    while (r < 10) {
+                        let result.Result<tls.TlsStream, tls.TlsError> connected =
+                            tls.TlsStream.connect("127.0.0.1", 19443, &config);
+                        switch (connected) {
+                            case Result.Ok(tls.TlsStream stream): {
+                                var tls.TlsStream s = stream;
+                                s.set_read_timeout(5000);
+                                s.set_write_timeout(5000);
+                                let result.Result<int, tls.TlsError> wrote = s.write_text(
+                                    "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                                );
+                                switch (wrote) {
+                                    case Result.Ok(int count): {
+                                        let result.Result<list.List<uint8>, tls.TlsError> read =
+                                            s.read(4096);
+                                        switch (read) {
+                                            case Result.Ok(list.List<uint8> bytes): {
+                                                checksum = checksum + (bytes.len as int64);
+                                            }
+                                            case Result.Err(tls.TlsError error): { }
+                                        }
+                                        requests = requests + 1;
+                                    }
+                                    case Result.Err(tls.TlsError error): { }
+                                }
+                                s.close();
+                            }
+                            case Result.Err(tls.TlsError error): { }
+                        }
+                        r = r + 1;
+                    }
+                    let int64 request_elapsed = time.monotonic_us() - start;
+                    if (requests == 10) {
+                        emit_workload("tls_small_request", request_elapsed, 10, 0);
+                    } else {
+                        emit("tls_request_error", requests);
+                    }
+                }
+                case Result.Err(tls.TlsError error): { emit("tls_config_error", 1); }
+            }
+        }
+        case Result.Err(int code): { emit("tls_ca_error", 1); }
+    }
+
+    emit("checksum", checksum);
+    return 0;
+}
