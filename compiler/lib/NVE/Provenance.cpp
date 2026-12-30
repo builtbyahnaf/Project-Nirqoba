@@ -839,6 +839,7 @@ const char* capability_for_runtime_operation(const std::string& operation) {
       {"env.set", "env.write"},
       {"env.remove", "env.write"},
       {"net.tcp_connect", "net.connect"},
+      {"tls.connect", "net.connect"},
       {"process.run", "process.exec"},
   };
   for (const auto& entry : kOperations) {
@@ -855,7 +856,8 @@ bool is_runtime_mediated_call(const std::string& name) {
       "fs.read_text_runtime",   "fs.write_text_runtime",
       "env.var_runtime",        "env.exists_runtime",
       "env.set_runtime",        "env.remove_runtime",
-      "net.tcp_connect_runtime", "process.run_runtime",
+      "net.tcp_connect_runtime", "tls.TlsStream_connect_runtime",
+      "tls.connect_runtime", "process.run_runtime",
   };
   for (const char* entry : kMediated) {
     if (name == entry) return true;
@@ -910,7 +912,8 @@ std::vector<std::string> capabilities_for_operation(const std::string& name) {
       "net.tcp_connect_runtime",
       "net.UdpSocket_send_to", "net.UdpSocket_send_text_to", "net.resolve",
       "net.resolve_family", "tls.connect", "tls.connect_with_config",
-      "tls.TlsStream_connect", "tls.TlsStream_connect_default", "http.get",
+      "tls.TlsStream_connect", "tls.TlsStream_connect_default",
+      "tls.TlsStream_connect_runtime", "tls.connect_runtime", "http.get",
       "http.post_text", "http.send", "http.Client_send", "http.open",
       "http.open_with_client", "http.HttpStream_open",
       "http.download_to_file", "http.upload_file"};
@@ -1393,6 +1396,13 @@ std::unordered_map<std::string, Contract> build_contracts() {
     Contract c = constant_contract();
     sink(c, 0, Context::NetworkDestination);
     sink(c, 1, Context::NetworkDestination);
+    add(name, c);
+  }
+  for (const char* name : {"tls.TlsStream_connect_runtime",
+                           "tls.connect_runtime"}) {
+    Contract c = constant_contract();
+    sink(c, 1, Context::NetworkDestination);
+    sink(c, 2, Context::NetworkDestination);
     add(name, c);
   }
   for (const char* name : {"tls.TlsStream_read",
@@ -3825,7 +3835,8 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
           std::string("capability.") + api + " names unknown runtime operation '" +
               operation +
               "'; expected one of fs.read_text, fs.write_text, env.var, "
-              "env.exists, env.set, env.remove, net.tcp_connect, process.run");
+              "env.exists, env.set, env.remove, net.tcp_connect, tls.connect, "
+              "process.run");
       return false;
     }
     capability = mapped;
