@@ -679,11 +679,18 @@ int32_t finish_reap_locked(Process* process) {
     if (process->isolated &&
         process->termination_reason.load(std::memory_order_acquire) ==
             NRQ_ISO_REASON_NONE) {
-        process->termination_reason.store(
-            process->wall_timed_out.load(std::memory_order_acquire)
-                ? NRQ_ISO_REASON_WALL_TIMEOUT
-                : NRQ_ISO_REASON_EXITED,
-            std::memory_order_release);
+        int32_t reason = NRQ_ISO_REASON_EXITED;
+        if (process->wall_timed_out.load(std::memory_order_acquire)) {
+            reason = NRQ_ISO_REASON_WALL_TIMEOUT;
+        } else if (process->max_cpu_time_ms > 0 &&
+                   (static_cast<uint32_t>(code) == 0xC0000044u)) {
+            // Windows terminates a job that exceeds its user-time limit with
+            // STATUS_QUOTA_EXCEEDED. Only classify this when a CPU limit was
+            // actually configured; a CPU-limit classification is otherwise
+            // misleading for unrelated quota failures.
+            reason = NRQ_ISO_REASON_CPU_LIMIT;
+        }
+        process->termination_reason.store(reason, std::memory_order_release);
     }
     // Terminate any still-running descendants and release the job. Closing a
     // job with KILL_ON_JOB_CLOSE also kills anything left in it, which closes
