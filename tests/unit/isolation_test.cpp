@@ -15,6 +15,7 @@
 #include <windows.h>
 #endif
 
+#include "nirqoba/runtime/env.h"
 #include "nirqoba/runtime/isolation.h"
 #include "nirqoba/runtime/process.h"
 
@@ -77,6 +78,19 @@ void* create_shell(const std::string& script) {
   return command;
 }
 #endif
+
+void set_captured_stdio(void* command) {
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 1, 1), int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 2, 1), int32_t{0});
+}
+
+void* spawn_isolated_or_fail(void* command, void* policy) {
+  void* process = nullptr;
+  const int32_t status = nrq_process_spawn_isolated(command, policy, &process);
+  ASSERT_EQ(status, int32_t{0});
+  ASSERT_NE(process, nullptr);
+  return process;
+}
 
 std::string read_process_text(void* process, bool stderr_stream) {
   void* raw = nullptr;
@@ -170,6 +184,50 @@ TEST(IsolationTest, PolicyDefaultsAndValidationRejectUnsafeShapes) {
   ASSERT_EQ(nrq_isolation_policy_create(nullptr), -NRQ_ISO_ERR_INVALID);
   nrq_isolation_policy_free(policy);
   nrq_isolation_policy_free(nullptr);
+}
+
+
+TEST(IsolationTest, EnvironmentClearsByDefaultAndInheritsWhenRequested) {
+#if defined(_WIN32)
+  const char* name = "NRQ_ISO_ISOLATION_MARKER";
+  const char* value = "marker_value_8472";
+  ASSERT_EQ(nrq_env_set(name, value), int32_t{0});
+
+  void* clear_policy = nullptr;
+  ASSERT_EQ(create_policy(&clear_policy), int32_t{0});
+  void* command = create_shell(std::string("set ") + name);
+  set_captured_stdio(command);
+  void* process = spawn_isolated_or_fail(command, clear_policy);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  const std::string cleared_output = read_process_text(process, false);
+  ASSERT_TRUE(cleared_output.find(value) == std::string::npos);
+  const NrqIsolationBoundaryInfo cleared_info = query_info(process);
+  ASSERT_NE(cleared_info.flags & NRQ_ISO_INFO_ISOLATED, 0u);
+  ASSERT_NE(cleared_info.flags & NRQ_ISO_INFO_ENV_CLEARED, 0u);
+  ASSERT_EQ(cleared_info.termination_reason, NRQ_ISO_REASON_EXITED);
+  ASSERT_EQ(cleared_info.running, int32_t{0});
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(clear_policy);
+
+  void* inherit_policy = nullptr;
+  ASSERT_EQ(create_policy(&inherit_policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_set_environment(inherit_policy,
+                                                 NRQ_ISO_ENV_INHERIT),
+            int32_t{0});
+  command = create_shell(std::string("set ") + name);
+  set_captured_stdio(command);
+  process = spawn_isolated_or_fail(command, inherit_policy);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  const std::string inherited_output = read_process_text(process, false);
+  ASSERT_TRUE(inherited_output.find(value) != std::string::npos);
+  const NrqIsolationBoundaryInfo inherited_info = query_info(process);
+  ASSERT_EQ(inherited_info.flags & NRQ_ISO_INFO_ENV_CLEARED, 0u);
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(inherit_policy);
+  ASSERT_EQ(nrq_env_remove(name), int32_t{0});
+#endif
 }
 
 TEST(IsolationTest, NetworkDenyFailsClosedBeforeLaunch) {
