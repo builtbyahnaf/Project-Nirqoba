@@ -41,8 +41,24 @@ double median(std::vector<double> values) {
   return (values[n / 2 - 1] + values[n / 2]) / 2.0;
 }
 
+// Nearest-rank sample percentile. The result is the observed sample latency at
+// the requested percentile, not an interpolated estimate.
+double percentile(std::vector<double> values, int percent) {
+  std::sort(values.begin(), values.end());
+  const std::size_t n = values.size();
+  if (n == 0) return 0.0;
+  if (percent <= 0) return values.front();
+  if (percent >= 100) return values.back();
+  const std::size_t rank =
+      (static_cast<std::size_t>(percent) * n + 99u) / 100u;
+  const std::size_t index = rank <= 1 ? 0 : rank - 1;
+  return values[std::min(index, n - 1)];
+}
+
 struct BatchTiming {
   double median_ms = 0.0;
+  double p95_ms = 0.0;
+  double p99_ms = 0.0;
   double ns_per_event = 0.0;
   double events_per_second = 0.0;
 };
@@ -59,6 +75,8 @@ BatchTiming measure_batches(Fn batch, std::size_t events_per_batch, int runs) {
   }
   BatchTiming out;
   out.median_ms = median(samples);
+  out.p95_ms = percentile(samples, 95);
+  out.p99_ms = percentile(samples, 99);
   out.ns_per_event =
       events_per_batch == 0 ? 0.0
                             : (out.median_ms * 1e6) /
@@ -157,7 +175,7 @@ int main() {
           if (!trusted_emit()) ++unconfigured_failures;
         }
       },
-      kUnconfigured, 5);
+      kUnconfigured, 20);
   NrqAuditStatus unconfigured_status{};
   nrq_audit_status(&unconfigured_status);
 
@@ -174,7 +192,7 @@ int main() {
           if (!app_emit(i)) std::abort();
         }
       },
-      kNonDurable, 3);
+      kNonDurable, 20);
   nrq_audit_shutdown();
 
   Config durable_cfg = base;
@@ -188,7 +206,7 @@ int main() {
           if (!app_emit(i)) std::abort();
         }
       },
-      kDurable, 3);
+      kDurable, 10);
   nrq_audit_shutdown();
   nrq_audit_forget_keys();
 
@@ -203,7 +221,7 @@ int main() {
   }
   std::vector<double> verify_samples;
   uint64_t verified_records = 0;
-  for (int run = 0; run < 5; ++run) {
+  for (int run = 0; run < 20; ++run) {
     const Clock::time_point start = Clock::now();
     NrqAuditVerification verification{};
     const int32_t status = nrq_audit_verify(&verification);
@@ -213,6 +231,8 @@ int main() {
     verify_samples.push_back(elapsed_ms(start, end));
   }
   const double verify_median_ms = median(verify_samples);
+  const double verify_p95_ms = percentile(verify_samples, 95);
+  const double verify_p99_ms = percentile(verify_samples, 99);
 
   // 4. Storage growth on the same non-durable chain.
   const std::uintmax_t verify_size = file_size(verify_cfg.log);
@@ -241,7 +261,7 @@ int main() {
   constexpr int kThreads = 4;
   constexpr std::size_t kPerThread = 500;
   std::vector<double> concurrent_samples;
-  for (int run = 0; run < 3; ++run) {
+  for (int run = 0; run < 20; ++run) {
     std::atomic<std::size_t> failures{0};
     const Clock::time_point start = Clock::now();
     std::vector<std::thread> workers;
@@ -258,6 +278,8 @@ int main() {
     concurrent_samples.push_back(elapsed_ms(start, end));
   }
   const double concurrent_ms = median(concurrent_samples);
+  const double concurrent_p95_ms = percentile(concurrent_samples, 95);
+  const double concurrent_p99_ms = percentile(concurrent_samples, 99);
   const std::size_t concurrent_events = kThreads * kPerThread;
   const double concurrent_per_second =
       concurrent_ms <= 0.0 ? 0.0 : concurrent_events / (concurrent_ms / 1000.0);
@@ -273,17 +295,19 @@ int main() {
     if (!app_emit(i)) return 1;
   }
   std::vector<double> checkpoint_samples;
-  for (int run = 0; run < 10; ++run) {
+  for (int run = 0; run < 20; ++run) {
     const Clock::time_point start = Clock::now();
     if (nrq_audit_checkpoint() != NRQ_AUDIT_OK) return 1;
     const Clock::time_point end = Clock::now();
     checkpoint_samples.push_back(elapsed_ms(start, end));
   }
   const double checkpoint_median_ms = median(checkpoint_samples);
+  const double checkpoint_p95_ms = percentile(checkpoint_samples, 95);
+  const double checkpoint_p99_ms = percentile(checkpoint_samples, 99);
 
   std::vector<double> export_samples;
   const std::string exported = dir.file("export.json");
-  for (int run = 0; run < 10; ++run) {
+  for (int run = 0; run < 20; ++run) {
     const Clock::time_point start = Clock::now();
     if (nrq_audit_export_checkpoint(exported.c_str()) != NRQ_AUDIT_OK) {
       return 1;
@@ -299,34 +323,48 @@ int main() {
     export_samples.push_back(elapsed_ms(start, end));
   }
   const double export_verify_median_ms = median(export_samples);
+  const double export_verify_p95_ms = percentile(export_samples, 95);
+  const double export_verify_p99_ms = percentile(export_samples, 99);
   nrq_audit_shutdown();
   nrq_audit_forget_keys();
 
   std::printf("{\n");
   std::printf("  \"milestone\": \"1.254-beta\",\n");
   std::printf("  \"platform\": \"Windows x64 RelWithDebInfo\",\n");
+  std::printf("  \"percentiles\": \"nearest-rank over batch samples\",\n");
   std::printf("  \"unconfigured_trusted_emit\": {\"events\": %zu, "
-              "\"median_ms\": %.3f, \"ns_per_event\": %.1f, "
+              "\"samples\": 20, \"median_ms\": %.3f, "
+              "\"p95_ms\": %.3f, \"p99_ms\": %.3f, "
+              "\"ns_per_event\": %.1f, "
               "\"failures\": %zu, \"dropped_mandatory\": %llu},\n",
-              kUnconfigured, unconfigured.median_ms,
-              unconfigured.ns_per_event, unconfigured_failures,
+              kUnconfigured, unconfigured.median_ms, unconfigured.p95_ms,
+              unconfigured.p99_ms, unconfigured.ns_per_event,
+              unconfigured_failures,
               static_cast<unsigned long long>(
                   unconfigured_status.dropped_mandatory));
   std::printf("  \"generation_sync_none\": {\"events\": %zu, "
-              "\"median_ms\": %.3f, \"ns_per_event\": %.1f, "
+              "\"samples\": 20, \"median_ms\": %.3f, "
+              "\"p95_ms\": %.3f, \"p99_ms\": %.3f, "
+              "\"ns_per_event\": %.1f, "
               "\"events_per_second\": %.1f},\n",
-              kNonDurable, generation.median_ms, generation.ns_per_event,
+              kNonDurable, generation.median_ms, generation.p95_ms,
+              generation.p99_ms, generation.ns_per_event,
               generation.events_per_second);
   std::printf("  \"persistence_sync_durable\": {\"events\": %zu, "
-              "\"median_ms\": %.3f, \"ns_per_event\": %.1f, "
+              "\"samples\": 10, \"median_ms\": %.3f, "
+              "\"p95_ms\": %.3f, \"p99_ms\": %.3f, "
+              "\"ns_per_event\": %.1f, "
               "\"events_per_second\": %.1f},\n",
-              kDurable, persistence.median_ms, persistence.ns_per_event,
+              kDurable, persistence.median_ms, persistence.p95_ms,
+              persistence.p99_ms, persistence.ns_per_event,
               persistence.events_per_second);
   std::printf("  \"verification\": {\"records\": %llu, "
-              "\"median_ms\": %.3f, \"ns_per_record\": %.1f, "
+              "\"samples\": 20, \"median_ms\": %.3f, "
+              "\"p95_ms\": %.3f, \"p99_ms\": %.3f, "
+              "\"ns_per_record\": %.1f, "
               "\"records_per_second\": %.1f},\n",
               static_cast<unsigned long long>(verified_records),
-              verify_median_ms,
+              verify_median_ms, verify_p95_ms, verify_p99_ms,
               verified_records == 0
                   ? 0.0
                   : verify_median_ms * 1e6 / verified_records,
@@ -343,14 +381,20 @@ int main() {
               static_cast<unsigned long long>(growth_before),
               bytes_per_record);
   std::printf("  \"concurrency\": {\"threads\": %d, \"events\": %zu, "
-              "\"median_ms\": %.3f, \"events_per_second\": %.1f},\n",
+              "\"samples\": 20, \"median_ms\": %.3f, "
+              "\"p95_ms\": %.3f, \"p99_ms\": %.3f, "
+              "\"events_per_second\": %.1f},\n",
               kThreads, concurrent_events, concurrent_ms,
-              concurrent_per_second);
-  std::printf("  \"checkpoint\": {\"samples\": 10, \"median_ms\": %.3f},\n",
-              checkpoint_median_ms);
-  std::printf("  \"export_and_verify_checkpoint\": {\"samples\": 10, "
-              "\"median_ms\": %.3f}\n",
-              export_verify_median_ms);
+              concurrent_p95_ms, concurrent_p99_ms, concurrent_per_second);
+  std::printf("  \"checkpoint\": {\"samples\": 20, "
+              "\"median_ms\": %.3f, \"p95_ms\": %.3f, "
+              "\"p99_ms\": %.3f},\n",
+              checkpoint_median_ms, checkpoint_p95_ms, checkpoint_p99_ms);
+  std::printf("  \"export_and_verify_checkpoint\": {\"samples\": 20, "
+              "\"median_ms\": %.3f, \"p95_ms\": %.3f, "
+              "\"p99_ms\": %.3f}\n",
+              export_verify_median_ms, export_verify_p95_ms,
+              export_verify_p99_ms);
   std::printf("}\n");
   return 0;
 }

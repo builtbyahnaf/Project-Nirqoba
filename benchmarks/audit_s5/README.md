@@ -8,21 +8,27 @@ checkpoint files).
 ## Scenarios
 
 - `unconfigured_trusted_emit`: fast path cost when no audit sink is configured;
-  verifies that unconfigured mandatory events are counted, not silently dropped.
+  verifies that unconfigured mandatory events are counted, not silently dropped
+  (20 batches of 100,000 events).
 - `generation_sync_none`: event serialization, HMAC chaining and buffered append
-  throughput (median of 3 batches of 2,000 application events).
-- `persistence_sync_durable`: same path with durable flush per record (median of
-  3 batches of 200 events).
-- `verification`: full chain + anchor verification over 5,000 records (median of
-  5 runs), including key lookup, canonical parsing and HMAC verification.
+  throughput (20 batches of 2,000 application events).
+- `persistence_sync_durable`: same path with durable flush per record (10 batches
+  of 200 events).
+- `verification`: full chain + anchor verification over 5,001 records (20 runs),
+  including key lookup, canonical parsing and HMAC verification.
 - `storage_growth`: bytes appended per 1,000 trusted events and total chain file
-  size for 5,000 records.
+  size for 5,000 emitted records.
 - `concurrency`: 4 worker threads emitting 500 events each through the process
-  audit lock (median of 3 runs).
-- `checkpoint`: median cost of checkpoint emission (chain record + signed anchor
-  write) over 10 runs.
-- `export_and_verify_checkpoint`: median cost of exporting a standalone signed
-  checkpoint and verifying it with the anchor key over 10 runs.
+  audit lock (20 runs).
+- `checkpoint`: checkpoint emission cost (chain record + signed anchor write)
+  over 20 runs.
+- `export_and_verify_checkpoint`: exporting a standalone signed checkpoint and
+  verifying it with the anchor key over 20 runs.
+
+Each timed scenario reports the median (p50), p95 and p99 of its timed batch
+samples using nearest-rank selection; `median_ms` is p50. Percentiles are
+batch-level latency samples (not individual record calls) and are single-host
+observations, not portable guarantees.
 
 ## Build and run
 

@@ -1,12 +1,13 @@
 {
   "milestone": "1.254-beta",
   "platform": "Windows x64 RelWithDebInfo",
-  "unconfigured_trusted_emit": {"events": 100000, "median_ms": 66.306, "ns_per_event": 663.1, "failures": 500000, "dropped_mandatory": 500000},
-  "generation_sync_none": {"events": 2000, "median_ms": 18.608, "ns_per_event": 9304.1, "events_per_second": 107478.9},
-  "persistence_sync_durable": {"events": 200, "median_ms": 108.313, "ns_per_event": 541566.0, "events_per_second": 1846.5},
-  "verification": {"records": 5001, "median_ms": 99.235, "ns_per_record": 19843.0, "records_per_second": 50395.5},
-  "storage_growth": {"records_emitted": 1000, "chain_records": 1001, "bytes_total": 3474515, "bytes_before_records": 619, "bytes_per_record": 609.9},
-  "concurrency": {"threads": 4, "events": 2000, "median_ms": 30.481, "events_per_second": 65615.3},
-  "checkpoint": {"samples": 10, "median_ms": 0.940},
-  "export_and_verify_checkpoint": {"samples": 10, "median_ms": 6.823}
+  "percentiles": "nearest-rank over batch samples",
+  "unconfigured_trusted_emit": {"events": 100000, "samples": 20, "median_ms": 66.533, "p95_ms": 75.394, "p99_ms": 101.541, "ns_per_event": 665.3, "failures": 2000000, "dropped_mandatory": 2000000},
+  "generation_sync_none": {"events": 2000, "samples": 20, "median_ms": 18.969, "p95_ms": 27.049, "p99_ms": 34.694, "ns_per_event": 9484.3, "events_per_second": 105437.7},
+  "persistence_sync_durable": {"events": 200, "samples": 10, "median_ms": 106.530, "p95_ms": 129.962, "p99_ms": 129.962, "ns_per_event": 532649.8, "events_per_second": 1877.4},
+  "verification": {"records": 5001, "samples": 20, "median_ms": 72.908, "p95_ms": 77.826, "p99_ms": 78.261, "ns_per_record": 14578.8, "records_per_second": 68593.0},
+  "storage_growth": {"records_emitted": 1000, "chain_records": 1001, "bytes_total": 3466620, "bytes_before_records": 617, "bytes_per_record": 607.9},
+  "concurrency": {"threads": 4, "events": 2000, "samples": 20, "median_ms": 17.671, "p95_ms": 19.639, "p99_ms": 19.676, "events_per_second": 113183.0},
+  "checkpoint": {"samples": 20, "median_ms": 0.993, "p95_ms": 1.629, "p99_ms": 1.736},
+  "export_and_verify_checkpoint": {"samples": 20, "median_ms": 5.124, "p95_ms": 5.776, "p99_ms": 5.796}
 }
