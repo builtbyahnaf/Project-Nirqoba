@@ -2,9 +2,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <string_view>
 #include <system_error>
@@ -1419,6 +1421,619 @@ static int run_verify_command(const CommandLineOptions& options) {
   return 0;
 }
 
+// Path of the running compiler executable, used to identify the compiler tool
+// in provenance. Returns empty when the platform cannot report it; the
+// provenance then records the compiler digest state as "unavailable" instead
+// of guessing a path.
+static fs::path current_executable_path() {
+#ifdef _WIN32
+  wstring buffer(MAX_PATH, L'\0');
+  for (int attempt = 0; attempt < 4; ++attempt) {
+    const DWORD length = GetModuleFileNameW(
+        nullptr, buffer.data(), static_cast<DWORD>(buffer.size()));
+    if (length == 0) return {};
+    if (length < buffer.size()) {
+      buffer.resize(length);
+      return fs::path(buffer);
+    }
+    buffer.resize(buffer.size() * 2);
+  }
+  return {};
+#else
+  error_code ec;
+  const fs::path self = fs::read_symlink("/proc/self/exe", ec);
+  return ec ? fs::path() : self;
+#endif
+}
+
+// Stable bounded label for a tool path. Control characters are replaced so the
+// label always satisfies the provenance text rules; an overlong path falls
+// back to the file name.
+static string bounded_tool_label(const fs::path& path, const fs::path& root,
+                                 const char* fallback) {
+  auto sanitize = [](string text) {
+    for (char& c : text) {
+      const unsigned char u = static_cast<unsigned char>(c);
+      if (u < 0x20u || u == 0x7fu) c = '?';
+    }
+    return text;
+  };
+  if (path.empty()) return string(fallback);
+  string label = sanitize(supplychain::path_label(path, root));
+  if (label.size() > 1024) label = sanitize(path.filename().generic_string());
+  if (label.empty() || label.size() > 1024) label = string(fallback);
+  return label;
+}
+
+static supplychain::ProvenanceTool make_provenance_tool(
+    const char* role, const fs::path& path, const fs::path& root,
+    const char* fallback) {
+  supplychain::ProvenanceTool tool;
+  tool.role = role;
+  tool.path = bounded_tool_label(path, root, fallback);
+  tool.state = "unavailable";
+  if (!path.empty()) {
+    supplychain::FileDigest digest;
+    string error;
+    if (supplychain::digest_file(path, digest, error)) {
+      tool.state = "present";
+      tool.digest = digest;
+    }
+  }
+  return tool;
+}
+
+// Stages one evidence document as a sibling temporary file and hands it to the
+// same ArtifactTransaction that publishes the artifact and object, so evidence
+// is never left partially written and a failed publish leaves no new files.
+static bool stage_evidence_file(ArtifactTransaction& transaction,
+                                const fs::path& final_path,
+                                const string& content, string& error) {
+  error.clear();
+  if (final_path.empty()) {
+    error = "empty evidence path";
+    return false;
+  }
+  error_code ec;
+  const fs::path parent = final_path.parent_path();
+  if (!parent.empty()) {
+    fs::create_directories(parent, ec);
+    if (ec) {
+      error = "cannot create evidence directory '" + parent.string() +
+              "': " + ec.message();
+      return false;
+    }
+  }
+  const fs::path staged = TemporaryArtifact::make_staged_path(final_path);
+  {
+    ofstream out(staged, ios::binary | ios::trunc);
+    if (!out) {
+      error = "cannot open staging file for '" + final_path.string() + "'";
+      return false;
+    }
+    out.write(content.data(), static_cast<streamsize>(content.size()));
+    out.flush();
+    if (!out) {
+      out.close();
+      fs::remove(staged, ec);
+      error = "cannot write staging file for '" + final_path.string() + "'";
+      return false;
+    }
+  }
+  transaction.add(TemporaryArtifact(staged, final_path));
+  return true;
+}
+
+// Builds and stages supply-chain evidence for a successful build, then emits
+// the compiler audit events for each decision. Every check fails closed and
+// returns false after rendering its diagnostic; the caller discards the
+// artifact leases and transaction so nothing is published. Returns true only
+// when the evidence was staged and every audit decision was accepted.
+static bool prepare_build_evidence(
+    const CommandLineOptions& options, const PipelineBuildCapture& capture,
+    bool project_mode, const ProjectGraph& project, const fs::path& project_root,
+    const fs::path& primary_staged_path, const fs::path& primary_final_path,
+    const fs::path& object_staged_path, bool has_object_artifact,
+    ArtifactTransaction& transaction) {
+  supplychain::SupplyChainPolicy policy;
+  bool has_policy = false;
+  if (!load_optional_policy(options, policy, has_policy)) return false;
+  const bool require_audit = has_policy && policy.require_audit;
+  const string artifact_resource = primary_final_path.filename().string();
+
+  if (has_policy) {
+    string missing;
+    if (policy.require_provenance && options.provenance_path.empty()) {
+      missing = "provenance";
+    } else if (policy.require_attestation &&
+               options.attestation_path.empty()) {
+      missing = "attestation";
+    } else if (policy.require_signature && options.signature_path.empty()) {
+      missing = "signature";
+    } else if (policy.rollback_mode == "enforce" &&
+               options.rollback_state_path.empty()) {
+      missing = "rollback state";
+    }
+    if (!missing.empty()) {
+      emit_failure_audit("compiler.artifact_verification_failure", "denied",
+                         "policy_evidence_missing", "build", artifact_resource,
+                         0);
+      fail_supply_chain(
+          options, diag::kSupplyChainPolicyViolation,
+          "policy requires " + missing +
+              " evidence; pass the matching output option for the build");
+      return false;
+    }
+  }
+
+  // Lockfile verification runs before any evidence is staged. A project with a
+  // recorded Nirqoba.lock is checked automatically; --lockfile names one
+  // explicitly, and --require-lockfile/policy makes its absence an error.
+  string error;
+  bool lock_requested = false;
+  fs::path lock_path;
+  if (!options.lockfile_path.empty()) {
+    lock_requested = true;
+    lock_path = fs::path(options.lockfile_path);
+  } else if (project_mode) {
+    error_code lock_ec;
+    if (fs::exists(project.root / "Nirqoba.lock", lock_ec) && !lock_ec) {
+      lock_requested = true;
+      lock_path = project.root / "Nirqoba.lock";
+    }
+  }
+  const bool lock_required =
+      options.require_lockfile || (has_policy && policy.require_lockfile);
+  if (!lock_requested && lock_required) {
+    emit_failure_audit("compiler.lockfile_mismatch", "detected",
+                       "lockfile_missing", "build", artifact_resource, 0);
+    if (has_policy && policy.require_lockfile) {
+      fail_supply_chain(
+          options, diag::kSupplyChainPolicyViolation,
+          "policy requires a lockfile, but none was found; run 'nirqoba lock'");
+    } else {
+      fail_supply_chain(options, diag::kSupplyChainLockfileMismatch,
+                        "'--require-lockfile' was set, but no lockfile was "
+                        "found");
+    }
+    return false;
+  }
+  if (lock_requested) {
+    if (!project_mode) {
+      emit_failure_audit("compiler.lockfile_mismatch", "failure",
+                         "project_missing", "build", artifact_resource, 0);
+      fail_supply_chain(
+          options, diag::kSupplyChainLockfileMismatch,
+          "lockfile verification requires a project (Nirqoba.toml)");
+      return false;
+    }
+    supplychain::Lockfile fresh;
+    if (!build_lockfile_record(project, fresh, error)) {
+      emit_failure_audit("compiler.lockfile_mismatch", "failure",
+                         "tree_digest_failed", "build", artifact_resource, 0);
+      fail_supply_chain(options, diag::kSupplyChainLockfileMismatch,
+                        "cannot compute project tree digest: " + error);
+      return false;
+    }
+    supplychain::Lockfile recorded;
+    if (!supplychain::load_lockfile_document(lock_path, recorded, error)) {
+      emit_failure_audit("compiler.lockfile_mismatch", "detected",
+                         "lockfile_invalid", "build", artifact_resource, 0);
+      fail_supply_chain(options, diag::kSupplyChainLockfileMismatch, error);
+      return false;
+    }
+    if (!supplychain::lockfiles_match(fresh, recorded, error)) {
+      emit_failure_audit("compiler.lockfile_mismatch", "detected",
+                         "lockfile_mismatch", "build", artifact_resource, 0);
+      fail_supply_chain(options, diag::kSupplyChainLockfileMismatch,
+                        "lockfile mismatch: " + error);
+      return false;
+    }
+    if (!emit_audit(options, require_audit, "compiler.lockfile_verified",
+                    "success", "lockfile_match", "build", artifact_resource,
+                    "nirqoba-build",
+                    static_cast<int64_t>(recorded.dependencies.size()))) {
+      return false;
+    }
+  }
+
+  supplychain::FileDigest primary_digest;
+  if (!supplychain::digest_file(primary_staged_path, primary_digest, error)) {
+    emit_failure_audit("compiler.artifact_verification_failure", "failure",
+                       "artifact_unreadable", "build", artifact_resource, 0);
+    fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                      "cannot digest the built artifact: " + error);
+    return false;
+  }
+  const string primary_resource = primary_digest.sha256;
+  const int64_t artifact_size = static_cast<int64_t>(primary_digest.size_bytes);
+
+  // One HMAC key load serves both the signature and rollback state; the key
+  // bytes are wiped when this function returns on every path.
+  vector<uint8_t> key;
+  bool key_loaded = false;
+  struct KeyWipe {
+    vector<uint8_t>& key;
+    ~KeyWipe() { fill(key.begin(), key.end(), static_cast<uint8_t>(0)); }
+  } key_wipe{key};
+  auto ensure_key = [&]() -> bool {
+    if (key_loaded) return true;
+    if (!supplychain::load_hmac_key_document(options.key_file_path, key,
+                                             error)) {
+      return false;
+    }
+    key_loaded = true;
+    return true;
+  };
+
+  const bool want_provenance = !options.provenance_path.empty();
+  bool provenance_ready = false;
+  supplychain::BuildProvenance provenance;
+  string provenance_text;
+  if (want_provenance) {
+    provenance = supplychain::BuildProvenance{};
+    provenance.compiler_version = NIRQOBA_VERSION_LABEL;
+    const fs::path exe_path = current_executable_path();
+    supplychain::FileDigest exe_digest;
+    if (!exe_path.empty() &&
+        supplychain::digest_file(exe_path, exe_digest, error)) {
+      provenance.compiler_digest_state = "present";
+      provenance.compiler_sha256 = exe_digest.sha256;
+    } else {
+      provenance.compiler_digest_state = "unavailable";
+      provenance.compiler_sha256.clear();
+    }
+    supplychain::capture_git_revision(
+        project_root, provenance.source_revision,
+        provenance.source_revision_state);
+    provenance.build_target =
+        capture.target_triple.empty() ? string(NIRQOBA_DEFAULT_TARGET_TRIPLE)
+                                      : capture.target_triple;
+    provenance.build_optimization =
+        string(optimization_level_name(options.optimization_level));
+    provenance.build_ipo = string(ipo_mode_name(options.ipo_mode));
+    provenance.build_pgo = string(pgo_mode_name(options.pgo_mode));
+    provenance.build_fast_math = options.fast_math;
+    provenance.build_debug_info =
+        options.emit_debug_info ||
+        is_development(runtime_configuration(options.debug_enabled));
+    provenance.build_debug_runtime = options.debug_enabled;
+    provenance.build_runtime =
+        runtime_library_name(runtime_configuration(options.debug_enabled));
+    provenance.capabilities = capture.capabilities;
+    provenance.cfg_symbols = capture.cfg_symbols;
+    provenance.link_libs = options.link_libs;
+    provenance.link_args = options.link_args;
+
+    for (const string& source : capture.source_files) {
+      supplychain::ProvenanceInput input;
+      input.role = "source";
+      input.path = supplychain::path_label(fs::path(source), project_root);
+      if (!supplychain::digest_file(fs::path(source), input.digest, error)) {
+        emit_failure_audit("compiler.artifact_verification_failure", "failure",
+                           "source_input_unreadable", "build",
+                           primary_resource, artifact_size);
+        fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                          "cannot digest source input '" + source +
+                              "': " + error);
+        return false;
+      }
+      provenance.inputs.push_back(input);
+    }
+    if (project_mode) {
+      supplychain::ProvenanceInput manifest_input;
+      manifest_input.role = "manifest";
+      manifest_input.path = "Nirqoba.toml";
+      if (!supplychain::digest_file(project.root / "Nirqoba.toml",
+                                    manifest_input.digest, error)) {
+        emit_failure_audit("compiler.artifact_verification_failure", "failure",
+                           "manifest_unreadable", "build", primary_resource,
+                           artifact_size);
+        fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                          "cannot digest project manifest: " + error);
+        return false;
+      }
+      provenance.inputs.push_back(manifest_input);
+      for (const auto& dep : project.dependencies) {
+        supplychain::ProvenanceInput dep_input;
+        dep_input.role = "dependency-manifest";
+        dep_input.path = "dependencies/" + dep.name + "/Nirqoba.toml";
+        if (!supplychain::digest_file(dep.root / "Nirqoba.toml",
+                                      dep_input.digest, error)) {
+          emit_failure_audit("compiler.artifact_verification_failure",
+                             "failure", "dependency_manifest_unreadable",
+                             "build", primary_resource, artifact_size);
+          fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                            "cannot digest dependency '" + dep.name +
+                                "' manifest: " + error);
+          return false;
+        }
+        provenance.inputs.push_back(dep_input);
+        provenance.dependencies.push_back(
+            supplychain::ProvenanceDependency{dep.name, dep.version,
+                                              dep.tree_sha256});
+      }
+    }
+    provenance.tools.push_back(
+        make_provenance_tool("compiler", exe_path, project_root, "nirqoba"));
+    provenance.tools.push_back(make_provenance_tool(
+        "linker", fs::path(capture.linker_path), project_root, "linker"));
+    provenance.tools.push_back(make_provenance_tool(
+        "runtime-library", fs::path(capture.runtime_library), project_root,
+        "runtime-library"));
+    supplychain::capture_environment_hashes(provenance.environment);
+    provenance.artifact_role = "primary";
+    provenance.artifact_sha256 = primary_digest.sha256;
+    provenance.artifact_size = primary_digest.size_bytes;
+    if (has_object_artifact) {
+      supplychain::FileDigest object_digest;
+      if (!supplychain::digest_file(object_staged_path, object_digest, error)) {
+        emit_failure_audit("compiler.artifact_verification_failure", "failure",
+                           "object_unreadable", "build", primary_resource,
+                           artifact_size);
+        fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                          "cannot digest the built object: " + error);
+        return false;
+      }
+      provenance.has_object = true;
+      provenance.object_sha256 = object_digest.sha256;
+      provenance.object_size = object_digest.size_bytes;
+    }
+    if (!provenance.to_text(provenance_text, error)) {
+      emit_failure_audit("compiler.artifact_verification_failure", "failure",
+                         "provenance_encode_failed", "build", primary_resource,
+                         artifact_size);
+      fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                        "cannot build provenance: " + error);
+      return false;
+    }
+    provenance_ready = true;
+  }
+
+  string attestation_text;
+  if (!options.attestation_path.empty()) {
+    supplychain::Attestation attestation;
+    if (!supplychain::create_attestation(
+            provenance, provenance_text,
+            primary_final_path.filename().string(), primary_digest,
+            attestation, error) ||
+        !attestation.to_text(attestation_text, error)) {
+      emit_failure_audit("compiler.artifact_verification_failure", "failure",
+                         "attestation_create_failed", "build", primary_resource,
+                         artifact_size);
+      fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                        "cannot create attestation: " + error);
+      return false;
+    }
+  }
+
+  string signature_text;
+  if (!options.signature_path.empty()) {
+    if (has_policy &&
+        !policy.allows_algorithm(supplychain::kHmacSha256V1)) {
+      emit_failure_audit("compiler.signature_verification_failure", "denied",
+                         "algorithm_not_allowed", "build", primary_resource,
+                         artifact_size);
+      fail_supply_chain(
+          options, diag::kSupplyChainPolicyViolation,
+          "policy does not allow hmac-sha256-v1 signing");
+      return false;
+    }
+    if (!ensure_key()) {
+      emit_failure_audit("compiler.signature_verification_failure", "failure",
+                         "hmac_key_unavailable", "build", primary_resource,
+                         artifact_size);
+      fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                        "cannot load signing key: " + error);
+      return false;
+    }
+    supplychain::SignatureEnvelope envelope;
+    if (!supplychain::sign_hmac_sha256(key, provenance_text, envelope,
+                                       error) ||
+        !envelope.to_text(signature_text, error)) {
+      emit_failure_audit("compiler.signature_verification_failure", "failure",
+                         "signing_failed", "build", primary_resource,
+                         artifact_size);
+      fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                        "cannot sign provenance: " + error);
+      return false;
+    }
+  }
+
+  string rollback_text;
+  bool write_rollback = false;
+  if (!options.rollback_state_path.empty()) {
+    if (!ensure_key()) {
+      emit_failure_audit("compiler.rollback_rejected", "failure",
+                         "rollback_key_unavailable", "build", primary_resource,
+                         artifact_size);
+      fail_supply_chain(options, diag::kSupplyChainRollbackRejected,
+                        "cannot load rollback key: " + error);
+      return false;
+    }
+    const string product = options.rollback_product.empty()
+                               ? "nirqoba-compiler"
+                               : options.rollback_product;
+    const string version = options.rollback_version.empty()
+                               ? string(NIRQOBA_VERSION_LABEL)
+                               : options.rollback_version;
+    const fs::path state_path(options.rollback_state_path);
+    error_code state_ec;
+    const bool state_exists = fs::exists(state_path, state_ec) && !state_ec;
+    supplychain::RollbackState next_state;
+    if (state_exists) {
+      supplychain::RollbackState recorded;
+      if (!supplychain::load_rollback_document(state_path, recorded, error) ||
+          !supplychain::verify_rollback_state(key, recorded, error)) {
+        emit_failure_audit("compiler.rollback_rejected", "denied",
+                           "rollback_state_invalid", "build", primary_resource,
+                           artifact_size);
+        fail_supply_chain(options, diag::kSupplyChainRollbackRejected,
+                          "rollback state verification failed: " + error);
+        return false;
+      }
+      supplychain::RollbackDecision decision =
+          supplychain::RollbackDecision::RejectState;
+      if (!supplychain::check_rollback(recorded, product, version,
+                                       primary_digest.sha256, decision,
+                                       error)) {
+        emit_failure_audit("compiler.rollback_rejected", "denied",
+                           "rollback_check_failed", "build", primary_resource,
+                           artifact_size);
+        fail_supply_chain(options, diag::kSupplyChainRollbackRejected,
+                          "rollback check failed: " + error);
+        return false;
+      }
+      if (decision == supplychain::RollbackDecision::RejectDowngrade) {
+        emit_failure_audit("compiler.rollback_rejected", "denied",
+                           "rollback_downgrade", "build", primary_resource,
+                           artifact_size);
+        fail_supply_chain(
+            options, diag::kSupplyChainRollbackRejected,
+            "candidate version '" + version +
+                "' is lower than the recorded version '" + recorded.version +
+                "' for product '" + product + "'");
+        return false;
+      }
+      if (decision == supplychain::RollbackDecision::RejectReplacement) {
+        emit_failure_audit("compiler.rollback_rejected", "denied",
+                           "artifact_replacement", "build", primary_resource,
+                           artifact_size);
+        fail_supply_chain(
+            options, diag::kSupplyChainRollbackRejected,
+            "candidate artifact digest differs from the recorded artifact "
+            "for version '" +
+                recorded.version + "'");
+        return false;
+      }
+      if (decision != supplychain::RollbackDecision::Allow) {
+        emit_failure_audit("compiler.rollback_rejected", "denied",
+                           "rollback_state_rejected", "build",
+                           primary_resource, artifact_size);
+        fail_supply_chain(options, diag::kSupplyChainRollbackRejected,
+                          "candidate was rejected by the rollback state");
+        return false;
+      }
+      int order = 0;
+      if (!supplychain::compare_versions(version, recorded.version, order,
+                                         error)) {
+        fail_supply_chain(options, diag::kSupplyChainRollbackRejected,
+                          "cannot compare rollback versions: " + error);
+        return false;
+      }
+      if (order > 0) {
+        if (recorded.epoch == numeric_limits<uint64_t>::max()) {
+          fail_supply_chain(options, diag::kSupplyChainRollbackRejected,
+                            "rollback epoch is exhausted");
+          return false;
+        }
+        next_state.format_version = "1";
+        next_state.product = product;
+        next_state.version = version;
+        next_state.epoch = recorded.epoch + 1;
+        next_state.artifact_sha256 = primary_digest.sha256;
+        write_rollback = true;
+      }
+    } else {
+      next_state.format_version = "1";
+      next_state.product = product;
+      next_state.version = version;
+      next_state.epoch = 1;
+      next_state.artifact_sha256 = primary_digest.sha256;
+      write_rollback = true;
+    }
+    if (write_rollback &&
+        (!supplychain::sign_rollback_state(key, next_state, error) ||
+         !next_state.to_text(rollback_text, error))) {
+      fail_supply_chain(options, diag::kSupplyChainRollbackRejected,
+                        "cannot update rollback state: " + error);
+      return false;
+    }
+  }
+
+  // Stage every requested evidence file into the artifact transaction before
+  // emitting success audits, so an audit refusal prevents publication.
+  if (want_provenance &&
+      !stage_evidence_file(transaction, fs::path(options.provenance_path),
+                           provenance_text, error)) {
+    emit_failure_audit("compiler.artifact_verification_failure", "failure",
+                       "provenance_write_failed", "build", primary_resource,
+                       artifact_size);
+    fail_supply_chain(options, diag::kSupplyChainEvidenceWriteFailed,
+                      "cannot write provenance: " + error);
+    return false;
+  }
+  if (!options.attestation_path.empty() &&
+      !stage_evidence_file(transaction, fs::path(options.attestation_path),
+                           attestation_text, error)) {
+    emit_failure_audit("compiler.artifact_verification_failure", "failure",
+                       "attestation_write_failed", "build", primary_resource,
+                       artifact_size);
+    fail_supply_chain(options, diag::kSupplyChainEvidenceWriteFailed,
+                      "cannot write attestation: " + error);
+    return false;
+  }
+  if (!options.signature_path.empty() &&
+      !stage_evidence_file(transaction, fs::path(options.signature_path),
+                           signature_text, error)) {
+    emit_failure_audit("compiler.signature_verification_failure", "failure",
+                       "signature_write_failed", "build", primary_resource,
+                       artifact_size);
+    fail_supply_chain(options, diag::kSupplyChainEvidenceWriteFailed,
+                      "cannot write signature: " + error);
+    return false;
+  }
+  if (write_rollback &&
+      !stage_evidence_file(transaction, fs::path(options.rollback_state_path),
+                           rollback_text, error)) {
+    emit_failure_audit("compiler.rollback_rejected", "failure",
+                       "rollback_state_write_failed", "build",
+                       primary_resource, artifact_size);
+    fail_supply_chain(options, diag::kSupplyChainEvidenceWriteFailed,
+                      "cannot write rollback state: " + error);
+    return false;
+  }
+
+  if (provenance_ready) {
+    int present_tools = 0;
+    for (const auto& tool : provenance.tools) {
+      if (tool.state == "present") ++present_tools;
+    }
+    if (!emit_audit(options, require_audit,
+                    "compiler.toolchain_identity_recorded", "success",
+                    "build_tools_captured", "build", primary_resource,
+                    "nirqoba-build", present_tools)) {
+      return false;
+    }
+    if (!emit_audit(options, require_audit, "compiler.provenance_recorded",
+                    "success", "provenance_written", "build",
+                    primary_resource, "nirqoba-build",
+                    static_cast<int64_t>(provenance_text.size()))) {
+      return false;
+    }
+  }
+  if (!options.attestation_path.empty() &&
+      !emit_audit(options, require_audit, "compiler.attestation_verified",
+                  "success", "attestation_created", "build",
+                  primary_resource, "nirqoba-build",
+                  static_cast<int64_t>(attestation_text.size()))) {
+    return false;
+  }
+  if (!options.signature_path.empty() &&
+      !emit_audit(options, require_audit, "compiler.signature_verified",
+                  "success", "signature_created", "build", primary_resource,
+                  "nirqoba-build",
+                  static_cast<int64_t>(provenance_text.size()))) {
+    return false;
+  }
+  if (!emit_audit(options, require_audit, "compiler.artifact_verified",
+                  "success", "build_evidence_ready", "build",
+                  primary_resource, "nirqoba-build", artifact_size)) {
+    return false;
+  }
+  return true;
+}
+
 // Parses `--name value` or `--name=value` into `out`. Returns false only on
 // a malformed option; `matched` distinguishes a non-matching argument. Paths
 // and identifiers are rejected when empty so a missing value never silently
@@ -2304,6 +2919,11 @@ bool parse_command_line(int argc, const char* const* argv,
         "supply-chain evidence requires a built artifact (exe or obj)";
     return false;
   }
+  if (options.command == CommandKind::Build &&
+      !options.signature_path.empty() && options.key_file_path.empty()) {
+    error_message = "'--signature' requires '--key-file'";
+    return false;
+  }
   if (options.command == CommandKind::Lock) {
     if (!options.source_paths.empty()) {
       error_message = "'lock' works on the current project and takes no file";
@@ -2413,6 +3033,18 @@ int run_driver(int argc, const char* const* argv) {
       return 2;
     }
     if (!load_project_graph(current_directory, project, diag)) {
+      // A declared dependency version/sha256 pin that disagrees with the
+      // dependency is an S6 dependency-pin failure; record it when an audit
+      // sink is configured. This is a best-effort failure event because the
+      // project load already failed and its diagnostic is authoritative.
+      for (const Diagnostic& diagnostic : diag.diagnostics()) {
+        if (diagnostic.code == diag::kDependencyPinViolation) {
+          emit_failure_audit("compiler.dependency_pin_failure", "detected",
+                             "dependency_pin_mismatch", "project_load",
+                             current_directory.filename().string(), 0);
+          break;
+        }
+      }
       render_cli_diagnostics(diag, options.json_diagnostics);
       return 1;
     }
@@ -2607,11 +3239,35 @@ int run_driver(int argc, const char* const* argv) {
     }
   }
 
+  // Supply-chain evidence is produced or checked only for an artifact build.
+  // Decide before compiling whether the pipeline must capture the resolved
+  // inputs for provenance (a project with Nirqoba.lock activates the check
+  // automatically, even without explicit evidence flags).
+  const bool artifact_build =
+      writes_artifacts && options.command == CommandKind::Build;
+  bool project_lockfile_present = false;
+  if (artifact_build && project_mode) {
+    error_code lock_ec;
+    project_lockfile_present =
+        fs::exists(project.root / "Nirqoba.lock", lock_ec) && !lock_ec;
+  }
+  const bool evidence_active =
+      artifact_build &&
+      (!options.provenance_path.empty() || !options.attestation_path.empty() ||
+       !options.signature_path.empty() || !options.key_file_path.empty() ||
+       !options.trust_store_path.empty() || !options.policy_path.empty() ||
+       !options.lockfile_path.empty() || options.require_lockfile ||
+       !options.rollback_state_path.empty() ||
+       !options.rollback_product.empty() || !options.rollback_version.empty() ||
+       project_lockfile_present);
+  PipelineBuildCapture capture;
+
   PipelineOptions pipe_opts = base_pipeline_options(options);
   pipe_opts.output_path =
       output_lease ? output_lease->staged_path().string() : output_file;
   pipe_opts.obj_path = object_lease ? object_lease->staged_path().string()
                                     : pipe_opts.output_path;
+  if (evidence_active) pipe_opts.capture = &capture;
 
   if (options.command == CommandKind::Check) {
     // Without an explicit `--emit`, `check` only reports diagnostics: printing
@@ -2635,6 +3291,24 @@ int run_driver(int argc, const char* const* argv) {
     // both if either replacement fails, so a returned failure cannot leave a
     // new object beside an old executable.
     ArtifactTransaction transaction;
+    if (evidence_active) {
+      const fs::path primary_staged =
+          output_lease ? output_lease->staged_path() : fs::path(output_file);
+      const fs::path object_staged =
+          object_lease && effective_emit == EmitKind::Exe
+              ? object_lease->staged_path()
+              : fs::path();
+      const bool has_object_artifact =
+          object_lease.has_value() && effective_emit == EmitKind::Exe;
+      const fs::path provenance_root =
+          project_mode ? project.root : src_path.parent_path();
+      if (!prepare_build_evidence(options, capture, project_mode, project,
+                                  provenance_root, primary_staged,
+                                  fs::path(output_file), object_staged,
+                                  has_object_artifact, transaction)) {
+        return 1;
+      }
+    }
     if (object_lease) transaction.add(std::move(*object_lease));
     if (output_lease) transaction.add(std::move(*output_lease));
     if (!transaction.publish()) {
