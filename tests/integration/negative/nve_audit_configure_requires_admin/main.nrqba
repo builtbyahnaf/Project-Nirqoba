@@ -1,0 +1,14 @@
+@capability("audit.read")
+module main;
+
+import audit;
+import capability;
+import result;
+
+int function main() {
+    let RuntimeCapability configure = bind("audit.configure", "audit.log", -1 as int64);
+    switch (configure_runtime(configure, "audit.log", "", "", "", 0 as int64, 0 as int32, 0 as int32, 0 as int32)) {
+        case Result.Ok(bool ok): { return 0; }
+        case Result.Err(int code): { print(code); return 0; }
+    }
+}

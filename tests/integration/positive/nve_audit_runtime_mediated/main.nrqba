@@ -1,0 +1,64 @@
+@capability("audit.admin", "audit.read", "fs.read", "fs.write")
+module main;
+
+import audit;
+import capability;
+import fs;
+import path;
+import result;
+
+int function main() {
+    if (!runtime_supported() || !available()) {
+        print("unsupported");
+        return 2;
+    }
+    print("runtime_ok");
+    let result.Result<string_owned, int> tmp = create_temp_dir("nrqaudit-");
+    switch (tmp) {
+        case Result.Ok(string_owned dir): {
+            let string_owned log = join(dir, "audit.log");
+            let string_owned anchor = join(dir, "anchor.json");
+            let string key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+            let string anchor_key = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+            let RuntimeCapability configure = bind("audit.configure", log, -1 as int64);
+            print(status(configure));
+            switch (configure_runtime(configure, log, key, anchor, anchor_key, 0 as int64, 0 as int32, 0 as int32, 0 as int32)) {
+                case Result.Ok(bool ok): { print("configured"); }
+                case Result.Err(int code): { print(code); }
+            }
+            switch (emit_application("app.smoke", "info", "ok", "app.smoke", "/secret/path", "corr-1")) {
+                case Result.Ok(bool ok): { print("emit_ok"); }
+                case Result.Err(int code): { print(code); }
+            }
+            let RuntimeCapability status_authority = bind("audit.status", "status", -1 as int64);
+            switch (status_runtime(status_authority)) {
+                case Result.Ok(audit.AuditStatus st): {
+                    if (st.records >= (1 as uint64)) {
+                        print("status_ok");
+                    } else {
+                        print("status_empty");
+                    }
+                }
+                case Result.Err(int code): { print(code); }
+            }
+            let RuntimeCapability reader = bind("audit.read", log, -1 as int64);
+            switch (read_runtime(reader, log)) {
+                case Result.Ok(string_owned text): { print("read_ok"); }
+                case Result.Err(int code): { print(code); }
+            }
+            print(release(reader));
+            print(release(status_authority));
+            print(revoke_runtime(configure));
+            print(release(configure));
+            switch (forget_keys()) {
+                case Result.Ok(bool ok): { print(0); }
+                case Result.Err(int code): { print(code); }
+            }
+            return 0;
+        }
+        case Result.Err(int code): {
+            print("tmp_err");
+            return 1;
+        }
+    }
+}
