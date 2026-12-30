@@ -1,0 +1,809 @@
+module ipc;
+
+import capability;
+import list;
+import result;
+
+// Secure local inter-process communication (NVE Phase S8, opt-in).
+//
+// This module is a thin ownership-safe wrapper over the S8 runtime ABI. It
+// provides authenticated, integrity-protected local sessions over Windows named
+// pipes (Windows x64 is qualified; the Linux Unix-domain socket transport is a
+// source-only mirror). Ordinary process, socket and networking APIs are
+// unchanged unless a program explicitly uses this module.
+//
+// Trust model:
+//   - `Trust` holds a caller-supplied 32-byte channel key plus optional
+//     OS-verified peer identity pins. Endpoint creation and connecting require
+//     both peers to prove channel-key possession in a canonical handshake bound
+//     to OS-verified credentials (PID, user identity, executable path hash).
+//   - Frames carry HMAC-SHA256 authentication, strict sequence numbers and an
+//     explicit key epoch. S8 provides integrity and authenticity only; it does
+//     not encrypt or hide message contents.
+//   - `Server` and `Session` own opaque runtime handles and are released on
+//     Drop. Dropping a Session closes it gracefully first.
+//   - Session-bound capability delegation uses an explicit S2 parent authority
+//     attenuated by the runtime. The returned numeric identifier is accepted
+//     only by the owning server session and is never authority by itself.
+//   - Errors are returned as negative NRQ_IPC_ERR_* values, negative
+//     NRQ_CAP_ERR_* values for delegation authority failures, or -1 for invalid
+//     standard-library arguments. The helper functions below expose the
+//     documented negative codes.
+
+public int function error_invalid() { return -1; }
+public int function error_unsupported() { return -2; }
+public int function error_auth() { return -3; }
+public int function error_policy() { return -4; }
+public int function error_protocol() { return -5; }
+public int function error_integrity() { return -6; }
+public int function error_replay() { return -7; }
+public int function error_order() { return -8; }
+public int function error_oversized() { return -9; }
+public int function error_timeout() { return -10; }
+public int function error_closed() { return -11; }
+public int function error_revoked() { return -12; }
+public int function error_expired() { return -13; }
+public int function error_storage() { return -14; }
+public int function error_limit() { return -15; }
+public int function error_delegation() { return -16; }
+public int function error_audit() { return -17; }
+public int function error_state() { return -19; }
+public int function error_identity() { return -20; }
+public int function error_crypto() { return -21; }
+
+public uint32 function trust_same_user() { return 1 as uint32; }
+public uint32 function guarantee_local_only() { return 1 as uint32; }
+public uint32 function guarantee_endpoint_acl() { return 2 as uint32; }
+public uint32 function guarantee_peer_credentials() { return 4 as uint32; }
+public uint32 function guarantee_handshake_auth() { return 8 as uint32; }
+public uint32 function guarantee_message_integrity() { return 16 as uint32; }
+public uint32 function guarantee_replay_protection() { return 32 as uint32; }
+public uint32 function guarantee_key_rotation() { return 64 as uint32; }
+public uint32 function guarantee_capability_delegation() { return 128 as uint32; }
+public uint32 function guarantee_isolated_child() { return 256 as uint32; }
+
+public uint32 function status_established() { return 1 as uint32; }
+public uint32 function status_closed() { return 2 as uint32; }
+public uint32 function status_revoked() { return 4 as uint32; }
+public uint32 function status_expired() { return 8 as uint32; }
+public uint32 function status_peer_closed() { return 16 as uint32; }
+public uint32 function status_server() { return 32 as uint32; }
+public uint32 function status_failed() { return 64 as uint32; }
+
+public int function channel_key_bytes() { return 32; }
+public int function max_payload_bytes() { return 65536; }
+public int function default_session_timeout_ms() { return 60000; }
+
+public struct SessionStatus {
+    public uint32 flags;
+    public uint64 send_sequence;
+    public uint64 receive_sequence;
+    public uint32 key_epoch;
+    public int32 last_error;
+}
+
+public struct PeerIdentity {
+    public uint64 pid;
+    public string_owned user_id;
+    public string_owned image_hash;
+}
+
+extern "C" __cdecl int32 function nrq_ipc_available();
+extern "C" __cdecl uint32 function nrq_ipc_guarantees();
+extern "C" __cdecl int32 function nrq_ipc_trust_create(
+    ptr byte channel_key,
+    uint32 flags,
+    uint64 expected_peer_pid,
+    ptr byte expected_user_id,
+    ptr byte expected_image_hash,
+    ptr ptr void out_trust
+);
+extern "C" __cdecl void function nrq_ipc_trust_free(ptr void trust);
+extern "C" __cdecl int32 function nrq_ipc_server_create(
+    ptr byte endpoint_name,
+    ptr void trust,
+    uint32 max_sessions,
+    uint64 session_timeout_ms,
+    uint32 max_payload_bytes,
+    ptr ptr void out_server
+);
+extern "C" __cdecl int32 function nrq_cap_ipc_server_create(
+    ptr void handle,
+    ptr byte endpoint_name,
+    ptr void trust,
+    uint32 max_sessions,
+    uint64 session_timeout_ms,
+    uint32 max_payload_bytes,
+    ptr ptr void out_server
+);
+extern "C" __cdecl int32 function nrq_ipc_server_accept(
+    ptr void server,
+    int64 timeout_ms,
+    ptr ptr void out_session
+);
+extern "C" __cdecl int32 function nrq_ipc_server_close(ptr void server);
+extern "C" __cdecl void function nrq_ipc_server_free(ptr void server);
+extern "C" __cdecl int32 function nrq_ipc_connect(
+    ptr byte endpoint_name,
+    ptr void trust,
+    int64 timeout_ms,
+    ptr ptr void out_session
+);
+extern "C" __cdecl int32 function nrq_cap_ipc_connect(
+    ptr void handle,
+    ptr byte endpoint_name,
+    ptr void trust,
+    int64 timeout_ms,
+    ptr ptr void out_session
+);
+extern "C" __cdecl int32 function nrq_ipc_session_send(
+    ptr void session,
+    ptr byte data,
+    int64 length,
+    int64 timeout_ms
+);
+extern "C" __cdecl int32 function nrq_ipc_session_receive(
+    ptr void session,
+    ptr ptr byte out_data,
+    ptr int64 out_len,
+    int64 timeout_ms
+);
+extern "C" __cdecl int32 function nrq_ipc_session_rotate_keys(
+    ptr void session,
+    int64 timeout_ms
+);
+extern "C" __cdecl int32 function nrq_ipc_session_revoke(ptr void session);
+extern "C" __cdecl int32 function nrq_ipc_session_close(ptr void session);
+extern "C" __cdecl void function nrq_ipc_session_free(ptr void session);
+extern "C" __cdecl int32 function nrq_ipc_session_status(
+    ptr void session,
+    ptr uint32 out_flags,
+    ptr uint64 out_send_seq,
+    ptr uint64 out_recv_seq,
+    ptr uint32 out_epoch,
+    ptr int32 out_last_error
+);
+extern "C" __cdecl int32 function nrq_ipc_session_peer_identity(
+    ptr void session,
+    ptr uint64 out_pid,
+    ptr byte out_user_id,
+    int64 user_capacity,
+    ptr byte out_image_hash,
+    int64 image_capacity
+);
+extern "C" __cdecl int32 function nrq_ipc_session_id(
+    ptr void session,
+    ptr byte out_session_id
+);
+extern "C" __cdecl int32 function nrq_ipc_session_delegate(
+    ptr void session,
+    ptr void parent_capability,
+    ptr byte operation,
+    ptr byte resource,
+    int64 ttl_ms,
+    ptr uint64 out_delegation_id
+);
+extern "C" __cdecl int32 function nrq_ipc_session_delegation_status(
+    ptr void session,
+    uint64 delegation_id
+);
+extern "C" __cdecl int32 function nrq_ipc_session_delegated_read(
+    ptr void session,
+    uint64 delegation_id,
+    ptr byte path,
+    ptr ptr byte out_data,
+    ptr int64 out_len,
+    int64 timeout_ms
+);
+extern "C" __cdecl int32 function nrq_ipc_session_delegated_write(
+    ptr void session,
+    uint64 delegation_id,
+    ptr byte path,
+    ptr byte data,
+    int64 length,
+    int64 timeout_ms
+);
+extern "C" __cdecl void function nrq_ipc_free(ptr void pointer);
+extern "C" __cdecl string function nrq_fs_cstr_view(ptr byte buffer);
+
+// True when this runtime build has an IPC implementation.
+public bool function available() {
+    return nrq_ipc_available() != (0 as int32);
+}
+
+// Capability bitmask describing the guarantees this build enforces.
+public uint32 function guarantees() {
+    return nrq_ipc_guarantees();
+}
+
+// Explicit trust policy. The 32-byte channel key is copied into runtime memory;
+// dropping the Trust frees and zeroes the runtime copy. Optional pins restrict
+// the OS-verified peer PID, user identity and executable path hash. Channel-key
+// authentication is always required; identity claims alone are never enough.
+public class Trust {
+    private ptr void handle;
+
+    public static function create(
+        borrow ptr list.List<uint8> channel_key,
+        bool require_same_user,
+        int64 expected_peer_pid,
+        string expected_user_id,
+        string expected_image_hash
+    ) -> result.Result<Trust, int> {
+        if (channel_key == nullptr || (*channel_key).len != 32) {
+            return result.err(-1);
+        }
+        var uint32 flags = 0 as uint32;
+        if (require_same_user) {
+            flags = 1 as uint32;
+        }
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_ipc_trust_create(
+            &(*channel_key).items[0],
+            flags,
+            expected_peer_pid as uint64,
+            expected_user_id,
+            expected_image_hash,
+            &raw
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(Trust { handle: raw });
+    }
+
+    public ptr void function runtime_handle() {
+        return self.handle;
+    }
+}
+
+impl Drop for Trust {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_ipc_trust_free(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+// Local-only authenticated server endpoint. Drop closes and frees the handle;
+// established sessions remain owned by their Session values.
+public class Server {
+    private ptr void handle;
+
+    // Low-level endpoint creation. The trust policy is copied by the runtime.
+    public static function create(
+        string endpoint_name,
+        borrow ptr Trust trust,
+        int max_sessions,
+        int64 session_timeout_ms,
+        int max_payload_bytes
+    ) -> result.Result<Server, int> {
+        if (trust == nullptr || trust.runtime_handle() == nullptr) {
+            return result.err(-1);
+        }
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_ipc_server_create(
+            endpoint_name,
+            trust.runtime_handle(),
+            max_sessions as uint32,
+            session_timeout_ms as uint64,
+            max_payload_bytes as uint32,
+            &raw
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(Server { handle: raw });
+    }
+
+    // Capability-mediated endpoint creation. Requires an S2 authority bound to
+    // operation "ipc.listen" (capability "ipc.listen") for the exact endpoint.
+    public static function create_runtime(
+        capability.RuntimeCapability authority,
+        string endpoint_name,
+        borrow ptr Trust trust,
+        int max_sessions,
+        int64 session_timeout_ms,
+        int max_payload_bytes
+    ) -> result.Result<Server, int> {
+        if (trust == nullptr || trust.runtime_handle() == nullptr) {
+            return result.err(-1);
+        }
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_cap_ipc_server_create(
+            runtime_handle(authority),
+            endpoint_name,
+            trust.runtime_handle(),
+            max_sessions as uint32,
+            session_timeout_ms as uint64,
+            max_payload_bytes as uint32,
+            &raw
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(Server { handle: raw });
+    }
+
+    // Accepts one connection and completes the authenticated handshake.
+    // timeout_ms < 0 waits forever, 0 polls, and a positive value bounds the
+    // accept wait. The handshake itself has a bounded timeout.
+    public result.Result<Session, int> function accept(int64 timeout_ms) {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_ipc_server_accept(self.handle, timeout_ms, &raw);
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(Session { handle: raw });
+    }
+
+    public result.Result<bool, int> function close() {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        let int32 status = nrq_ipc_server_close(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public ptr void function runtime_handle() {
+        return self.handle;
+    }
+}
+
+impl Drop for Server {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_ipc_server_close(self.handle);
+            nrq_ipc_server_free(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+// Connects and authenticates to a local endpoint using an explicit Trust.
+public result.Result<Session, int> function connect(
+    string endpoint_name,
+    borrow ptr Trust trust,
+    int64 timeout_ms
+) {
+    if (trust == nullptr || trust.runtime_handle() == nullptr) {
+        return result.err(-1);
+    }
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_ipc_connect(endpoint_name, trust.runtime_handle(), timeout_ms, &raw);
+    if (status != (0 as int32) || raw == nullptr) {
+        return result.err(status as int);
+    }
+    return result.ok(Session { handle: raw });
+}
+
+// Capability-mediated connect. Requires an S2 authority bound to operation
+// "ipc.connect" (capability "ipc.connect") for the exact endpoint.
+public result.Result<Session, int> function connect_runtime(
+    capability.RuntimeCapability authority,
+    string endpoint_name,
+    borrow ptr Trust trust,
+    int64 timeout_ms
+) {
+    if (trust == nullptr || trust.runtime_handle() == nullptr) {
+        return result.err(-1);
+    }
+    @Nullable var ptr void raw = nullptr;
+    let int32 status = nrq_cap_ipc_connect(
+        runtime_handle(authority),
+        endpoint_name,
+        trust.runtime_handle(),
+        timeout_ms,
+        &raw
+    );
+    if (status != (0 as int32) || raw == nullptr) {
+        return result.err(status as int);
+    }
+    return result.ok(Session { handle: raw });
+}
+
+// Authenticated local session. One opaque handle owns S4 provider key handles,
+// the transport connection, replay state and session-bound delegated child
+// capabilities. Send and receive may run concurrently; concurrent sends are
+// serialized. Messages are integrity-protected but not confidential.
+public class Session {
+    private ptr void handle;
+
+    // Sends one binary message (0..max_payload bytes).
+    public result.Result<bool, int> function send(
+        borrow ptr list.List<uint8> data,
+        int64 timeout_ms
+    ) {
+        if (self.handle == nullptr || data == nullptr) {
+            return result.err(-1);
+        }
+        let int length = (*data).len;
+        if (length < 0) {
+            return result.err(-1);
+        }
+        var int32 status = 0 as int32;
+        if (length == 0) {
+            status = nrq_ipc_session_send(
+                self.handle,
+                nullptr,
+                0 as int64,
+                timeout_ms
+            );
+        } else {
+            status = nrq_ipc_session_send(
+                self.handle,
+                &(*data).items[0],
+                length as int64,
+                timeout_ms
+            );
+        }
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Convenience text send. The UTF-8 bytes of `text` are sent unchanged.
+    public result.Result<bool, int> function send_text(
+        string text,
+        int64 timeout_ms
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        var int32 status = 0 as int32;
+        if (text.length == 0) {
+            status = nrq_ipc_session_send(
+                self.handle,
+                nullptr,
+                0 as int64,
+                timeout_ms
+            );
+        } else {
+            status = nrq_ipc_session_send(
+                self.handle,
+                text,
+                text.length as int64,
+                timeout_ms
+            );
+        }
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Receives one authenticated DATA message into a new byte list.
+    public result.Result<list.List<uint8>, int> function receive(int64 timeout_ms) {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        @Nullable var ptr byte raw = nullptr;
+        var int64 length = 0 as int64;
+        let int32 status = nrq_ipc_session_receive(
+            self.handle,
+            &raw,
+            &length,
+            timeout_ms
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        if (length < (0 as int64) || length > (65536 as int64)) {
+            nrq_ipc_free(raw);
+            return result.err(-14);
+        }
+        var list.List<uint8> out = list_new<uint8>(length as int);
+        var int index = 0;
+        while (index < (length as int)) {
+            if (!list_push<uint8>(&out, raw[index])) {
+                nrq_ipc_free(raw);
+                return result.err(-14);
+            }
+            index = index + 1;
+        }
+        nrq_ipc_free(raw);
+        return result.ok(out);
+    }
+
+    // Client-side session key rotation. The peer's receive loop must be active
+    // to process REKEY_INIT and return REKEY_ACK.
+    public result.Result<bool, int> function rotate_keys(int64 timeout_ms) {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        let int32 status = nrq_ipc_session_rotate_keys(self.handle, timeout_ms);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Immediately revokes the session and releases its key handles/delegations.
+    public result.Result<bool, int> function revoke() {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        let int32 status = nrq_ipc_session_revoke(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Gracefully closes the session by sending an authenticated CLOSE frame.
+    public result.Result<bool, int> function close() {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        let int32 status = nrq_ipc_session_close(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<SessionStatus, int> function status() {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        var uint32 flags = 0 as uint32;
+        var uint64 send_sequence = 0 as uint64;
+        var uint64 receive_sequence = 0 as uint64;
+        var uint32 epoch = 0 as uint32;
+        var int32 last_error = 0 as int32;
+        let int32 status = nrq_ipc_session_status(
+            self.handle,
+            &flags,
+            &send_sequence,
+            &receive_sequence,
+            &epoch,
+            &last_error
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(SessionStatus {
+            flags: flags,
+            send_sequence: send_sequence,
+            receive_sequence: receive_sequence,
+            key_epoch: epoch,
+            last_error: last_error
+        });
+    }
+
+    // OS-verified peer identity captured during accept/connect.
+    public result.Result<PeerIdentity, int> function peer_identity() {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        var list.List<uint8> user_buffer = list_new<uint8>(128);
+        var list.List<uint8> hash_buffer = list_new<uint8>(65);
+        var ptr list.List<uint8> user_ptr = &user_buffer;
+        var ptr list.List<uint8> hash_ptr = &hash_buffer;
+        if ((*user_ptr).items == nullptr || (*hash_ptr).items == nullptr) {
+            return result.err(-14);
+        }
+        (*user_ptr).len = 128;
+        (*hash_ptr).len = 65;
+        var uint64 pid = 0 as uint64;
+        let int32 status = nrq_ipc_session_peer_identity(
+            self.handle,
+            &pid,
+            &(*user_ptr).items[0],
+            128 as int64,
+            &(*hash_ptr).items[0],
+            65 as int64
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        let string_owned user =
+            "" + nrq_fs_cstr_view(&(*user_ptr).items[0]);
+        let string_owned hash =
+            "" + nrq_fs_cstr_view(&(*hash_ptr).items[0]);
+        return result.ok(PeerIdentity {
+            pid: pid,
+            user_id: user,
+            image_hash: hash
+        });
+    }
+
+    // 16-byte public session identifier.
+    public result.Result<list.List<uint8>, int> function session_id() {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        var byte[16] raw_id = [0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte, 0 as byte];
+        let int32 status = nrq_ipc_session_id(self.handle, &raw_id[0]);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        var list.List<uint8> out = list_new<uint8>(16);
+        var int index = 0;
+        while (index < 16) {
+            if (!list_push<uint8>(&out, raw_id[index])) {
+                return result.err(-14);
+            }
+            index = index + 1;
+        }
+        return result.ok(out);
+    }
+
+    // Server-side explicit delegation: attenuates `parent_authority` for the
+    // same operation and path and binds the child capability to this session.
+    // Supported operations are "fs.read_text" and "fs.write_text". Returns a
+    // random session-local delegation identifier; the identifier alone carries
+    // no authority in another session or process.
+    public result.Result<uint64, int> function delegate(
+        capability.RuntimeCapability parent_authority,
+        string operation,
+        string resource,
+        int64 ttl_ms
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        var uint64 id = 0 as uint64;
+        let int32 status = nrq_ipc_session_delegate(
+            self.handle,
+            runtime_handle(parent_authority),
+            operation,
+            resource,
+            ttl_ms,
+            &id
+        );
+        if (status != (0 as int32) || id == (0 as uint64)) {
+            return result.err(status as int);
+        }
+        return result.ok(id);
+    }
+
+    public result.Result<bool, int> function delegation_status(uint64 delegation_id) {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        let int32 status =
+            nrq_ipc_session_delegation_status(self.handle, delegation_id);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Client-side use of a delegation identifier received out-of-band from the
+    // owning server session.
+    public result.Result<list.List<uint8>, int> function delegated_read(
+        uint64 delegation_id,
+        string path,
+        int64 timeout_ms
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        @Nullable var ptr byte raw = nullptr;
+        var int64 length = 0 as int64;
+        let int32 status = nrq_ipc_session_delegated_read(
+            self.handle,
+            delegation_id,
+            path,
+            &raw,
+            &length,
+            timeout_ms
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        if (length < (0 as int64) || length > (65536 as int64)) {
+            nrq_ipc_free(raw);
+            return result.err(-14);
+        }
+        var list.List<uint8> out = list_new<uint8>(length as int);
+        var int index = 0;
+        while (index < (length as int)) {
+            if (!list_push<uint8>(&out, raw[index])) {
+                nrq_ipc_free(raw);
+                return result.err(-14);
+            }
+            index = index + 1;
+        }
+        nrq_ipc_free(raw);
+        return result.ok(out);
+    }
+
+    public result.Result<bool, int> function delegated_write(
+        uint64 delegation_id,
+        string path,
+        borrow ptr list.List<uint8> data,
+        int64 timeout_ms
+    ) {
+        if (self.handle == nullptr || data == nullptr) {
+            return result.err(-1);
+        }
+        let int length = (*data).len;
+        if (length < 0) {
+            return result.err(-1);
+        }
+        var int32 status = 0 as int32;
+        if (length == 0) {
+            status = nrq_ipc_session_delegated_write(
+                self.handle,
+                delegation_id,
+                path,
+                nullptr,
+                0 as int64,
+                timeout_ms
+            );
+        } else {
+            status = nrq_ipc_session_delegated_write(
+                self.handle,
+                delegation_id,
+                path,
+                &(*data).items[0],
+                length as int64,
+                timeout_ms
+            );
+        }
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Convenience text write through a write delegation.
+    public result.Result<bool, int> function delegated_write_text(
+        uint64 delegation_id,
+        string path,
+        string text,
+        int64 timeout_ms
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(-1);
+        }
+        var int32 status = 0 as int32;
+        if (text.length == 0) {
+            status = nrq_ipc_session_delegated_write(
+                self.handle,
+                delegation_id,
+                path,
+                nullptr,
+                0 as int64,
+                timeout_ms
+            );
+        } else {
+            status = nrq_ipc_session_delegated_write(
+                self.handle,
+                delegation_id,
+                path,
+                text,
+                text.length as int64,
+                timeout_ms
+            );
+        }
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public ptr void function runtime_handle() {
+        return self.handle;
+    }
+}
+
+impl Drop for Session {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_ipc_session_close(self.handle);
+            nrq_ipc_session_free(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
