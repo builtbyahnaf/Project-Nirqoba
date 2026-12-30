@@ -102,6 +102,14 @@ int32_t nrq_tls_connect(const char* host, uint16_t port, int32_t timeout_ms,
                         int64_t ca_len, void** out_handle,
                         int32_t* out_detail);
 int32_t nrq_tls_supported();
+// Stable, read-only policy metadata for diagnostics and tests. The protocol
+// policy accepts TLS 1.2 and TLS 1.3 only; legacy SSL/TLS versions are refused
+// by both platform providers. Cipher policy descriptors identify the
+// provider-side strong-suite selection (Schannel SCH_USE_STRONG_CRYPTO or
+// OpenSSL security level 2 with explicit TLS 1.2/1.3 strong suites).
+const char* nrq_tls_min_protocol_version();
+const char* nrq_tls_max_protocol_version();
+const char* nrq_tls_cipher_policy();
 int32_t nrq_tls_read(void* handle, void* buffer, int32_t capacity,
                      int32_t timeout_ms, int32_t* out_count,
                      int32_t* out_detail);

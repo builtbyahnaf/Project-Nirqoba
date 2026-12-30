@@ -515,6 +515,12 @@ extern "C" {
 
 int32_t nrq_tls_supported() { return 1; }
 
+const char* nrq_tls_min_protocol_version() { return "TLS 1.2"; }
+
+const char* nrq_tls_max_protocol_version() { return "TLS 1.3"; }
+
+const char* nrq_tls_cipher_policy() { return "openssl-seclevel-2-strong"; }
+
 int32_t nrq_tls_connect(const char* host, uint16_t port, int32_t timeout_ms,
                         int32_t verify_mode, const char* ca_pem,
                         int64_t ca_len, void** out_handle,

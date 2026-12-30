@@ -1921,6 +1921,18 @@ int32_t nrq_tls_supported() {
   return 1;
 }
 
+const char* nrq_tls_min_protocol_version() {
+  return "TLS 1.2";
+}
+
+const char* nrq_tls_max_protocol_version() {
+  return "TLS 1.3";
+}
+
+const char* nrq_tls_cipher_policy() {
+  return "schannel-strong-crypto";
+}
+
 int32_t nrq_tls_read(void* handle, void* buffer, int32_t capacity,
                      int32_t timeout_ms, int32_t* out_count,
                      int32_t* out_detail) {
