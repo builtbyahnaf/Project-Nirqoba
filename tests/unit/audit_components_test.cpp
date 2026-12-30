@@ -4,6 +4,7 @@
 #include "test_harness.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -109,6 +110,52 @@ TEST(AuditComponentsTest, IsolationFailsClosedWhenRequiredAuditDeliveryFails) {
 
   // Reset global required mode so later tests start from the default.
   ASSERT_EQ(sink.configure(0), NRQ_AUDIT_OK);
+#endif
+}
+
+
+TEST(AuditComponentsTest, IsolationLimitTerminationEmitsLimitAndCleanupEvents) {
+#if defined(_WIN32)
+  ComponentAuditSink sink("isolation_limit");
+  ASSERT_EQ(sink.configure(), NRQ_AUDIT_OK);
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_isolation_policy_create(&policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_set_limits(policy, 150, 0, 0, 2, 4096),
+            int32_t{0});
+  void* command = nullptr;
+  ASSERT_EQ(nrq_process_command_create("cmd.exe", &command), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(command, "/d"), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(command, "/c"), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(
+                command, "for /L %i in (1,0,2) do @rem"),
+            int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 1, 1), int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 2, 1), int32_t{0});
+  void* process = nullptr;
+  ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process),
+            int32_t{0});
+  ASSERT_NE(process, nullptr);
+  nrq_process_command_free(command);
+
+  int32_t timed_out = 1;
+  const auto start = std::chrono::steady_clock::now();
+  while (std::chrono::steady_clock::now() - start <
+         std::chrono::seconds(5)) {
+    ASSERT_EQ(nrq_process_wait_timeout(process, 25, &timed_out),
+              int32_t{0});
+    if (timed_out == 0) break;
+  }
+  ASSERT_EQ(timed_out, int32_t{0});
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+  nrq_isolation_policy_free(policy);
+
+  const std::string log = sink.read_log();
+  ASSERT_TRUE(log.find("runtime.isolation_launch") != std::string::npos);
+  ASSERT_TRUE(log.find("runtime.isolation_limit_exceeded") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("wall_timeout") != std::string::npos);
+  ASSERT_TRUE(log.find("runtime.isolation_cleanup") != std::string::npos);
 #endif
 }
 
