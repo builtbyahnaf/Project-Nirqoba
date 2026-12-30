@@ -1,0 +1,103 @@
+import crypto;
+import fs;
+import result;
+
+bool function bool_error_is(
+    result.Result<bool, crypto.CryptoError> value,
+    crypto.CryptoError expected
+) {
+    switch (value) {
+        case Result.Ok(bool result_value): { return false; }
+        case Result.Err(crypto.CryptoError error): {
+            let string_owned left = error_name(error);
+            let string_owned right = error_name(expected);
+            return left == right;
+        }
+    }
+    return false;
+}
+
+int function main() {
+    var bool ok = true;
+    let result.Result<string_owned, int> server_read =
+        fs.read_text("tests/integration/fixtures/networking/certs/server.pem");
+    let result.Result<string_owned, int> ca_read =
+        fs.read_text("tests/integration/fixtures/networking/certs/test_ca.pem");
+    let result.Result<string_owned, int> wrong_read =
+        fs.read_text("tests/integration/fixtures/networking/certs/wrong_host.pem");
+    let result.Result<string_owned, int> expired_read =
+        fs.read_text("tests/integration/fixtures/networking/certs/expired.pem");
+    let result.Result<string_owned, int> untrusted_read =
+        fs.read_text("tests/integration/fixtures/networking/certs/untrusted.pem");
+    let result.Result<string_owned, int> untrusted_ca_read =
+        fs.read_text("tests/integration/fixtures/networking/certs/untrusted_ca.pem");
+    switch (server_read) {
+        case Result.Ok(string_owned server): {
+            switch (ca_read) {
+                case Result.Ok(string_owned ca): {
+                    let result.Result<bool, crypto.CryptoError> valid =
+                        verify_certificate(server, ca, "localhost");
+                    switch (valid) {
+                        case Result.Ok(bool verified): { if (!verified) { ok = false; } }
+                        case Result.Err(crypto.CryptoError error): { ok = false; }
+                    }
+                    let result.Result<bool, crypto.CryptoError> wrong_hostname =
+                        verify_certificate(server, ca, "wrong.example");
+                    if (!bool_error_is(wrong_hostname, crypto.CryptoError.VerificationFailed)) { ok = false; }
+                    switch (wrong_read) {
+                        case Result.Ok(string_owned wrong): {
+                            let result.Result<bool, crypto.CryptoError> wrong_cert =
+                                verify_certificate(wrong, ca, "localhost");
+                            if (!bool_error_is(wrong_cert, crypto.CryptoError.VerificationFailed)) { ok = false; }
+                        }
+                        case Result.Err(int code): { ok = false; }
+                    }
+                    switch (expired_read) {
+                        case Result.Ok(string_owned expired): {
+                            let result.Result<bool, crypto.CryptoError> expired_result =
+                                verify_certificate(expired, ca, "localhost");
+                            if (!bool_error_is(expired_result, crypto.CryptoError.VerificationFailed)) { ok = false; }
+                        }
+                        case Result.Err(int code): { ok = false; }
+                    }
+                    switch (untrusted_read) {
+                        case Result.Ok(string_owned untrusted): {
+                            let result.Result<bool, crypto.CryptoError> untrusted_result =
+                                verify_certificate(untrusted, ca, "localhost");
+                            if (!bool_error_is(untrusted_result, crypto.CryptoError.VerificationFailed)) { ok = false; }
+                        }
+                        case Result.Err(int code): { ok = false; }
+                    }
+                    switch (untrusted_ca_read) {
+                        case Result.Ok(string_owned untrusted_ca): {
+                            let result.Result<bool, crypto.CryptoError> wrong_root =
+                                verify_certificate(server, untrusted_ca, "localhost");
+                            if (!bool_error_is(wrong_root, crypto.CryptoError.VerificationFailed)) { ok = false; }
+                        }
+                        case Result.Err(int code): { ok = false; }
+                    }
+                    let result.Result<bool, crypto.CryptoError> malformed_chain =
+                        verify_certificate("not a certificate", ca, "localhost");
+                    if (!bool_error_is(malformed_chain, crypto.CryptoError.InvalidArgument)) { ok = false; }
+                    let result.Result<bool, crypto.CryptoError> malformed_root =
+                        verify_certificate(server, "not a root", "localhost");
+                    if (!bool_error_is(malformed_root, crypto.CryptoError.InvalidArgument)) { ok = false; }
+                    let result.Result<bool, crypto.CryptoError> empty_root =
+                        verify_certificate(server, "", "localhost");
+                    if (!bool_error_is(empty_root, crypto.CryptoError.InvalidArgument)) { ok = false; }
+                    let result.Result<bool, crypto.CryptoError> empty_host =
+                        verify_certificate(server, ca, "");
+                    if (!bool_error_is(empty_host, crypto.CryptoError.InvalidArgument)) { ok = false; }
+                }
+                case Result.Err(int code): { ok = false; }
+            }
+        }
+        case Result.Err(int code): { ok = false; }
+    }
+    if (ok) {
+        print("certificate_verification_ok");
+        return 0;
+    }
+    print("certificate_verification_failed");
+    return 1;
+}

@@ -1,0 +1,9 @@
+{
+  "mode": "build_and_run",
+  "expect_exit": 0,
+  "expect_stdout": "certificate_verification_ok\n",
+  "expect_stderr_not_contains": [
+    "error[NRQ"
+  ],
+  "cwd": "../../../.."
+}
