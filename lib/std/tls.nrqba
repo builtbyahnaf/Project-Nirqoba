@@ -46,6 +46,9 @@ extern "C" __cdecl int32 function nrq_tls_write(
 );
 extern "C" __cdecl int32 function nrq_tls_close(ptr void handle);
 extern "C" __cdecl int32 function nrq_tls_supported();
+extern "C" __cdecl string function nrq_tls_min_protocol_version();
+extern "C" __cdecl string function nrq_tls_max_protocol_version();
+extern "C" __cdecl string function nrq_tls_cipher_policy();
 
 public enum TlsError {
     InvalidConfiguration,
@@ -125,6 +128,29 @@ public string_owned function error_name(TlsError error) {
 // True when a native TLS backend is available on this platform.
 public bool function is_supported() {
     return nrq_tls_supported() != (0 as int32);
+}
+
+// Protocol and cipher policy shared by the Windows Schannel and Linux
+// OpenSSL providers. Verification cannot be disabled and both providers
+// reject legacy protocol versions below the floor.
+public string_owned function min_protocol_version() {
+    return "" + nrq_tls_min_protocol_version();
+}
+
+public string_owned function max_protocol_version() {
+    return "" + nrq_tls_max_protocol_version();
+}
+
+// Provider-specific descriptor for the strong-suite selection policy:
+// "schannel-strong-crypto" or "openssl-seclevel-2-strong".
+public string_owned function cipher_policy() {
+    return "" + nrq_tls_cipher_policy();
+}
+
+// Compact human-readable policy summary for diagnostics and documentation.
+public string_owned function policy_summary() {
+    return "" + min_protocol_version() + ".." + max_protocol_version() +
+        ", verify=required, ciphers=" + cipher_policy();
 }
 
 public result.Result<ClientConfig, TlsError> function default_config() {
