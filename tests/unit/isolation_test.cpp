@@ -331,6 +331,41 @@ TEST(IsolationTest, ProcessLimitPreventsChildSpawn) {
 #endif
 }
 
+
+TEST(IsolationTest, CpuTimeLimitTerminatesBusyChild) {
+#if defined(_WIN32)
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_set_limits(policy, 0, 0, 200, 1, 4096),
+            int32_t{0});
+  void* command = create_shell("for /L %i in (1,0,2) do @rem");
+  set_captured_stdio(command);
+  void* process = spawn_isolated_or_fail(command, policy);
+  const auto start = std::chrono::steady_clock::now();
+  int32_t timed_out = 1;
+  while (std::chrono::steady_clock::now() - start <
+         std::chrono::seconds(15)) {
+    ASSERT_EQ(nrq_process_wait_timeout(process, 25, &timed_out),
+              int32_t{0});
+    if (timed_out == 0) break;
+  }
+  if (timed_out != 0) {
+    int32_t requested = 0;
+    nrq_process_terminate_tree(process, &requested);
+    nrq_process_wait(process);
+  }
+  ASSERT_EQ(timed_out, int32_t{0});
+  const NrqIsolationBoundaryInfo info = query_info(process);
+  ASSERT_EQ(info.running, int32_t{0});
+  ASSERT_EQ(info.termination_reason, NRQ_ISO_REASON_CPU_LIMIT);
+  ASSERT_EQ(info.max_cpu_time_ms, static_cast<uint64_t>(200));
+  ASSERT_NE(static_cast<uint32_t>(info.exit_code), 0u);
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+#endif
+}
+
 TEST(IsolationTest, NetworkDenyFailsClosedBeforeLaunch) {
 #if defined(_WIN32)
   void* policy = nullptr;
