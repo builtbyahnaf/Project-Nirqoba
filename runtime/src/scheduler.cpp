@@ -11,6 +11,7 @@
 
 #include "nirqoba/runtime/scheduler.h"
 #include "nirqoba/runtime/fatal.h"
+#include "nirqoba/runtime/resilience.h"
 
 #include "runtime_shutdown.h"
 #include "scheduler_internal.h"
@@ -116,15 +117,31 @@ struct TaskGroup;
 struct WorkDeque;
 struct WorkerPool;
 
+std::atomic<uint64_t> g_next_task_id{1};
+
 struct Task {
   std::atomic<uint32_t> refs{1};
   std::mutex mutex;
   std::condition_variable done_cv;
 
+  std::atomic<uint64_t> task_id{0};
   TaskState state = TaskState::Pending;
   std::atomic<int32_t> exec_state{ExecIdle};
   std::atomic<bool> cancel_requested{false};
+  // First cancellation reason is sticky. Guarded by atomic CAS so concurrent
+  // cancellation sources (scope, deadline, caller) cannot overwrite it.
+  std::atomic<int32_t> cancel_reason{NRQ_CANCEL_REASON_NONE};
   bool has_started = false;
+  // Guarded by `mutex`.
+  int64_t deadline_ns = 0;
+  bool deadline_expired = false;
+  bool failure_propagated = false;
+  uint64_t transitions = 0;
+
+  Task() {
+    task_id.store(g_next_task_id.fetch_add(1, std::memory_order_relaxed),
+                  std::memory_order_relaxed);
+  }
 
   int32_t pool_kind = NRQ_TASK_POOL_CPU;
   // Scheduling priority and queue membership, all guarded by `mutex`. The lock
@@ -440,7 +457,20 @@ void release_task(Task* task) {
     delete task;
   }
 }
-void cancel_scope_tree(TaskScope* scope, int64_t error_code);
+void cancel_scope_tree(TaskScope* scope, int64_t error_code,
+                       int32_t reason);
+
+void set_task_cancel_reason(Task* task, int32_t reason) {
+  if (!task || reason <= NRQ_CANCEL_REASON_NONE) return;
+  int32_t expected = NRQ_CANCEL_REASON_NONE;
+  task->cancel_reason.compare_exchange_strong(expected, reason,
+                                               std::memory_order_acq_rel,
+                                               std::memory_order_acquire);
+  if (reason == NRQ_CANCEL_REASON_FAILURE) {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    task->failure_propagated = true;
+  }
+}
 
 bool scope_is_cancelled(TaskScope* scope) {
   while (scope != nullptr) {
@@ -461,7 +491,8 @@ bool task_is_cancelled(Task* task) {
   return false;
 }
 
-void cancel_scope_tree(TaskScope* scope, int64_t error_code) {
+void cancel_scope_tree(TaskScope* scope, int64_t error_code,
+                       int32_t reason) {
   if (!scope) return;
   std::vector<Task*> children_to_cancel;
   std::vector<TaskScope*> subscopes_to_cancel;
@@ -485,10 +516,14 @@ void cancel_scope_tree(TaskScope* scope, int64_t error_code) {
     }
   }
   for (TaskScope* sub : subscopes_to_cancel) {
-    cancel_scope_tree(sub, error_code);
+    cancel_scope_tree(sub, error_code, reason);
     release_scope(sub);
   }
   for (Task* child : children_to_cancel) {
+    set_task_cancel_reason(child,
+                           reason != NRQ_CANCEL_REASON_NONE
+                               ? reason
+                               : NRQ_CANCEL_REASON_PARENT);
     nrq_task_cancel(child);
     release_task(child);
   }
@@ -767,6 +802,7 @@ void unregister_pending_token(Task* task) {
 Task* reject_task(Task* task) {
   Scheduler& sched = scheduler();
   sched.active_tasks.fetch_add(1, std::memory_order_relaxed);
+  set_task_cancel_reason(task, NRQ_CANCEL_REASON_SHUTDOWN);
   finish_task(task, TaskState::Cancelled, 0, 0);
   return task;
 }
@@ -815,6 +851,7 @@ bool mark_finished_locked(Task* task, TaskState terminal_state,
                           int64_t result_bits, int64_t error_code,
                           FinishedTask& out) {
   if (task->is_terminal()) return false;
+  ++task->transitions;
   // Hold a temporary reference for the duration of publication: group
   // notifications and the scope's child reference can both drop their own
   // reference while the bookkeeping below still needs the task alive.
@@ -870,7 +907,8 @@ void publish_finished(FinishedTask& finished) {
   // scope and all siblings before marking the child completed.
   if (finished.state == TaskState::Failed && finished.scope != nullptr) {
     cancel_scope_tree(finished.scope,
-                      finished.error_code != 0 ? finished.error_code : 1);
+                      finished.error_code != 0 ? finished.error_code : 1,
+                      NRQ_CANCEL_REASON_FAILURE);
   }
 
   for (Task* waiter : finished.to_wake) {
@@ -956,6 +994,7 @@ void execute_task_step(Task* task) {
       terminal = true;
     } else {
       task->state = TaskState::Running;
+      ++task->transitions;
     }
   }
   if (terminal) {
@@ -1032,6 +1071,7 @@ void execute_task_step(Task* task) {
     {
       std::lock_guard<std::mutex> lock(task->mutex);
       task->state = TaskState::Pending;
+      ++task->transitions;
     }
     task->exec_state.store(ExecScheduled, std::memory_order_release);
     // Transfer our queue ref straight back into the ready queue.
@@ -1047,7 +1087,10 @@ void execute_task_step(Task* task) {
   }
   {
     std::lock_guard<std::mutex> lock(task->mutex);
-    if (!task->is_terminal()) task->state = TaskState::Suspended;
+    if (!task->is_terminal()) {
+      if (task->state != TaskState::Suspended) ++task->transitions;
+      task->state = TaskState::Suspended;
+    }
   }
   int32_t expected = ExecRunning;
   if (task->exec_state.compare_exchange_strong(
@@ -1158,6 +1201,7 @@ void timer_reactor_loop() {
         timeout = task->timeout_state;
       }
       if (shutting_down || task_is_cancelled(task)) {
+        if (shutting_down) set_task_cancel_reason(task, NRQ_CANCEL_REASON_SHUTDOWN);
         finish_task(task, TaskState::Cancelled, 0, 0);
       } else {
         int64_t payload = 0;
@@ -1185,13 +1229,15 @@ void timer_reactor_loop() {
             }
           }
           if (region_scope != nullptr) {
-            cancel_scope_tree(region_scope, NRQ_TIMEOUT_ERROR);
+            cancel_scope_tree(region_scope, NRQ_TIMEOUT_ERROR,
+                              NRQ_CANCEL_REASON_DEADLINE);
             release_scope(region_scope);
           }
           // Waking the coroutine parked in the region makes it observe the
           // cancellation at its current suspension point instead of waiting out
           // whatever it was blocked on.
           if (region_owner != nullptr) {
+            set_task_cancel_reason(region_owner, NRQ_CANCEL_REASON_DEADLINE);
             nrq_task_cancel(static_cast<void*>(region_owner));
             release_task(region_owner);
           }
@@ -1457,6 +1503,7 @@ void* spawn_pending_task() {
     // Shutdown is draining: a waiter that synchronously awaits this token must
     // not park past shutdown. The resolver reference stays with the subsystem,
     // which consumes it later through try_resolve/resolve_cancelled.
+    set_task_cancel_reason(task, NRQ_CANCEL_REASON_SHUTDOWN);
     nrq_task_cancel(static_cast<void*>(task));
   }
   return static_cast<void*>(task);
@@ -1561,6 +1608,7 @@ void shutdown_scheduler(bool wait) noexcept {
         collect_pool_queues_locked(pool, leftovers);
       }
       for (Task* leftover : leftovers) {
+        set_task_cancel_reason(leftover, NRQ_CANCEL_REASON_SHUTDOWN);
         finish_task(leftover, TaskState::Cancelled, 0, 0);
         release_task(leftover);
       }
@@ -1584,6 +1632,7 @@ void shutdown_scheduler(bool wait) noexcept {
         pool.deques.clear();
       }
       for (Task* leftover : leftovers) {
+        set_task_cancel_reason(leftover, NRQ_CANCEL_REASON_SHUTDOWN);
         finish_task(leftover, TaskState::Cancelled, 0, 0);
         release_task(leftover);
       }
@@ -2044,6 +2093,7 @@ int32_t nrq_task_try_rendezvous(void* send_handle, int64_t value,
 void nrq_task_resolve_cancelled(void* handle) {
   Task* task = static_cast<Task*>(handle);
   if (!task) return;
+  set_task_cancel_reason(task, NRQ_CANCEL_REASON_EXPLICIT);
   finish_task(task, TaskState::Cancelled, 0, 0);
   release_task(task);
 }
@@ -2564,6 +2614,7 @@ void* nrq_task_handle_from_i64(int64_t raw) {
 void nrq_task_cancel(void* handle) {
   Task* task = static_cast<Task*>(handle);
   if (!task) return;
+  set_task_cancel_reason(task, NRQ_CANCEL_REASON_EXPLICIT);
   task->cancel_requested.store(true, std::memory_order_release);
 
   // If this is a timer/IO task (no step_fn), cancel it immediately so waiting
@@ -2574,6 +2625,7 @@ void nrq_task_cancel(void* handle) {
   if (!task->step_fn) {
     TimeoutState* timeout = nullptr;
     const bool removed_from_wheel = detach_armed_timer(task, timeout);
+    set_task_cancel_reason(task, NRQ_CANCEL_REASON_EXPLICIT);
     finish_task(task, TaskState::Cancelled, 0, 0);
     if (removed_from_wheel) {
       if (timeout != nullptr) release_timeout_state(timeout);
@@ -2593,11 +2645,13 @@ void nrq_task_fail_current(int64_t error_code) {
       current->error_code = code;
     }
     tls_step_status = NRQ_TASK_STEP_FAILED;
+    set_task_cancel_reason(current, NRQ_CANCEL_REASON_FAILURE);
     if (current->parent_scope) {
-      cancel_scope_tree(current->parent_scope, code);
+      cancel_scope_tree(current->parent_scope, code,
+                        NRQ_CANCEL_REASON_FAILURE);
     }
   } else if (tls_current_scope) {
-    cancel_scope_tree(tls_current_scope, code);
+    cancel_scope_tree(tls_current_scope, code, NRQ_CANCEL_REASON_FAILURE);
   }
 }
 
@@ -2706,7 +2760,8 @@ void nrq_scope_exit(void* raw_scope) {
   tls_last_scope_error = propagated_error;
   if (propagated_error != 0) {
     if (scope->parent) {
-      cancel_scope_tree(scope->parent, propagated_error);
+      cancel_scope_tree(scope->parent, propagated_error,
+                        NRQ_CANCEL_REASON_FAILURE);
     }
     if (scope->owning_task) {
       {
@@ -2723,7 +2778,7 @@ void nrq_scope_exit(void* raw_scope) {
 
 void nrq_scope_cancel_current(void) {
   if (tls_current_scope) {
-    cancel_scope_tree(tls_current_scope, 0);
+    cancel_scope_tree(tls_current_scope, 0, NRQ_CANCEL_REASON_PARENT);
   }
 }
 
@@ -2736,6 +2791,92 @@ int64_t nrq_scope_child_count(void) {
   if (!scope) return 0;
   std::lock_guard<std::mutex> lock(scope->mutex);
   return static_cast<int64_t>(scope->children.size());
+}
+
+// ---------------------------------------------------------------------------
+// S9 resilience integration hooks (internal to the runtime library)
+// ---------------------------------------------------------------------------
+
+uint64_t nrq_task_internal_id(const void* handle) {
+  const Task* task = static_cast<const Task*>(handle);
+  if (!task) return 0;
+  return task->task_id.load(std::memory_order_relaxed);
+}
+
+int32_t nrq_task_internal_snapshot(const void* handle,
+                                   NrqTaskInternalSnapshot* out) {
+  if (!handle || !out) return -NRQ_RESILIENCE_ERR_INVALID;
+  Task* task = const_cast<Task*>(static_cast<const Task*>(handle));
+  std::lock_guard<std::mutex> lock(task->mutex);
+  switch (task->state) {
+    case TaskState::Completed:
+      out->scheduler_status = NRQ_TASK_STATUS_COMPLETED;
+      break;
+    case TaskState::Failed:
+      out->scheduler_status = NRQ_TASK_STATUS_FAILED;
+      break;
+    case TaskState::Cancelled:
+      out->scheduler_status = NRQ_TASK_STATUS_CANCELLED;
+      break;
+    default:
+      out->scheduler_status = NRQ_TASK_STATUS_ACTIVE;
+      break;
+  }
+  out->cancel_reason =
+      task->cancel_reason.load(std::memory_order_acquire);
+  out->cancel_requested =
+      task->cancel_requested.load(std::memory_order_acquire) ? 1 : 0;
+  out->deadline_expired = task->deadline_expired ? 1 : 0;
+  out->failure_propagated = task->failure_propagated ? 1 : 0;
+  out->error_code = task->error_code;
+  out->result_bits = task->result_bits;
+  out->deadline_ns = task->deadline_ns;
+  out->transitions = task->transitions;
+  return 0;
+}
+
+int32_t nrq_task_internal_cancel_reasoned(void* handle, int32_t reason) {
+  if (!handle || reason < NRQ_CANCEL_REASON_EXPLICIT ||
+      reason > NRQ_CANCEL_REASON_SUPERVISOR) {
+    return -NRQ_RESILIENCE_ERR_INVALID;
+  }
+  Task* task = static_cast<Task*>(handle);
+  {
+    std::lock_guard<std::mutex> lock(task->mutex);
+    if (task->is_terminal()) return 0;
+  }
+  set_task_cancel_reason(task, reason);
+  const bool first =
+      !task->cancel_requested.exchange(true, std::memory_order_acq_rel);
+  // nrq_task_cancel keeps the sticky reason and performs the actual wakeup or
+  // timer cancellation. Repeated requests remain idempotent.
+  nrq_task_cancel(static_cast<void*>(task));
+  return first ? 1 : 0;
+}
+
+int32_t nrq_task_internal_narrow_deadline_ns(void* handle,
+                                             int64_t absolute_deadline_ns) {
+  if (!handle || absolute_deadline_ns < 0) {
+    return -NRQ_RESILIENCE_ERR_INVALID;
+  }
+  Task* task = static_cast<Task*>(handle);
+  std::lock_guard<std::mutex> lock(task->mutex);
+  if (task->is_terminal()) return -NRQ_RESILIENCE_ERR_STATE;
+  int64_t chosen = absolute_deadline_ns;
+  if (task->deadline_ns > 0 && task->deadline_ns < chosen) {
+    chosen = task->deadline_ns;
+  }
+  const bool changed = chosen != task->deadline_ns;
+  task->deadline_ns = chosen;
+  return changed ? 1 : 0;
+}
+
+void nrq_task_internal_retain(void* handle) {
+  retain_task(static_cast<Task*>(handle));
+}
+
+void nrq_task_internal_release(void* handle) {
+  release_task(static_cast<Task*>(handle));
 }
 
 }  // extern "C"
