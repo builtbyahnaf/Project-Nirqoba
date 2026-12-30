@@ -135,27 +135,43 @@ import isolation;
 import process;
 import result;
 
-function main() -> int {
+int function main() {
     if !isolation.available() {
         print("isolation unavailable");
         return 1;
     }
-    var isolation.Policy policy = isolation.Policy.new()!;
-    policy.limits(2000 as uint64, 0 as uint64, 0 as uint64, 2 as uint32,
-                  65536 as uint64)!;
 
-    var process.Command command = process.Command.new("cmd.exe")!;
-    command.arg("/d")!;
-    command.arg("/c")!;
-    command.arg("echo hello")!;
+    let result.Result<isolation.Policy, int> made = isolation.Policy.new();
+    switch (made) {
+        case Result.Ok(isolation.Policy policy): {
+            let result.Result<bool, int> limited = policy.limits(
+                2000 as uint64, 0 as uint64, 0 as uint64, 2 as uint32,
+                65536 as uint64);
+            switch (limited) {
+                case Result.Ok(bool ok): { }
+                case Result.Err(int code): { print(code); return 1; }
+            }
 
-    switch (command.run_isolated(&policy)) {
-        case Result.Ok(process.Output output): {
-            print(output.stdout);
+            let result.Result<process.Command, int> command_made =
+                process.Command.new("cmd.exe");
+            switch (command_made) {
+                case Result.Ok(process.Command command): {
+                    command.args(&["/d", "/c", "echo hello"]);
+                    let result.Result<process.Output, process.SpawnError> run =
+                        command.run_isolated(&policy);
+                    switch (run) {
+                        case Result.Ok(process.Output output): {
+                            print(output.stdout);
+                        }
+                        case Result.Err(process.SpawnError error): {
+                            print("isolated run failed");
+                        }
+                    }
+                }
+                case Result.Err(int code): { print(code); return 1; }
+            }
         }
-        case Result.Err(process.SpawnError error): {
-            print("isolated run failed");
-        }
+        case Result.Err(int code): { print(code); return 1; }
     }
     return 0;
 }
