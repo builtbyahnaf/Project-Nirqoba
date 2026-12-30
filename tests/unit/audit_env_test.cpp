@@ -140,6 +140,17 @@ int scenario_invalid_retention() {
   return 0;
 }
 
+int scenario_invalid_config() {
+  REQUIRE(nrq_audit_emit_application("app.invalid_env", "info", "ok",
+                                     "app.invalid_env", "", "c") ==
+          NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  REQUIRE(status.last_error == NRQ_AUDIT_ERR_CONFIG);
+  return 0;
+}
+
 void set_env(const char* name, const char* value) {
   _putenv_s(name, value == nullptr ? "" : value);
 }
@@ -347,6 +358,41 @@ int run_parent(const std::string& exe) {
     return 1;
   }
 
+  // 8. Malformed optional environment values fail closed without creating a
+  //    log or configuring a partial sink.
+  const auto expect_invalid_env = [&](const char* name,
+                                      const auto& apply_env) -> int {
+    clear_audit_env();
+    const std::string invalid_log =
+        (std::filesystem::path(dir) / (std::string(name) + ".log")).string();
+    set_env("NIRQOBA_AUDIT_PATH", invalid_log.c_str());
+    set_env("NIRQOBA_AUDIT_KEY", kOldKeyHex);
+    apply_env();
+    const int child = run_child(exe, "invalid_config");
+    if (child != 0) return finish((std::string(name) + "_child").c_str(), child);
+    if (std::filesystem::exists(invalid_log)) {
+      clean();
+      return 1;
+    }
+    return 0;
+  };
+  if (expect_invalid_env("invalid_max_records", []() {
+        set_env("NIRQOBA_AUDIT_MAX_RECORDS", "not-a-number");
+      }) != 0)
+    return 1;
+  if (expect_invalid_env("invalid_max_archives", []() {
+        set_env("NIRQOBA_AUDIT_MAX_ARCHIVES", "-2");
+      }) != 0)
+    return 1;
+  if (expect_invalid_env("invalid_required", []() {
+        set_env("NIRQOBA_AUDIT_REQUIRED", "2");
+      }) != 0)
+    return 1;
+  if (expect_invalid_env("invalid_old_anchor_key", []() {
+        set_env("NIRQOBA_AUDIT_OLD_ANCHOR_KEYS", "not-hex");
+      }) != 0)
+    return 1;
+
   clean();
   return 0;
 }
@@ -360,6 +406,7 @@ int run_scenario(const std::string& scenario) {
   if (scenario == "read_old") return scenario_read_old();
   if (scenario == "rotation") return scenario_rotation();
   if (scenario == "invalid_retention") return scenario_invalid_retention();
+  if (scenario == "invalid_config") return scenario_invalid_config();
   return 3;
 }
 
