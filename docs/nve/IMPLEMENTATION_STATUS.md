@@ -1985,15 +1985,19 @@ verification or runtime enforcement paths:
   free ~0.000032 ms. Repeat runs showed the isolated delta varying between
   roughly 2.5 ms and 5.3 ms on the test host; process startup dominates.
 - **Validation (`1.268-beta`, Windows x64 `RelWithDebInfo`):**
-  `IsolationTest.*` **15/15**; `CapabilityRuntimeTest.ProcessRunIsolated*`
-  **5/5** (capture/binding, fail-closed invalid/unsupported, revoke, expiry and
-  release termination); audit isolation tests **3/3** (redaction, required-mode
-  fail-closed, limit/cleanup evidence). Coverage includes default validation and
-  fail-closed network deny, environment clearing/inheritance, output cap and
+  `IsolationTest` **17/17** (the harness filter is substring-based, so the
+  `IsolationTest.` filter also runs two pre-existing `GcIsolationTest` tests:
+  19/19 total); `CapabilityRuntimeTest.ProcessRunIsolated` **8/8**
+  (capture/binding, fail-closed invalid/unsupported, revoke, revocation audit,
+  expiry, release, expired lease and wrong-resource denial); audit isolation
+  tests **5/5** (redaction, required-mode fail-closed, failed-launch,
+  limit/cleanup and ordinary-spawn no-isolation evidence). Coverage includes
+  default validation and fail-closed network deny, environment
+  clearing/inheritance and explicit command overrides, output cap and
   per-stream independence, wall timeout, process limit, CPU limit
-  classification, memory limit, launch roots (including reparse-point
-  rejection), boundary info and policy copy, handle-inheritance exclusion,
-  failed-launch cleanup and ordinary-path preservation. The Linux mirror was
+  classification, memory limit, launch roots (including write-bit and
+  reparse-point requirements), boundary info and policy copy, handle-inheritance
+  exclusion, failed-launch cleanup and ordinary-path preservation. The Linux mirror was
   not built or run.
 - **Limits and non-claims:** Windows x86_64 `RelWithDebInfo` is the only
   qualified platform for S7; Linux enforcement is source-mirrored and
