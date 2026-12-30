@@ -288,73 +288,31 @@ int32_t verify_rsa_pss_impl(const uint8_t* spki_der, std::size_t spki_len,
     return NRQ_CRYPTO_ERR_UNSUPPORTED;
   }
 
-  CERT_PUBLIC_KEY_INFO* rsa_spki = public_info;
-  BYTE* csp_blob = nullptr;
-  DWORD csp_blob_size = 0;
+  BYTE* cng_blob = nullptr;
+  DWORD cng_blob_size = 0;
   const BOOL decoded_rsa = CryptDecodeObjectEx(
-      X509_ASN_ENCODING, RSA_CSP_PUBLICKEYBLOB, rsa_spki->PublicKey.pbData,
-      rsa_spki->PublicKey.cbData, CRYPT_DECODE_ALLOC_FLAG, nullptr, &csp_blob,
-      &csp_blob_size);
+      X509_ASN_ENCODING, CNG_RSA_PUBLIC_KEY_BLOB,
+      public_info->PublicKey.pbData, public_info->PublicKey.cbData,
+      CRYPT_DECODE_ALLOC_FLAG, nullptr, &cng_blob, &cng_blob_size);
   LocalFree(public_info);
-  if (!decoded_rsa || csp_blob == nullptr ||
-      csp_blob_size < sizeof(PUBLICKEYSTRUC) + sizeof(RSAPUBKEY)) {
-    if (csp_blob != nullptr) LocalFree(csp_blob);
+  if (!decoded_rsa || cng_blob == nullptr ||
+      cng_blob_size < sizeof(BCRYPT_RSAKEY_BLOB)) {
+    if (cng_blob != nullptr) LocalFree(cng_blob);
     return NRQ_CRYPTO_ERR_INVALID;
   }
-
-  const auto* key_struct = reinterpret_cast<const PUBLICKEYSTRUC*>(csp_blob);
-  const auto* rsa_pub =
-      reinterpret_cast<const RSAPUBKEY*>(csp_blob + sizeof(PUBLICKEYSTRUC));
-  const DWORD expected_modulus = rsa_pub->bitlen / 8;
-  const BYTE* modulus =
-      csp_blob + sizeof(PUBLICKEYSTRUC) + sizeof(RSAPUBKEY);
-  if (key_struct->bType != PUBLICKEYBLOB ||
-      (key_struct->aiKeyAlg != CALG_RSA_KEYX &&
-       key_struct->aiKeyAlg != CALG_RSA_SIGN) ||
-      rsa_pub->magic != 0x32415352 || rsa_pub->bitlen < 2048 ||
-      rsa_pub->bitlen % 8 != 0 ||
-      csp_blob_size < sizeof(PUBLICKEYSTRUC) + sizeof(RSAPUBKEY) +
-                          expected_modulus) {
-    LocalFree(csp_blob);
+  const auto* header = reinterpret_cast<const BCRYPT_RSAKEY_BLOB*>(cng_blob);
+  if (header->Magic != BCRYPT_RSAPUBLIC_MAGIC || header->BitLength < 2048 ||
+      header->BitLength % 8 != 0 || header->cbPublicExp == 0 ||
+      header->cbModulus != header->BitLength / 8 ||
+      static_cast<ULONGLONG>(sizeof(BCRYPT_RSAKEY_BLOB)) +
+              static_cast<ULONGLONG>(header->cbPublicExp) +
+              static_cast<ULONGLONG>(header->cbModulus) >
+          cng_blob_size) {
+    LocalFree(cng_blob);
     return NRQ_CRYPTO_ERR_INVALID;
   }
-
-  std::vector<uint8_t> exponent_be;
-  DWORD exponent = rsa_pub->pubexp;
-  if (exponent == 0) {
-    LocalFree(csp_blob);
-    return NRQ_CRYPTO_ERR_INVALID;
-  }
-  // Emit the exponent in big-endian without leading zero bytes.
-  bool started = false;
-  for (int shift = 24; shift >= 0; shift -= 8) {
-    const uint8_t byte = static_cast<uint8_t>((exponent >> shift) & 0xFFu);
-    if (byte != 0) started = true;
-    if (started) exponent_be.push_back(byte);
-  }
-  if (exponent_be.empty()) {
-    LocalFree(csp_blob);
-    return NRQ_CRYPTO_ERR_INVALID;
-  }
-
-  std::vector<uint8_t> modulus_be(expected_modulus);
-  for (DWORD i = 0; i < expected_modulus; ++i) {
-    modulus_be[i] = modulus[expected_modulus - 1 - i];
-  }
-
-  BCRYPT_RSAKEY_BLOB header{};
-  header.Magic = BCRYPT_RSAPUBLIC_MAGIC;
-  header.BitLength = rsa_pub->bitlen;
-  header.cbPublicExp = static_cast<ULONG>(exponent_be.size());
-  header.cbModulus = expected_modulus;
-  std::vector<uint8_t> bcrypt_blob(sizeof(header) + exponent_be.size() +
-                                   modulus_be.size());
-  std::memcpy(bcrypt_blob.data(), &header, sizeof(header));
-  std::memcpy(bcrypt_blob.data() + sizeof(header), exponent_be.data(),
-              exponent_be.size());
-  std::memcpy(bcrypt_blob.data() + sizeof(header) + exponent_be.size(),
-              modulus_be.data(), modulus_be.size());
-  LocalFree(csp_blob);
+  std::vector<uint8_t> bcrypt_blob(cng_blob, cng_blob + cng_blob_size);
+  LocalFree(cng_blob);
 
   AlgorithmHandle rsa_alg;
   if (!nt_ok(BCryptOpenAlgorithmProvider(&rsa_alg.handle, BCRYPT_RSA_ALGORITHM,
