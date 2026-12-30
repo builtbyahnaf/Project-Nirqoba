@@ -1,0 +1,191 @@
+import crypto;
+import hash;
+import list;
+import random;
+import result;
+
+list.List<uint8> function unhex(string value) {
+    let result.Result<list.List<uint8>, int> parsed = hash.hex_decode(value);
+    return result.result_unwrap_or<list.List<uint8>, int>(
+        parsed,
+        list_new<uint8>(0)
+    );
+}
+
+bool function bytes_error_is(
+    result.Result<list.List<uint8>, crypto.CryptoError> value,
+    crypto.CryptoError expected
+) {
+    switch (value) {
+        case Result.Ok(list.List<uint8> bytes): { return false; }
+        case Result.Err(crypto.CryptoError error): {
+            let string_owned left = error_name(error);
+            let string_owned right = error_name(expected);
+            return left == right;
+        }
+    }
+    return false;
+}
+
+bool function bool_error_is(
+    result.Result<bool, crypto.CryptoError> value,
+    crypto.CryptoError expected
+) {
+    switch (value) {
+        case Result.Ok(bool result_value): { return false; }
+        case Result.Err(crypto.CryptoError error): {
+            let string_owned left = error_name(error);
+            let string_owned right = error_name(expected);
+            return left == right;
+        }
+    }
+    return false;
+}
+
+bool function sealed_error_is(
+    result.Result<crypto.Sealed, crypto.CryptoError> value,
+    crypto.CryptoError expected
+) {
+    switch (value) {
+        case Result.Ok(crypto.Sealed box): { return false; }
+        case Result.Err(crypto.CryptoError error): {
+            let string_owned left = error_name(error);
+            let string_owned right = error_name(expected);
+            return left == right;
+        }
+    }
+    return false;
+}
+
+bool function bytes_equal_hex(borrow ptr list.List<uint8> value, string expected) {
+    let string_owned actual = hash.hex_encode(value);
+    return actual == expected;
+}
+
+list.List<uint8> function bytes_prefix(borrow ptr list.List<uint8> value, int count) {
+    var list.List<uint8> out = list_new<uint8>(count);
+    var int i = 0;
+    while (i < count && i < (*value).len) {
+        list.list_push<uint8>(&out, list_get<uint8>(value, i));
+        i = i + 1;
+    }
+    return out;
+}
+
+int function main() {
+    var bool ok = true;
+
+    // CSPRNG boundary lengths and secure wrapper rejection.
+    let result.Result<list.List<uint8>, crypto.CryptoError> max_random =
+        random_bytes(1048576);
+    switch (max_random) {
+        case Result.Ok(list.List<uint8> bytes): {
+            if (bytes.len != 1048576) { ok = false; }
+        }
+        case Result.Err(crypto.CryptoError error): { ok = false; }
+    }
+    if (!bytes_error_is(random_bytes(1048577), crypto.CryptoError.InvalidArgument)) { ok = false; }
+    if (!bytes_error_is(random_nonce(65), crypto.CryptoError.InvalidArgument)) { ok = false; }
+    if (!bytes_error_is(random.secure_nonce(7), crypto.CryptoError.InvalidArgument)) { ok = false; }
+    if (!bytes_error_is(random.secure_bytes(-1), crypto.CryptoError.InvalidArgument)) { ok = false; }
+    let result.Result<uint64, crypto.CryptoError> secure_word = random.secure_u64();
+    switch (secure_word) {
+        case Result.Ok(uint64 value): { }
+        case Result.Err(crypto.CryptoError error): { ok = false; }
+    }
+
+    // Empty HMAC inputs are valid and match independent reference values.
+    let list.List<uint8> empty = list_new<uint8>(0);
+    let result.Result<list.List<uint8>, crypto.CryptoError> empty_hmac256 =
+        hmac_sha256(&empty, &empty);
+    switch (empty_hmac256) {
+        case Result.Ok(list.List<uint8> digest): {
+            if (!bytes_equal_hex(&digest, "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad")) { ok = false; }
+        }
+        case Result.Err(crypto.CryptoError error): { ok = false; }
+    }
+    let result.Result<list.List<uint8>, crypto.CryptoError> empty_hmac512 =
+        hmac_sha512(&empty, &empty);
+    switch (empty_hmac512) {
+        case Result.Ok(list.List<uint8> digest): {
+            if (!bytes_equal_hex(&digest, "b936cee86c9f87aa5d3c6f2e84cb5a4239a5fe50480a6ec66b70ab5b1f4ac6730c6c515421b327ec1d69402e53dfb49ad7381eb067b338fd7b0cb22247225d47")) { ok = false; }
+        }
+        case Result.Err(crypto.CryptoError error): { ok = false; }
+    }
+
+    // HKDF maximum output retains the prefix stream and rejects one more byte.
+    let list.List<uint8> ikm = unhex("0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b");
+    let list.List<uint8> salt = unhex("000102030405060708090a0b0c");
+    let list.List<uint8> info = unhex("f0f1f2f3f4f5f6f7f8f9");
+    let result.Result<list.List<uint8>, crypto.CryptoError> hkdf_max =
+        hkdf_sha256(&salt, &ikm, &info, 8160);
+    switch (hkdf_max) {
+        case Result.Ok(list.List<uint8> bytes): {
+            if (bytes.len != 8160) { ok = false; }
+            let list.List<uint8> prefix = bytes_prefix(&bytes, 42);
+            if (!bytes_equal_hex(
+                &prefix,
+                "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865")) {
+                ok = false;
+            }
+        }
+        case Result.Err(crypto.CryptoError error): { ok = false; }
+    }
+    let result.Result<list.List<uint8>, crypto.CryptoError> hkdf_too_long =
+        hkdf_sha256(&salt, &ikm, &info, 8161);
+    if (!bytes_error_is(hkdf_too_long, crypto.CryptoError.InvalidArgument)) { ok = false; }
+
+    // AEAD parameter validation and tamper detection.
+    let list.List<uint8> key = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    let list.List<uint8> key_short = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e");
+    let list.List<uint8> nonce = unhex("101112131415161718191a1b");
+    let list.List<uint8> nonce_short = unhex("101112131415161718191a");
+    let list.List<uint8> aad = unhex("686561646572");
+    let list.List<uint8> plain = unhex("61757468656e74696361746564207061796c6f6164");
+    let result.Result<crypto.Sealed, crypto.CryptoError> short_key =
+        aead_aes256_gcm_seal(&key_short, &nonce, &aad, &plain);
+    if (!sealed_error_is(short_key, crypto.CryptoError.InvalidArgument)) { ok = false; }
+    let result.Result<crypto.Sealed, crypto.CryptoError> short_nonce =
+        aead_aes256_gcm_seal(&key, &nonce_short, &aad, &plain);
+    if (!sealed_error_is(short_nonce, crypto.CryptoError.InvalidArgument)) { ok = false; }
+
+    let result.Result<crypto.Sealed, crypto.CryptoError> sealed =
+        aead_aes256_gcm_seal(&key, &nonce, &aad, &plain);
+    switch (sealed) {
+        case Result.Ok(crypto.Sealed box): {
+            let list.List<uint8> bad_tag = unhex("00000000000000000000000000000000");
+            let result.Result<list.List<uint8>, crypto.CryptoError> opened_bad_tag =
+                aead_aes256_gcm_open(&key, &nonce, &aad, &box.ciphertext, &bad_tag);
+            if (!bytes_error_is(opened_bad_tag, crypto.CryptoError.AuthenticationFailed)) { ok = false; }
+
+            // Changed AAD must fail authentication.
+            let list.List<uint8> other_aad = unhex("686561646573");
+            let result.Result<list.List<uint8>, crypto.CryptoError> opened_other_aad =
+                aead_aes256_gcm_open(&key, &nonce, &other_aad, &box.ciphertext, &box.tag);
+            if (!bytes_error_is(opened_other_aad, crypto.CryptoError.AuthenticationFailed)) { ok = false; }
+            // Truncated ciphertext must fail authentication.
+            let list.List<uint8> truncated = bytes_prefix(&box.ciphertext, box.ciphertext.len - 1);
+            let result.Result<list.List<uint8>, crypto.CryptoError> opened_truncated =
+                aead_aes256_gcm_open(&key, &nonce, &aad, &truncated, &box.tag);
+            if (!bytes_error_is(opened_truncated, crypto.CryptoError.AuthenticationFailed)) { ok = false; }
+            let list.List<uint8> short_tag = unhex("0f0e0d0c0b0a090807060504030201");
+            let result.Result<list.List<uint8>, crypto.CryptoError> opened_short_tag =
+                aead_aes256_gcm_open(&key, &nonce, &aad, &box.ciphertext, &short_tag);
+            if (!bytes_error_is(opened_short_tag, crypto.CryptoError.InvalidArgument)) { ok = false; }
+        }
+        case Result.Err(crypto.CryptoError error): { ok = false; }
+    }
+
+    // Verification rejects malformed inputs through the std API as well.
+    let result.Result<bool, crypto.CryptoError> bad_cert =
+        crypto.verify_certificate("not a certificate", "not a root", "localhost");
+    if (!bool_error_is(bad_cert, crypto.CryptoError.VerificationFailed) &&
+        !bool_error_is(bad_cert, crypto.CryptoError.InvalidArgument)) { ok = false; }
+
+    if (ok) {
+        print("crypto_bounds_ok");
+        return 0;
+    }
+    print("crypto_bounds_failed");
+    return 1;
+}
