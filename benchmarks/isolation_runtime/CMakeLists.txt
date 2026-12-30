@@ -1,0 +1,13 @@
+if(WIN32)
+  add_executable(nirqoba_isolation_bench_child child.cpp)
+  set_property(TARGET nirqoba_isolation_bench_child PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_isolation_bench_child PROPERTY CXX_STANDARD_REQUIRED ON)
+  nirqoba_set_target_warnings(nirqoba_isolation_bench_child)
+
+  add_executable(nirqoba_isolation_bench benchmark.cpp)
+  set_property(TARGET nirqoba_isolation_bench PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_isolation_bench PROPERTY CXX_STANDARD_REQUIRED ON)
+  nirqoba_set_target_warnings(nirqoba_isolation_bench)
+  target_link_libraries(nirqoba_isolation_bench PRIVATE nirqoba_runtime)
+  add_dependencies(nirqoba_isolation_bench nirqoba_isolation_bench_child)
+endif()
