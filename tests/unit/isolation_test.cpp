@@ -1,0 +1,191 @@
+#include "test_harness.h"
+
+#include <chrono>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#include "nirqoba/runtime/isolation.h"
+#include "nirqoba/runtime/process.h"
+
+namespace {
+
+int32_t create_policy(void** out_policy) {
+  return nrq_isolation_policy_create(out_policy);
+}
+
+int32_t create_command(const char* program, void** out_command) {
+  return nrq_process_command_create(program, out_command);
+}
+
+void add_arg(void* command, const std::string& arg) {
+  ASSERT_EQ(nrq_process_command_add_arg(command, arg.c_str()), int32_t{0});
+}
+
+#if defined(_WIN32)
+std::wstring utf8_to_wide(const std::string& text) {
+  if (text.empty()) return std::wstring();
+  const int needed = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                         static_cast<int>(text.size()), nullptr,
+                                         0);
+  if (needed <= 0) return std::wstring();
+  std::wstring out(static_cast<size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                      out.data(), needed);
+  return out;
+}
+
+std::string wide_to_utf8(const std::wstring& text) {
+  if (text.empty()) return std::string();
+  const int needed = WideCharToMultiByte(CP_UTF8, 0, text.data(),
+                                         static_cast<int>(text.size()), nullptr,
+                                         0, nullptr, nullptr);
+  if (needed <= 0) return std::string();
+  std::string out(static_cast<size_t>(needed), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                      out.data(), needed, nullptr, nullptr);
+  return out;
+}
+
+std::string shell_path() {
+  wchar_t buffer[MAX_PATH];
+  const DWORD length =
+      GetEnvironmentVariableW(L"ComSpec", buffer, MAX_PATH);
+  if (length > 0 && length < MAX_PATH) {
+    return wide_to_utf8(std::wstring(buffer, length));
+  }
+  return "C:\\Windows\\System32\\cmd.exe";
+}
+
+void* create_shell(const std::string& script) {
+  void* command = nullptr;
+  ASSERT_EQ(create_command(shell_path().c_str(), &command), int32_t{0});
+  ASSERT_NE(command, nullptr);
+  add_arg(command, "/d");
+  add_arg(command, "/c");
+  add_arg(command, script);
+  return command;
+}
+#endif
+
+std::string read_process_text(void* process, bool stderr_stream) {
+  void* raw = nullptr;
+  const int32_t status =
+      stderr_stream ? nrq_process_stderr_text(process, &raw)
+                    : nrq_process_stdout_text(process, &raw);
+  ASSERT_EQ(status, int32_t{0});
+  std::string out =
+      raw != nullptr ? std::string(static_cast<const char*>(raw)) : "";
+  nrq_process_free_bytes(raw);
+  return out;
+}
+
+NrqIsolationBoundaryInfo query_info(void* process) {
+  NrqIsolationBoundaryInfo info{};
+  ASSERT_EQ(nrq_isolation_process_info(process, &info), int32_t{0});
+  ASSERT_EQ(info.struct_size,
+            static_cast<uint32_t>(sizeof(NrqIsolationBoundaryInfo)));
+  return info;
+}
+
+}  // namespace
+
+TEST(IsolationTest, PolicyDefaultsAndValidationRejectUnsafeShapes) {
+  ASSERT_EQ(nrq_isolation_available(), int32_t{1});
+#if defined(_WIN32)
+  const uint32_t guarantees = nrq_isolation_guarantees();
+  ASSERT_NE(guarantees & NRQ_ISO_GUARANTEE_JOB_OBJECT, 0u);
+  ASSERT_NE(guarantees & NRQ_ISO_GUARANTEE_HANDLE_INHERITANCE, 0u);
+  ASSERT_NE(guarantees & NRQ_ISO_GUARANTEE_MEMORY_LIMIT, 0u);
+  ASSERT_NE(guarantees & NRQ_ISO_GUARANTEE_CPU_LIMIT, 0u);
+  ASSERT_NE(guarantees & NRQ_ISO_GUARANTEE_PROCESS_LIMIT, 0u);
+  ASSERT_NE(guarantees & NRQ_ISO_GUARANTEE_WALL_TIMEOUT, 0u);
+  ASSERT_NE(guarantees & NRQ_ISO_GUARANTEE_OUTPUT_LIMIT, 0u);
+  ASSERT_NE(guarantees & NRQ_ISO_GUARANTEE_ENVIRONMENT_CONTROL, 0u);
+  ASSERT_NE(guarantees & NRQ_ISO_GUARANTEE_FS_LAUNCH_ROOTS, 0u);
+  // Network deny has no qualified Windows enforcement primitive yet.
+  ASSERT_EQ(guarantees & NRQ_ISO_GUARANTEE_NETWORK_DENY, 0u);
+#endif
+
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  ASSERT_NE(policy, nullptr);
+  ASSERT_EQ(nrq_isolation_policy_validate(policy), int32_t{0});
+
+  ASSERT_EQ(nrq_isolation_policy_set_limits(
+                policy, 0, 0, 0, 0, 16ull * 1024ull * 1024ull),
+            -NRQ_ISO_ERR_POLICY);
+  ASSERT_EQ(nrq_isolation_policy_set_limits(policy, 0, 0, 0, 1, 0),
+            -NRQ_ISO_ERR_POLICY);
+  ASSERT_EQ(nrq_isolation_policy_set_limits(
+                policy, 0, 0, 0, 1, (1024ull * 1024ull * 1024ull) + 1),
+            -NRQ_ISO_ERR_POLICY);
+  ASSERT_EQ(nrq_isolation_policy_set_environment(policy, 7),
+            -NRQ_ISO_ERR_INVALID);
+  ASSERT_EQ(nrq_isolation_policy_set_network(policy, 7),
+            -NRQ_ISO_ERR_INVALID);
+  ASSERT_EQ(nrq_isolation_policy_set_network(policy, NRQ_ISO_NETWORK_DENY),
+            int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_validate(policy),
+            -NRQ_ISO_ERR_UNSUPPORTED);
+  ASSERT_EQ(nrq_isolation_policy_set_network(policy, NRQ_ISO_NETWORK_ALLOW),
+            int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_validate(policy), int32_t{0});
+
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(policy, "", NRQ_ISO_FS_READ),
+            -NRQ_ISO_ERR_POLICY);
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(policy, "C:/tmp/../escape",
+                                             NRQ_ISO_FS_READ),
+            -NRQ_ISO_ERR_POLICY);
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(policy, "C:/tmp", 0),
+            -NRQ_ISO_ERR_INVALID);
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(policy, "C:/tmp", 8),
+            -NRQ_ISO_ERR_INVALID);
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(policy, "C:/tmp",
+                                             NRQ_ISO_FS_READ),
+            int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_validate(policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_clear_fs_roots(policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_validate(policy), int32_t{0});
+
+  ASSERT_EQ(nrq_isolation_policy_validate(nullptr), -NRQ_ISO_ERR_INVALID);
+  ASSERT_EQ(nrq_isolation_policy_set_limits(nullptr, 0, 0, 0, 1, 1024),
+            -NRQ_ISO_ERR_INVALID);
+  ASSERT_EQ(nrq_isolation_policy_set_environment(nullptr, 0),
+            -NRQ_ISO_ERR_INVALID);
+  ASSERT_EQ(nrq_isolation_policy_set_network(nullptr, 0),
+            -NRQ_ISO_ERR_INVALID);
+  ASSERT_EQ(nrq_isolation_policy_clear_fs_roots(nullptr),
+            -NRQ_ISO_ERR_INVALID);
+  ASSERT_EQ(nrq_isolation_policy_create(nullptr), -NRQ_ISO_ERR_INVALID);
+  nrq_isolation_policy_free(policy);
+  nrq_isolation_policy_free(nullptr);
+}
+
+TEST(IsolationTest, NetworkDenyFailsClosedBeforeLaunch) {
+#if defined(_WIN32)
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_set_network(policy, NRQ_ISO_NETWORK_DENY),
+            int32_t{0});
+  void* command = create_shell("exit 0");
+  nrq_process_command_set_stdio(command, 1, 1);
+  nrq_process_command_set_stdio(command, 2, 1);
+  void* process = nullptr;
+  ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process),
+            -NRQ_ISO_ERR_UNSUPPORTED);
+  ASSERT_EQ(process, static_cast<void*>(nullptr));
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+#endif
+}
