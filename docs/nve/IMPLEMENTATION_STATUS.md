@@ -1542,3 +1542,106 @@ verification or runtime enforcement paths:
   call inside that closure was not confirmed. No threat-related analysis
   document was created, copied, staged or committed in this repository during
   S3.
+
+## S4: Cryptography and secure communication (`1.247-beta`)
+
+- **Scope and reuse:** S4 establishes the cryptography and secure-communication
+  standard-library architecture on reviewed platform providers. Existing SHA-
+  256/SHA-512 and incremental hashing, TLS client/HTTP networking, Windows
+  Schannel and Linux OpenSSL backends, S3 secret ownership/secure memory and S2
+  runtime capability enforcement are preserved and extended; no bespoke
+  cryptographic algorithm, second TLS stack or application secure-channel
+  protocol is introduced.
+- **Provider architecture (`runtime/include/nirqoba/runtime/crypto.h`,
+  `runtime/src/{crypto_runtime,crypto_windows,crypto_linux}.cpp`):** one C ABI
+  selects the provider at compile time: Windows CNG/BCrypt plus Crypt32
+  (`windows-cng`, qualified) or Linux OpenSSL source mirror (`openssl`,
+  unqualified). Capability discovery (`provider_info`, capability bits),
+  explicit `Invalid`/`Unsupported`/`Provider`/`Entropy` errors and fail-closed
+  behavior guarantee no runtime fallback or silent downgrade. Diagnostics never
+  expose key bytes, provider handles or internal state. Primitives use
+  provider hash/HMAC/random/AEAD/signature operations with explicit algorithm
+  and length validation.
+- **CSPRNG and randomness (`lib/std/random.nrqba`, `lib/std/crypto.nrqba`):**
+  `crypto.random_bytes` (0..1 MiB), `random_nonce` (8..64 bytes),
+  `new_aead_nonce` (12 bytes) and `random_u64` call the OS/provider CSPRNG and
+  return `EntropyFailure` on provider failure without falling back to clocks,
+  counters, cycles, Xoshiro256** or any PRNG. `random.secure_bytes`,
+  `random.secure_nonce` and `random.secure_u64` forward to the CSPRNG;
+  `random.Rng` and deterministic helpers remain explicitly non-cryptographic
+  and unchanged. CSPRNG wrapper tests cover uniqueness, boundaries and
+  separation from the ordinary PRNG.
+- **Primitives and key lifecycle (`lib/std/crypto.nrqba`):** one-shot
+  HMAC-SHA256/512, HKDF-SHA256 (RFC 5869, output 1..8160),
+  AES-256-GCM seal/open with 12-byte nonce and 16-byte tag, constant-time
+  equality, certificate-chain/hostname verification and RSASSA-PSS/SHA-256
+  verification (salt length 32, RSA key >= 2048 bits). `crypto.Key` wraps
+  provider-backed handles for generate, import, export, key-bound HMAC/AEAD,
+  SHA-256 fingerprint, HKDF derivation, rotation, revocation, expiration TTL,
+  destruction and `Drop`. Non-exportable keys stay inside the provider
+  boundary; expired/revoked/destroyed keys reject use, export and derivation;
+  rotation generates the replacement before revoking the old key; destroy
+  waits for in-flight operations before freeing storage; concurrency is covered
+  by runtime stress tests. Secret material is not returned by formatting,
+  diagnostics or error paths. `secret.copy_bytes` bridges ordinary byte lists
+  into S3 secure allocations; NVE treats CSPRNG output and key creation as
+  secret sources and preserves secret flow through crypto transforms and
+  key-bound methods (`NRQ4110`/`NRQ3060`).
+- **Secure communication and TLS (`runtime/include/nirqoba/runtime/net.h`,
+  `runtime/src/socket_windows.cpp`, `runtime/src/tls_openssl.cpp`,
+  `lib/std/tls.nrqba`):** the existing verified TLS client is retained.
+  Policy restricts clients to TLS 1.2..TLS 1.3 with strong suite selection
+  (`SCH_USE_STRONG_CRYPTO` via Schannel `TLS_PARAMETERS`; OpenSSL security level
+  2, explicit strong cipher list/ciphersuites and no renegotiation).
+  Certificate-chain and hostname verification are mandatory; expired,
+  untrusted, wrong-host and downgrade attempts are rejected. `tls` exposes
+  `min_protocol_version`, `max_protocol_version`, `cipher_policy` and
+  `policy_summary`. Runtime-mediated TLS adds the `tls.connect` runtime
+  operation mapped to `net.connect`, `nrq_cap_tls_connect` and
+  `TlsStream.connect_runtime(authority, host, port, config)` bound to the
+  exact `host:port`; authority failures map to `TlsError.AuthorityDenied(code)`
+  and certificate verification remains enforced. Timeouts cover connect,
+  handshake, read and write; closed/Drop cleanup releases native resources.
+- **Verification and signature facilities:** explicit-root certificate
+  verification rejects wrong host, expired, untrusted, wrong-root, malformed
+  and missing inputs; RSA-PSS verification uses the provider and rejects
+  tampered messages/signatures, truncated signatures, malformed or weak
+  (<2048-bit) public keys. Valid signature verification is documented as
+  integrity/key-possession proof only, not proof that signed content is safe.
+  CRL/OCSP revocation is not separately configured by Nirqoba.
+- **Validation (`1.247-beta`, Windows x64 `RelWithDebInfo`):**
+  `CryptoRuntimeTest` **21/21** passing (provider info, SHA-256/512, HMAC
+  vectors including empty inputs, RFC 5869 HKDF + zero salt/info case + 8160
+  bound, AES-GCM NIST vectors/tamper/buffer checks, constant-time equality,
+  CSPRNG validation/uniqueness, certificate negative fixtures, RSA-PSS vector
+  and malformed/weak-key rejection, key generate/import/export/use,
+  non-exportable keys, key-bound HMAC/AEAD, derivation and TTL expiry bound,
+  immediate expiry, import bounds, rotation, concurrent revoke/destroy and
+  destroy waiting for in-flight operations). New integration fixtures:
+  `std_crypto_primitives`, `std_crypto_keys`, `std_random_secure`,
+  `std_crypto_secure_memory`, `std_crypto_bounds_negative`,
+  `std_crypto_rsa_pss`, `std_crypto_certificate_negative`,
+  `std_tls_policy`, `nve_capability_runtime_tls`,
+  `nve_capability_runtime_tls_verify`, `nve_crypto_random_secret_advisory`,
+  `nve_crypto_random_secret_flow`, `nve_crypto_key_export_secret_flow`, plus
+  existing `std_tls_api` regression. IR/machine checks
+  (`benchmarks/crypto/run_ir_check.py`, `results-ir-1.247-beta.json`) retain
+  key generate/HMAC/destroy and secure allocate/zero/release call order in
+  `-O2` and `-O2 --ipo=aggressive` IR and machine object relocations.
+- **Performance:** `benchmarks/crypto/run_benchmark.py` and
+  `results-1.247-beta.json` record measured small-message and large/streaming
+  SHA-256, HMAC-SHA256, HKDF-SHA256, AES-256-GCM, CSPRNG, key-bound operations,
+  key generate/destroy, RSA-PSS verify and verified local TLS handshake/small
+  request timings on Windows x64 `RelWithDebInfo`; numbers are single-host
+  records, not portable guarantees. See `reports/nve-1.247-beta.md`.
+- **Limits and non-claims:** Windows x86_64 is the only qualified target;
+  Linux OpenSSL implementation is source-mirrored and compiled but unqualified
+  in this milestone; Debug is unsupported by design. Zeroization is
+  best-effort only and does not cover registers, stack spills, compiler
+  temporaries, caller lists, provider-internal copies or hardware. There is no
+  constant-time execution guarantee for surrounding Nirqoba code, no
+  password-hashing API, no application-level secure-channel protocol, no
+  automatic memory encryption, no separate CRL/OCSP configuration, and no
+  hardware-backed key guarantee beyond provider capabilities. No threat-related
+  analysis document was created, copied, staged or committed in this repository
+  during S4.
