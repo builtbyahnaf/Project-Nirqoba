@@ -31,6 +31,7 @@
 #include "nirqoba/runtime/audit.h"
 #include "nirqoba/runtime/isolation.h"
 #include "nirqoba/runtime/env.h"
+#include "nirqoba/runtime/ipc.h"
 #include "nirqoba/runtime/net.h"
 #include "nirqoba/runtime/nve.h"
 #include "nirqoba/runtime/process.h"
@@ -1195,6 +1196,49 @@ int32_t nrq_cap_audit_status(void* handle, uint32_t* flags, uint64_t* records,
   return nrq_audit_status_scalars(flags, records, dropped_mandatory,
                                   dropped_optional, last_error, anchor_seq,
                                   rotation_count);
+}
+
+int32_t nrq_cap_ipc_server_create(void* handle, const char* endpoint_name,
+                                  const void* trust, uint32_t max_sessions,
+                                  uint64_t session_timeout_ms,
+                                  uint32_t max_payload_bytes,
+                                  void** out_server) {
+  if (out_server == nullptr) return kInvalid;
+  *out_server = nullptr;
+  if (endpoint_name == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status =
+      begin_operation(handle, "ipc.listen", endpoint_name, lease);
+  if (status != kOk) return status;
+  int32_t rc = nrq_ipc_server_create(endpoint_name, trust, max_sessions,
+                                     session_timeout_ms, max_payload_bytes,
+                                     out_server);
+  if (rc != 0) {
+    (void)emit_capability_event("capability.operation_failed", "failure",
+                                "backend_error", "ipc.listen", endpoint_name,
+                                authority_label(lease.grant), rc);
+  }
+  return rc;
+}
+
+int32_t nrq_cap_ipc_connect(void* handle, const char* endpoint_name,
+                            const void* trust, int64_t timeout_ms,
+                            void** out_session) {
+  if (out_session == nullptr) return kInvalid;
+  *out_session = nullptr;
+  if (endpoint_name == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status =
+      begin_operation(handle, "ipc.connect", endpoint_name, lease);
+  if (status != kOk) return status;
+  int32_t rc =
+      nrq_ipc_connect(endpoint_name, trust, timeout_ms, out_session);
+  if (rc != 0) {
+    (void)emit_capability_event("capability.operation_failed", "failure",
+                                "backend_error", "ipc.connect", endpoint_name,
+                                authority_label(lease.grant), rc);
+  }
+  return rc;
 }
 
 }  // extern "C"
