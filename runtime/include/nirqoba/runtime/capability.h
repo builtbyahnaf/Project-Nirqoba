@@ -21,6 +21,7 @@
 // handle, returning -NRQ_CAP_ERR_RESOURCE_CHANGED on replacement or mismatch.
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -39,6 +40,9 @@ extern "C" {
 #define NRQ_CAP_ERR_CONFIG 8
 #define NRQ_CAP_ERR_RESOURCE_CHANGED 9
 #define NRQ_CAP_ERR_RELEASED 10
+// Mandatory audit delivery failed while auditing is configured in required
+// mode. The protected operation did not begin (or was not performed).
+#define NRQ_CAP_ERR_AUDIT 11
 
 // 1 when this runtime build has a qualified runtime capability implementation,
 // 0 otherwise. Linux builds currently fail closed in this layer.
@@ -107,6 +111,36 @@ int32_t nrq_cap_tls_connect(void* handle, const char* host, uint16_t port,
 int32_t nrq_cap_process_run(void* handle, const char* program,
                             int32_t* out_exit_code, void** out_stdout,
                             void** out_stderr);
+
+// Capability-mediated S5 audit administration and reading. These calls require
+// an authority handle bound to the exact operation/resource below; raw
+// nrq_audit_* ABI symbols are reserved for the queue standard library in
+// language code.
+//   audit.configure -> capability "audit.admin", resource = exact log_path
+//   audit.read      -> capability "audit.read",  resource = exact log_path
+//   audit.status    -> capability "audit.read",  resource = "status"
+// Keys are passed as hexadecimal text (16..64 decoded bytes) and are copied by
+// the audit runtime without being logged. Returns 0 on success, a negative
+// NRQ_CAP_ERR_* authority code, or a negative NRQ_AUDIT_ERR_* runtime code.
+int32_t nrq_cap_audit_configure(void* handle, const char* log_path,
+                                const char* record_key_hex,
+                                const char* anchor_path,
+                                const char* anchor_key_hex,
+                                int64_t max_records, int32_t max_archives,
+                                int32_t sync_mode, int32_t required_mode);
+
+// Reads the mediated raw log file into a malloc buffer owned by the caller and
+// released with nrq_fs_free_bytes. `out_len` receives the byte length.
+int32_t nrq_cap_audit_read(void* handle, const char* log_path,
+                           void** out_text, size_t* out_len);
+
+// Reads scalar status fields through the capability boundary. All output
+// pointers are optional. Requires a handle bound to "audit.status" with
+// resource "status".
+int32_t nrq_cap_audit_status(void* handle, uint32_t* flags, uint64_t* records,
+                             uint64_t* dropped_mandatory,
+                             uint64_t* dropped_optional, int32_t* last_error,
+                             uint64_t* anchor_seq, uint32_t* rotation_count);
 
 #ifdef __cplusplus
 }
