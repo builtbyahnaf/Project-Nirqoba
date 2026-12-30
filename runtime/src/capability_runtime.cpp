@@ -1013,11 +1013,20 @@ int32_t nrq_cap_audit_configure(void* handle, const char* log_path,
   std::vector<uint8_t> record_key;
   std::vector<uint8_t> anchor_key;
   if (!decode_hex_key(record_key_hex, record_key)) {
+    (void)emit_capability_event("capability.operation_failed", "failure",
+                                "audit_key_invalid", "audit.configure",
+                                log_path, authority_label(lease.grant),
+                                NRQ_AUDIT_ERR_INVALID);
     return NRQ_AUDIT_ERR_INVALID;
   }
   const bool has_anchor = anchor_path != nullptr && anchor_path[0] != '\0';
   if (has_anchor && !decode_hex_key(anchor_key_hex, anchor_key)) {
     wipe_key_buffer(record_key);
+    (void)emit_capability_event("capability.operation_failed", "failure",
+                                "audit_anchor_key_invalid",
+                                "audit.configure", log_path,
+                                authority_label(lease.grant),
+                                NRQ_AUDIT_ERR_INVALID);
     return NRQ_AUDIT_ERR_INVALID;
   }
   const int32_t configured = nrq_audit_configure(

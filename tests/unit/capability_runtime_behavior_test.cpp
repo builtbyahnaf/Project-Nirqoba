@@ -805,6 +805,108 @@ TEST(CapabilityRuntimeTest, AuditMediationEmitsAndReadsThroughAuthority) {
   nrq_audit_forget_keys();
 }
 
+TEST(CapabilityRuntimeTest, AuditConfigureRejectsInvalidKeysAndRecordsFailure) {
+  TempDir tmp;
+  const std::string log = tmp.file(L"invalid-key.log");
+  const std::string anchor = tmp.file(L"invalid-key-anchor.json");
+  void* configure = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.configure", log.c_str(), -1, &configure),
+            int32_t{0});
+  ASSERT_TRUE(configure != nullptr);
+
+  const std::string valid_key =
+      "305f12a4987b6c5d4e3f2a1b0c9d8e7f305f12a4987b6c5d4e3f2a1b0c9d8e7f";
+  const std::string valid_anchor_key =
+      "a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5";
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), valid_key.c_str(),
+                                    anchor.c_str(), valid_anchor_key.c_str(),
+                                    0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{0});
+
+  const char* malformed = "not-a-hex-key";
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), malformed, nullptr,
+                                    nullptr, 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{NRQ_AUDIT_ERR_INVALID});
+  const char* short_key = "00112233";
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), short_key, nullptr,
+                                    nullptr, 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{NRQ_AUDIT_ERR_INVALID});
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), valid_key.c_str(),
+                                    anchor.c_str(), "bogus-anchor", 0, 0,
+                                    NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{NRQ_AUDIT_ERR_INVALID});
+
+  void* reader = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.read", log.c_str(), -1, &reader), int32_t{0});
+  void* raw = nullptr;
+  size_t length = 0;
+  ASSERT_EQ(nrq_cap_audit_read(reader, log.c_str(), &raw, &length), int32_t{0});
+  ASSERT_TRUE(raw != nullptr);
+  const std::string contents(static_cast<const char*>(raw), length);
+  nrq_fs_free_bytes(raw);
+  ASSERT_TRUE(contents.find("capability.operation_failed") != std::string::npos);
+  ASSERT_TRUE(contents.find("audit_key_invalid") != std::string::npos);
+  ASSERT_TRUE(contents.find("audit_anchor_key_invalid") != std::string::npos);
+  ASSERT_TRUE(contents.find(malformed) == std::string::npos);
+  ASSERT_TRUE(contents.find(short_key) == std::string::npos);
+  ASSERT_TRUE(contents.find("bogus-anchor") == std::string::npos);
+  ASSERT_TRUE(contents.find(valid_key) == std::string::npos);
+  ASSERT_TRUE(contents.find(valid_anchor_key) == std::string::npos);
+  release_if_handle(reader);
+  release_if_handle(configure);
+  nrq_audit_shutdown();
+  nrq_audit_forget_keys();
+}
+
+TEST(CapabilityRuntimeTest, AuditCoversAttenuateDenyRevokeAndRelease) {
+  TempDir tmp;
+  const std::string log = tmp.file(L"lifecycle.log");
+  const std::string key =
+      "0123456789abcdeffedcba98765432100123456789abcdeffedcba9876543210";
+  void* configure = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.configure", log.c_str(), -1, &configure),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), key.c_str(), nullptr,
+                                    nullptr, 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{0});
+
+  const std::string name = unique_suffix("NRQ_CAP_AUDIT_LIFECYCLE");
+  nrq_env_set(name.c_str(), "lifecycle-secret-value");
+  void* parent = nullptr;
+  ASSERT_EQ(nrq_cap_bind("env.var", name.c_str(), -1, &parent), int32_t{0});
+  void* child = nullptr;
+  ASSERT_EQ(nrq_cap_attenuate(parent, "env.var", name.c_str(), -1, &child),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_attenuate(parent, "env.set", name.c_str(), -1, &child),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  ASSERT_EQ(nrq_cap_revoke(parent), int32_t{0});
+  ASSERT_EQ(nrq_cap_release(parent), int32_t{0});
+  release_if_handle(parent);
+
+  void* reader = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.read", log.c_str(), -1, &reader), int32_t{0});
+  void* raw = nullptr;
+  size_t length = 0;
+  ASSERT_EQ(nrq_cap_audit_read(reader, log.c_str(), &raw, &length), int32_t{0});
+  ASSERT_TRUE(raw != nullptr);
+  const std::string contents(static_cast<const char*>(raw), length);
+  nrq_fs_free_bytes(raw);
+  ASSERT_TRUE(contents.find("capability.bind") != std::string::npos);
+  ASSERT_TRUE(contents.find("capability.attenuate") != std::string::npos);
+  ASSERT_TRUE(contents.find("capability.revoke") != std::string::npos);
+  ASSERT_TRUE(contents.find("capability.release") != std::string::npos);
+  ASSERT_TRUE(contents.find("wrong_operation") != std::string::npos ||
+              contents.find("capability_denied") != std::string::npos);
+  ASSERT_TRUE(contents.find(name) == std::string::npos);
+  ASSERT_TRUE(contents.find("lifecycle-secret-value") == std::string::npos);
+  ASSERT_TRUE(contents.find(key) == std::string::npos);
+  release_if_handle(reader);
+  release_if_handle(configure);
+  nrq_env_remove(name.c_str());
+  nrq_audit_shutdown();
+  nrq_audit_forget_keys();
+}
+
 TEST(CapabilityRuntimeTest, RequiredAuditFailureBlocksProtectedOperations) {
   TempDir tmp;
   const std::string log = tmp.file(L"required.log");
