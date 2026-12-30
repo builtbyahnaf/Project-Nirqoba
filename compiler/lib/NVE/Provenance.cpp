@@ -991,6 +991,51 @@ std::unordered_map<std::string, Contract> build_contracts() {
       secret_contract(Contract::ResultKind::SecretRequirePublic));
   add_constant("secret.redact");
 
+  // S4 provider-backed cryptography. CSPRNG output and newly created or
+  // derived key handles are secret sources: they become secret-classified when
+  // unwrapped and stay secret through transforms, containers and key-bound
+  // operations until an explicit reviewed `secret.declassify` boundary.
+  // Cryptographic transforms are never sanitizers; provider/key metadata
+  // queries are ordinary public values. Provider failures are normal enum
+  // values, never secret payloads.
+  for (const char* name : {"crypto.random_bytes", "crypto.random_nonce",
+                           "crypto.new_aead_nonce", "crypto.random_u64",
+                           "random.secure_bytes", "random.secure_nonce",
+                           "random.secure_u64"}) {
+    add(name, source_contract(Origin::Secret));
+  }
+  for (const char* name : {"crypto.Key_generate", "crypto.Key_from_bytes",
+                           "crypto.Key_derive_hkdf", "crypto.Key_rotate"}) {
+    add(name, source_contract(Origin::Secret));
+  }
+  for (const char* name : {
+           "crypto.hmac_sha256", "crypto.hmac_sha512", "crypto.hkdf_sha256",
+           "crypto.aead_aes256_gcm_seal", "crypto.aead_aes256_gcm_open",
+           "crypto.constant_time_equal", "crypto.verify_certificate",
+           "crypto.verify_rsa_pss_sha256", "crypto.Key_export_bytes",
+           "crypto.Key_fingerprint_sha256", "crypto.Key_hmac_sha256",
+           "crypto.Key_hmac_sha512", "crypto.Key_aead_seal",
+           "crypto.Key_aead_open"}) {
+    add_transform(name);
+  }
+  for (const char* name : {
+           "crypto.provider_id", "crypto.provider_name",
+           "crypto.provider_capabilities", "crypto.has_random",
+           "crypto.has_sha256", "crypto.has_sha512",
+           "crypto.has_hmac_sha256", "crypto.has_hmac_sha512",
+           "crypto.has_hkdf_sha256", "crypto.has_aead_aes256_gcm",
+           "crypto.has_constant_time_equal", "crypto.has_key_lifecycle",
+           "crypto.has_certificate_verification",
+           "crypto.has_rsa_pss_sha256_verification",
+           "crypto.key_algorithm_aes256_gcm",
+           "crypto.key_algorithm_hmac_sha256",
+           "crypto.key_algorithm_hmac_sha512", "crypto.error_name",
+           "crypto.Key_status", "crypto.Key_revoke", "crypto.Key_destroy",
+           "crypto.key_status_active", "crypto.key_status_expired",
+           "crypto.key_status_revoked", "crypto.key_status_destroyed"}) {
+    add_constant(name);
+  }
+
   // Secure storage lifecycle. The compiler builtins and the stdlib secret
   // wrappers share one set of contracts so both spellings get the same
   // storage tracking: an allocation produces a fresh secret-classified
