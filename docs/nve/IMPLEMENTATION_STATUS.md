@@ -2012,3 +2012,108 @@ verification or runtime enforcement paths:
   `docs/runtime/execution-isolation.md`, `docs/stdlib/isolation.md` and
   `reports/nve-1.268-beta.md`.
 
+## S8: Secure IPC and inter-process trust (`1.276-beta`)
+
+- **Scope and opt-in model:** S8 adds an explicit local-only authenticated IPC
+  layer behind `runtime/include/nirqoba/runtime/ipc.h`. Ordinary process,
+  pipe, socket, networking and shared-memory APIs keep their historical
+  behavior; callers opt in with an explicit `Trust`, `Server` or `Session`.
+  S8 provides authenticated transport, OS-observed peer identity, integrity
+  protection, replay/ordering protection, key rotation, session lifecycle,
+  capability delegation and audit integration. It does **not** provide
+  confidentiality or encryption, and shared memory / zero-copy is explicitly
+  evaluated as not implemented.
+- **Transport architecture:** the internal `runtime/src/ipc_transport.h`
+  contract has two platform backends. Windows x64
+  (`ipc_transport_windows.cpp`, qualified) uses local named pipes under
+  `\.\pipe\<endpoint_name>` with a current-user-SID plus SYSTEM DACL,
+  `PIPE_REJECT_REMOTE_CLIENTS`, first-pipe-instance protection, a pre-created
+  next instance and overlapped I/O with cancellation and bounded timeouts.
+  The Linux mirror (`ipc_transport_linux.cpp`, **source-only and unqualified**)
+  uses `/tmp/nirqoba-ipc-<uid>/` mode `0700`, sockets mode `0600`, `SO_PEERCRED`
+  and `/proc/<pid>/exe` hashing. Partial reads/writes, interruption, timeout,
+  close/free ownership and abrupt-disconnect cleanup are handled explicitly.
+- **Authentication and sessions:** `nrq_ipc_trust_create` copies a required
+  32-byte channel key plus optional OS identity pins and
+  `NRQ_IPC_TRUST_SAME_USER`; unknown flags and malformed pins are rejected.
+  The `Hello`/`Challenge`/`ClientAuth`/`Ready` handshake binds endpoint,
+  nonces, both OS identities, timeout and max payload into a canonical
+  transcript; both proofs use HMAC-SHA256 with distinct domain prefixes. The
+  server/client identity payload must equal the OS-observed identity
+  (PID/user/SID or uid/executable SHA-256; unavailable identity fails closed).
+  HKDF-SHA256 derives fresh direction keys imported as non-exportable S4
+  provider handles; the public 16-byte session ID comes from a domain-separated
+  transcript hash. Sessions enforce negotiated timeout (default 60 s, max 24 h),
+  max sessions per server (default 16, max 256), status flags, graceful close,
+  immediate revoke, expiry, peer-closed and abrupt-disconnect cleanup, and
+  never reuse stale session IDs or keys across reconnection.
+- **Framing and parser safety:** canonical version-1 big-endian 44-byte header
+  (`NRQI`, version, type, flags=0, epoch, u64 sequence, 16-byte session ID,
+  u32 payload length, reserved=0), payload up to 65536 bytes and 32-byte
+  HMAC-SHA256 tag (max frame 65612 bytes). A bounded `Reader` validates every
+  length before allocation, rejects trailing bytes, unknown versions/types,
+  non-zero flags/reserved bits and oversized or truncated input. Handshake
+  payloads are capped at 2048 bytes; paths at 4096 bytes without NUL;
+  endpoint names 8..96 bytes starting `nirqoba-`.
+- **Replay, ordering and key rotation:** per-direction strict sequence
+  (from 1) and epoch (from 1) guards cover all control and data frames;
+  duplicate/stale epochs return `-NRQ_IPC_ERR_REPLAY`, gaps return
+  `-NRQ_IPC_ERR_ORDER`, future epochs/malformed states are protocol errors and
+  violations fail the session closed. Client-initiated `RekeyInit`/`RekeyAck`
+  rotates both direction keys via HKDF-SHA256 from current keys with
+  session-bound nonces, increments epoch, keeps sequence monotonic and rejects
+  late old-epoch frames. Server sessions reject client rotate as unsupported.
+- **Capability delegation:** server sessions attenuate an existing S2
+  runtime authority for `fs.read_text` or `fs.write_text` with
+  `nrq_cap_attenuate`, store the child handle locally under a fresh CSPRNG
+  64-bit identifier (max 64 per session) and serve `DelegRead`/`DelegWrite` via
+  `DelegResult` inside receive. Only the identifier crosses the channel; it
+  has no authority in another session/process and is released on close, revoke,
+  expiry or free. Parent revocation/expiry, operation and exact path checks
+  remain enforced by S2. S2 registers `ipc.listen` and `ipc.connect` operations
+  with `nrq_cap_ipc_server_create` / `nrq_cap_ipc_connect`; low-level
+  `nrq_ipc_*` calls remain unmediated explicit API.
+- **S7 isolation integration:** isolated children can connect through the
+  explicit trust/capability API without inheriting IPC or capability handles;
+  S7 Job Object, environment, launch-root and cleanup behavior is unchanged.
+  Parent termination closes its handles and peers observe closure; server and
+  payload limits bound IPC resources; channels stay local-only. IPC
+  authentication does not sandbox an unrestricted process.
+- **Shared memory / zero-copy:** explicitly not implemented. Copy-based bounded
+  messages and stdlib-owned byte lists are used; no guarantee bit is claimed.
+- **Audit integration:** fifteen `runtime.ipc_*` catalog events are all
+  emitted through the trusted S5 runtime path: `ipc_listen`,
+  `ipc_connect_attempt`, `ipc_auth_success`, `ipc_auth_failed`,
+  `ipc_session_established`, `ipc_integrity_failure`, `ipc_replay_rejected`,
+  `ipc_message_rejected`, `ipc_key_rotated`, `ipc_delegation_granted`,
+  `ipc_delegation_denied`, `ipc_delegation_used`, `ipc_session_revoked`,
+  `ipc_session_closed`, `ipc_session_expired`. Resources are hashed; keys,
+  nonces, credentials and payload contents are never logged. Required-mode
+  delivery failure fails closed with `-NRQ_IPC_ERR_AUDIT` and is tested.
+- **Stdlib and integration:** `lib/std/ipc.nrqba` provides trust constants,
+  `Trust`, `Server`, `Session`, messaging, status, peer identity, session ID,
+  rotation, revoke/close, delegation and runtime-mediated listen/connect
+  wrappers with `Drop` cleanup. Integration fixtures `nve_ipc_stdlib` and
+  `nve_ipc_runtime_mediation` pass on Windows x64; the compiler runtime
+  operation catalog maps `ipc.listen`/`ipc.connect` and mediated wrappers.
+- **Benchmark (`benchmarks/ipc/`):** Windows x64 `RelWithDebInfo` results in
+  `results-1.276-beta.json`: header encode+decode ~12.7 ns, frame
+  HMAC-SHA256 ~1.73 us (1 KiB), handshake proof ~3.22 us, HKDF derivation
+  ~10.3 us, replay guard ~3.6 ns, delegation codec ~1.01 us, handshake p50
+  ~0.25 ms / p99 ~1.15 ms, 1 KiB messages ~9.2 us (~108k/s), 64 KiB messages
+  ~161 us (~6.2k/s).
+- **Validation:** protocol unit tests **7/7**, IPC runtime/adversarial tests
+  **15/15**, dedicated required-audit fail-closed executable return code 0,
+  integration fixtures 2/2. See `reports/nve-1.276-beta.md` for exact commands
+  and results.
+- **Limits and non-claims:** Windows x86_64 `RelWithDebInfo` is the only
+  qualified platform; Linux transport is uncompiled/unqualified source mirror;
+  Debug not qualified. Integrity/authenticity only, no encryption; no shared
+  memory/zero-copy; no sandbox claim; OS/admin/SYSTEM or same-user attackers
+  with key or process-memory access are inside or can bypass the boundary;
+  one outstanding delegated request per session; only two filesystem
+  delegation operations; audit is evidence, not policy. See
+  `docs/nve/IPC_ARCHITECTURE.md`, `docs/nve/IPC_PROTOCOL.md`,
+  `docs/nve/IPC_SESSIONS.md`, `docs/nve/IPC_DELEGATION.md`,
+  `docs/runtime/secure-ipc.md`, `docs/stdlib/ipc.md`,
+  `benchmarks/ipc/README.md` and `reports/nve-1.276-beta.md`.
