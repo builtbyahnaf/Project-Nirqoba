@@ -1,0 +1,224 @@
+module audit;
+
+import capability;
+import result;
+
+// Structured security auditing and tamper-evident records (NVE Phase S5).
+//
+// The audit runtime records evidence about security decisions made by other
+// components (capabilities, S3 secure memory, S4 cryptography, NVE enforcement,
+// runtime lifecycle). It is not a policy engine and never grants, denies or
+// changes an operation decision.
+//
+// Configuration and log reading are runtime-mediated and require an S2
+// capability authority bound to:
+//   `audit.configure` / `audit.admin` / exact log path
+//   `audit.read`      / `audit.read`  / exact log path
+//   `audit.status`    / `audit.read`  / "status"
+// Application events are optional telemetry and cannot select the runtime
+// origin, reserved components or catalog event names. No audit API records key
+// material or raw resource values (resources are SHA-256 hashed by the runtime).
+//
+// All runtime functions return 0 on success; negative values are NRQ_CAP_ERR_*
+// authority failures or NRQ_AUDIT_ERR_* runtime failures.
+
+public int function error_invalid() { return -1; }
+public int function error_config() { return -3; }
+public int function error_integrity() { return -6; }
+public int function error_key() { return -7; }
+public int function error_rollback() { return -8; }
+public int function error_truncated() { return -9; }
+public int function error_corrupt() { return -10; }
+public int function error_version() { return -11; }
+public int function error_not_configured() { return -13; }
+public int function error_reader_denied() { return -15; }
+
+// Scalar status snapshot for bindings that do not mirror C structs.
+public struct AuditStatus {
+    public uint32 flags;
+    public uint64 records;
+    public uint64 dropped_mandatory;
+    public uint64 dropped_optional;
+    public int32 last_error;
+    public uint64 anchor_seq;
+    public uint32 rotation_count;
+}
+
+extern "C" __cdecl int32 function nrq_audit_available();
+extern "C" __cdecl int32 function nrq_audit_emit_application(
+    ptr byte event,
+    ptr byte outcome,
+    ptr byte reason,
+    ptr byte operation,
+    ptr byte resource,
+    ptr byte correlation
+);
+extern "C" __cdecl int32 function nrq_audit_forget_keys();
+extern "C" __cdecl int32 function nrq_cap_audit_configure(
+    ptr void handle,
+    ptr byte log_path,
+    ptr byte record_key_hex,
+    ptr byte anchor_path,
+    ptr byte anchor_key_hex,
+    int64 max_records,
+    int32 max_archives,
+    int32 sync_mode,
+    int32 required_mode
+);
+extern "C" __cdecl int32 function nrq_cap_audit_read(
+    ptr void handle,
+    ptr byte log_path,
+    ptr ptr void out_text,
+    ptr int64 out_len
+);
+extern "C" __cdecl int32 function nrq_cap_audit_status(
+    ptr void handle,
+    ptr uint32 flags,
+    ptr uint64 records,
+    ptr uint64 dropped_mandatory,
+    ptr uint64 dropped_optional,
+    ptr int32 last_error,
+    ptr uint64 anchor_seq,
+    ptr uint32 rotation_count
+);
+extern "C" __cdecl string function nrq_fs_cstr_view(ptr void buf);
+extern "C" __cdecl void function nrq_fs_free_bytes(ptr void data);
+
+// True when this runtime build supports structured auditing.
+public bool function available() {
+    return nrq_audit_available() != (0 as int32);
+}
+
+// Configures the process audit sink through an `audit.configure` authority.
+// `record_key_hex` and optional `anchor_key_hex` are 32..128 hexadecimal
+// characters (16..64 key bytes). Keys are copied and held only by the runtime;
+// never pass key material as an audit resource or application event field.
+// Synchronous and process-wide: configuration is serialized with all emits.
+public result.Result<bool, int> function configure_runtime(
+    capability.RuntimeCapability authority,
+    string log_path,
+    string record_key_hex,
+    string anchor_path,
+    string anchor_key_hex,
+    int64 max_records,
+    int32 max_archives,
+    int32 sync_mode,
+    int32 required_mode
+) {
+    let int32 status = nrq_cap_audit_configure(
+        runtime_handle(authority),
+        log_path,
+        record_key_hex,
+        anchor_path,
+        anchor_key_hex,
+        max_records,
+        max_archives,
+        sync_mode,
+        required_mode
+    );
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Reads the complete mediated log file (archives are separate resources and
+// are not returned here). The authority must be bound to `audit.read` for the
+// exact log path. The returned string is caller-owned.
+public result.Result<string_owned, int> function read_runtime(
+    capability.RuntimeCapability authority,
+    string log_path
+) {
+    @Nullable var ptr void raw = nullptr;
+    var int64 length = 0 as int64;
+    let int32 status = nrq_cap_audit_read(
+        runtime_handle(authority),
+        log_path,
+        &raw,
+        &length
+    );
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    if (raw == nullptr) {
+        return result.err(-4 as int);
+    }
+    let string_owned out = "" + nrq_fs_cstr_view(raw);
+    nrq_fs_free_bytes(raw);
+    return result.ok(out);
+}
+
+// Reads process audit status through an `audit.status` authority bound to the
+// fixed resource "status". Thread-safe; returns a consistent snapshot.
+public result.Result<AuditStatus, int> function status_runtime(
+    capability.RuntimeCapability authority
+) {
+    var uint32 flags = 0 as uint32;
+    var uint64 records = 0 as uint64;
+    var uint64 dropped_mandatory = 0 as uint64;
+    var uint64 dropped_optional = 0 as uint64;
+    var int32 last_error = 0 as int32;
+    var uint64 anchor_seq = 0 as uint64;
+    var uint32 rotation_count = 0 as uint32;
+    let int32 status = nrq_cap_audit_status(
+        runtime_handle(authority),
+        &flags,
+        &records,
+        &dropped_mandatory,
+        &dropped_optional,
+        &last_error,
+        &anchor_seq,
+        &rotation_count
+    );
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(AuditStatus {
+        flags: flags,
+        records: records,
+        dropped_mandatory: dropped_mandatory,
+        dropped_optional: dropped_optional,
+        last_error: last_error,
+        anchor_seq: anchor_seq,
+        rotation_count: rotation_count
+    });
+}
+
+// Emits an optional application event. `event` must start with `app.` and use
+// only lowercase letters, digits, dot, underscore or hyphen. Runtime-originated
+// event names are rejected. `resource` is SHA-256 hashed before persistence, so
+// raw paths are not stored; still do not pass secret payloads in any field.
+// Returns the runtime status as a Result: Err when unconfigured, invalid or
+// backpressured. Mandatory security events are emitted by runtime components,
+// not through this optional API.
+public result.Result<bool, int> function emit_application(
+    string event,
+    string outcome,
+    string reason,
+    string operation,
+    string resource,
+    string correlation
+) {
+    let int32 status = nrq_audit_emit_application(
+        event,
+        outcome,
+        reason,
+        operation,
+        resource,
+        correlation
+    );
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}
+
+// Best-effort zeroizes the runtime's key rings during deterministic teardown.
+// The sink is unusable for further emits or verification until reconfigured.
+public result.Result<bool, int> function forget_keys() {
+    let int32 status = nrq_audit_forget_keys();
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(true);
+}

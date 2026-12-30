@@ -841,6 +841,9 @@ const char* capability_for_runtime_operation(const std::string& operation) {
       {"net.tcp_connect", "net.connect"},
       {"tls.connect", "net.connect"},
       {"process.run", "process.exec"},
+      {"audit.configure", "audit.admin"},
+      {"audit.read", "audit.read"},
+      {"audit.status", "audit.read"},
   };
   for (const auto& entry : kOperations) {
     if (operation == entry.first) return entry.second;
@@ -858,6 +861,8 @@ bool is_runtime_mediated_call(const std::string& name) {
       "env.set_runtime",        "env.remove_runtime",
       "net.tcp_connect_runtime", "tls.TlsStream_connect_runtime",
       "tls.connect_runtime", "process.run_runtime",
+      "audit.configure_runtime", "audit.read_runtime",
+      "audit.status_runtime",
   };
   for (const char* entry : kMediated) {
     if (name == entry) return true;
@@ -957,6 +962,10 @@ std::vector<std::string> capabilities_for_operation(const std::string& name) {
     if (name == op) add("dynamic.code");
   }
   if (name == "secret.declassify") add("secret.declassify");
+  if (name == "audit.configure_runtime") add("audit.admin");
+  if (name == "audit.read_runtime" || name == "audit.status_runtime") {
+    add("audit.read");
+  }
   std::sort(caps.begin(), caps.end());
   return caps;
 }
@@ -1034,6 +1043,31 @@ std::unordered_map<std::string, Contract> build_contracts() {
            "crypto.key_status_active", "crypto.key_status_expired",
            "crypto.key_status_revoked", "crypto.key_status_destroyed"}) {
     add_constant(name);
+  }
+
+  // S5 structured audit. Runtime-mediated read/status return log/status data;
+  // configuration takes a filesystem path and key material that must never be
+  // disclosed to logs or sinks. Application emission takes a correlation-free
+  // event description whose resource is hashed by the runtime.
+  add_constant("audit.available");
+  add_constant("audit.status_runtime");
+  {
+    Contract c = source_contract(Origin::FilesystemInput);
+    add("audit.read_runtime", c);
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 1, Context::FilesystemPath);
+    sink(c, 2, Context::SecretDisclosure);
+    sink(c, 4, Context::SecretDisclosure);
+    add("audit.configure_runtime", c);
+  }
+  {
+    Contract c = constant_contract();
+    sink(c, 1, Context::SecretDisclosure);
+    sink(c, 3, Context::SecretDisclosure);
+    sink(c, 4, Context::FilesystemPath);
+    add("audit.emit_application", c);
   }
 
   // Secure storage lifecycle. The compiler builtins and the stdlib secret

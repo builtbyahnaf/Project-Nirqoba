@@ -55,7 +55,7 @@ static bool source_path_is_shipped_library(const std::string& file) {
 }
 
 static bool is_reserved_runtime_capability_external(const std::string& name) {
-  return name.rfind("nrq_cap_", 0) == 0;
+  return name.rfind("nrq_cap_", 0) == 0 || name.rfind("nrq_audit_", 0) == 0;
 }
 
 // One level of a synchronous instantiation chain. A front door holds one for the
