@@ -1,0 +1,130 @@
+@capability("fs.read", "net.connect")
+module main;
+
+import capability;
+import fs;
+import list;
+import result;
+import text_codec;
+import tls;
+
+bool function rejected_with(
+    result.Result<tls.TlsStream, tls.TlsError> value,
+    string expected_name
+) {
+    switch (value) {
+        case Result.Ok(tls.TlsStream stream): {
+            var tls.TlsStream s = stream;
+            s.close();
+            return false;
+        }
+        case Result.Err(tls.TlsError error): {
+            let string_owned name = error_name(error);
+            return name == expected_name;
+        }
+    }
+    return false;
+}
+
+int function main() {
+    let result.Result<string_owned, int> ca_read =
+        read_text("tests/integration/fixtures/networking/certs/test_ca.pem");
+    switch (ca_read) {
+        case Result.Ok(string_owned ca): {
+            let result.Result<tls.ClientConfig, tls.TlsError> made =
+                custom_ca_config(ca);
+            switch (made) {
+                case Result.Ok(tls.ClientConfig config): {
+                    let capability.RuntimeCapability wrong_auth =
+                        bind("tls.connect", "localhost:19444", -1 as int64);
+                    let result.Result<tls.TlsStream, tls.TlsError> wrong =
+                        TlsStream.connect_runtime(wrong_auth, "localhost", 19444, &config);
+                    if (rejected_with(wrong, "certificate_rejected")) {
+                        print("wrong_host_rejected");
+                    } else {
+                        print("wrong_host_unexpected");
+                    }
+                    release(wrong_auth);
+
+                    let capability.RuntimeCapability expired_auth =
+                        bind("tls.connect", "localhost:19445", -1 as int64);
+                    let result.Result<tls.TlsStream, tls.TlsError> expired =
+                        TlsStream.connect_runtime(expired_auth, "localhost", 19445, &config);
+                    if (rejected_with(expired, "certificate_rejected")) {
+                        print("expired_rejected");
+                    } else {
+                        print("expired_unexpected");
+                    }
+                    release(expired_auth);
+
+                    let capability.RuntimeCapability untrusted_auth =
+                        bind("tls.connect", "localhost:19446", -1 as int64);
+                    let result.Result<tls.TlsStream, tls.TlsError> untrusted =
+                        TlsStream.connect_runtime(untrusted_auth, "localhost", 19446, &config);
+                    if (rejected_with(untrusted, "certificate_rejected")) {
+                        print("untrusted_rejected");
+                    } else {
+                        print("untrusted_unexpected");
+                    }
+                    release(untrusted_auth);
+
+                    let capability.RuntimeCapability tls12_auth =
+                        bind("tls.connect", "localhost:19448", -1 as int64);
+                    let result.Result<tls.TlsStream, tls.TlsError> tls12 =
+                        TlsStream.connect_runtime(tls12_auth, "localhost", 19448, &config);
+                    switch (tls12) {
+                        case Result.Ok(tls.TlsStream stream): {
+                            var tls.TlsStream s = stream;
+                            s.set_read_timeout(5000);
+                            s.set_write_timeout(5000);
+                            let result.Result<int, tls.TlsError> wrote = s.write_text(
+                                "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                            );
+                            switch (wrote) {
+                                case Result.Ok(int count): { }
+                                case Result.Err(tls.TlsError error): { print("write_failed"); }
+                            }
+                            var sb = string_builder.new();
+                            var bool eof = false;
+                            while (!eof) {
+                                let result.Result<list.List<uint8>, tls.TlsError> read =
+                                    s.read(4096);
+                                switch (read) {
+                                    case Result.Ok(list.List<uint8> bytes): {
+                                        if (bytes.len == 0) {
+                                            eof = true;
+                                        } else {
+                                            var int i = 0;
+                                            while (i < bytes.len) {
+                                                let uint8 b = list_get<uint8>(&bytes, i);
+                                                append_byte(sb, ((b as int) & 255));
+                                                i = i + 1;
+                                            }
+                                        }
+                                    }
+                                    case Result.Err(tls.TlsError error): { eof = true; }
+                                }
+                            }
+                            let string_owned response = string_builder.build(sb);
+                            if (string.contains(response, "hello world")) {
+                                print("tls12_ok");
+                            } else {
+                                print("tls12_missing_body");
+                            }
+                            s.close();
+                        }
+                        case Result.Err(tls.TlsError error): {
+                            print("tls12_failed");
+                            print(error_name(error));
+                        }
+                    }
+                    release(tls12_auth);
+                    return 0;
+                }
+                case Result.Err(tls.TlsError error): { return 1; }
+            }
+        }
+        case Result.Err(int code): { return 1; }
+    }
+    return 1;
+}

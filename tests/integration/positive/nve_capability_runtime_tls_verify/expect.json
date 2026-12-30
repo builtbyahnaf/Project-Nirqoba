@@ -1,0 +1,32 @@
+{
+  "mode": "build_and_run",
+  "platforms": [
+    "win32"
+  ],
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "env": {
+    "NIRQOBA_NVE_CAPABILITIES": "fs.read,net.connect"
+  },
+  "expect_exit": 0,
+  "expect_stdout": "wrong_host_rejected\nexpired_rejected\nuntrusted_rejected\ntls12_ok\n",
+  "expect_stderr_contains": [
+    "nve-policy: mode=enforce"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ",
+    "NRQ3060"
+  ],
+  "servers": [
+    [
+      "{python}",
+      "{repo}/tests/tools/networking/test_servers.py",
+      "--cert-dir",
+      "{repo}/tests/integration/fixtures/networking/certs",
+      "--ready-file",
+      "{ready_file}"
+    ]
+  ],
+  "cwd": "../../../.."
+}
