@@ -259,6 +259,24 @@ int run_parent(const std::string& exe) {
     return 1;
   }
 
+  // 2b. An anchor path without an anchor key fails closed before creating the
+  //     log or anchor files.
+  clear_audit_env();
+  const std::string missing_anchor_log =
+      (std::filesystem::path(dir) / "missing_anchor_key.log").string();
+  const std::string missing_anchor_path =
+      (std::filesystem::path(dir) / "missing_anchor_key.anchor").string();
+  set_env("NIRQOBA_AUDIT_PATH", missing_anchor_log.c_str());
+  set_env("NIRQOBA_AUDIT_KEY", kOldKeyHex);
+  set_env("NIRQOBA_AUDIT_ANCHOR_PATH", missing_anchor_path.c_str());
+  rc = run_child(exe, "missing_key");
+  if (rc != 0) return finish("missing_anchor_key", rc);
+  if (std::filesystem::exists(missing_anchor_log) ||
+      std::filesystem::exists(missing_anchor_path)) {
+    clean();
+    return 1;
+  }
+
   // 3. Invalid numeric environment values fail closed.
   clear_audit_env();
   const std::string invalid_sync_log =
