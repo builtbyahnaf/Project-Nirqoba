@@ -581,6 +581,91 @@ TEST(AuditRuntimeTest, AnchorKeyRotationKeepsCheckpointsVerifiable) {
   ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
 }
 
+TEST(AuditRuntimeTest, ExplicitLogRotationContinuesChain) {
+  AuditDir dir("explicit_rotate");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.before"), NRQ_AUDIT_OK);
+  const uint64_t before = status().seq;
+  ASSERT_EQ(nrq_audit_rotate_log(), NRQ_AUDIT_OK);
+  ASSERT_TRUE(std::filesystem::exists(dir.log() + ".1"));
+  ASSERT_TRUE(read_text(dir.log()).find("audit.rotation") != std::string::npos);
+  const NrqAuditStatus rotated = status();
+  ASSERT_TRUE(rotated.rotation_count >= 1u);
+  ASSERT_EQ(rotated.seq, before + 1u);
+  ASSERT_EQ(emit("app.after"), NRQ_AUDIT_OK);
+  const NrqAuditVerification v = verify();
+  ASSERT_EQ(v.status, NRQ_AUDIT_OK);
+  ASSERT_EQ(v.first_seq, 1u);
+  ASSERT_EQ(v.last_seq, before + 2u);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_rotate_log(), NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
+TEST(AuditRuntimeTest, CheckpointInfoTracksConfiguredAnchor) {
+  AuditDir unanchored("info_unanchored");
+  ASSERT_EQ(configure(unanchored, 1, 101, 0, 0, false), NRQ_AUDIT_OK);
+  NrqAuditCheckpointInfo info{};
+  ASSERT_EQ(nrq_audit_checkpoint_info(&info), NRQ_AUDIT_ERR_CONFIG);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+
+  AuditDir dir("info_anchor");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.one"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_OK);
+  const NrqAuditStatus st = status();
+  const NrqAuditVerification v = verify();
+  ASSERT_EQ(nrq_audit_checkpoint_info(&info), NRQ_AUDIT_OK);
+  ASSERT_EQ(info.status, NRQ_AUDIT_OK);
+  ASSERT_EQ(info.seq, st.seq);
+  ASSERT_EQ(info.seq, v.last_seq);
+  ASSERT_EQ(std::string(info.last_mac), std::string(v.last_mac));
+  ASSERT_EQ(std::string(info.key_id), std::string(v.key_id));
+  ASSERT_EQ(std::string(info.log_id), std::string(st.log_id));
+  ASSERT_TRUE(std::string(info.anchor_id).rfind("ak-", 0) == 0);
+  ASSERT_TRUE((v.flags & NRQ_AUDIT_VERIFY_ANCHORED) != 0);
+  ASSERT_TRUE((v.flags & NRQ_AUDIT_VERIFY_TAIL_AFTER_ANCHOR) == 0);
+
+  // A removed checkpoint is reported explicitly and can be recreated.
+  std::error_code ec;
+  std::filesystem::remove(dir.anchor(), ec);
+  ASSERT_EQ(nrq_audit_checkpoint_info(&info), NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_checkpoint_info(&info), NRQ_AUDIT_OK);
+  ASSERT_EQ(info.seq, status().seq);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
+TEST(AuditRuntimeTest, ExportedCheckpointDoesNotAdvanceConfiguredAnchor) {
+  AuditDir dir("export_anchor");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.one"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_OK);
+  const uint64_t anchored_seq = status().anchor_seq;
+  ASSERT_TRUE(anchored_seq >= 2u);
+  ASSERT_EQ(emit("app.two"), NRQ_AUDIT_OK);
+  const std::string exported = dir.path("export.json");
+  ASSERT_EQ(nrq_audit_export_checkpoint(exported.c_str()), NRQ_AUDIT_OK);
+
+  const auto anchor_key = key_bytes(101);
+  NrqAuditCheckpointInfo exported_info{};
+  ASSERT_EQ(nrq_audit_verify_checkpoint(exported.c_str(), anchor_key.data(),
+                                        anchor_key.size(), &exported_info),
+            NRQ_AUDIT_OK);
+  ASSERT_EQ(exported_info.seq, anchored_seq + 1u);
+
+  NrqAuditCheckpointInfo configured_info{};
+  ASSERT_EQ(nrq_audit_checkpoint_info(&configured_info), NRQ_AUDIT_OK);
+  ASSERT_EQ(configured_info.seq, anchored_seq);
+  const NrqAuditVerification v = verify();
+  ASSERT_EQ(v.status, NRQ_AUDIT_OK);
+  ASSERT_TRUE((v.flags & NRQ_AUDIT_VERIFY_TAIL_AFTER_ANCHOR) != 0);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
 TEST(AuditRuntimeTest, StorageFailureIsExplicitAndRecoverable) {
   AuditDir dir("storage_fail");
   const std::string bad_log = dir.path("missing_parent/audit.log");
