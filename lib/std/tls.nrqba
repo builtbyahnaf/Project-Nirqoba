@@ -297,7 +297,7 @@ public class TlsStream {
         var int32 status = 0 as int32;
         if (config.has_custom_ca) {
             status = nrq_cap_tls_connect(
-                capability.runtime_handle(authority),
+                runtime_handle(authority),
                 host,
                 port as uint16,
                 config.connect_timeout_ms as int32,
@@ -309,7 +309,7 @@ public class TlsStream {
             );
         } else {
             status = nrq_cap_tls_connect(
-                capability.runtime_handle(authority),
+                runtime_handle(authority),
                 host,
                 port as uint16,
                 config.connect_timeout_ms as int32,
