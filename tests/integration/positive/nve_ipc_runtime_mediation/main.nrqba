@@ -1,0 +1,100 @@
+@capability("ipc.listen", "ipc.connect")
+module main;
+
+import capability;
+import ipc;
+import list;
+import result;
+
+int function main() {
+    if (!available()) {
+        print("unsupported");
+        return 2;
+    }
+    var list.List<uint8> key = list_new<uint8>(32);
+    var int index = 0;
+    while (index < 32) {
+        if (!list_push<uint8>(&key, (index * 3 + 1) as uint8)) {
+            return 3;
+        }
+        index = index + 1;
+    }
+    switch (Trust.create(&key, true, 0 as int64, "", "")) {
+        case Result.Ok(Trust trust): {
+            let endpoint = "nirqoba-ipc-fixture-endpoint";
+            var RuntimeCapability listen_ok = bind("ipc.listen", endpoint, 60000 as int64);
+            if (status(listen_ok) != 0) {
+                print("listen_bind_failed");
+                return 4;
+            }
+            let result.Result<Server, int> created = Server.create_runtime(
+                listen_ok,
+                endpoint,
+                &trust,
+                4,
+                10000 as int64,
+                4096
+            );
+            switch (created) {
+                case Result.Ok(Server server): {
+                    print("listen_allowed");
+                }
+                case Result.Err(int code): {
+                    print("listen_unexpected_error");
+                    return 5;
+                }
+            }
+            var RuntimeCapability listen_wrong = bind("ipc.listen", "other-endpoint", 60000 as int64);
+            let result.Result<Server, int> denied_create = Server.create_runtime(
+                listen_wrong,
+                endpoint,
+                &trust,
+                4,
+                10000 as int64,
+                4096
+            );
+            switch (denied_create) {
+                case Result.Ok(Server server): { return 6; }
+                case Result.Err(int code): {
+                    if (code >= 0) { return 7; }
+                    print("listen_denied");
+                }
+            }
+            var RuntimeCapability connect_wrong = bind("ipc.connect", "other-endpoint", 60000 as int64);
+            let result.Result<Session, int> denied_connect = connect_runtime(
+                connect_wrong,
+                endpoint,
+                &trust,
+                500 as int64
+            );
+            switch (denied_connect) {
+                case Result.Ok(Session session): { return 8; }
+                case Result.Err(int code): {
+                    if (code >= 0) { return 9; }
+                    print("connect_denied");
+                }
+            }
+            var RuntimeCapability connect_wrong_op = bind("ipc.connect", endpoint, 60000 as int64);
+            let result.Result<Server, int> cross_op = Server.create_runtime(
+                connect_wrong_op,
+                endpoint,
+                &trust,
+                4,
+                10000 as int64,
+                4096
+            );
+            switch (cross_op) {
+                case Result.Ok(Server server): { return 10; }
+                case Result.Err(int code): {
+                    if (code >= 0) { return 11; }
+                    print("cross_operation_denied");
+                }
+            }
+        }
+        case Result.Err(int code): {
+            print(code);
+            return 12;
+        }
+    }
+    return 0;
+}

@@ -1,0 +1,14 @@
+{
+  "mode": "build_and_run",
+  "platforms": ["win32"],
+  "args": ["--nve-policy=enforce"],
+  "env": {
+    "NIRQOBA_NVE_CAPABILITIES": "ipc.listen,ipc.connect"
+  },
+  "expect_exit": 0,
+  "expect_stdout": "listen_allowed\nlisten_denied\nconnect_denied\ncross_operation_denied\n",
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning["
+  ]
+}
