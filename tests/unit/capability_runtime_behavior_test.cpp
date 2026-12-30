@@ -23,6 +23,7 @@
 #include "nirqoba/runtime/capability.h"
 #include "nirqoba/runtime/env.h"
 #include "nirqoba/runtime/fs_ops.h"
+#include "nirqoba/runtime/isolation.h"
 #include "nirqoba/runtime/net.h"
 #include "nirqoba/runtime/process.h"
 
@@ -142,6 +143,30 @@ void release_if_handle(void*& handle) {
     nrq_cap_release(handle);
     handle = nullptr;
   }
+}
+
+// Absolute path to the blocking helper built next to this test executable.
+std::string sleeper_program() {
+  wchar_t module[MAX_PATH + 1];
+  const DWORD length = GetModuleFileNameW(nullptr, module, MAX_PATH);
+  std::wstring dir(module, length);
+  const size_t slash = dir.find_last_of(L"\\/");
+  if (slash == std::wstring::npos) return std::string();
+  dir = dir.substr(0, slash + 1) + L"nirqoba_isolation_sleeper.exe";
+  const int needed = WideCharToMultiByte(CP_UTF8, 0, dir.c_str(),
+                                         static_cast<int>(dir.size()), nullptr,
+                                         0, nullptr, nullptr);
+  std::string out(static_cast<size_t>(needed), '\0');
+  WideCharToMultiByte(CP_UTF8, 0, dir.c_str(), static_cast<int>(dir.size()),
+                      out.data(), needed, nullptr, nullptr);
+  return out;
+}
+
+void* create_default_isolation_policy() {
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_isolation_policy_create(&policy), int32_t{0});
+  ASSERT_NE(policy, static_cast<void*>(nullptr));
+  return policy;
 }
 
 }  // namespace
@@ -431,6 +456,155 @@ TEST(CapabilityRuntimeTest, ProcessMediationCapturesBoundProgram) {
   ASSERT_EQ(wrong_out, nullptr);
   release_if_handle(env_handle);
   release_if_handle(handle);
+}
+
+
+TEST(CapabilityRuntimeTest, ProcessRunIsolatedCapturesOutputAndEnforcesBinding) {
+  const std::string program = "C:\\Windows\\System32\\whoami.exe";
+  void* policy = create_default_isolation_policy();
+  void* handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run.isolated", program.c_str(), -1, &handle),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_status(handle), int32_t{0});
+
+  int32_t exit_code = -1;
+  void* stdout_buffer = nullptr;
+  void* stderr_buffer = nullptr;
+  ASSERT_EQ(nrq_cap_process_run_isolated(handle, program.c_str(), policy,
+                                         &exit_code, &stdout_buffer,
+                                         &stderr_buffer),
+            int32_t{0});
+  ASSERT_TRUE(stdout_buffer != nullptr);
+  ASSERT_TRUE(stderr_buffer != nullptr);
+  std::string captured(static_cast<const char*>(stdout_buffer));
+  ASSERT_FALSE(captured.empty());
+  ASSERT_EQ(exit_code, int32_t{0});
+  nrq_process_free_bytes(stdout_buffer);
+  nrq_process_free_bytes(stderr_buffer);
+
+  // A different program cannot run under this binding.
+  int32_t wrong_code = 0;
+  void* wrong_out = nullptr;
+  void* wrong_err = nullptr;
+  ASSERT_EQ(nrq_cap_process_run_isolated(
+                handle, "C:\\Windows\\System32\\hostname.exe", policy,
+                &wrong_code, &wrong_out, &wrong_err),
+            -NRQ_CAP_ERR_WRONG_RESOURCE);
+  ASSERT_EQ(wrong_out, nullptr);
+  ASSERT_EQ(wrong_err, nullptr);
+
+  // Another operation namespace and the non-isolated process operation are
+  // distinct authorities.
+  void* env_handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("env.var", "PATH", -1, &env_handle), int32_t{0});
+  ASSERT_EQ(nrq_cap_process_run_isolated(env_handle, program.c_str(), policy,
+                                         &wrong_code, &wrong_out, &wrong_err),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  void* legacy = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run", program.c_str(), -1, &legacy),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_process_run_isolated(legacy, program.c_str(), policy,
+                                         &wrong_code, &wrong_out, &wrong_err),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  release_if_handle(legacy);
+  release_if_handle(env_handle);
+  release_if_handle(handle);
+  nrq_isolation_policy_free(policy);
+}
+
+TEST(CapabilityRuntimeTest,
+     ProcessRunIsolatedFailsClosedOnUnsupportedPolicyAndInvalidInput) {
+  const std::string program = "C:\\Windows\\System32\\whoami.exe";
+  void* deny = create_default_isolation_policy();
+  ASSERT_EQ(nrq_isolation_policy_set_network(deny, NRQ_ISO_NETWORK_DENY),
+            int32_t{0});
+  void* handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run.isolated", program.c_str(), -1, &handle),
+            int32_t{0});
+  int32_t exit_code = 7;
+  void* out = reinterpret_cast<void*>(1);
+  void* err = reinterpret_cast<void*>(1);
+  // Network deny has no qualified OS primitive and must fail closed without
+  // launching anything.
+  ASSERT_EQ(nrq_cap_process_run_isolated(handle, program.c_str(), deny,
+                                         &exit_code, &out, &err),
+            -NRQ_ISO_ERR_UNSUPPORTED);
+  ASSERT_EQ(exit_code, int32_t{0});
+  ASSERT_EQ(out, nullptr);
+  ASSERT_EQ(err, nullptr);
+  // Null policy/program are rejected before authority use.
+  ASSERT_EQ(nrq_cap_process_run_isolated(handle, program.c_str(), nullptr,
+                                         &exit_code, &out, &err),
+            -NRQ_CAP_ERR_INVALID);
+  ASSERT_EQ(nrq_cap_process_run_isolated(handle, nullptr, deny, &exit_code,
+                                         &out, &err),
+            -NRQ_CAP_ERR_INVALID);
+  // A revoked authority cannot launch.
+  ASSERT_EQ(nrq_cap_revoke(handle), int32_t{0});
+  ASSERT_EQ(nrq_cap_process_run_isolated(handle, program.c_str(), deny,
+                                         &exit_code, &out, &err),
+            -NRQ_CAP_ERR_REVOKED);
+  release_if_handle(handle);
+  nrq_isolation_policy_free(deny);
+}
+
+TEST(CapabilityRuntimeTest,
+     ProcessRunIsolatedRevocationTerminatesRunningChild) {
+  const std::string program = sleeper_program();
+  ASSERT_FALSE(program.empty());
+  ASSERT_TRUE(GetFileAttributesW(utf8_to_wide(program).c_str()) !=
+              INVALID_FILE_ATTRIBUTES);
+  void* policy = create_default_isolation_policy();
+  void* handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run.isolated", program.c_str(), -1, &handle),
+            int32_t{0});
+  int32_t exit_code = 0;
+  void* out = nullptr;
+  void* err = nullptr;
+  int32_t result = 0;
+  const auto start = std::chrono::steady_clock::now();
+  std::thread runner([&] {
+    result = nrq_cap_process_run_isolated(handle, program.c_str(), policy,
+                                          &exit_code, &out, &err);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  ASSERT_EQ(nrq_cap_revoke(handle), int32_t{0});
+  runner.join();
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  ASSERT_EQ(result, -NRQ_CAP_ERR_REVOKED);
+  ASSERT_TRUE(elapsed < std::chrono::seconds(8));
+  ASSERT_EQ(out, nullptr);
+  ASSERT_EQ(err, nullptr);
+  release_if_handle(handle);
+  nrq_isolation_policy_free(policy);
+}
+
+TEST(CapabilityRuntimeTest, ProcessRunIsolatedExpiryTerminatesRunningChild) {
+  const std::string program = sleeper_program();
+  ASSERT_FALSE(program.empty());
+  void* policy = create_default_isolation_policy();
+  void* handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run.isolated", program.c_str(), 350,
+                         &handle),
+            int32_t{0});
+  int32_t exit_code = 0;
+  void* out = nullptr;
+  void* err = nullptr;
+  int32_t result = 0;
+  const auto start = std::chrono::steady_clock::now();
+  std::thread runner([&] {
+    result = nrq_cap_process_run_isolated(handle, program.c_str(), policy,
+                                          &exit_code, &out, &err);
+  });
+  runner.join();
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  ASSERT_EQ(result, -NRQ_CAP_ERR_EXPIRED);
+  ASSERT_TRUE(elapsed >= std::chrono::milliseconds(300));
+  ASSERT_TRUE(elapsed < std::chrono::seconds(8));
+  ASSERT_EQ(out, nullptr);
+  ASSERT_EQ(err, nullptr);
+  release_if_handle(handle);
+  nrq_isolation_policy_free(policy);
 }
 
 TEST(CapabilityRuntimeTest, RepositoryLeaseExpiryIsEnforced) {
