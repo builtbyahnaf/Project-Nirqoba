@@ -1,0 +1,58 @@
+import crypto;
+import list;
+import result;
+import secret;
+
+int function main() {
+    let result.Result<crypto.Key, crypto.CryptoError> made =
+        crypto.Key.generate(crypto.key_algorithm_hmac_sha256(), true, -1);
+    switch (made) {
+        case Result.Ok(crypto.Key key): {
+            let result.Result<list.List<uint8>, crypto.CryptoError> exported =
+                key.export_bytes();
+            switch (exported) {
+                case Result.Ok(list.List<uint8> raw_bytes): {
+                    if (raw_bytes.len != 32) {
+                        print("bad_length");
+                        return 1;
+                    }
+                    var storage = secret.acquire<uint8>(raw_bytes.len as u64);
+                    if (storage == nullptr) {
+                        print("secure_alloc_failed");
+                        return 1;
+                    }
+                    if (!secret.copy_bytes(storage, raw_bytes.len as u64, &raw_bytes)) {
+                        secret.release(storage);
+                        print("copy_failed");
+                        return 1;
+                    }
+                    let uint8 secure_first = storage[0];
+                    let uint8 plain_first = list.list_get<uint8>(&raw_bytes, 0);
+                    let bool same = (secure_first as int) == (plain_first as int);
+                    secret.zero(storage, raw_bytes.len as u64);
+                    let uint8 after_zero = storage[0];
+                    secret.release(storage);
+                    if (!same) {
+                        print("copy_mismatch");
+                        return 1;
+                    }
+                    if ((after_zero as int) != 0) {
+                        print("zero_failed");
+                        return 1;
+                    }
+                    print("secure_ok");
+                    print("released");
+                }
+                case Result.Err(crypto.CryptoError error): {
+                    print("export_failed");
+                    return 1;
+                }
+            }
+        }
+        case Result.Err(crypto.CryptoError error): {
+            print("generate_failed");
+            return 1;
+        }
+    }
+    return 0;
+}
