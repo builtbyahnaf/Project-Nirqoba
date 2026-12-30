@@ -13,6 +13,7 @@
 
 #include "audit_internal.h"
 #include "audit_schema.h"
+#include "audit_storage.h"
 #include "nirqoba/runtime/audit.h"
 
 namespace {
@@ -953,6 +954,73 @@ TEST(AuditRuntimeTest, CleanRestartContinuesSequenceAndPreservesLogId) {
   const std::size_t second_init = raw.rfind("\"event\":\"audit.init\"");
   ASSERT_TRUE(second_init != std::string::npos);
   ASSERT_TRUE(raw.find("\"event\":\"audit.init\"") != second_init);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
+TEST(AuditRuntimeTest, LockedLogFailsConfigureAndRecoversAfterRelease) {
+  AuditDir dir("locked_log");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.locked.previous"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+
+  void* lock_handle = nullptr;
+  ASSERT_EQ(nirq::audit::storage::open_append(dir.log(), &lock_handle),
+            NRQ_AUDIT_OK);
+  ASSERT_TRUE(lock_handle != nullptr);
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_ERR_LOCKED);
+  NrqAuditStatus locked_status = status();
+  ASSERT_TRUE((locked_status.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  ASSERT_EQ(locked_status.last_error, NRQ_AUDIT_ERR_LOCKED);
+  ASSERT_EQ(emit("app.locked.rejected"), NRQ_AUDIT_ERR_NOT_CONFIGURED);
+
+  ASSERT_EQ(nirq::audit::storage::close_file(lock_handle), NRQ_AUDIT_OK);
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  const NrqAuditStatus recovered = status();
+  ASSERT_TRUE((recovered.flags & NRQ_AUDIT_STATUS_CONFIGURED) != 0);
+  ASSERT_EQ(recovered.last_error, NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.locked.after"), NRQ_AUDIT_OK);
+  const NrqAuditVerification verification = verify();
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  ASSERT_TRUE((verification.flags & NRQ_AUDIT_VERIFY_ANCHORED) != 0);
+  const std::string contents = read_text(dir.log());
+  ASSERT_TRUE(contents.find("app.locked.previous") != std::string::npos);
+  ASSERT_TRUE(contents.find("app.locked.rejected") == std::string::npos);
+  ASSERT_TRUE(contents.find("app.locked.after") != std::string::npos);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
+TEST(AuditRuntimeTest, PendingHistoricalKeysVerifyLogAndAnchorOnConfigure) {
+  AuditDir dir("pending_keys");
+  const auto old_record = key_bytes(1);
+  const auto old_anchor = key_bytes(101);
+  ASSERT_EQ(configure(dir, 1, 101), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.pending.old"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+
+  // A restarted process registers historical keys before configuring the
+  // rotated active keys. Both pending rings must survive configure so the
+  // existing log chain and anchor verify without disabling integrity checks.
+  ASSERT_EQ(nrq_audit_register_key(old_record.data(), old_record.size()),
+            NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_register_anchor_key(old_anchor.data(),
+                                          old_anchor.size()),
+            NRQ_AUDIT_OK);
+  ASSERT_EQ(configure(dir, 2, 102), NRQ_AUDIT_OK);
+  const NrqAuditStatus st = status();
+  ASSERT_TRUE((st.flags & NRQ_AUDIT_STATUS_ANCHORED) != 0);
+  ASSERT_EQ(std::string(st.active_key_id),
+            nirq::audit::record_key_id(key_bytes(2).data(), 32));
+  ASSERT_EQ(emit("app.pending.new"), NRQ_AUDIT_OK);
+  const NrqAuditVerification verification = verify();
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  ASSERT_TRUE((verification.flags & NRQ_AUDIT_VERIFY_ANCHORED) != 0);
+  ASSERT_TRUE(verification.records >= 5u);
+  const std::string contents = read_text(dir.log());
+  ASSERT_TRUE(contents.find("app.pending.old") != std::string::npos);
+  ASSERT_TRUE(contents.find("app.pending.new") != std::string::npos);
   ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
   ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
 }
