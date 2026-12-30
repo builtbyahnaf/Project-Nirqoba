@@ -85,6 +85,8 @@ constexpr OperationSpec kOperations[] = {
     {"tls.connect", "net.connect", OperationKind::Plain},
     {"process.run", "process.exec", OperationKind::Plain},
     {"process.run.isolated", "process.exec", OperationKind::Plain},
+    {"ipc.listen", "ipc.listen", OperationKind::Plain},
+    {"ipc.connect", "ipc.connect", OperationKind::Plain},
     {"audit.configure", "audit.admin", OperationKind::AuditConfigure},
     {"audit.read", "audit.read", OperationKind::AuditRead},
     {"audit.status", "audit.read", OperationKind::AuditStatus},
