@@ -41,16 +41,23 @@ runtime source.
 | `capability` | `capability.bind`, `capability.attenuate`, `capability.revoke`, `capability.release`, `capability.authorization` (including denied outcomes), `capability.operation_failed` | `capability.operation_denied` |
 | `secret` | `secret.secure_allocate`, `secret.secure_allocate_failure`, `secret.secure_duplicate`, `secret.secure_release`, `secret.secure_zero`, `secret.copy_rejected` | `secret.copy`, `secret.declassify`, `secret.access_denied` |
 | `crypto` | `crypto.key_generate`, `crypto.key_import`, `crypto.key_rotate`, `crypto.key_revoke`, `crypto.key_destroy`, `crypto.key_export_denied`, `crypto.aead_auth_failure`, `crypto.certificate_verify_failure`, `crypto.signature_verify_failure`, `crypto.csprng_failure`, `crypto.provider_failure` | `crypto.policy_violation` |
-| `compiler` | none | `compiler.verification_failure`, `compiler.security_policy_violation`, `compiler.ffi_trust_failure`, `compiler.dependency_trust_failure` |
+| `compiler` | `compiler.provenance_recorded`, `compiler.attestation_verified`, `compiler.signature_verified`, `compiler.signature_verification_failure`, `compiler.lockfile_verified`, `compiler.lockfile_mismatch`, `compiler.rollback_rejected`, `compiler.artifact_verified`, `compiler.artifact_verification_failure`, `compiler.dependency_pin_failure`, `compiler.toolchain_identity_recorded` (emitted by the compiler via `nrq_audit_emit_compiler_event`, origin `compiler`) | `compiler.verification_failure`, `compiler.security_policy_violation`, `compiler.ffi_trust_failure`, `compiler.dependency_trust_failure` |
 | `runtime` | `audit.init`, `audit.recovery`, `audit.rotation`, `audit.checkpoint`, `audit.shutdown`, `runtime.init`, `runtime.nve_guard_rejected`, `runtime.nve_rejection`, `runtime.nve_enforcement_error`, `runtime.nve_resource_limit` | `audit.integrity_failure`, `audit.delivery_failure`, `audit.rollback_detected`, `audit.truncation_detected`, `runtime.shutdown`, `runtime.provider_failure`, `runtime.permission_failure` |
 | `application` | events named `app.*` only | none beyond the `app.*` rule |
 
-In particular, `compiler.*` catalog entries are reserved but no compiler
-component emits them in this milestone; compiler diagnostics are not audited.
-NVE evidence comes from the runtime guard/rejection paths listed above, not
-from compiler-verifier events. Likewise, a catalog-only name does not mean the
-corresponding failure is silently unobserved by its component's own error or
-status path; it means no audit record is written for that name.
+In particular, the compiler emits the S6 supply-chain `compiler.*` events
+through `nrq_audit_emit_compiler_event` when an audit sink is configured. That
+API fixes the origin, component and category to `compiler`, accepts only exact
+catalog `compiler.*` names, hashes the `resource` argument with SHA-256 before
+persistence and carries no runtime authority field. A configured delivery
+failure is returned to the compiler, which fails the operation closed; an
+unconfigured sink returns `NRQ_AUDIT_ERR_NOT_CONFIGURED` and records no event.
+The four earlier `compiler.*` names remain catalog-only: ordinary compiler
+diagnostics and NVE verifier circuits are not audited, and NVE runtime
+evidence still comes from the runtime guard/rejection paths listed above.
+Likewise, a catalog-only name does not mean the corresponding failure is
+silently unobserved by its component's own error or status path; it means no
+audit record is written for that name.
 
 Application events are optional telemetry. `nrq_audit_emit_application` /
 `audit.emit_application` fix the origin to `application` and the
