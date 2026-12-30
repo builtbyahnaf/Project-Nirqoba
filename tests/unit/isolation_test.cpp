@@ -259,6 +259,39 @@ TEST(IsolationTest, OutputCapBoundsCaptureAndReportsTruncation) {
 #endif
 }
 
+
+TEST(IsolationTest, WallTimeoutTerminatesIsolatedTree) {
+#if defined(_WIN32)
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_set_limits(policy, 250, 0, 0, 2, 4096),
+            int32_t{0});
+  void* command = create_shell("for /L %i in (1,0,2) do @rem");
+  set_captured_stdio(command);
+  void* process = spawn_isolated_or_fail(command, policy);
+  const auto start = std::chrono::steady_clock::now();
+  int32_t timed_out = 1;
+  while (std::chrono::steady_clock::now() - start <
+         std::chrono::seconds(5)) {
+    ASSERT_EQ(nrq_process_wait_timeout(process, 25, &timed_out),
+              int32_t{0});
+    if (timed_out == 0) break;
+  }
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  ASSERT_EQ(timed_out, int32_t{0});
+  ASSERT_TRUE(elapsed < std::chrono::seconds(4));
+  ASSERT_TRUE(elapsed >= std::chrono::milliseconds(150));
+  const NrqIsolationBoundaryInfo info = query_info(process);
+  ASSERT_EQ(info.running, int32_t{0});
+  ASSERT_EQ(info.termination_reason, NRQ_ISO_REASON_WALL_TIMEOUT);
+  ASSERT_NE(info.flags & NRQ_ISO_INFO_WALL_TIMED_OUT, 0u);
+  ASSERT_EQ(info.wall_timeout_ms, static_cast<uint64_t>(250));
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+#endif
+}
+
 TEST(IsolationTest, NetworkDenyFailsClosedBeforeLaunch) {
 #if defined(_WIN32)
   void* policy = nullptr;
