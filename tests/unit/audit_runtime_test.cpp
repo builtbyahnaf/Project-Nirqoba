@@ -925,6 +925,38 @@ TEST(AuditRuntimeTest, ReadLogBridgeValidatesArgumentsAndReturnsBytes) {
   ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
 }
 
+TEST(AuditRuntimeTest, CleanRestartContinuesSequenceAndPreservesLogId) {
+  AuditDir dir("clean_restart");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.restart.one"), NRQ_AUDIT_OK);
+  const NrqAuditStatus first = status();
+  const std::string log_id(first.log_id);
+  ASSERT_EQ(log_id.size(), std::size_t{16});
+  ASSERT_EQ(first.seq, 2u);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  const NrqAuditStatus reopened = status();
+  ASSERT_EQ(std::string(reopened.log_id), log_id);
+  ASSERT_EQ(reopened.seq, 4u);
+  ASSERT_EQ(emit("app.restart.two"), NRQ_AUDIT_OK);
+  ASSERT_EQ(status().seq, 5u);
+  const NrqAuditVerification v = verify();
+  ASSERT_EQ(v.status, NRQ_AUDIT_OK);
+  ASSERT_EQ(v.first_seq, 1u);
+  ASSERT_EQ(v.last_seq, 5u);
+  ASSERT_EQ(v.records, 5u);
+  const std::string raw = read_text(dir.log());
+  ASSERT_TRUE(raw.find("app.restart.one") != std::string::npos);
+  ASSERT_TRUE(raw.find("app.restart.two") != std::string::npos);
+  const std::size_t second_init = raw.rfind("\"event\":\"audit.init\"");
+  ASSERT_TRUE(second_init != std::string::npos);
+  ASSERT_TRUE(raw.find("\"event\":\"audit.init\"") != second_init);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
 TEST(AuditRuntimeTest, StorageFailureIsExplicitAndRecoverable) {
   AuditDir dir("storage_fail");
   const std::string bad_log = dir.path("missing_parent/audit.log");
