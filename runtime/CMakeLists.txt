@@ -81,6 +81,7 @@ if(WIN32)
     src/scheduler.cpp
     src/resilience_deadline.cpp
     src/resilience_cancel.cpp
+    src/resilience_supervisor.cpp
     src/resilience_task.cpp
     src/channel.cpp
     src/async_sync.cpp
@@ -167,6 +168,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/scheduler.cpp
     src/resilience_deadline.cpp
     src/resilience_cancel.cpp
+    src/resilience_supervisor.cpp
     src/resilience_task.cpp
     src/channel.cpp
     src/async_sync.cpp
