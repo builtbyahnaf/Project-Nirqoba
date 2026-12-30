@@ -357,6 +357,33 @@ int function main() {
 - Runtime errors are Win32 codes; the future non-Windows backend must map its
   native codes into the same `Result<_, int>` surface and document them.
 
+### 1.9 Execution isolation (opt-in, `1.268-beta`)
+
+Ordinary `process.Command.spawn` / `run` calls are unchanged. To launch under
+an execution-isolation policy, import `isolation`, create an
+`isolation.Policy`, configure any limits/roots, and use
+`command.spawn_isolated(&policy)` or `command.run_isolated(&policy)` (or the
+free `process.run_isolated(&command, &policy)`). The policy is copied at spawn
+time. Defaults clear the child environment, allow one process, cap each output
+stream at 16 MiB, allow network and apply no wall/memory/CPU limit.
+
+`command.spawn_isolated` returns `Result<process.Process, int>` with negative
+`NRQ_ISO_ERR_*` codes on policy/launch failure; the process then uses the
+ordinary lifecycle and `child.boundary_info()` reports the applied limits,
+flags and termination reason. `run_isolated` mirrors `run()` with null stdin
+and separate captured stdout/stderr. A capability-mediated launch uses
+`process.run_isolated_runtime(authority, &policy, program)` with a grant bound
+to `process.run.isolated`.
+
+On Windows x64 the runtime uses a per-child Job Object, explicit handle
+inheritance, suspended create/assign/resume and parent-side wall/output
+watchdogs; that platform is qualified in `1.268-beta`. The Linux source mirror
+is uncompiled and unqualified on the Windows host. Explicit network deny fails
+closed with `-NRQ_ISO_ERR_UNSUPPORTED`; filesystem launch roots constrain the
+executable, working directory and output redirection only and are not an OS
+filesystem jail. See `docs/runtime/execution-isolation.md` and
+`docs/nve/EXECUTION_ISOLATION_DESIGN.md`.
+
 ## 2. Environment variables (`import env;`)
 
 ### 2.1 Scope and semantics
