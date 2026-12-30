@@ -997,3 +997,213 @@ TEST(CliTest, ParseCfgSymbols) {
     ASSERT_TRUE(err.find("invalid configuration symbol") != string::npos);
   }
 }
+
+TEST(CliTest, ParsesSupplyChainCommandsAndOptions) {
+  {
+    const char* argv[] = {"nirqoba", "lock"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(2, argv, opts, err));
+    ASSERT_EQ(opts.command, CommandKind::Lock);
+    ASSERT_TRUE(opts.lockfile_path.empty());
+  }
+  {
+    const char* argv[] = {"nirqoba", "lock", "--lockfile", "custom.lock"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(4, argv, opts, err));
+    ASSERT_EQ(opts.command, CommandKind::Lock);
+    ASSERT_EQ(opts.lockfile_path, string("custom.lock"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "sign", "prov.txt", "-o", "sig.txt",
+                          "--key-file=key.bin"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(6, argv, opts, err));
+    ASSERT_EQ(opts.command, CommandKind::Sign);
+    ASSERT_EQ(opts.source_paths.size(), 1u);
+    ASSERT_EQ(opts.source_paths[0], string("prov.txt"));
+    ASSERT_EQ(opts.output_path, string("sig.txt"));
+    ASSERT_EQ(opts.key_file_path, string("key.bin"));
+  }
+  {
+    const char* argv[] = {
+        "nirqoba", "verify", "app.exe", "--provenance", "prov.txt",
+        "--attestation=att.txt", "--signature", "sig.txt", "--trust-store",
+        "trust.txt", "--key-file", "key.bin", "--policy=policy.txt",
+        "--lockfile", "Nirqoba.lock", "--require-lockfile",
+        "--rollback-state", "rollback.txt", "--product", "nirqoba",
+        "--version=1.262-beta"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(21, argv, opts, err));
+    ASSERT_EQ(opts.command, CommandKind::Verify);
+    ASSERT_EQ(opts.source_paths.size(), 1u);
+    ASSERT_EQ(opts.source_paths[0], string("app.exe"));
+    ASSERT_EQ(opts.provenance_path, string("prov.txt"));
+    ASSERT_EQ(opts.attestation_path, string("att.txt"));
+    ASSERT_EQ(opts.signature_path, string("sig.txt"));
+    ASSERT_EQ(opts.trust_store_path, string("trust.txt"));
+    ASSERT_EQ(opts.key_file_path, string("key.bin"));
+    ASSERT_EQ(opts.policy_path, string("policy.txt"));
+    ASSERT_EQ(opts.lockfile_path, string("Nirqoba.lock"));
+    ASSERT_TRUE(opts.require_lockfile);
+    ASSERT_EQ(opts.rollback_state_path, string("rollback.txt"));
+    ASSERT_EQ(opts.rollback_product, string("nirqoba"));
+    ASSERT_EQ(opts.rollback_version, string("1.262-beta"));
+  }
+  {
+    const char* argv[] = {
+        "nirqoba", "build", "--provenance=prov.txt", "--attestation=att.txt",
+        "--signature=sig.txt", "--key-file=key.bin", "--policy=policy.txt",
+        "--require-lockfile", "--rollback-state=rb.txt", "-o", "app.exe"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(11, argv, opts, err));
+    ASSERT_EQ(opts.command, CommandKind::Build);
+    ASSERT_EQ(opts.provenance_path, string("prov.txt"));
+    ASSERT_EQ(opts.attestation_path, string("att.txt"));
+    ASSERT_EQ(opts.signature_path, string("sig.txt"));
+    ASSERT_EQ(opts.key_file_path, string("key.bin"));
+    ASSERT_EQ(opts.policy_path, string("policy.txt"));
+    ASSERT_TRUE(opts.require_lockfile);
+    ASSERT_EQ(opts.rollback_state_path, string("rb.txt"));
+    ASSERT_EQ(opts.output_path, string("app.exe"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--provenance", "prov.txt", "--emit=obj"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(6, argv, opts, err));
+    ASSERT_EQ(opts.emit, EmitKind::Obj);
+    ASSERT_EQ(opts.provenance_path, string("prov.txt"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "lock", "--help"};
+    CommandLineOptions opts;
+    string err;
+    ASSERT_TRUE(parse_command_line(3, argv, opts, err));
+    ASSERT_EQ(opts.command, CommandKind::Help);
+    ASSERT_EQ(opts.help_topic, string("lock"));
+  }
+}
+
+TEST(CliTest, RejectsInvalidSupplyChainOptionUse) {
+  const auto rejects = [](int argc, const char* const* argv,
+                          const char* fragment) {
+    CommandLineOptions opts;
+    string err;
+    if (parse_command_line(argc, argv, opts, err)) return false;
+    return err.find(fragment) != string::npos;
+  };
+  {
+    const char* argv[] = {"nirqoba", "run", "prog.nrqba", "--provenance",
+                          "prov.txt"};
+    ASSERT_TRUE(rejects(5, argv,
+        "supply-chain evidence options are only supported with 'build', "
+        "'lock', 'sign' or 'verify'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "check", "main.nrqba", "--policy",
+                          "policy.txt"};
+    ASSERT_TRUE(rejects(5, argv,
+        "supply-chain evidence options are only supported"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "test", "--require-lockfile"};
+    ASSERT_TRUE(rejects(3, argv,
+        "supply-chain evidence options are only supported"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "target", "--version", "1.262-beta"};
+    ASSERT_TRUE(rejects(4, argv,
+        "supply-chain evidence options are only supported"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--attestation",
+                          "att.txt"};
+    ASSERT_TRUE(rejects(5, argv, "'--attestation' requires '--provenance'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--signature",
+                          "sig.txt"};
+    ASSERT_TRUE(rejects(5, argv, "'--signature' requires '--provenance'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--provenance",
+                          "prov.txt", "--signature", "sig.txt"};
+    ASSERT_TRUE(rejects(7, argv, "'--signature' requires '--key-file'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--provenance",
+                          "prov.txt", "--emit=mlir"};
+    ASSERT_TRUE(rejects(6, argv,
+        "supply-chain evidence requires a built artifact (exe or obj)"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "lock", "Nirqoba.toml"};
+    ASSERT_TRUE(rejects(3, argv,
+        "'lock' works on the current project and takes no file"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "lock", "--", "extra"};
+    ASSERT_TRUE(rejects(4, argv, "'lock' does not accept arguments after '--'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "sign"};
+    ASSERT_TRUE(rejects(2, argv, "'sign' takes exactly one payload file"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "sign", "a.txt", "b.txt", "-o", "s.txt",
+                          "--key-file", "key.bin"};
+    ASSERT_TRUE(rejects(8, argv, "'sign' takes exactly one payload file"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "sign", "prov.txt", "--key-file",
+                          "key.bin"};
+    ASSERT_TRUE(rejects(5, argv, "'sign' requires '-o <signature-path>'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "sign", "prov.txt", "-o", "sig.txt"};
+    ASSERT_TRUE(rejects(5, argv, "'sign' requires '--key-file <path>'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "verify"};
+    ASSERT_TRUE(rejects(2, argv, "'verify' takes exactly one artifact file"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "verify", "a.exe", "b.exe"};
+    ASSERT_TRUE(rejects(4, argv, "'verify' takes exactly one artifact file"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "verify", "a.exe", "--", "extra"};
+    ASSERT_TRUE(rejects(5, argv,
+        "'verify' does not accept arguments after '--'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "verify", "a.exe", "--provenance",
+                          "prov.txt", "--signature", "sig.txt"};
+    ASSERT_TRUE(rejects(7, argv,
+        "'--signature' verification requires '--trust-store'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "verify", "a.exe", "--attestation",
+                          "att.txt"};
+    ASSERT_TRUE(rejects(5, argv, "'--attestation' requires '--provenance'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba",
+                          "--rollback-state", "rb.txt"};
+    ASSERT_TRUE(rejects(5, argv, "'--rollback-state' requires '--key-file'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--policy"};
+    ASSERT_TRUE(rejects(4, argv, "missing value after '--policy'"));
+  }
+  {
+    const char* argv[] = {"nirqoba", "build", "main.nrqba", "--policy="};
+    ASSERT_TRUE(rejects(4, argv, "empty value for '--policy'"));
+  }
+}
