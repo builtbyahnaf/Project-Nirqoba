@@ -1,0 +1,19 @@
+{
+  "benchmark": "secure_ipc_s8",
+  "milestone": "1.276-beta",
+  "platform": "Windows x64 RelWithDebInfo",
+  "guarantees": 511,
+  "protocol_crypto": {
+    "header_encode_decode": {"iterations": 1000000, "ns_per_op": 12.660},
+    "frame_hmac_sha256": {"payload_bytes": 1024, "iterations": 20000, "ns_per_op": 1727.745},
+    "handshake_server_proof": {"iterations": 2000, "ns_per_op": 3217.550},
+    "session_key_derivation_hkdf": {"iterations": 1000, "ns_per_op": 10326.000},
+    "replay_guard_check_advance": {"iterations": 1000000, "ns_per_op": 3.575},
+    "delegation_write_codec": {"iterations": 10000, "ns_per_op": 1012.770},
+    "ok": true
+  },
+  "session_handshake": {"samples": 80, "p50_ms": 0.254, "p95_ms": 0.731, "p99_ms": 1.149, "ok": true},
+  "messages_1k": {"payload_bytes": 1024, "messages": 4096, "median_ms": 37.871, "us_per_message": 9.246, "messages_per_second": 108156.1, "ok": true},
+  "messages_64k": {"payload_bytes": 65536, "messages": 512, "median_ms": 82.432, "us_per_message": 161.000, "messages_per_second": 6211.2, "ok": true},
+  "ok": true
+}
