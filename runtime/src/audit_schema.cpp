@@ -88,6 +88,14 @@ constexpr CatalogEntry kCatalog[] = {
     {"runtime", "runtime", "runtime.nve_rejection"},
     {"runtime", "runtime", "runtime.nve_enforcement_error"},
     {"runtime", "runtime", "runtime.nve_resource_limit"},
+    {"runtime", "runtime", "runtime.isolation_policy_denied"},
+    {"runtime", "runtime", "runtime.isolation_launch"},
+    {"runtime", "runtime", "runtime.isolation_launch_failed"},
+    {"runtime", "runtime", "runtime.isolation_limit_exceeded"},
+    {"runtime", "runtime", "runtime.isolation_terminated"},
+    {"runtime", "runtime", "runtime.isolation_cleanup"},
+    {"runtime", "runtime", "runtime.isolation_verification_failure"},
+    {"runtime", "runtime", "runtime.isolation_capability_revoked"},
 };
 
 constexpr const char* kOutcomes[] = {
