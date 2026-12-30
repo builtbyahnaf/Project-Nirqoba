@@ -16,6 +16,13 @@
 #include "audit_storage.h"
 #include "nirqoba/runtime/audit.h"
 
+#ifdef _WIN32
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
+
 namespace {
 
 std::atomic<int> g_audit_counter{0};
@@ -119,6 +126,26 @@ NrqAuditVerification verify() {
   nrq_audit_verify(&out);
   return out;
 }
+
+#ifdef _WIN32
+bool set_readonly_attribute(const std::string& path, bool readonly) {
+  const int length = MultiByteToWideChar(
+      CP_UTF8, 0, path.c_str(), static_cast<int>(path.size()), nullptr, 0);
+  if (length <= 0) return false;
+  std::wstring wide(static_cast<std::size_t>(length), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, path.c_str(),
+                      static_cast<int>(path.size()), wide.data(), length);
+  const DWORD attributes = GetFileAttributesW(wide.c_str());
+  if (attributes == INVALID_FILE_ATTRIBUTES) return false;
+  DWORD updated = attributes;
+  if (readonly) {
+    updated |= FILE_ATTRIBUTE_READONLY;
+  } else {
+    updated &= ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY);
+  }
+  return SetFileAttributesW(wide.c_str(), updated) != 0;
+}
+#endif
 
 }  // namespace
 
@@ -1065,6 +1092,35 @@ TEST(AuditRuntimeTest, CheckpointWriteFailureIsExplicitAndDegraded) {
   ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
   ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
 }
+
+#ifdef _WIN32
+TEST(AuditRuntimeTest, ReadOnlyLogFailsConfigureAndRecoversAfterRestore) {
+  AuditDir dir("readonly_log");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.permission.saved"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  struct ReadOnlyRestore {
+    std::string path;
+    ~ReadOnlyRestore() { set_readonly_attribute(path, false); }
+  } restore{dir.log()};
+  ASSERT_TRUE(set_readonly_attribute(dir.log(), true));
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_ERR_STORAGE);
+  const NrqAuditStatus failed = status();
+  ASSERT_TRUE((failed.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  ASSERT_EQ(failed.last_error, NRQ_AUDIT_ERR_STORAGE);
+
+  ASSERT_TRUE(set_readonly_attribute(dir.log(), false));
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.permission.after"), NRQ_AUDIT_OK);
+  const NrqAuditVerification verification = verify();
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  const std::string contents = read_text(dir.log());
+  ASSERT_TRUE(contents.find("app.permission.saved") != std::string::npos);
+  ASSERT_TRUE(contents.find("app.permission.after") != std::string::npos);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+#endif
 
 TEST(AuditRuntimeTest, StorageFailureIsExplicitAndRecoverable) {
   AuditDir dir("storage_fail");
