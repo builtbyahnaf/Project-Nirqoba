@@ -403,6 +403,19 @@ int function main() {
 - Ordinary unannotated code retains zero unrequested runtime tax: no guard,
   no metadata, no size change and no run-time overhead beyond the existing
   Phase 6/8.2 compile-time analysis.
+- **S4 runtime-mediated TLS:** the explicit runtime authority path also covers
+  the TLS client operation `tls.connect`, mapped to the existing `net.connect`
+  capability and bound to the exact `host:port` resource. NVE recognizes
+  `tls.TlsStream.connect_runtime` as the mediated call and requires the module
+  capability ceiling to cover `net.connect` under enforce policy. The runtime
+  `nrq_cap_tls_connect` entry validates the same registry/operation/resource/
+  lease/revocation state as `net.tcp_connect` before invoking the unchanged
+  verified TLS connect implementation. Authority failures return a negative
+  code that the standard library maps to `TlsError.AuthorityDenied`; certificate
+  and protocol-policy failures are never bypassed or downgraded by an
+  authority. Local cryptographic primitives, CSPRNG calls and provider-backed
+  key handles are not network authority operations and do not add a runtime
+  capability guard to ordinary code.
 
 ## 8. Interaction with secrets and memory safety
 
@@ -491,9 +504,11 @@ zero runtime delta and a negligible compile-time-only delta.
 Target: Windows x64 (`x86_64-pc-windows-msvc`) with RelWithDebInfo and Release
 builds. Debug is unsupported by design (pinned Release-CRT MLIR SDK). Native
 Linux qualification is deferred per `docs/TODO_FOR_LINUX.md`; no Linux claim
-is made for this phase. No NCA/Altair external implementation is present or
-required; capability advisory integration is documented as a compiler-level
-recommendation surface only.
+is made for this phase. The S4 runtime-mediated TLS addition is likewise
+qualified on Windows x64 only; the Linux OpenSSL TLS mirror is unqualified. No
+NCA/Altair external implementation is present or required; capability
+advisory integration is documented as a compiler-level recommendation surface
+only.
 
 ## 12. References
 
