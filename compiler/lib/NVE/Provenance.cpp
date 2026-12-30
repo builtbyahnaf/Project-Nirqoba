@@ -864,6 +864,8 @@ bool is_runtime_mediated_call(const std::string& name) {
       "net.tcp_connect_runtime", "tls.TlsStream_connect_runtime",
       "tls.connect_runtime", "process.run_runtime",
       "audit.configure_runtime", "audit.read_runtime",
+      "audit.status_runtime", "ipc.Server_create_runtime",
+      "ipc.connect_runtime",
   };
   for (const char* entry : kMediated) {
     if (name == entry) return true;
@@ -967,6 +969,8 @@ std::vector<std::string> capabilities_for_operation(const std::string& name) {
   if (name == "audit.read_runtime" || name == "audit.status_runtime") {
     add("audit.read");
   }
+  if (name == "ipc.Server_create_runtime") add("ipc.listen");
+  if (name == "ipc.connect_runtime") add("ipc.connect");
   std::sort(caps.begin(), caps.end());
   return caps;
 }
