@@ -284,11 +284,25 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
       string dep_metadata;
       bool dep_has_trust = false;
       nve::ffi::TrustLevel dep_trust = nve::ffi::TrustLevel::Unspecified;
+      vector<string> seen_fields;
       for (const string& entry : split_list(body)) {
         string field_key;
         string field_value;
         if (!split_assignment(entry, field_key, field_value))
           return fail(line_number, "expected 'key = value' in the dependency");
+        // A repeated field would silently let the last spelling win; an
+        // unknown field would silently be ignored. Both are rejected so the
+        // dependency pin is exactly what the manifest says it is.
+        if (find(seen_fields.begin(), seen_fields.end(), field_key) !=
+            seen_fields.end())
+          return fail(line_number, "dependency '" + key +
+                                       "' repeats field '" + field_key + "'");
+        seen_fields.push_back(field_key);
+        if (field_key != "path" && field_key != "version" &&
+            field_key != "sha256" && field_key != "metadata" &&
+            field_key != "trust")
+          return fail(line_number, "unknown dependency field '" + field_key +
+                                       "' for dependency '" + key + "'");
         if (field_key == "path") {
           if (!is_string_value(field_value))
             return fail(line_number, "expected a quoted path");
@@ -319,6 +333,15 @@ bool load_manifest(const fs::path& project_dir, Manifest& out,
       }
       if (path_value.empty())
         return fail(line_number, "dependency '" + key + "' has no 'path'");
+      if (!dep_sha256.empty()) {
+        bool valid_sha = dep_sha256.size() == 64;
+        for (const char ch : dep_sha256)
+          valid_sha = valid_sha &&
+                      ((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'));
+        if (!valid_sha)
+          return fail(line_number, "dependency '" + key +
+                                       "' sha256 must be 64 lowercase hex digits");
+      }
       for (const ManifestDependency& dependency : out.dependencies)
         if (dependency.name == key)
           return fail(line_number, "dependency '" + key +
