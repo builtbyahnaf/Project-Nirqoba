@@ -55,6 +55,7 @@ bool SupplyChainPolicy::to_text(std::string& out, std::string& error) const {
   writer.add("require_attestation", require_attestation ? "true" : "false");
   writer.add("require_signature", require_signature ? "true" : "false");
   writer.add("require_lockfile", require_lockfile ? "true" : "false");
+  writer.add("require_audit", require_audit ? "true" : "false");
   writer.add("rollback_mode", rollback_mode);
   for (const auto& algorithm : sorted) writer.add("allowed_algorithm", algorithm);
   if (!writer.ok()) {
@@ -71,8 +72,8 @@ bool SupplyChainPolicy::parse(std::string_view text, SupplyChainPolicy& out,
   error.clear();
   static const std::set<std::string> kAllowed = {
       "format_version", "require_provenance", "require_attestation",
-      "require_signature", "require_lockfile", "rollback_mode",
-      "allowed_algorithm",
+      "require_signature", "require_lockfile", "require_audit",
+      "rollback_mode", "allowed_algorithm",
   };
   CanonicalObject object;
   if (!object.parse(text, std::string(kPolicyHeader), kAllowed, error)) {
@@ -87,6 +88,7 @@ bool SupplyChainPolicy::parse(std::string_view text, SupplyChainPolicy& out,
                         error) ||
       !parse_bool_field(object, "require_lockfile", out.require_lockfile,
                         error) ||
+      !parse_bool_field(object, "require_audit", out.require_audit, error) ||
       !object.required("rollback_mode", out.rollback_mode, error) ||
       !object.list("allowed_algorithm", out.allowed_algorithms, error)) {
     return false;

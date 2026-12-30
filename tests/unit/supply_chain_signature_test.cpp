@@ -145,6 +145,7 @@ TEST(SupplyChainPolicy, CanonicalParseAndFailClosedRules) {
   policy.require_attestation = true;
   policy.require_signature = true;
   policy.require_lockfile = true;
+  policy.require_audit = true;
   policy.rollback_mode = "enforce";
   policy.allowed_algorithms = {std::string(kRsaPssSha256V1),
                                std::string(kHmacSha256V1)};
@@ -154,6 +155,7 @@ TEST(SupplyChainPolicy, CanonicalParseAndFailClosedRules) {
   SupplyChainPolicy parsed;
   ASSERT_TRUE(SupplyChainPolicy::parse(text, parsed, error));
   ASSERT_TRUE(parsed.require_signature);
+  ASSERT_TRUE(parsed.require_audit);
   ASSERT_TRUE(parsed.allows_algorithm(kHmacSha256V1));
   ASSERT_FALSE(parsed.allows_algorithm("md5"));
 

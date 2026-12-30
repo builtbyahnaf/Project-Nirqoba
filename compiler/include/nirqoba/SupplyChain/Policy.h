@@ -20,6 +20,11 @@ struct SupplyChainPolicy {
   bool require_attestation = false;
   bool require_signature = false;
   bool require_lockfile = false;
+  // When true, a configured audit sink failure fails the operation closed and
+  // an unconfigured sink is also treated as a policy violation. When false,
+  // an unconfigured sink is allowed but a configured delivery failure still
+  // fails closed.
+  bool require_audit = false;
   std::string rollback_mode = "off";  // "off" | "enforce"
   std::vector<std::string> allowed_algorithms;
 
