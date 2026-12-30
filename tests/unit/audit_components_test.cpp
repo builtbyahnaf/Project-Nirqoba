@@ -115,6 +115,30 @@ TEST(AuditComponentsTest, IsolationFailsClosedWhenRequiredAuditDeliveryFails) {
 
 
 
+
+TEST(AuditComponentsTest, OrdinarySpawnDoesNotEmitIsolationEvents) {
+#if defined(_WIN32)
+  ComponentAuditSink sink("ordinary_no_isolation");
+  ASSERT_EQ(sink.configure(), NRQ_AUDIT_OK);
+  void* command = nullptr;
+  ASSERT_EQ(nrq_process_command_create("cmd.exe", &command), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(command, "/d"), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(command, "/c"), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(command, "exit 0"), int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 1, 1), int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 2, 1), int32_t{0});
+  void* process = nullptr;
+  ASSERT_EQ(nrq_process_spawn(command, &process), int32_t{0});
+  ASSERT_NE(process, nullptr);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+
+  const std::string log = sink.read_log();
+  ASSERT_TRUE(log.find("runtime.isolation_") == std::string::npos);
+#endif
+}
+
 TEST(AuditComponentsTest, IsolationLaunchFailureEmitsLaunchFailedEvent) {
 #if defined(_WIN32)
   ComponentAuditSink sink("isolation_launch_failed");
