@@ -87,6 +87,7 @@ add_executable(nirqoba_unit_tests
   unit/tls_runtime_test.cpp
   unit/crypto_runtime_test.cpp
   unit/audit_schema_test.cpp
+  unit/audit_canonical_test.cpp
   unit/audit_runtime_test.cpp
   unit/runtime_buffers_test.cpp
   unit/readonly_runtime_test.cpp
