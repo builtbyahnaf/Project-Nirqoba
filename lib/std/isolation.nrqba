@@ -1,0 +1,241 @@
+module isolation;
+
+import result;
+
+// Opt-in execution isolation policy and boundary information for the process
+// runtime. Isolation is never implicit: a policy only affects processes
+// launched through the isolated spawn API. Unsupported requested controls fail
+// closed rather than silently weakening the boundary.
+//
+// Platform qualification is queried at run time. Windows x64 enforces Job
+// Object limits, handle-list inheritance, environment control, launch-root
+// checks and runtime wall/output watchdogs. The Linux source mirror is present
+// for build viability but is not qualified by the Windows validation pass.
+// Network DENY is rejected fail-closed on platforms without a qualified network
+// deny primitive. Filesystem roots constrain launch inputs, not arbitrary
+// child filesystem access.
+
+// Snapshot of the boundary and accounting state for one isolated process.
+// Fields are populated when the process handle was created by the isolated
+// spawn API.
+public struct IsolationBoundaryInfo {
+    public int flags;
+    public int64 root_process_id;
+    public int64 exit_code;
+    public bool running;
+    public int termination_reason;
+    public int max_processes;
+    public bool output_truncated;
+    public int64 max_memory_bytes;
+    public int64 max_cpu_time_ms;
+    public int64 wall_timeout_ms;
+    public int64 max_output_bytes;
+}
+
+extern "C" __cdecl int32 function nrq_isolation_available();
+extern "C" __cdecl uint32 function nrq_isolation_guarantees();
+extern "C" __cdecl int32 function nrq_isolation_policy_create(ptr ptr void out_policy);
+extern "C" __cdecl void function nrq_isolation_policy_free(ptr void policy);
+extern "C" __cdecl int32 function nrq_isolation_policy_set_limits(
+    ptr void policy,
+    uint64 wall_timeout_ms,
+    uint64 memory_bytes,
+    uint64 cpu_time_ms,
+    uint32 max_processes,
+    uint64 max_output_bytes
+);
+extern "C" __cdecl int32 function nrq_isolation_policy_set_environment(
+    ptr void policy,
+    int32 mode
+);
+extern "C" __cdecl int32 function nrq_isolation_policy_set_network(
+    ptr void policy,
+    int32 mode
+);
+extern "C" __cdecl int32 function nrq_isolation_policy_add_fs_root(
+    ptr void policy,
+    ptr byte root,
+    int32 access_mode
+);
+extern "C" __cdecl int32 function nrq_isolation_policy_clear_fs_roots(ptr void policy);
+extern "C" __cdecl int32 function nrq_isolation_policy_validate(ptr void policy);
+extern "C" __cdecl int32 function nrq_isolation_process_info(
+    ptr void process,
+    ptr IsolationBoundaryInfo out_info
+);
+
+public int function env_clear() { return 0; }
+public int function env_inherit() { return 1; }
+public int function network_allow() { return 0; }
+public int function network_deny() { return 1; }
+public int function fs_read() { return 1; }
+public int function fs_write() { return 2; }
+
+public uint32 function guarantee_job_object() { return 1 as uint32; }
+public uint32 function guarantee_handle_inheritance() { return 2 as uint32; }
+public uint32 function guarantee_memory_limit() { return 4 as uint32; }
+public uint32 function guarantee_cpu_limit() { return 8 as uint32; }
+public uint32 function guarantee_process_limit() { return 16 as uint32; }
+public uint32 function guarantee_wall_timeout() { return 32 as uint32; }
+public uint32 function guarantee_output_limit() { return 64 as uint32; }
+public uint32 function guarantee_environment_control() { return 128 as uint32; }
+public uint32 function guarantee_fs_launch_roots() { return 256 as uint32; }
+public uint32 function guarantee_network_deny() { return 512 as uint32; }
+public uint32 function guarantee_process_group() { return 1024 as uint32; }
+public uint32 function guarantee_rlimit() { return 2048 as uint32; }
+
+public int function reason_none() { return 0; }
+public int function reason_exited() { return 1; }
+public int function reason_wall_timeout() { return 2; }
+public int function reason_cpu_limit() { return 3; }
+public int function reason_memory_limit() { return 4; }
+public int function reason_process_limit() { return 5; }
+public int function reason_terminated() { return 6; }
+public int function reason_capability_revoked() { return 7; }
+public int function reason_output_truncated() { return 8; }
+
+// True when the runtime build has an isolation implementation. Use
+// guarantees() and policy.validate() to check optional controls.
+public bool function available() {
+    return nrq_isolation_available() != (0 as int32);
+}
+
+// Bitmask of NRQ_ISO_GUARANTEE_* controls enforced by this build.
+public uint32 function guarantees() {
+    return nrq_isolation_guarantees();
+}
+
+// Opaque opt-in isolation policy. Drop releases the native policy; the policy
+// is copied when a process is spawned, so later mutation or release does not
+// change an already-running boundary.
+public class Policy {
+    private ptr void handle;
+
+    // Creates a policy with secure defaults: environment cleared, at most one
+    // process, 16 MiB per-stream output cap, network allowed, and no wall,
+    // memory or CPU limit.
+    public static function new() -> result.Result<Policy, int> {
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_isolation_policy_create(&raw);
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(Policy { handle: raw });
+    }
+
+    // Sets limits. Zero disables wall/memory/CPU/output limits; max_processes
+    // must be at least 1. The call validates shapes and returns an isolation
+    // error code on rejection.
+    public result.Result<bool, int> function limits(
+        uint64 wall_timeout_ms,
+        uint64 memory_bytes,
+        uint64 cpu_time_ms,
+        uint32 max_processes,
+        uint64 max_output_bytes
+    ) {
+        let int32 status = nrq_isolation_policy_set_limits(
+            self.handle,
+            wall_timeout_ms,
+            memory_bytes,
+            cpu_time_ms,
+            max_processes,
+            max_output_bytes
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Selects environment clearing (default) or inheritance. Per-command
+    // environment overrides still apply when a command is configured.
+    public result.Result<bool, int> function environment(int mode) {
+        let int32 status = nrq_isolation_policy_set_environment(self.handle, mode as int32);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Requests network ALLOW (default) or DENY. DENY fails closed on spawn if
+    // the platform has no qualified network deny primitive.
+    public result.Result<bool, int> function network(int mode) {
+        let int32 status = nrq_isolation_policy_set_network(self.handle, mode as int32);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Adds a filesystem launch root with fs_read()/fs_write() access bits.
+    // Roots constrain executable, working directory and output redirection
+    // validation; they are not an operating-system filesystem jail.
+    public result.Result<bool, int> function add_fs_root(string path, int access_mode) {
+        let int32 status = nrq_isolation_policy_add_fs_root(
+            self.handle,
+            path,
+            access_mode as int32
+        );
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, int> function clear_fs_roots() {
+        let int32 status = nrq_isolation_policy_clear_fs_roots(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Validates the policy against the current platform without launching.
+    public result.Result<bool, int> function validate() {
+        let int32 status = nrq_isolation_policy_validate(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(status as int);
+        }
+        return result.ok(true);
+    }
+
+    // Raw policy pointer for the process module's isolated spawn wrappers. The
+    // pointer is only meaningful while this Policy is alive; the runtime copies
+    // the policy at spawn time.
+    public ptr void function runtime_handle() {
+        return self.handle;
+    }
+}
+
+impl Drop for Policy {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_isolation_policy_free(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
+
+// Reads boundary information for an isolated Process handle. Returns Err with
+// a negative NRQ_ISO_ERR_* code when the handle was not created through the
+// isolated spawn API.
+public result.Result<IsolationBoundaryInfo, int> function boundary_info(ptr void process_handle) {
+    var IsolationBoundaryInfo raw = IsolationBoundaryInfo {
+        flags: 0,
+        root_process_id: 0 as int64,
+        exit_code: 0 as int64,
+        running: false,
+        termination_reason: 0,
+        max_processes: 0,
+        output_truncated: false,
+        max_memory_bytes: 0 as int64,
+        max_cpu_time_ms: 0 as int64,
+        wall_timeout_ms: 0 as int64,
+        max_output_bytes: 0 as int64
+    };
+    let int32 status = nrq_isolation_process_info(process_handle, &raw);
+    if (status != (0 as int32)) {
+        return result.err(status as int);
+    }
+    return result.ok(raw);
+}
