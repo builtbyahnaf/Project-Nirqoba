@@ -1,0 +1,64 @@
+module main;
+
+import ipc;
+import list;
+import result;
+
+int function main() {
+    if (!available()) {
+        print("unsupported");
+        return 2;
+    }
+    let uint32 guarantees = guarantees();
+    if ((guarantees & guarantee_local_only()) == (0 as uint32)) {
+        return 3;
+    }
+    var list.List<uint8> key = list_new<uint8>(32);
+    if (key.items == nullptr) {
+        return 4;
+    }
+    var int index = 0;
+    while (index < 32) {
+        if (!list_push<uint8>(&key, (index + 1) as uint8)) {
+            return 4;
+        }
+        index = index + 1;
+    }
+    switch (Trust.create(&key, true, 0 as int64, "", "")) {
+        case Result.Ok(Trust trust): {
+            print("trust_ok");
+            switch (Server.create("invalid name", &trust, 1, 1000 as int64, 256)) {
+                case Result.Ok(Server server): {
+                    return 8;
+                }
+                case Result.Err(int code): {
+                    print("bad_endpoint_rejected");
+                }
+            }
+        }
+        case Result.Err(int code): {
+            print(code);
+            return 5;
+        }
+    }
+    var list.List<uint8> short_key = list_new<uint8>(8);
+    var int short_index = 0;
+    while (short_index < 8) {
+        if (!list_push<uint8>(&short_key, 7 as uint8)) {
+            return 4;
+        }
+        short_index = short_index + 1;
+    }
+    switch (Trust.create(&short_key, true, 0 as int64, "", "")) {
+        case Result.Ok(Trust trust): {
+            return 6;
+        }
+        case Result.Err(int code): {
+            if (code != error_invalid()) {
+                return 7;
+            }
+            print("bad_key_rejected");
+        }
+    }
+    return 0;
+}
