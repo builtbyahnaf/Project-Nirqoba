@@ -1,0 +1,221 @@
+// Component-to-audit integration tests (S5): S3 secure memory, S4 crypto key
+// lifecycle/verification failures and NVE rejection evidence. Auditing records
+// evidence only and must never leak secret material or change component results.
+#include "test_harness.h"
+
+#include <atomic>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <string>
+#include <vector>
+
+#include "nirqoba/runtime/allocator.h"
+#include "nirqoba/runtime/audit.h"
+#include "nirqoba/runtime/crypto.h"
+#include "nirqoba/runtime/nve.h"
+
+namespace {
+
+std::atomic<int> g_component_audit_counter{0};
+
+std::string unique_component_dir(const char* tag) {
+  const std::string name =
+      std::string("nrq_audit_component_") + tag + "_" +
+      std::to_string(g_component_audit_counter.fetch_add(1)) + "_" +
+      std::to_string(std::rand());
+  std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / name;
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir, ec);
+  return dir.string();
+}
+
+std::vector<uint8_t> component_key_bytes(uint8_t seed) {
+  std::vector<uint8_t> key(32);
+  for (std::size_t i = 0; i < key.size(); ++i) {
+    key[i] = static_cast<uint8_t>((seed + i * 19) & 0xff);
+  }
+  return key;
+}
+
+std::string read_component_text(const std::string& path) {
+  std::ifstream input(path, std::ios::binary);
+  std::ostringstream contents;
+  contents << input.rdbuf();
+  return contents.str();
+}
+
+class ComponentAuditSink {
+ public:
+  explicit ComponentAuditSink(const char* tag)
+      : dir_(unique_component_dir(tag)),
+        log_((std::filesystem::path(dir_) / "audit.log").string()),
+        anchor_((std::filesystem::path(dir_) / "anchor.json").string()) {}
+  ~ComponentAuditSink() {
+    nrq_audit_shutdown();
+    nrq_audit_forget_keys();
+    std::error_code ec;
+    std::filesystem::remove_all(dir_, ec);
+  }
+  int32_t configure() {
+    const auto record_key = component_key_bytes(1);
+    const auto anchor_key = component_key_bytes(101);
+    return nrq_audit_configure(
+        log_.c_str(), record_key.data(), record_key.size(), anchor_key.data(),
+        anchor_key.size(), anchor_.c_str(), 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0);
+  }
+  std::string read_log() const { return read_component_text(log_); }
+  std::string read_anchor() const { return read_component_text(anchor_); }
+
+ private:
+  std::string dir_;
+  std::string log_;
+  std::string anchor_;
+};
+
+}  // namespace
+
+TEST(AuditComponentsTest, SecretLifecycleEventsAvoidSecretContents) {
+  ComponentAuditSink sink("secret");
+  ASSERT_EQ(sink.configure(), NRQ_AUDIT_OK);
+
+  auto* secret =
+      static_cast<unsigned char*>(nrq_memory_secure_allocate(24, 16));
+  ASSERT_TRUE(secret != nullptr);
+  const std::string marker = "TOP_SECRET_MEMORY_VALUE";
+  ASSERT_TRUE(marker.size() <= 24);
+  std::memset(secret, 0, 24);
+  std::memcpy(secret, marker.data(), marker.size());
+  auto* copy = static_cast<unsigned char*>(
+      nrq_memory_secure_duplicate(secret, 16, 16));
+  ASSERT_TRUE(copy != nullptr);
+  nrq_memory_secure_zero(secret, 24);
+  nrq_memory_secure_release(copy);
+  nrq_memory_secure_release(secret);
+
+  const std::string log = sink.read_log();
+  ASSERT_TRUE(log.find("secret.secure_allocate") != std::string::npos);
+  ASSERT_TRUE(log.find("secret.secure_duplicate") != std::string::npos);
+  ASSERT_TRUE(log.find("secret.secure_zero") != std::string::npos);
+  ASSERT_TRUE(log.find("secret.secure_release") != std::string::npos);
+  ASSERT_TRUE(log.find("\"component\":\"secret\"") != std::string::npos);
+  ASSERT_TRUE(log.find("\"category\":\"secret\"") != std::string::npos);
+  ASSERT_TRUE(log.find(marker) == std::string::npos);
+  ASSERT_TRUE(log.find("secret.secure_zero\",\"outcome\":\"success\","
+                       "\"reason\":\"cleared\"") != std::string::npos);
+  NrqAuditVerification verification{};
+  ASSERT_EQ(nrq_audit_verify(&verification), NRQ_AUDIT_OK);
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+}
+
+TEST(AuditComponentsTest, CryptoLifecycleAndFailuresAvoidKeyMaterial) {
+  ComponentAuditSink sink("crypto");
+  ASSERT_EQ(sink.configure(), NRQ_AUDIT_OK);
+
+  const std::string marker = "DO_NOT_LEAK_KEY_MATERIAL_1234567";
+  ASSERT_EQ(marker.size(), std::size_t{32});
+  const auto* marker_bytes =
+      reinterpret_cast<const uint8_t*>(marker.data());
+  void* non_exportable = nullptr;
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_AES256_GCM,
+                                  NRQ_CRYPTO_KEY_FLAG_NONE, -1, marker_bytes,
+                                  32, &non_exportable),
+            int32_t{NRQ_CRYPTO_OK});
+  uint8_t exported[32] = {};
+  size_t exported_len = 0;
+  ASSERT_EQ(nrq_crypto_key_export(non_exportable, exported, sizeof(exported),
+                                  &exported_len),
+            int32_t{NRQ_CRYPTO_ERR_NOT_EXPORTABLE});
+  ASSERT_EQ(exported_len, size_t{0});
+  void* rotated = nullptr;
+  ASSERT_EQ(nrq_crypto_key_rotate(non_exportable,
+                                  NRQ_CRYPTO_KEY_FLAG_EXPORTABLE, -1, &rotated),
+            int32_t{NRQ_CRYPTO_OK});
+  ASSERT_TRUE(rotated != nullptr);
+  ASSERT_EQ(nrq_crypto_key_revoke(rotated), int32_t{NRQ_CRYPTO_OK});
+
+  const uint8_t nonce[12] = {};
+  const uint8_t plain[4] = {1, 2, 3, 4};
+  uint8_t cipher[4] = {};
+  uint8_t tag[16] = {};
+  ASSERT_EQ(nrq_crypto_key_aead_seal(rotated, nonce, nullptr, 0, plain,
+                                     sizeof(plain), cipher, sizeof(cipher),
+                                     tag),
+            int32_t{NRQ_CRYPTO_ERR_KEY_REVOKED});
+  void* fresh = nullptr;
+  ASSERT_EQ(nrq_crypto_key_generate(NRQ_CRYPTO_KEY_AES256_GCM,
+                                    NRQ_CRYPTO_KEY_FLAG_NONE, -1, &fresh),
+            int32_t{NRQ_CRYPTO_OK});
+  ASSERT_TRUE(fresh != nullptr);
+  ASSERT_EQ(nrq_crypto_key_aead_seal(fresh, nonce, nullptr, 0, plain,
+                                     sizeof(plain), cipher, sizeof(cipher),
+                                     tag),
+            int32_t{NRQ_CRYPTO_OK});
+  uint8_t opened[4] = {};
+  size_t opened_len = 0;
+  tag[0] ^= 0x80;
+  ASSERT_EQ(nrq_crypto_key_aead_open(fresh, nonce, nullptr, 0, cipher,
+                                     sizeof(cipher), tag, opened,
+                                     sizeof(opened), &opened_len),
+            int32_t{NRQ_CRYPTO_ERR_AUTH});
+  ASSERT_EQ(nrq_crypto_key_destroy(fresh), int32_t{NRQ_CRYPTO_OK});
+  ASSERT_EQ(nrq_crypto_key_destroy(non_exportable), int32_t{NRQ_CRYPTO_OK});
+
+  const uint8_t message[] = {1, 2, 3};
+  const uint8_t bad_signature[] = {4, 5, 6};
+  ASSERT_EQ(nrq_crypto_verify_rsa_pss_sha256(
+                reinterpret_cast<const uint8_t*>(marker_bytes), 32, message,
+                sizeof(message), bad_signature, sizeof(bad_signature)),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  const char invalid_cert[] = "not-a-certificate";
+  ASSERT_TRUE(nrq_crypto_verify_certificate(invalid_cert,
+                                            sizeof(invalid_cert) - 1,
+                                            invalid_cert,
+                                            sizeof(invalid_cert) - 1,
+                                            "example.com") !=
+              NRQ_CRYPTO_OK);
+
+  const std::string log = sink.read_log();
+  ASSERT_TRUE(log.find("crypto.key_import") != std::string::npos);
+  ASSERT_TRUE(log.find("crypto.key_export_denied") != std::string::npos);
+  ASSERT_TRUE(log.find("crypto.key_rotate") != std::string::npos);
+  ASSERT_TRUE(log.find("crypto.key_revoke") != std::string::npos);
+  ASSERT_TRUE(log.find("crypto.key_generate") != std::string::npos);
+  ASSERT_TRUE(log.find("crypto.aead_auth_failure") != std::string::npos);
+  ASSERT_TRUE(log.find("crypto.key_destroy") != std::string::npos);
+  ASSERT_TRUE(log.find("crypto.signature_verify_failure") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("crypto.certificate_verify_failure") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"component\":\"crypto\"") != std::string::npos);
+  ASSERT_TRUE(log.find(marker) == std::string::npos);
+  ASSERT_TRUE(log.find("444f5f4e4f54") == std::string::npos);
+  NrqAuditVerification verification{};
+  ASSERT_EQ(nrq_audit_verify(&verification), NRQ_AUDIT_OK);
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+}
+
+TEST(AuditComponentsTest, NveRejectGuardRecordsEvidenceAndPreservesResult) {
+  ComponentAuditSink sink("nve");
+  ASSERT_EQ(sink.configure(), NRQ_AUDIT_OK);
+
+  ASSERT_EQ(nrq_nve_reject_guard(1), int32_t{1});
+  const std::string before = sink.read_log();
+  ASSERT_TRUE(before.find("runtime.nve_rejection") == std::string::npos);
+  ASSERT_EQ(nrq_nve_reject_guard(0), int32_t{0});
+  const std::string after = sink.read_log();
+  ASSERT_TRUE(after.find("runtime.nve_rejection") != std::string::npos);
+  ASSERT_TRUE(after.find("\"reason\":\"reject_guard\"") != std::string::npos);
+  ASSERT_TRUE(after.find("\"operation\":\"nve.reject_guard\"") !=
+              std::string::npos);
+  ASSERT_TRUE(after.find("\"component\":\"runtime\"") != std::string::npos);
+  ASSERT_EQ(after.compare(0, before.size(), before), 0);
+  NrqAuditVerification verification{};
+  ASSERT_EQ(nrq_audit_verify(&verification), NRQ_AUDIT_OK);
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+}

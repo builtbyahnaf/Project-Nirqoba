@@ -90,6 +90,7 @@ add_executable(nirqoba_unit_tests
   unit/audit_canonical_test.cpp
   unit/audit_storage_test.cpp
   unit/audit_runtime_test.cpp
+  unit/audit_components_test.cpp
   unit/runtime_buffers_test.cpp
   unit/readonly_runtime_test.cpp
   unit/scheduler_test.cpp
