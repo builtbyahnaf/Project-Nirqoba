@@ -9,6 +9,7 @@
 #include "nirqoba/runtime/fatal.h"
 #include "nirqoba/runtime/file.h"
 
+#include "audit_internal.h"
 #include "runtime_buffers.h"
 #include "runtime_shutdown.h"
 
@@ -235,6 +236,12 @@ int32_t nrq_print_char(uint32_t cp) {
 }
 
 void nrq_runtime_init(void) {
+    // Runtime lifecycle evidence is best effort: an unconfigured sink is
+    // counted in status, and required-mode failures are surfaced when a
+    // protected operation runs rather than aborting process startup.
+    (void)nirq::audit::emit_trusted(
+        nirq::audit::Component::Runtime, "runtime.init", "success", "process_start",
+        "runtime.init", nullptr, nullptr, nullptr);
 }
 
 void nrq_runtime_shutdown(void) {
@@ -246,6 +253,11 @@ void nrq_runtime_shutdown(void) {
     static std::mutex shutdown_mutex;
     std::unique_lock<std::mutex> shutdown_lock(shutdown_mutex, std::try_to_lock);
     if (!shutdown_lock.owns_lock()) return;
+
+    // Flush and close the structured audit sink before native resources retire,
+    // then best-effort zeroize its key rings. This is a no-op when auditing was
+    // never configured.
+    nirq::audit::shutdown();
 
     // Output uses unbuffered WriteFile calls, so there is nothing to flush.
     // FlushFileBuffers on an anonymous pipe blocks until the reader drains it,

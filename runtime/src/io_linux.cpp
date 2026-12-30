@@ -9,6 +9,7 @@
 #include "nirqoba/runtime/fatal.h"
 #include "nirqoba/runtime/file.h"
 
+#include "audit_internal.h"
 #include "runtime_buffers.h"
 #include "runtime_shutdown.h"
 #include "win32_errors_linux.h"
@@ -257,7 +258,12 @@ int32_t nrq_print_char(uint32_t cp) {
     return write_stdout_line(buf, static_cast<size_t>(len));
 }
 
-void nrq_runtime_init(void) {}
+void nrq_runtime_init(void) {
+    // Runtime lifecycle evidence is best effort; see io_windows.cpp.
+    (void)nirq::audit::emit_trusted(
+        nirq::audit::Component::Runtime, "runtime.init", "success", "process_start",
+        "runtime.init", nullptr, nullptr, nullptr);
+}
 
 void nrq_runtime_shutdown(void) {
     // `system.exit` reaches shutdown from an arbitrary language call site, and
@@ -268,6 +274,10 @@ void nrq_runtime_shutdown(void) {
     static std::mutex shutdown_mutex;
     std::unique_lock<std::mutex> shutdown_lock(shutdown_mutex, std::try_to_lock);
     if (!shutdown_lock.owns_lock()) return;
+
+    // Flush and close the structured audit sink before native resources retire,
+    // then best-effort zeroize its key rings.
+    nirq::audit::shutdown();
 
     // Retire waiting resources before joining threads: a joinable thread
     // parked in a cancel/future/sync wait is woken first, so shutdown reports a
