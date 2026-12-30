@@ -1208,3 +1208,395 @@ TEST(ipc_runtime, raw_peer_partial_writes_truncated_headers_and_payloads) {
   }
 }
 
+TEST(ipc_runtime, concurrent_sessions_senders_and_session_limit) {
+  const std::string endpoint = unique_endpoint("concurrent");
+  void* server_trust = make_trust(main_key().data());
+  void* server = nullptr;
+  ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), server_trust, 4, 60000,
+                                  1024, &server),
+            0);
+  constexpr int kClients = 4;
+  std::vector<void*> clients(kClients, nullptr);
+  std::vector<int32_t> connect_rcs(kClients, 999);
+  std::vector<std::thread> threads;
+  for (int i = 0; i < kClients; ++i) {
+    threads.emplace_back([&, i] {
+      void* ct = make_trust(main_key().data());
+      connect_rcs[i] =
+          nrq_ipc_connect(endpoint.c_str(), ct, 5000, &clients[i]);
+      nrq_ipc_trust_free(ct);
+      if (connect_rcs[i] == 0) {
+        const std::string hello = "client-" + std::to_string(i);
+        if (nrq_ipc_session_send(clients[i],
+                                 reinterpret_cast<const uint8_t*>(hello.data()),
+                                 hello.size(), 5000) != 0)
+          connect_rcs[i] = -1;
+      }
+    });
+  }
+  // Accept order is independent of client index; identify the pairing by the
+  // initial hello message on each accepted session.
+  std::vector<void*> sessions(kClients, nullptr);
+  for (int i = 0; i < kClients; ++i) {
+    void* accepted = nullptr;
+    ASSERT_EQ(nrq_ipc_server_accept(server, 5000, &accepted), 0);
+    ASSERT_NE(accepted, nullptr);
+    const std::string hello = receive_string(accepted, 5000);
+    ASSERT_TRUE(hello.rfind("client-", 0) == 0);
+    const int index = std::atoi(hello.c_str() + 7);
+    ASSERT_TRUE(index >= 0 && index < kClients);
+    ASSERT_EQ(sessions[index], nullptr);
+    sessions[index] = accepted;
+  }
+  for (auto& t : threads) t.join();
+  for (int i = 0; i < kClients; ++i) {
+    ASSERT_EQ(connect_rcs[i], 0);
+    ASSERT_NE(sessions[i], nullptr);
+  }
+  // Two concurrent senders on one session are serialized; peer receives all
+  // frames in strict sequence without corruption or duplicates.
+  std::atomic<int> send_failures{0};
+  std::thread sender_a([&] {
+    for (int i = 0; i < 8; ++i) {
+      if (nrq_ipc_session_send(clients[0],
+                               reinterpret_cast<const uint8_t*>("A"), 1,
+                               5000) != 0)
+        ++send_failures;
+    }
+  });
+  std::thread sender_b([&] {
+    for (int i = 0; i < 8; ++i) {
+      if (nrq_ipc_session_send(clients[0],
+                               reinterpret_cast<const uint8_t*>("B"), 1,
+                               5000) != 0)
+        ++send_failures;
+    }
+  });
+  int count_a = 0;
+  int count_b = 0;
+  for (int i = 0; i < 16; ++i) {
+    const std::string msg = receive_string(sessions[0], 5000);
+    ASSERT_EQ(msg.size(), size_t{1});
+    if (msg == "A") ++count_a;
+    else if (msg == "B") ++count_b;
+    else ASSERT_TRUE(false);
+  }
+  sender_a.join();
+  sender_b.join();
+  ASSERT_EQ(send_failures.load(), 0);
+  ASSERT_EQ(count_a, 8);
+  ASSERT_EQ(count_b, 8);
+  uint64_t send_seq = 0;
+  uint64_t recv_seq = 0;
+  ASSERT_EQ(nrq_ipc_session_status(clients[0], nullptr, &send_seq, &recv_seq,
+                                   nullptr, nullptr),
+            0);
+  ASSERT_EQ(send_seq, uint64_t{17});
+  uint64_t server_recv_seq = 0;
+  ASSERT_EQ(nrq_ipc_session_status(sessions[0], nullptr, nullptr,
+                                   &server_recv_seq, nullptr, nullptr),
+            0);
+  ASSERT_EQ(server_recv_seq, uint64_t{17});
+  for (int i = 0; i < kClients; ++i) {
+    ASSERT_EQ(nrq_ipc_session_close(clients[i]), 0);
+    nrq_ipc_session_free(clients[i]);
+    nrq_ipc_session_free(sessions[i]);
+  }
+
+  // Session limit: max_sessions=1 rejects the second connection.
+  const std::string limit_endpoint = unique_endpoint("limit");
+  Pair first;
+  login_pair(limit_endpoint, first, 60000, 1024, 1);
+  void* ct = make_trust(main_key().data());
+  void* second_client = nullptr;
+  int32_t second_connect_rc = 999;
+  std::thread second_thread([&] {
+    second_connect_rc = nrq_ipc_connect(limit_endpoint.c_str(), ct, 2000,
+                                        &second_client);
+  });
+  void* second_server = nullptr;
+  const int32_t second_accept_rc =
+      nrq_ipc_server_accept(first.server, 2000, &second_server);
+  second_thread.join();
+  ASSERT_EQ(second_accept_rc, -NRQ_IPC_ERR_LIMIT);
+  ASSERT_EQ(second_server, nullptr);
+  ASSERT_TRUE(second_connect_rc != 0);
+  ASSERT_EQ(second_client, nullptr);
+  nrq_ipc_trust_free(ct);
+  close_pair(first);
+  nrq_ipc_server_free(server);
+  nrq_ipc_trust_free(server_trust);
+}
+
+TEST(ipc_runtime, key_rotation_epoch_and_stale_epoch_adversary) {
+  // Runtime client-initiated rotation.
+  {
+    const std::string endpoint = unique_endpoint("rotate");
+    Pair pair;
+    login_pair(endpoint, pair);
+    send_bytes(pair.server_session, "pre-1");
+    ASSERT_EQ(receive_string(pair.client_session), "pre-1");
+    send_bytes(pair.client_session, "pre-2");
+    ASSERT_EQ(receive_string(pair.server_session), "pre-2");
+    uint64_t cseq_before = 0, crecv_before = 0;
+    uint32_t cepoch_before = 0;
+    ASSERT_EQ(nrq_ipc_session_status(pair.client_session, nullptr,
+                                     &cseq_before, &crecv_before,
+                                     &cepoch_before, nullptr),
+              0);
+    // REKEY_INIT is processed by the peer's receive loop.
+    int32_t rx_rc = 999;
+    std::string rx_text;
+    std::thread server_rx([&] {
+      uint8_t* d = nullptr;
+      size_t l = 0;
+      rx_rc = nrq_ipc_session_receive(pair.server_session, &d, &l, 5000);
+      if (rx_rc == 0 && d != nullptr)
+        rx_text.assign(reinterpret_cast<char*>(d), l);
+      nrq_ipc_free(d);
+    });
+    ASSERT_EQ(nrq_ipc_session_rotate_keys(pair.client_session, 5000), 0);
+    send_bytes(pair.client_session, "post-sync");
+    server_rx.join();
+    ASSERT_EQ(rx_rc, 0);
+    ASSERT_EQ(rx_text, "post-sync");
+    uint32_t cepoch = 0, sepoch = 0;
+    uint64_t cseq = 0, sseq = 0;
+    ASSERT_EQ(nrq_ipc_session_status(pair.client_session, nullptr, &cseq,
+                                     nullptr, &cepoch, nullptr),
+              0);
+    ASSERT_EQ(nrq_ipc_session_status(pair.server_session, nullptr, &sseq,
+                                     nullptr, &sepoch, nullptr),
+              0);
+    ASSERT_EQ(cepoch, uint32_t{2});
+    ASSERT_EQ(sepoch, uint32_t{2});
+    ASSERT_TRUE(cseq > cseq_before);
+    ASSERT_EQ(nrq_ipc_session_rotate_keys(pair.server_session, 1000),
+              -NRQ_IPC_ERR_UNSUPPORTED);
+    send_bytes(pair.client_session, "post-1");
+    ASSERT_EQ(receive_string(pair.server_session), "post-1");
+    send_bytes(pair.server_session, "post-2");
+    ASSERT_EQ(receive_string(pair.client_session), "post-2");
+    int32_t rx2_rc = 999;
+    std::string rx2_text;
+    std::thread server_rx2([&] {
+      uint8_t* d = nullptr;
+      size_t l = 0;
+      rx2_rc = nrq_ipc_session_receive(pair.server_session, &d, &l, 5000);
+      if (rx2_rc == 0 && d != nullptr)
+        rx2_text.assign(reinterpret_cast<char*>(d), l);
+      nrq_ipc_free(d);
+    });
+    ASSERT_EQ(nrq_ipc_session_rotate_keys(pair.client_session, 5000), 0);
+    send_bytes(pair.client_session, "post-sync-2");
+    server_rx2.join();
+    ASSERT_EQ(rx2_rc, 0);
+    ASSERT_EQ(rx2_text, "post-sync-2");
+    ASSERT_EQ(nrq_ipc_session_status(pair.client_session, nullptr, nullptr,
+                                     nullptr, &cepoch, nullptr),
+              0);
+    ASSERT_EQ(cepoch, uint32_t{3});
+    send_bytes(pair.client_session, "post-3");
+    ASSERT_EQ(receive_string(pair.server_session), "post-3");
+    close_pair(pair);
+  }
+  // Raw peer performs REKEY_INIT/REKEY_ACK, derives the new keys, sends a
+  // valid epoch-2 frame, then replays an epoch-1 frame signed with the new key.
+  {
+    const std::array<uint8_t, 32>& key = main_key();
+    const std::string endpoint = unique_endpoint("rawrekey");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 60000, 1024,
+                                    &server),
+              0);
+    RawOpen r = open_raw_session(server, endpoint, key.data());
+    ASSERT_EQ(r.connect_rc, 0);
+    ASSERT_EQ(r.handshake_rc, 0);
+    ASSERT_EQ(r.accept_rc, 0);
+    uint8_t server_sid[16];
+    ASSERT_EQ(nrq_ipc_session_id(r.server_session, server_sid), 0);
+    ASSERT_EQ(std::memcmp(server_sid, r.peer.sid, 16), 0);
+
+    const char* first = "first";
+    ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s, FrameType::Data,
+                             reinterpret_cast<const uint8_t*>(first), 5, 1, 1),
+              0);
+    uint8_t* d = nullptr;
+    size_t l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &d, &l, 3000), 0);
+    ASSERT_EQ(std::string(reinterpret_cast<char*>(d), l), "first");
+    nrq_ipc_free(d);
+
+    uint8_t client_nonce[16];
+    for (int i = 0; i < 16; ++i) client_nonce[i] = static_cast<uint8_t>(0x30 + i);
+    std::vector<uint8_t> rekey_payload;
+    rekey_payload.push_back(0);
+    rekey_payload.push_back(1);
+    rekey_payload.insert(rekey_payload.end(), client_nonce,
+                         client_nonce + 16);
+    ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s,
+                             FrameType::RekeyInit, rekey_payload.data(),
+                             rekey_payload.size(), 1, 2),
+              0);
+    // Drive the server receive loop in a thread; it processes REKEY_INIT and
+    // waits for the next DATA frame.
+    int32_t recv_rc = 999;
+    std::string recv_text;
+    std::thread recv_thread([&] {
+      uint8_t* data = nullptr;
+      size_t len = 0;
+      recv_rc = nrq_ipc_session_receive(r.server_session, &data, &len, 5000);
+      if (recv_rc == 0 && data != nullptr)
+        recv_text.assign(reinterpret_cast<char*>(data), len);
+      nrq_ipc_free(data);
+    });
+    FrameHeader ack_header;
+    std::vector<uint8_t> ack_payload;
+    // Server ACK is signed with the old s2c key, epoch 1, sequence 1.
+    ASSERT_EQ(raw_recv_frame(r.peer.conn, r.peer.s2c, ack_header, ack_payload),
+              0);
+    ASSERT_TRUE(ack_header.type == FrameType::RekeyAck);
+    ASSERT_EQ(ack_header.epoch, uint16_t{1});
+    ASSERT_EQ(ack_header.sequence, uint64_t{1});
+    ASSERT_EQ(ack_payload.size(), size_t{18});
+    ASSERT_EQ(ack_payload[1], uint8_t{1});
+    uint8_t server_nonce[16];
+    std::memcpy(server_nonce, ack_payload.data() + 2, 16);
+    uint8_t salt[32];
+    std::memcpy(salt, client_nonce, 16);
+    std::memcpy(salt + 16, server_nonce, 16);
+    auto rekey_info = [&](const char* domain) {
+      std::vector<uint8_t> info;
+      const size_t dlen = std::strlen(domain);
+      info.resize(dlen + 16 + 2);
+      std::memcpy(info.data(), domain, dlen);
+      std::memcpy(info.data() + dlen, r.peer.sid, 16);
+      info[dlen + 16] = 0;
+      info[dlen + 17] = 2;  // new epoch
+      return info;
+    };
+    std::vector<uint8_t> info_c2s = rekey_info(kRekeyC2sDomain);
+    std::vector<uint8_t> info_s2c = rekey_info(kRekeyS2cDomain);
+    uint8_t new_c2s[32];
+    uint8_t new_s2c[32];
+    ASSERT_EQ(nrq_crypto_hkdf_sha256(salt, 32, r.peer.c2s, 32, info_c2s.data(),
+                                     info_c2s.size(), new_c2s, 32),
+              NRQ_CRYPTO_OK);
+    ASSERT_EQ(nrq_crypto_hkdf_sha256(salt, 32, r.peer.s2c, 32, info_s2c.data(),
+                                     info_s2c.size(), new_s2c, 32),
+              NRQ_CRYPTO_OK);
+    const char* post = "post-rekey";
+    ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, new_c2s, FrameType::Data,
+                             reinterpret_cast<const uint8_t*>(post), 10, 2, 3),
+              0);
+    recv_thread.join();
+    ASSERT_EQ(recv_rc, 0);
+    ASSERT_EQ(recv_text, "post-rekey");
+    uint32_t epoch = 0;
+    ASSERT_EQ(nrq_ipc_session_status(r.server_session, nullptr, nullptr,
+                                     nullptr, &epoch, nullptr),
+              0);
+    ASSERT_EQ(epoch, uint32_t{2});
+    // Old epoch with a valid frame MAC under the new key is stale-key replay.
+    const char* stale = "stale";
+    ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, new_c2s, FrameType::Data,
+                             reinterpret_cast<const uint8_t*>(stale), 5, 1, 4),
+              0);
+    d = nullptr;
+    l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &d, &l, 3000),
+              -NRQ_IPC_ERR_REPLAY);
+    uint32_t flags = 0;
+    int32_t last = 0;
+    ASSERT_EQ(nrq_ipc_session_status(r.server_session, &flags, nullptr,
+                                     nullptr, nullptr, &last),
+              0);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_FAILED, 0u);
+    ASSERT_EQ(last, -NRQ_IPC_ERR_REPLAY);
+    free_raw_session(r);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+}
+
+TEST(ipc_runtime, expiry_revocation_and_abrupt_disconnect) {
+  // Expiry closes both sides and rejects later operations.
+  {
+    const std::string endpoint = unique_endpoint("expire");
+    Pair pair;
+    login_pair(endpoint, pair, 100, 1024, 2);
+    std::this_thread::sleep_for(std::chrono::milliseconds(250));
+    uint8_t* d = nullptr;
+    size_t l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(pair.client_session, &d, &l, 200),
+              -NRQ_IPC_ERR_EXPIRED);
+    uint32_t flags = 0;
+    uint32_t epoch = 0;
+    int32_t last = 0;
+    ASSERT_EQ(nrq_ipc_session_status(pair.client_session, &flags, nullptr,
+                                     nullptr, &epoch, &last),
+              0);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_EXPIRED, 0u);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_CLOSED, 0u);
+    ASSERT_EQ(flags & NRQ_IPC_STATUS_ESTABLISHED, 0u);
+    ASSERT_EQ(last, -NRQ_IPC_ERR_EXPIRED);
+    ASSERT_EQ(nrq_ipc_session_send(pair.client_session,
+                                   reinterpret_cast<const uint8_t*>("x"), 1,
+                                   1000),
+              -NRQ_IPC_ERR_EXPIRED);
+    ASSERT_EQ(nrq_ipc_session_receive(pair.server_session, &d, &l, 300),
+              -NRQ_IPC_ERR_EXPIRED);
+    close_pair(pair);
+  }
+  // Revocation takes effect immediately on both sides.
+  {
+    const std::string endpoint = unique_endpoint("revoke");
+    Pair pair;
+    login_pair(endpoint, pair);
+    ASSERT_EQ(nrq_ipc_session_revoke(pair.client_session), 0);
+    ASSERT_EQ(nrq_ipc_session_revoke(pair.client_session), 0);
+    uint32_t flags = 0;
+    int32_t last = 0;
+    ASSERT_EQ(nrq_ipc_session_status(pair.client_session, &flags, nullptr,
+                                     nullptr, nullptr, &last),
+              0);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_REVOKED, 0u);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_CLOSED, 0u);
+    ASSERT_EQ(last, -NRQ_IPC_ERR_REVOKED);
+    ASSERT_EQ(nrq_ipc_session_send(pair.client_session,
+                                   reinterpret_cast<const uint8_t*>("x"), 1,
+                                   1000),
+              -NRQ_IPC_ERR_REVOKED);
+    uint8_t* d = nullptr;
+    size_t l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(pair.client_session, &d, &l, 1000),
+              -NRQ_IPC_ERR_REVOKED);
+    ASSERT_EQ(nrq_ipc_session_receive(pair.server_session, &d, &l, 2000),
+              -NRQ_IPC_ERR_CLOSED);
+    uint32_t server_flags = 0;
+    ASSERT_EQ(nrq_ipc_session_status(pair.server_session, &server_flags,
+                                     nullptr, nullptr, nullptr, nullptr),
+              0);
+    ASSERT_NE(server_flags & NRQ_IPC_STATUS_CLOSED, 0u);
+    close_pair(pair);
+  }
+  // Abrupt disconnect with no CLOSE frame reports peer close.
+  {
+    const std::string endpoint = unique_endpoint("abrupt");
+    Pair pair;
+    login_pair(endpoint, pair);
+    ASSERT_EQ(nrq_ipc_session_revoke(pair.server_session), 0);
+    uint8_t* d = nullptr;
+    size_t l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(pair.client_session, &d, &l, 2000),
+              -NRQ_IPC_ERR_CLOSED);
+    uint32_t flags = 0;
+    ASSERT_EQ(nrq_ipc_session_status(pair.client_session, &flags, nullptr,
+                                     nullptr, nullptr, nullptr),
+              0);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_CLOSED, 0u);
+    close_pair(pair);
+  }
+}
+
