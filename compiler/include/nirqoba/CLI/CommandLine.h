@@ -20,6 +20,10 @@ enum class CommandKind {
   Target,
   Version,
   Help,
+  // S6 supply-chain commands.
+  Lock,
+  Sign,
+  Verify,
   Unknown
 };
 
@@ -113,6 +117,24 @@ struct CommandLineOptions {
   std::vector<std::string> link_search_paths;
   std::vector<std::string> link_args;
   std::vector<std::string> trailing_args;  // For `nirqoba run ... -- args`
+
+  // S6 supply-chain evidence. For `build` these name outputs written after a
+  // successful build; for `verify` they name inputs to check. `sign` writes a
+  // signature envelope over one payload file named with -o.
+  std::string provenance_path;
+  std::string attestation_path;
+  std::string signature_path;
+  std::string key_file_path;
+  std::string trust_store_path;
+  std::string policy_path;
+  // `--lockfile <path>`: output for `lock`, input to verify for build/verify.
+  std::string lockfile_path;
+  bool require_lockfile = false;
+  std::string rollback_state_path;
+  // Candidate identity for rollback checks; empty means the compiler's
+  // defaults (product "nirqoba", version from the provenance or build label).
+  std::string rollback_product;
+  std::string rollback_version;
 };
 
 }  // namespace nirq

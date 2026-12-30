@@ -7,7 +7,15 @@
 #include <iostream>
 #include <optional>
 #include <string_view>
+#include <system_error>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "nirqoba/Backend/TargetInfo.h"
 #include "nirqoba/Diagnostics/Diagnostic.h"
@@ -16,6 +24,16 @@
 #include "nirqoba/Driver/TemporaryArtifact.h"
 #include "nirqoba/Platform/TargetPlatform.h"
 #include "nirqoba/Project/ProjectGraph.h"
+#include "nirqoba/SupplyChain/ArtifactManifest.h"
+#include "nirqoba/SupplyChain/Attestation.h"
+#include "nirqoba/SupplyChain/AuditEmitter.h"
+#include "nirqoba/SupplyChain/BuildProvenance.h"
+#include "nirqoba/SupplyChain/Digest.h"
+#include "nirqoba/SupplyChain/EvidenceIO.h"
+#include "nirqoba/SupplyChain/Lockfile.h"
+#include "nirqoba/SupplyChain/Policy.h"
+#include "nirqoba/SupplyChain/RollbackState.h"
+#include "nirqoba/SupplyChain/Signature.h"
 #include "nirqoba/Version.h"
 
 namespace nirq {
@@ -42,6 +60,11 @@ static void print_general_help() {
             << "  test                 Build and run every program under tests/\n"
             << "  new   <dir>          Create a new multi-module project from the template\n"
             << "  target               Print the resolved target and host platform\n"
+            << "  lock                 Write a deterministic Nirqoba.lock for the project\n"
+            << "  sign   <payload> -o <sig> --key-file <key>\n"
+            << "                       Sign a payload file with HMAC-SHA256\n"
+            << "  verify <artifact>    Verify an artifact against provenance, attestation,\n"
+            << "                       signature, lockfile and rollback evidence\n"
             << "  version              Print compiler version and target information\n"
             << "  help [command]       Show help for a command\n\n"
             << "Global options:\n"
@@ -148,6 +171,18 @@ static void print_command_help(string_view cmd) {
               << "  --warning-confirm=<m> High-warning prompt: auto, always, never\n"
               << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
               << "  --dep-info <path>    Write the source files read to <path>\n"
+              << "  --provenance <path>  Write canonical build provenance after success\n"
+              << "  --attestation <path> Write an attestation bound to provenance\n"
+              << "                       (requires --provenance)\n"
+              << "  --signature <path>   Write an HMAC-SHA256 signature over the\n"
+              << "                       provenance text (requires --key-file)\n"
+              << "  --key-file <path>    Raw HMAC key file (16..64 bytes)\n"
+              << "  --policy <path>      Enforce a NIRQOBA-POLICY-V1 policy\n"
+              << "  --lockfile <path>    Verify this lockfile (default: Nirqoba.lock)\n"
+              << "  --require-lockfile   Require a lockfile for project builds\n"
+              << "  --rollback-state <path> Check and update authenticated rollback state\n"
+              << "  --product <name>     Rollback product name (default: nirqoba)\n"
+              << "  --version <version>  Rollback candidate version\n"
               << "  --verbose            Enable verbose output\n";
   } else if (cmd == "run") {
     cout << "Usage: nirqoba run <file.nrqba>... [options] [-- <args>...]\n\n"
@@ -247,6 +282,50 @@ static void print_command_help(string_view cmd) {
               << "Creates <dir> with Nirqoba.toml, src/main.nrqba,\n"
               << "src/greeting.nrqba and a README.\n"
               << "The directory must be new or empty.\n";
+  } else if (cmd == "lock") {
+    cout << "Usage: nirqoba lock [options]\n\n"
+              << "Writes a deterministic NIRQOBA-LOCK-V1 lockfile for the project in\n"
+              << "the current directory (which must contain Nirqoba.toml). The\n"
+              << "lockfile records the content tree digest of the root project and\n"
+              << "every path dependency.\n\n"
+              << "Options:\n"
+              << "  --lockfile <path>    Write to <path> instead of Nirqoba.lock\n"
+              << "  --policy <path>      Load a NIRQOBA-POLICY-V1 policy (require_audit)\n"
+              << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
+              << "  --verbose            Enable verbose output\n";
+  } else if (cmd == "sign") {
+    cout << "Usage: nirqoba sign <payload> -o <signature> --key-file <key>\n\n"
+              << "Signs one payload file with HMAC-SHA256 and writes a canonical\n"
+              << "NIRQOBA-SIGNATURE-V1 envelope. The key file must contain 16..64\n"
+              << "raw bytes; key bytes are never printed or stored in the envelope.\n\n"
+              << "Options:\n"
+              << "  -o <path>            Output signature envelope path (required)\n"
+              << "  --key-file <path>    Raw HMAC key file (required)\n"
+              << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
+              << "  --verbose            Enable verbose output\n";
+  } else if (cmd == "verify") {
+    cout << "Usage: nirqoba verify <artifact> [options]\n\n"
+              << "Verifies an artifact against the supplied supply-chain evidence:\n"
+              << "provenance binding, attestation, signature, lockfile and rollback\n"
+              << "state. Every check that is requested (or required by --policy) is\n"
+              << "enforced; absence of evidence fails closed when a policy requires it.\n\n"
+              << "Options:\n"
+              << "  --provenance <path>  Provenance document bound to the artifact\n"
+              << "  --attestation <path> Attestation to verify (requires --provenance)\n"
+              << "  --signature <path>   Signature envelope over the provenance\n"
+              << "                       (requires --provenance and --trust-store)\n"
+              << "  --trust-store <path> Trust store for signature verification\n"
+              << "  --key-file <path>    HMAC key file (for HMAC signatures or\n"
+              << "                       rollback state verification)\n"
+              << "  --policy <path>      NIRQOBA-POLICY-V1 policy to enforce\n"
+              << "  --lockfile <path>    Lockfile to check (default: ./Nirqoba.lock when\n"
+              << "                       a project manifest is present)\n"
+              << "  --require-lockfile   Fail when no lockfile can be checked\n"
+              << "  --rollback-state <path> Authenticated rollback state to check\n"
+              << "  --product <name>     Rollback product name (default: nirqoba)\n"
+              << "  --version <version>  Rollback candidate version\n"
+              << "  --message-format=<fmt> Diagnostic format: human (default), json\n"
+              << "  --verbose            Enable verbose output\n";
   } else {
     print_general_help();
   }
@@ -759,6 +838,192 @@ static int run_project_tests(const ProjectGraph& project,
   return failed == 0 ? 0 : 1;
 }
 
+// Renders one supply-chain diagnostic and returns the generic evidence
+// failure exit code. Callers return this value directly.
+static int fail_supply_chain(const CommandLineOptions& options,
+                             const char* code, const string& message) {
+  DiagnosticEngine diag;
+  diag.error(code, SourceLocation{}, message);
+  render_cli_diagnostics(diag, options.json_diagnostics);
+  return 1;
+}
+
+// The audit runtime accepts printable ASCII without spaces, quotes or
+// backslashes in its metadata fields and hashes `resource` before storing it.
+// Digest hex and fixed labels are always safe; sanitize anything path-like.
+static string safe_audit_resource(const string& raw) {
+  string out;
+  out.reserve(raw.size());
+  for (const char c : raw) {
+    const unsigned char u = static_cast<unsigned char>(c);
+    if (u >= 0x21 && u <= 0x7e && c != '"' && c != '\\') {
+      out.push_back(c);
+    } else {
+      out.push_back('_');
+    }
+  }
+  if (out.empty()) out = "none";
+  if (out.size() > 128) out.resize(128);
+  return out;
+}
+
+static bool load_optional_policy(const CommandLineOptions& options,
+                                 supplychain::SupplyChainPolicy& policy,
+                                 bool& has_policy) {
+  has_policy = false;
+  if (options.policy_path.empty()) return true;
+  string error;
+  if (!supplychain::load_policy_document(options.policy_path, policy, error)) {
+    fail_supply_chain(options, diag::kSupplyChainPolicyViolation, error);
+    return false;
+  }
+  has_policy = true;
+  return true;
+}
+
+// Emits one compiler-origin event and applies the audit-delivery rule. A
+// configured sink failure always fails the operation; an unconfigured sink
+// fails only when the active policy sets require_audit.
+static bool emit_audit(const CommandLineOptions& options, bool require_audit,
+                       const char* event, const char* outcome,
+                       const char* reason, const char* operation,
+                       const string& resource, const string& correlation,
+                       int64_t detail) {
+  const supplychain::AuditOutcome result = supplychain::emit_compiler_event(
+      event, outcome, reason, operation, safe_audit_resource(resource),
+      correlation, detail);
+  string error;
+  if (!supplychain::audit_policy_satisfied(result, require_audit, event,
+                                           error)) {
+    fail_supply_chain(options, diag::kSupplyChainAuditFailed,
+                      string(event) + ": " + error);
+    return false;
+  }
+  return true;
+}
+
+// Best-effort failure event: the operation is already failing, so a delivery
+// problem must not replace the primary diagnostic.
+static void emit_failure_audit(const char* event, const char* outcome,
+                               const char* reason, const char* operation,
+                               const string& resource, int64_t detail) {
+  supplychain::emit_compiler_event(event, outcome, reason, operation,
+                                   safe_audit_resource(resource),
+                                   "nirqoba-verify", detail);
+}
+
+static bool build_lockfile_record(const ProjectGraph& project,
+                                  supplychain::Lockfile& out,
+                                  string& error) {
+  string tree;
+  if (!supplychain::compute_tree_digest(project.root, tree, error)) {
+    return false;
+  }
+  out = supplychain::Lockfile{};
+  out.root_name = project.manifest.package_name;
+  out.root_version = project.manifest.version;
+  out.root_tree_sha256 = tree;
+  for (const auto& dep : project.dependencies) {
+    out.dependencies.push_back(
+        supplychain::LockedDependency{dep.name, dep.version, dep.tree_sha256});
+  }
+  return true;
+}
+
+// `nirqoba lock` writes the deterministic lockfile for the current project.
+static int run_lock_command(const CommandLineOptions& options) {
+  supplychain::SupplyChainPolicy policy;
+  bool has_policy = false;
+  if (!load_optional_policy(options, policy, has_policy)) return 1;
+  const bool require_audit = has_policy && policy.require_audit;
+
+  error_code ec;
+  const fs::path project_dir = fs::current_path(ec);
+  if (ec) {
+    return fail_supply_chain(options, diag::kInvalidCommandLine,
+                             "cannot determine the current directory: " +
+                                 ec.message());
+  }
+  if (!fs::exists(project_dir / "Nirqoba.toml", ec) || ec) {
+    return fail_supply_chain(options, diag::kInvalidCommandLine,
+                             "'lock' needs a 'Nirqoba.toml' in the current "
+                             "directory");
+  }
+  ProjectGraph project;
+  DiagnosticEngine diag;
+  if (!load_project_graph(project_dir, project, diag)) {
+    render_cli_diagnostics(diag, options.json_diagnostics);
+    return 1;
+  }
+  supplychain::Lockfile lock;
+  string error;
+  if (!build_lockfile_record(project, lock, error)) {
+    return fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                             "cannot compute project tree digest: " + error);
+  }
+  string text;
+  if (!lock.to_text(text, error)) {
+    return fail_supply_chain(options, diag::kSupplyChainVerificationFailed,
+                             "cannot serialize lockfile: " + error);
+  }
+  const fs::path out_path =
+      options.lockfile_path.empty()
+          ? project.root / "Nirqoba.lock"
+          : fs::path(options.lockfile_path);
+  if (!supplychain::write_file_atomic(out_path, text, error)) {
+    emit_failure_audit("compiler.artifact_verification_failure", "failure",
+                       "lockfile_write_failed", "lock", out_path.filename().string(),
+                       0);
+    return fail_supply_chain(options, diag::kSupplyChainEvidenceWriteFailed,
+                             "cannot write lockfile '" + out_path.string() +
+                                 "': " + error);
+  }
+  supplychain::FileDigest lock_digest;
+  supplychain::digest_bytes(text, lock_digest);
+  if (!emit_audit(options, require_audit, "compiler.lockfile_verified",
+                  "success", "lockfile_written", "lock",
+                  lock_digest.sha256, "nirqoba-lock",
+                  static_cast<int64_t>(lock.dependencies.size()))) {
+    return 1;
+  }
+  if (options.verbose) {
+    cout << "wrote lockfile " << out_path.string() << " (" << lock.dependencies.size()
+         << " dependenc" << (lock.dependencies.size() == 1 ? "y" : "ies")
+         << ")\n";
+  }
+  return 0;
+}
+
+// Parses `--name value` or `--name=value` into `out`. Returns false only on
+// a malformed option; `matched` distinguishes a non-matching argument. Paths
+// and identifiers are rejected when empty so a missing value never silently
+// disables evidence enforcement.
+static bool parse_value_option(const string& arg, const char* name, int& idx,
+                               int argc, const char* const* argv,
+                               bool& matched, string& out,
+                               string& error_message) {
+  matched = false;
+  const string flag = string("--") + name;
+  if (arg == flag) {
+    matched = true;
+    if (idx >= argc) {
+      error_message = "missing value after '" + flag + "'";
+      return false;
+    }
+    out = argv[idx++];
+  } else if (arg.rfind(flag + "=", 0) == 0) {
+    matched = true;
+    out = arg.substr(flag.size() + 1);
+  } else {
+    return true;
+  }
+  if (out.empty()) {
+    error_message = "empty value for '" + flag + "'";
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 bool parse_command_line(int argc, const char* const* argv,
@@ -828,6 +1093,12 @@ bool parse_command_line(int argc, const char* const* argv,
     options.command = CommandKind::Test;
   } else if (first == "target") {
     options.command = CommandKind::Target;
+  } else if (first == "lock") {
+    options.command = CommandKind::Lock;
+  } else if (first == "sign") {
+    options.command = CommandKind::Sign;
+  } else if (first == "verify") {
+    options.command = CommandKind::Verify;
   } else {
     error_message = "unknown command '" + first + "'";
     return false;
@@ -1477,6 +1748,37 @@ bool parse_command_line(int argc, const char* const* argv,
       options.dep_info_path = move(path);
       continue;
     }
+    if (arg == "--require-lockfile") {
+      options.require_lockfile = true;
+      continue;
+    }
+    {
+      const pair<const char*, string*> value_options[] = {
+          {"provenance", &options.provenance_path},
+          {"attestation", &options.attestation_path},
+          {"signature", &options.signature_path},
+          {"key-file", &options.key_file_path},
+          {"trust-store", &options.trust_store_path},
+          {"policy", &options.policy_path},
+          {"lockfile", &options.lockfile_path},
+          {"rollback-state", &options.rollback_state_path},
+          {"product", &options.rollback_product},
+          {"version", &options.rollback_version},
+      };
+      bool handled = false;
+      for (const auto& entry : value_options) {
+        bool matched = false;
+        if (!parse_value_option(arg, entry.first, idx, argc, argv, matched,
+                                *entry.second, error_message)) {
+          return false;
+        }
+        if (matched) {
+          handled = true;
+          break;
+        }
+      }
+      if (handled) continue;
+    }
     if (arg.rfind("-", 0) == 0) {
       error_message = "unknown option '" + arg + "'";
       return false;
@@ -1543,6 +1845,79 @@ bool parse_command_line(int argc, const char* const* argv,
     }
   }
 
+  // S6 supply-chain command and evidence validation. Usage errors fail before
+  // any build, lockfile write or evidence check runs.
+  const bool has_supply_chain_evidence =
+      !options.provenance_path.empty() || !options.attestation_path.empty() ||
+      !options.signature_path.empty() || !options.key_file_path.empty() ||
+      !options.trust_store_path.empty() || !options.policy_path.empty() ||
+      !options.lockfile_path.empty() || options.require_lockfile ||
+      !options.rollback_state_path.empty() ||
+      !options.rollback_product.empty() || !options.rollback_version.empty();
+  if (options.command == CommandKind::Run ||
+      options.command == CommandKind::Check ||
+      options.command == CommandKind::Test ||
+      options.command == CommandKind::Target) {
+    if (has_supply_chain_evidence) {
+      error_message =
+          "supply-chain evidence options are only supported with 'build', "
+          "'lock', 'sign' or 'verify'";
+      return false;
+    }
+  }
+  if (!options.attestation_path.empty() && options.provenance_path.empty()) {
+    error_message = "'--attestation' requires '--provenance'";
+    return false;
+  }
+  if (!options.signature_path.empty() && options.provenance_path.empty()) {
+    error_message = "'--signature' requires '--provenance'";
+    return false;
+  }
+  if (options.command == CommandKind::Build && has_supply_chain_evidence &&
+      options.emit != EmitKind::Exe && options.emit != EmitKind::Obj) {
+    error_message =
+        "supply-chain evidence requires a built artifact (exe or obj)";
+    return false;
+  }
+  if (options.command == CommandKind::Lock) {
+    if (!options.source_paths.empty()) {
+      error_message = "'lock' works on the current project and takes no file";
+      return false;
+    }
+    if (!options.trailing_args.empty()) {
+      error_message = "'lock' does not accept arguments after '--'";
+      return false;
+    }
+  }
+  if (options.command == CommandKind::Sign) {
+    if (options.source_paths.size() != 1) {
+      error_message = "'sign' takes exactly one payload file";
+      return false;
+    }
+    if (options.output_path.empty()) {
+      error_message = "'sign' requires '-o <signature-path>'";
+      return false;
+    }
+    if (options.key_file_path.empty()) {
+      error_message = "'sign' requires '--key-file <path>'";
+      return false;
+    }
+  }
+  if (options.command == CommandKind::Verify) {
+    if (options.source_paths.size() != 1) {
+      error_message = "'verify' takes exactly one artifact file";
+      return false;
+    }
+    if (!options.trailing_args.empty()) {
+      error_message = "'verify' does not accept arguments after '--'";
+      return false;
+    }
+    if (!options.signature_path.empty() && options.trust_store_path.empty()) {
+      error_message = "'--signature' verification requires '--trust-store'";
+      return false;
+    }
+  }
+
   return true;
 }
 
@@ -1576,6 +1951,10 @@ int run_driver(int argc, const char* const* argv) {
 
   if (options.command == CommandKind::Target) {
     return run_target_command(options);
+  }
+
+  if (options.command == CommandKind::Lock) {
+    return run_lock_command(options);
   }
 
   // A project is a directory with a `Nirqoba.toml`. `test` always works on a
