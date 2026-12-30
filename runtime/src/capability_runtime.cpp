@@ -540,13 +540,17 @@ int32_t nrq_cap_revoke(void* handle) {
                                 "", authority_label(grant), rejection);
     return rejection;
   }
+  // Revocation is fail-safe: it takes effect even when mandatory audit
+  // delivery fails, and the audit failure is still reported explicitly.
+  {
+    std::lock_guard<std::mutex> lock(root->mutex);
+    if (grant->state == GrantState::Released) return kReleased;
+    root->revoked = true;
+  }
   const int32_t emit_status = emit_capability_event(
       "capability.revoke", "success", "revoked", "capability.revoke", "",
       authority_label(grant));
   if (audit_blocks_operation(emit_status)) return kAuditFailure;
-  std::lock_guard<std::mutex> lock(root->mutex);
-  if (grant->state == GrantState::Released) return kReleased;
-  root->revoked = true;
   return kOk;
 }
 
@@ -564,13 +568,17 @@ int32_t nrq_cap_release(void* handle) {
     std::lock_guard<std::mutex> lock(root->mutex);
     if (grant->state == GrantState::Released) return kOk;
   }
+  // Release also completes even if audit delivery fails so authority cannot
+  // leak during teardown; the audit failure remains explicit to the caller.
+  {
+    std::lock_guard<std::mutex> lock(root->mutex);
+    if (grant->state == GrantState::Released) return kOk;
+    grant->state = GrantState::Released;
+  }
   const int32_t emit_status = emit_capability_event(
       "capability.release", "success", "released", "capability.release", "",
       authority_label(grant));
   if (audit_blocks_operation(emit_status)) return kAuditFailure;
-  std::lock_guard<std::mutex> lock(root->mutex);
-  if (grant->state == GrantState::Released) return kOk;
-  grant->state = GrantState::Released;
   return kOk;
 }
 
