@@ -1,0 +1,112 @@
+import fs;
+import list;
+import result;
+import string;
+import text_codec;
+import tls;
+
+bool function rejected(
+    string host,
+    int port,
+    borrow ptr tls.ClientConfig config
+) {
+    let result.Result<tls.TlsStream, tls.TlsError> connected =
+        tls.TlsStream.connect(host, port, config);
+    switch (connected) {
+        case Result.Ok(tls.TlsStream stream): { return false; }
+        case Result.Err(tls.TlsError error): {
+            let string_owned name = tls.error_name(error);
+            return name == "certificate_rejected" || name == "handshake_failed";
+        }
+    }
+    return false;
+}
+
+int function main() {
+    var bool ok = true;
+
+    // Explicit protocol and cipher policy metadata.
+    if (tls.min_protocol_version() != "TLS 1.2") { ok = false; }
+    if (tls.max_protocol_version() != "TLS 1.3") { ok = false; }
+    let string_owned cipher = tls.cipher_policy();
+    if (cipher != "schannel-strong-crypto" &&
+        cipher != "openssl-seclevel-2-strong") {
+        ok = false;
+    }
+    let string_owned summary = tls.policy_summary();
+    if (!string.contains(summary, "TLS 1.2..TLS 1.3")) { ok = false; }
+    if (!string.contains(summary, "verify=required")) { ok = false; }
+
+    let result.Result<string_owned, int> ca_read =
+        fs.read_text("tests/integration/fixtures/networking/certs/test_ca.pem");
+    switch (ca_read) {
+        case Result.Ok(string_owned ca): {
+            let result.Result<tls.ClientConfig, tls.TlsError> made =
+                tls.custom_ca_config(ca);
+            switch (made) {
+                case Result.Ok(tls.ClientConfig config): {
+                    // TLS 1.0/1.1-only peer must be rejected, not downgraded.
+                    if (!rejected("localhost", 19447, &config)) { ok = false; }
+                    // Wrong host, expired and untrusted peers stay rejected.
+                    if (!rejected("localhost", 19444, &config)) { ok = false; }
+                    if (!rejected("localhost", 19445, &config)) { ok = false; }
+                    if (!rejected("localhost", 19446, &config)) { ok = false; }
+
+                    // TLS 1.2 with the trusted fixture certificate succeeds.
+                    let result.Result<tls.TlsStream, tls.TlsError> tls12 =
+                        tls.TlsStream.connect("localhost", 19448, &config);
+                    switch (tls12) {
+                        case Result.Ok(tls.TlsStream stream): {
+                            var tls.TlsStream s = stream;
+                            s.set_read_timeout(5000);
+                            s.set_write_timeout(5000);
+                            let result.Result<int, tls.TlsError> wrote = s.write_text(
+                                "GET /hello HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+                            );
+                            switch (wrote) {
+                                case Result.Ok(int count): { if (count <= 0) { ok = false; } }
+                                case Result.Err(tls.TlsError error): { ok = false; }
+                            }
+                            var sb = string_builder.new();
+                            var bool eof = false;
+                            while (!eof) {
+                                let result.Result<list.List<uint8>, tls.TlsError> read =
+                                    s.read(4096);
+                                switch (read) {
+                                    case Result.Ok(list.List<uint8> bytes): {
+                                        if (bytes.len == 0) {
+                                            eof = true;
+                                        } else {
+                                            var int i = 0;
+                                            while (i < bytes.len) {
+                                                let uint8 b = list.list_get<uint8>(&bytes, i);
+                                                text_codec.append_byte(sb, ((b as int) & 255));
+                                                i = i + 1;
+                                            }
+                                        }
+                                    }
+                                    case Result.Err(tls.TlsError error): {
+                                        eof = true;
+                                    }
+                                }
+                            }
+                            let string_owned response = string_builder.build(sb);
+                            if (!string.contains(response, "hello world")) { ok = false; }
+                            s.close();
+                        }
+                        case Result.Err(tls.TlsError error): { ok = false; }
+                    }
+                }
+                case Result.Err(tls.TlsError error): { ok = false; }
+            }
+        }
+        case Result.Err(int code): { ok = false; }
+    }
+
+    if (ok) {
+        print("tls_policy_ok");
+        return 0;
+    }
+    print("tls_policy_failed");
+    return 1;
+}
