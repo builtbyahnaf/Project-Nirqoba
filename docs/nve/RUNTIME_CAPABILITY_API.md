@@ -148,6 +148,7 @@ runtime operation name to an arbitrary capability string in source.
 | `net.tcp_connect` | `net.connect` | `net.tcp_connect_runtime(authority, host, port, timeout_ms)` |
 | `tls.connect` | `net.connect` | `tls.TlsStream.connect_runtime(authority, host, port, config)` |
 | `process.run` | `process.exec` | `process.run_runtime(authority, program)` |
+| `process.run.isolated` | `process.exec` | `process.run_isolated_runtime(authority, policy, program)` |
 
 Each mediated API passes the authority handle into the runtime call adjacent to
 the protected operation. A detached `status` check or a boolean result is not
@@ -172,6 +173,15 @@ an enforcement boundary.
 - **Process mediation:** `process.run` binds the exact program path/name and
   passes it to the process runtime. Arguments, environment, working directory
   and inherited handles are not constrained by this grant.
+- **Isolated process mediation:** `process.run.isolated` binds the exact
+  program string and launches through the S7 isolated path with the supplied
+  isolation policy. Unlike the synchronous `process.run` call, the activation
+  stays live while the child runs: the runtime polls the authority lease, and
+  revoke, release or expiry terminates the isolated process tree, emits
+  `runtime.isolation_capability_revoked` and returns the negative authority
+  status. No capability handle is inherited by the child. The policy controls
+  (limits, environment, launch roots) are enforced by the isolation boundary,
+  not by the capability grant.
 - **Network mediation:** `net.tcp_connect` and the TLS client operation
   `tls.connect` bind the exact `host:port` destination. A TLS authority is
   consumed by the same verified TLS connect implementation used by
