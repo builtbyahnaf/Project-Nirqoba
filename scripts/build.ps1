@@ -37,6 +37,27 @@ if (-not (Test-Path $toolchainPath)) {
 }
 $tc = Get-Content $toolchainPath -Raw | ConvertFrom-Json
 
+# Refuse to build with a toolchain that does not match the lock file or whose
+# recorded build-input digests no longer match the files on disk. The verifier
+# prints the specific mismatch and remediation.
+$verifyToolchain = Join-Path $RepoRoot 'scripts/verify_toolchain.ps1'
+if (-not (Test-Path -LiteralPath $verifyToolchain -PathType Leaf)) {
+    Write-Host "required toolchain verification script is missing: $verifyToolchain" -ForegroundColor Red
+    exit 4
+}
+$previousErrorAction = $ErrorActionPreference
+$ErrorActionPreference = 'Continue'
+try {
+    & $verifyToolchain -ToolchainJson $toolchainPath
+    $verifyCode = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $previousErrorAction
+}
+if ($verifyCode -ne 0) {
+    Write-Host 'toolchain verification failed; refusing to build with an unverified toolchain.' -ForegroundColor Red
+    exit 4
+}
+
 $preset = if ($Configuration -eq 'Release') { 'windows-msvc-release' } else { 'windows-msvc-dev' }
 $relativeBuildDir = if ($Configuration -eq 'Release') { 'build/msvc-release' } else { 'build/msvc-dev' }
 $buildDir = Join-Path $RepoRoot $relativeBuildDir
