@@ -266,3 +266,69 @@ TEST(AuditSchemaTest, ApplicationEventsCannotImpersonateRuntimeOrigins) {
   bad.category = "runtime";
   ASSERT_EQ(validation_reason(bad), std::string("invalid_category"));
 }
+
+namespace {
+
+Event valid_compiler_event() {
+  Event event = valid_runtime_event();
+  event.origin = "compiler";
+  event.component = "compiler";
+  event.category = "compiler";
+  event.event = "compiler.provenance_recorded";
+  event.outcome = "success";
+  event.reason = "provenance_written";
+  event.operation = "compiler.provenance";
+  event.authority.clear();
+  event.resource.clear();
+  return event;
+}
+
+}  // namespace
+
+TEST(AuditSchemaTest, CompilerOriginIsRestrictedToCompilerCatalogEvents) {
+  using namespace nirq::audit;
+  Event base = valid_compiler_event();
+  std::string reason;
+  ASSERT_TRUE(validate_event(base, &reason));
+  ASSERT_TRUE(reason.empty());
+
+  // Every S6 compiler event is accepted with origin "compiler".
+  for (const char* name :
+       {"compiler.provenance_recorded", "compiler.attestation_verified",
+        "compiler.signature_verified", "compiler.signature_verification_failure",
+        "compiler.lockfile_verified", "compiler.lockfile_mismatch",
+        "compiler.rollback_rejected", "compiler.artifact_verified",
+        "compiler.artifact_verification_failure",
+        "compiler.dependency_pin_failure",
+        "compiler.toolchain_identity_recorded",
+        "compiler.verification_failure",
+        "compiler.security_policy_violation",
+        "compiler.ffi_trust_failure",
+        "compiler.dependency_trust_failure"}) {
+    Event event = base;
+    event.event = name;
+    ASSERT_TRUE(validate_event(event, &reason));
+  }
+
+  Event bad = base;
+  bad.event = "compiler.not_in_catalog";
+  ASSERT_EQ(validation_reason(bad), std::string("unknown_event"));
+  bad = base;
+  bad.event = "app.smoke";
+  ASSERT_EQ(validation_reason(bad), std::string("unknown_event"));
+  bad = base;
+  bad.component = "runtime";
+  bad.category = "runtime";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_origin"));
+  bad = base;
+  bad.component = "application";
+  bad.category = "application";
+  bad.event = "app.smoke";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_origin"));
+  bad = base;
+  bad.authority = "cap-1";
+  ASSERT_EQ(validation_reason(bad), std::string("invalid_authority"));
+  bad = base;
+  bad.origin = "runtime";
+  ASSERT_TRUE(validate_event(bad, &reason));
+}

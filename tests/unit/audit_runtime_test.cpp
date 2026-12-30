@@ -1389,3 +1389,101 @@ TEST(AuditRuntimeTest, StorageFailureIsExplicitAndRecoverable) {
   ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
   ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
 }
+
+TEST(AuditRuntimeTest, CompilerEmitUnconfiguredAndInvalidInput) {
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+  ASSERT_TRUE((status().flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  // Without a configured sink a compiler security event is not silently
+  // accepted: it reports NOT_CONFIGURED and no record is written.
+  ASSERT_EQ(nrq_audit_emit_compiler_event(
+                "compiler.provenance_recorded", "success",
+                "provenance_written", "compiler.provenance", "/tmp/x", "c1",
+                7),
+            NRQ_AUDIT_ERR_NOT_CONFIGURED);
+
+  AuditDir dir("compiler_invalid");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  const uint64_t records = status().records;
+  ASSERT_EQ(nrq_audit_emit_compiler_event(nullptr, "success", "ok", "op",
+                                          "", "c1", 0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_compiler_event("app.smoke", "success", "ok",
+                                          "op", "", "c1", 0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_compiler_event("compiler.not_in_catalog",
+                                          "success", "ok", "op", "", "c1",
+                                          0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_compiler_event("compiler.lockfile_verified",
+                                          "debug", "ok", "op", "", "c1", 0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_compiler_event("compiler.lockfile_verified",
+                                          "success", "bad reason", "op", "",
+                                          "c1", 0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_compiler_event("compiler.lockfile_verified",
+                                          "success", "ok", "op\"quote", "",
+                                          "c1", 0),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_compiler_event("compiler.lockfile_verified",
+                                          "success", "ok", "op", "", "c1\n",
+                                          0),
+            NRQ_AUDIT_ERR_INVALID);
+  // Rejected compiler events leave the chain untouched.
+  ASSERT_EQ(status().records, records);
+  ASSERT_EQ(nrq_audit_emit_compiler_event(
+                "compiler.lockfile_verified", "success", "lockfile_ok",
+                "compiler.lockfile", "", "c2", 0),
+            NRQ_AUDIT_OK);
+  const NrqAuditVerification verification = verify();
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  ASSERT_EQ(verification.records, records + 1u);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
+TEST(AuditRuntimeTest, CompilerEventsAreChainedHashedAndDoNotLeakResource) {
+  AuditDir dir("compiler_events");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  const std::string raw_resource =
+      "/home/alice/private/hmac-key-material.bin";
+  ASSERT_EQ(nrq_audit_emit_compiler_event(
+                "compiler.provenance_recorded", "success",
+                "provenance_written", "compiler.provenance",
+                raw_resource.c_str(), "corr-s6", 42),
+            NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_emit_compiler_event(
+                "compiler.signature_verification_failure", "failure",
+                "signature_mismatch", "compiler.signature", "payload.bin",
+                "corr-s6", 7),
+            NRQ_AUDIT_OK);
+  const NrqAuditVerification verification = verify();
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  const std::string log = read_text(dir.log());
+  ASSERT_TRUE(log.find("\"origin\":\"compiler\"") != std::string::npos);
+  ASSERT_TRUE(log.find("\"component\":\"compiler\"") != std::string::npos);
+  ASSERT_TRUE(log.find("\"category\":\"compiler\"") != std::string::npos);
+  ASSERT_TRUE(log.find("compiler.provenance_recorded") != std::string::npos);
+  ASSERT_TRUE(log.find("compiler.signature_verification_failure") !=
+              std::string::npos);
+  // The raw resource path never reaches the log; only its digest does.
+  ASSERT_TRUE(log.find(raw_resource) == std::string::npos);
+  ASSERT_TRUE(log.find("payload.bin") == std::string::npos);
+  ASSERT_TRUE(log.find("\"resource\":\"sha256:") != std::string::npos);
+  ASSERT_TRUE(log.find("\"correlation\":\"corr-s6\"") != std::string::npos);
+  ASSERT_TRUE(log.find("\"detail\":42") != std::string::npos);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
+TEST(AuditRuntimeTest, CompilerEmitOnClosedSinkFailsClosed) {
+  AuditDir dir("compiler_closed");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_emit_compiler_event(
+                "compiler.artifact_verified", "success", "artifact_ok",
+                "compiler.artifact", "", "", 1),
+            NRQ_AUDIT_ERR_CLOSED);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
