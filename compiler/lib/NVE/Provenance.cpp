@@ -844,6 +844,8 @@ const char* capability_for_runtime_operation(const std::string& operation) {
       {"audit.configure", "audit.admin"},
       {"audit.read", "audit.read"},
       {"audit.status", "audit.read"},
+      {"ipc.listen", "ipc.listen"},
+      {"ipc.connect", "ipc.connect"},
   };
   for (const auto& entry : kOperations) {
     if (operation == entry.first) return entry.second;
@@ -862,7 +864,6 @@ bool is_runtime_mediated_call(const std::string& name) {
       "net.tcp_connect_runtime", "tls.TlsStream_connect_runtime",
       "tls.connect_runtime", "process.run_runtime",
       "audit.configure_runtime", "audit.read_runtime",
-      "audit.status_runtime",
   };
   for (const char* entry : kMediated) {
     if (name == entry) return true;
@@ -3915,7 +3916,8 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
               operation +
               "'; expected one of fs.read_text, fs.write_text, env.var, "
               "env.exists, env.set, env.remove, net.tcp_connect, tls.connect, "
-              "process.run");
+              "process.run, audit.configure, audit.read, audit.status, "
+              "ipc.listen, ipc.connect");
       return false;
     }
     capability = mapped;
