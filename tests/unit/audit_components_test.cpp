@@ -16,7 +16,10 @@
 #include "nirqoba/runtime/allocator.h"
 #include "nirqoba/runtime/audit.h"
 #include "nirqoba/runtime/crypto.h"
+#include "nirqoba/runtime/env.h"
+#include "nirqoba/runtime/isolation.h"
 #include "nirqoba/runtime/nve.h"
+#include "nirqoba/runtime/process.h"
 
 namespace {
 
@@ -62,12 +65,13 @@ class ComponentAuditSink {
     std::error_code ec;
     std::filesystem::remove_all(dir_, ec);
   }
-  int32_t configure() {
+  int32_t configure(int32_t required = 0) {
     const auto record_key = component_key_bytes(1);
     const auto anchor_key = component_key_bytes(101);
     return nrq_audit_configure(
         log_.c_str(), record_key.data(), record_key.size(), anchor_key.data(),
-        anchor_key.size(), anchor_.c_str(), 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0);
+        anchor_key.size(), anchor_.c_str(), 0, 0, NRQ_AUDIT_SYNC_DURABLE,
+        required);
   }
   std::string read_log() const { return read_component_text(log_); }
   std::string read_anchor() const { return read_component_text(anchor_); }
@@ -79,6 +83,82 @@ class ComponentAuditSink {
 };
 
 }  // namespace
+
+
+
+TEST(AuditComponentsTest, IsolationFailsClosedWhenRequiredAuditDeliveryFails) {
+#if defined(_WIN32)
+  ComponentAuditSink sink("isolation_required");
+  ASSERT_EQ(sink.configure(1), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_isolation_policy_create(&policy), int32_t{0});
+  void* command = nullptr;
+  ASSERT_EQ(nrq_process_command_create("cmd.exe", &command), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(command, "/d"), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(command, "/c"), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(command, "exit 0"), int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 1, 1), int32_t{0});
+  void* process = nullptr;
+  ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process),
+            -NRQ_ISO_ERR_AUDIT);
+  ASSERT_EQ(process, static_cast<void*>(nullptr));
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+
+  // Reset global required mode so later tests start from the default.
+  ASSERT_EQ(sink.configure(0), NRQ_AUDIT_OK);
+#endif
+}
+
+TEST(AuditComponentsTest, RuntimeIsolationEventsAvoidEnvironmentValues) {
+#if defined(_WIN32)
+  ComponentAuditSink sink("isolation");
+  ASSERT_EQ(sink.configure(), NRQ_AUDIT_OK);
+  const char* marker = "ISOLATION_ENV_SECRET_MARKER_9182";
+  ASSERT_EQ(nrq_env_set("NRQ_ISO_AUDIT_SECRET", marker), int32_t{0});
+
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_isolation_policy_create(&policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_set_network(policy, NRQ_ISO_NETWORK_DENY),
+            int32_t{0});
+  void* command = nullptr;
+  ASSERT_EQ(nrq_process_command_create("cmd.exe", &command), int32_t{0});
+  void* process = nullptr;
+  ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process),
+            -NRQ_ISO_ERR_UNSUPPORTED);
+  ASSERT_EQ(process, static_cast<void*>(nullptr));
+  nrq_process_command_free(command);
+  ASSERT_EQ(nrq_isolation_policy_set_network(policy, NRQ_ISO_NETWORK_ALLOW),
+            int32_t{0});
+
+  command = nullptr;
+  ASSERT_EQ(nrq_process_command_create("cmd.exe", &command), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(command, "/d"), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(command, "/c"), int32_t{0});
+  ASSERT_EQ(nrq_process_command_add_arg(command, "exit 0"), int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 1, 1), int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 2, 1), int32_t{0});
+  ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process), int32_t{0});
+  ASSERT_NE(process, nullptr);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+  ASSERT_EQ(nrq_env_remove("NRQ_ISO_AUDIT_SECRET"), int32_t{0});
+
+  const std::string log = sink.read_log();
+  ASSERT_TRUE(log.find("runtime.isolation_policy_denied") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("runtime.isolation_launch") != std::string::npos);
+  ASSERT_TRUE(log.find("runtime.isolation_cleanup") != std::string::npos);
+  ASSERT_TRUE(log.find("\"operation\":\"process.isolated\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"component\":\"runtime\"") != std::string::npos);
+  ASSERT_TRUE(log.find(marker) == std::string::npos);
+#endif
+}
 
 TEST(AuditComponentsTest, SecretLifecycleEventsAvoidSecretContents) {
   ComponentAuditSink sink("secret");
