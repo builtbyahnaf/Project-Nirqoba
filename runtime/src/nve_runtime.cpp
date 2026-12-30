@@ -25,6 +25,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <mutex>
 #include <string>
@@ -37,6 +38,7 @@
 #  include <unistd.h>
 #endif
 
+#include "audit_internal.h"
 #include "nirqoba/runtime/fatal.h"
 
 namespace {
@@ -273,6 +275,21 @@ void emit_rejection_event() {
 
 [[noreturn]] void fail_guard(const char* category, const char* obligation_id,
                              const char* metadata, const char* detail) {
+    // Record the NVE enforcement outcome before process termination. This is
+    // additive evidence only: the fixed diagnostics and fatal exit semantics
+    // below remain authoritative and are never altered by audit delivery.
+    const char* reason = "runtime_guard";
+    const char* event = "runtime.nve_guard_rejected";
+    if (category != nullptr && std::strcmp(category, "enforcement_error") == 0) {
+        reason = "enforcement_error";
+        event = "runtime.nve_enforcement_error";
+    } else if (category != nullptr && std::strcmp(category, "resource_limit") == 0) {
+        reason = "resource_limit";
+        event = "runtime.nve_resource_limit";
+    }
+    (void)nirq::audit::emit_trusted(
+        nirq::audit::Component::Runtime, event, "denied", reason, "nve.guard",
+        obligation_id, nullptr, nullptr, 0);
     std::string message = "NVE runtime violation: code=NRQ3061 ";
     if (metadata != nullptr && metadata[0] != '\0') {
         message += metadata;
@@ -323,6 +340,9 @@ void nrq_nve_guard(std::int32_t passed, const char* metadata,
 
 std::int32_t nrq_nve_reject_guard(std::int32_t allowed) {
     if (allowed == 0) {
+        (void)nirq::audit::emit_trusted(
+            nirq::audit::Component::Runtime, "runtime.nve_rejection", "denied",
+            "reject_guard", "nve.reject_guard", nullptr, nullptr, nullptr, 0);
         emit_rejection_event();
         return 0;
     }
