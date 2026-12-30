@@ -1770,3 +1770,134 @@ verification or runtime enforcement paths:
   compiler or platform components. No threat-related analysis document was
   created, copied, staged or committed in this repository during S5; see
   `docs/stdlib/audit.md` and `reports/nve-1.254-beta.md`.
+
+## S6: Build, supply-chain and artifact security (`1.262-beta`)
+
+- **Scope and reuse:** S6 adds canonical build evidence, signatures and trust
+  stores, verification policy, an authenticated anti-rollback state, a project
+  dependency lockfile, compiler `lock`/`sign`/`verify` commands, staged build
+  evidence, compiler audit events, installer payload/version checks and
+  toolchain/CI verification. It reuses the S4 runtime crypto ABI (SHA-256,
+  HMAC-SHA256, RSA-PSS verification) and the S5 audit runtime/catalog; no
+  parallel crypto, registry, update service or trust architecture was added.
+- **Supply-chain kernel
+  (`compiler/include/nirqoba/SupplyChain/*.h`,
+  `compiler/lib/SupplyChain/*.cpp`):** zero-LLVM static library
+  `nirqoba_supply_chain_kernel` implementing one canonical versioned encoding
+  (format header, percent-encoded `key=value` body, SHA-256
+  `integrity_sha256` footer, canonical re-serialization check, strict bounds
+  and duplicate/unknown-field rejection) for provenance, attestation,
+  signature, trust store, policy, lockfile, rollback state and artifact
+  manifest documents. `EvidenceIO` applies explicit per-document byte bounds,
+  rejects symlinks/reparse points and never includes file contents or key
+  bytes in errors.
+- **Trust distinctions:** integrity (digests/footers), provenance (build
+  records), authenticity (HMAC-SHA256 or RSA-PSS signatures verified against an
+  explicit trust store with active/revoked states), reproducibility (emitted as
+  `not-verified`) and software safety (not claimed) are documented as separate
+  properties. Hashing a compromised compiler's output is explicitly not claimed
+  to make it safe; provenance is not authentic until signed or bound by a
+  signed attestation.
+- **Signatures, policy and rollback:** `hmac-sha256-v1` (CLI signing only, raw
+  16..64 byte key file, key bytes never printed/stored) and
+  `rsa-pss-sha256-v1` (verify only, DER SPKI hex in trust store). Key ids are
+  `<prefix>-` plus the first 16 lowercase hex of SHA-256 of the key material.
+  Policy gates required provenance, attestation, signature, lockfile and audit
+  plus allowed algorithms and `rollback_mode`. `NIRQOBA-ROLLBACK-V1` is
+  HMAC-authenticated per product and rejects lower versions and same-version
+  different-digest replacements; missing state is epoch 1 on build and rejected
+  on verify. Explicit limitation: restoring an older still-authentic state
+  within the same trust domain is not detected.
+- **Lockfile and dependency pins:** `nirqoba lock` writes
+  `NIRQOBA-LOCK-V1` with deterministic tree digests over `Nirqoba.toml` and
+  regular files under `src/`/`lib/` (100000-file and depth-32 bounds, symlink
+  rejection). `build` auto-checks an existing `Nirqoba.lock`;
+  `verify` auto-checks only when both `Nirqoba.toml` and `Nirqoba.lock` are
+  in the current directory; explicit `--lockfile`/`--require-lockfile` and
+  policy `require_lockfile` are supported. Manifest dependency version/digest
+  pin mismatches report `NRQ3077`.
+- **CLI and build integration (`compiler/lib/CLI/Driver.cpp`,
+  `compiler/lib/Driver/CompilationPipeline.cpp`):** `nirqoba lock`,
+  `nirqoba sign` and `nirqoba verify`; `build` and `verify` accept
+  `--provenance`, `--attestation`, `--signature`, `--key-file`,
+  `--trust-store`, `--policy`, `--lockfile`, `--require-lockfile`,
+  `--rollback-state`, `--product` and `--version`. Build evidence is written
+  atomically and staged in the same `ArtifactTransaction` as the object and
+  executable, so failed builds, evidence write failures (`NRQ5021`) and audit
+  refusals publish nothing. Provenance records the compiler digest, source
+  revision/worktree state, build configuration, resolved inputs/tools,
+  allowlisted environment value hashes and dependency tree digests;
+  `reproducibility` is always `not-verified`.
+- **Compiler audit integration (`runtime/include/nirqoba/runtime/audit.h`,
+  `runtime/src/audit_{schema,runtime}.cpp`):** new
+  `nrq_audit_emit_compiler_event` fixes origin/component/category to
+  `compiler`, hashes the resource, auto-configures from
+  `NIRQOBA_AUDIT_PATH`/`NIRQOBA_AUDIT_KEY` with an `audit.init` record, and
+  fails closed on malformed configuration. Eleven `compiler.*` events are
+  emitted; four earlier catalog names remain catalog-only and are not claimed.
+  Configured audit refusal surfaces as `NRQ5022` and never silently becomes a
+  successful security decision; raw keys and environment values are never
+  logged.
+- **Windows installer (`windows_installer/`, nested repository):** generated
+  payload header pins payload SHA-256 and byte size and is verified for both
+  embedded and `--payload` buffers before extraction; per-scope
+  `DisplayVersion` policy rejects downgrades and malformed labels with an
+  administrator bypass, reinstall/upgrade allowed, uninstall-then-older
+  allowed. This is integrity and local policy, not code signing; a full
+  installer rebuild/UI run was not part of S6 qualification.
+- **Linux installer (`linux_installer/`, nested repository):**
+  `NRQBPKG2` 56-byte payload footer with SHA-256 (legacy `NRQBPKG1` fails
+  closed), bounded `.nirqoba-installed-version` record, version policy checked
+  before extraction and before commit, metadata committed atomically with the
+  tree and removed by the uninstaller. Per-root policy; no cross-process rename
+  lock. Full Linux engine/UI execution is unqualified (no Linux or WSL on the
+  qualification host).
+- **Toolchain and CI (`scripts/bootstrap.ps1`, `scripts/verify_toolchain.ps1`,
+  `scripts/build.ps1`, `scripts/fetch_llvm_linux.sh`,
+  `toolchain/versions.lock.json`, `.github/workflows/*`):**
+  `toolchain/versions.lock.json` adds the `llvm_linux` archive pin
+  (SHA-256 and byte size) and `scripts/fetch_llvm_linux.sh` verifies and
+  extracts it fail-closed. `scripts/bootstrap.ps1` records locally observed
+  `inputDigests` in gitignored `toolchain/toolchain.json`;
+  `scripts/verify_toolchain.ps1` checks lock/schema, resolved paths, required
+  files, version minimums and every digest; `scripts/build.ps1` refuses to
+  build with an unverified toolchain (exit `4`). Workflows set top-level
+  `permissions: contents: read`, `persist-credentials: false`, use the fetch
+  script and verify the toolchain explicitly. Actions remain major-tag
+  referenced and apt/pip packages are not hash-pinned; digests are local
+  integrity observations, not signatures, and cover only the listed files.
+- **Diagnostics:** `NRQ3077` dependency pin violation; `NRQ5017` policy
+  violation; `NRQ5018` verification failed; `NRQ5019` lockfile mismatch;
+  `NRQ5020` rollback rejected; `NRQ5021` evidence write failed; `NRQ5022`
+  audit failed. New-command usage errors report `NRQ5002` and exit `2`;
+  verification and evidence failures exit `1`.
+- **Validation (`1.262-beta`, Windows x64 `RelWithDebInfo`):** focused
+  `SupplyChain` unit filter **29/29**; `CliTest` **32/32**; standalone
+  `nirqoba_supply_chain_cli_test.exe` **12 scenarios passed** (lock, sign,
+  verify, policy, trust revocation, rollback, audit-failure and offline cases);
+  `nirqoba_audit_env_test.exe` **passed**; `InstallerSafetyTest` **9/9**;
+  Linux installer Python tooling tests **13/13**, C++ `Sha256` matched Python
+  `hashlib` on 15 vectors and the extracted version-policy checks passed under
+  MinGW g++ on Windows; toolchain bootstrap/verify passed with 5 recorded input
+  digests and 5 tamper fixtures (hash drift, short size, missing digests,
+  version mismatch, prefix mismatch) exited `1`; fetch-script mirror tests
+  failed closed on wrong SHA-256 and extraction failure with no SDK left;
+  `scripts/build.ps1` verified the toolchain before building
+  `nirqoba_supply_chain_kernel`. Full installer executables were not rebuilt
+  or run end-to-end; Windows installer C++ compile check passed.
+- **Limits and non-claims:** Windows x86_64 `RelWithDebInfo` is the only
+  qualified compiler target; Linux installers and Linux CI runs are unqualified;
+  Debug is unsupported by design. No reproducible-build claim
+  (`reproducibility=not-verified`), no software-safety or compiler-trust
+  claim from hashing, no anti-rollback claim against an attacker controlling
+  state storage or restoring a complete older authentic state, and no claim
+  that local trust stores, policies or HMAC keys resist an attacker who can
+  rewrite them. Evidence path checks and the rollback state update are not
+  atomic against a local attacker able to swap files between check and use.
+  Coverage is limited to the eleven emitted `compiler.*` events; the other
+  four catalog names remain reserved, and uninstrumented compiler paths produce
+  no audit events. No threat-related analysis document was created, copied,
+  staged or committed in this repository during S6; see
+  `docs/nve/SUPPLY_CHAIN_DESIGN.md`, `docs/compiler/supply-chain-cli.md`,
+  `docs/compiler/toolchain-integrity.md`,
+  `docs/compiler/installer-integrity.md` and `reports/nve-1.262-beta.md`.
