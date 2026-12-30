@@ -215,3 +215,22 @@ if(WIN32)
   )
   set_tests_properties(nirqoba_capability_runtime_test PROPERTIES TIMEOUT 120)
 endif()
+
+if(WIN32)
+  add_executable(nirqoba_audit_env_test
+    unit/audit_env_test.cpp
+  )
+  set_property(TARGET nirqoba_audit_env_test PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_audit_env_test PROPERTY CXX_STANDARD_REQUIRED ON)
+  nirqoba_set_target_warnings(nirqoba_audit_env_test)
+  target_link_libraries(nirqoba_audit_env_test
+    PRIVATE
+      nirqoba_runtime_debug
+  )
+  add_test(
+    NAME nirqoba_audit_env_test
+    COMMAND nirqoba_audit_env_test
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+  )
+  set_tests_properties(nirqoba_audit_env_test PROPERTIES TIMEOUT 120)
+endif()

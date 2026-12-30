@@ -1,0 +1,297 @@
+// S5 audit environment auto-configuration tests. Each scenario runs in a fresh
+// child process because the runtime intentionally reads NIRQOBA_AUDIT_* once
+// per process on first use.
+#include <cstdint>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#include <string>
+
+#include "nirqoba/runtime/audit.h"
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#endif
+
+namespace {
+
+const char* kOldKeyHex =
+    "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+const char* kNewKeyHex =
+    "102132435465768798a9bacbdcedfe0f102132435465768798a9bacbdcedfe0f";
+const char* kAnchorKeyHex =
+    "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+#define REQUIRE(condition) \
+  do {                     \
+    if (!(condition)) return 2; \
+  } while (0)
+
+std::string read_text(const std::string& path) {
+  std::ifstream input(path, std::ios::binary);
+  std::ostringstream contents;
+  contents << input.rdbuf();
+  return contents.str();
+}
+
+int emit_application() {
+  return nrq_audit_emit_application("app.auto", "info", "ok", "app.auto",
+                                    "/secret/raw/path", "c1");
+}
+
+int scenario_configured() {
+  REQUIRE(nrq_audit_available() == 1);
+  REQUIRE(emit_application() == NRQ_AUDIT_OK);
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_CONFIGURED) != 0);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_REQUIRED) != 0);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_ANCHORED) != 0);
+  REQUIRE(status.records >= 1u);
+  NrqAuditVerification verification{};
+  REQUIRE(nrq_audit_verify(&verification) == NRQ_AUDIT_OK);
+  REQUIRE(verification.status == NRQ_AUDIT_OK);
+  REQUIRE((verification.flags & NRQ_AUDIT_VERIFY_ANCHORED) != 0);
+  nrq_audit_shutdown();
+  NrqAuditStatus after_shutdown{};
+  REQUIRE(nrq_audit_status(&after_shutdown) == NRQ_AUDIT_OK);
+  (void)after_shutdown;
+  return 0;
+}
+
+int scenario_missing_key() {
+  REQUIRE(emit_application() == NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  REQUIRE(status.last_error == NRQ_AUDIT_ERR_CONFIG);
+  REQUIRE(status.dropped_optional >= 1u);
+  return 0;
+}
+
+int scenario_invalid_sync() {
+  REQUIRE(emit_application() == NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE(status.last_error == NRQ_AUDIT_ERR_CONFIG);
+  return 0;
+}
+
+int scenario_invalid_old_key() {
+  REQUIRE(emit_application() == NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE(status.last_error == NRQ_AUDIT_ERR_CONFIG);
+  return 0;
+}
+
+int scenario_write_old() {
+  REQUIRE(nrq_audit_emit_application("app.old", "info", "ok", "app.old", "",
+                                     "cold") == NRQ_AUDIT_OK);
+  NrqAuditVerification verification{};
+  REQUIRE(nrq_audit_verify(&verification) == NRQ_AUDIT_OK);
+  REQUIRE(nrq_audit_shutdown() == NRQ_AUDIT_OK);
+  return 0;
+}
+
+int scenario_read_old() {
+  REQUIRE(nrq_audit_emit_application("app.new", "info", "ok", "app.new", "",
+                                     "cnew") == NRQ_AUDIT_OK);
+  NrqAuditVerification verification{};
+  REQUIRE(nrq_audit_verify(&verification) == NRQ_AUDIT_OK);
+  REQUIRE(verification.status == NRQ_AUDIT_OK);
+  REQUIRE(verification.first_seq == 1u);
+  REQUIRE(verification.records >= 5u);
+  return 0;
+}
+
+void set_env(const char* name, const char* value) {
+  _putenv_s(name, value == nullptr ? "" : value);
+}
+
+void clear_audit_env() {
+  set_env("NIRQOBA_AUDIT_PATH", nullptr);
+  set_env("NIRQOBA_AUDIT_KEY", nullptr);
+  set_env("NIRQOBA_AUDIT_ANCHOR_PATH", nullptr);
+  set_env("NIRQOBA_AUDIT_ANCHOR_KEY", nullptr);
+  set_env("NIRQOBA_AUDIT_MAX_RECORDS", nullptr);
+  set_env("NIRQOBA_AUDIT_MAX_ARCHIVES", nullptr);
+  set_env("NIRQOBA_AUDIT_SYNC", nullptr);
+  set_env("NIRQOBA_AUDIT_REQUIRED", nullptr);
+  set_env("NIRQOBA_AUDIT_OLD_KEYS", nullptr);
+  set_env("NIRQOBA_AUDIT_OLD_ANCHOR_KEYS", nullptr);
+}
+
+std::string executable_path() {
+  char buffer[MAX_PATH + 1];
+  const DWORD length = GetModuleFileNameA(nullptr, buffer, MAX_PATH);
+  return std::string(buffer, length);
+}
+
+int run_child(const std::string& exe, const char* scenario) {
+  std::string command =
+      "\"" + exe + "\" --scenario \"" + scenario + "\"";
+  STARTUPINFOA startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION process{};
+  if (!CreateProcessA(exe.c_str(), command.data(), nullptr, nullptr, TRUE, 0,
+                      nullptr, nullptr, &startup, &process)) {
+    return -1;
+  }
+  WaitForSingleObject(process.hProcess, INFINITE);
+  DWORD exit_code = 0;
+  GetExitCodeProcess(process.hProcess, &exit_code);
+  CloseHandle(process.hThread);
+  CloseHandle(process.hProcess);
+  return static_cast<int>(exit_code);
+}
+
+int run_parent(const std::string& exe) {
+  const std::string dir =
+      (std::filesystem::temp_directory_path() /
+       ("nrq_audit_env_" +
+        std::to_string(static_cast<long long>(GetCurrentProcessId()))))
+          .string();
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir, ec);
+  REQUIRE(!ec);
+
+  const auto clean = [&]() {
+    clear_audit_env();
+    std::error_code remove_ec;
+    std::filesystem::remove_all(dir, remove_ec);
+  };
+  const auto finish = [&](const char* scenario, int rc) {
+    if (rc != 0) {
+      std::cerr << "audit env scenario failed: " << scenario << " rc=" << rc
+                << std::endl;
+      clean();
+      return 1;
+    }
+    return 0;
+  };
+
+  // 1. Full automatic configuration from environment variables.
+  clear_audit_env();
+  const std::string configured_log =
+      (std::filesystem::path(dir) / "configured.log").string();
+  const std::string configured_anchor =
+      (std::filesystem::path(dir) / "configured.anchor").string();
+  set_env("NIRQOBA_AUDIT_PATH", configured_log.c_str());
+  set_env("NIRQOBA_AUDIT_KEY", kOldKeyHex);
+  set_env("NIRQOBA_AUDIT_ANCHOR_PATH", configured_anchor.c_str());
+  set_env("NIRQOBA_AUDIT_ANCHOR_KEY", kAnchorKeyHex);
+  set_env("NIRQOBA_AUDIT_SYNC", "1");
+  set_env("NIRQOBA_AUDIT_REQUIRED", "1");
+  int rc = run_child(exe, "configured");
+  if (rc != 0) return finish("configured", rc);
+  std::string log = read_text(configured_log);
+  if (log.find("audit.init") == std::string::npos ||
+      log.find("\"detail\":1") == std::string::npos ||
+      log.find("app.auto") == std::string::npos ||
+      log.find("/secret/raw/path") != std::string::npos ||
+      log.find(kOldKeyHex) != std::string::npos ||
+      log.find(kAnchorKeyHex) != std::string::npos) {
+    clean();
+    return 1;
+  }
+  if (!std::filesystem::exists(configured_anchor)) {
+    clean();
+    return 1;
+  }
+
+  // 2. A path without a key fails closed and does not create a log.
+  clear_audit_env();
+  const std::string missing_log =
+      (std::filesystem::path(dir) / "missing.log").string();
+  set_env("NIRQOBA_AUDIT_PATH", missing_log.c_str());
+  rc = run_child(exe, "missing_key");
+  if (rc != 0) return finish("missing_key", rc);
+  if (std::filesystem::exists(missing_log)) {
+    clean();
+    return 1;
+  }
+
+  // 3. Invalid numeric environment values fail closed.
+  clear_audit_env();
+  const std::string invalid_sync_log =
+      (std::filesystem::path(dir) / "invalid_sync.log").string();
+  set_env("NIRQOBA_AUDIT_PATH", invalid_sync_log.c_str());
+  set_env("NIRQOBA_AUDIT_KEY", kOldKeyHex);
+  set_env("NIRQOBA_AUDIT_SYNC", "9");
+  rc = run_child(exe, "invalid_sync");
+  if (rc != 0) return finish("invalid_sync", rc);
+  if (std::filesystem::exists(invalid_sync_log)) {
+    clean();
+    return 1;
+  }
+
+  // 4. Malformed historical key lists fail closed.
+  clear_audit_env();
+  const std::string invalid_old_log =
+      (std::filesystem::path(dir) / "invalid_old.log").string();
+  set_env("NIRQOBA_AUDIT_PATH", invalid_old_log.c_str());
+  set_env("NIRQOBA_AUDIT_KEY", kOldKeyHex);
+  set_env("NIRQOBA_AUDIT_OLD_KEYS", "not-hex");
+  rc = run_child(exe, "invalid_old_key");
+  if (rc != 0) return finish("invalid_old_key", rc);
+  if (std::filesystem::exists(invalid_old_log)) {
+    clean();
+    return 1;
+  }
+
+  // 5. A restarted process with a rotated active key verifies prior history
+  //    using NIRQOBA_AUDIT_OLD_KEYS.
+  clear_audit_env();
+  const std::string history_log =
+      (std::filesystem::path(dir) / "history.log").string();
+  set_env("NIRQOBA_AUDIT_PATH", history_log.c_str());
+  set_env("NIRQOBA_AUDIT_KEY", kOldKeyHex);
+  rc = run_child(exe, "write_old");
+  if (rc != 0) return finish("write_old", rc);
+  clear_audit_env();
+  set_env("NIRQOBA_AUDIT_PATH", history_log.c_str());
+  set_env("NIRQOBA_AUDIT_KEY", kNewKeyHex);
+  set_env("NIRQOBA_AUDIT_OLD_KEYS", kOldKeyHex);
+  rc = run_child(exe, "read_old");
+  if (rc != 0) return finish("read_old", rc);
+  log = read_text(history_log);
+  if (log.find("app.old") == std::string::npos ||
+      log.find("app.new") == std::string::npos ||
+      log.find(kOldKeyHex) != std::string::npos ||
+      log.find(kNewKeyHex) != std::string::npos) {
+    clean();
+    return 1;
+  }
+
+  clean();
+  return 0;
+}
+
+int run_scenario(const std::string& scenario) {
+  if (scenario == "configured") return scenario_configured();
+  if (scenario == "missing_key") return scenario_missing_key();
+  if (scenario == "invalid_sync") return scenario_invalid_sync();
+  if (scenario == "invalid_old_key") return scenario_invalid_old_key();
+  if (scenario == "write_old") return scenario_write_old();
+  if (scenario == "read_old") return scenario_read_old();
+  return 3;
+}
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+  if (argc >= 3 && std::string(argv[1]) == "--scenario") {
+    return run_scenario(argv[2]);
+  }
+  std::cout << "[==========] Running audit env auto-configuration scenarios.\n";
+  const int rc = run_parent(executable_path());
+  if (rc == 0) {
+    std::cout << "[  PASSED  ] audit env scenarios.\n";
+  }
+  return rc;
+}
