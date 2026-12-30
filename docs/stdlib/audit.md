@@ -42,8 +42,23 @@ runtime source.
 | `secret` | `secret.secure_allocate`, `secret.secure_allocate_failure`, `secret.secure_duplicate`, `secret.secure_release`, `secret.secure_zero`, `secret.copy_rejected` | `secret.copy`, `secret.declassify`, `secret.access_denied` |
 | `crypto` | `crypto.key_generate`, `crypto.key_import`, `crypto.key_rotate`, `crypto.key_revoke`, `crypto.key_destroy`, `crypto.key_export_denied`, `crypto.aead_auth_failure`, `crypto.certificate_verify_failure`, `crypto.signature_verify_failure`, `crypto.csprng_failure`, `crypto.provider_failure` | `crypto.policy_violation` |
 | `compiler` | `compiler.provenance_recorded`, `compiler.attestation_verified`, `compiler.signature_verified`, `compiler.signature_verification_failure`, `compiler.lockfile_verified`, `compiler.lockfile_mismatch`, `compiler.rollback_rejected`, `compiler.artifact_verified`, `compiler.artifact_verification_failure`, `compiler.dependency_pin_failure`, `compiler.toolchain_identity_recorded` (emitted by the compiler via `nrq_audit_emit_compiler_event`, origin `compiler`) | `compiler.verification_failure`, `compiler.security_policy_violation`, `compiler.ffi_trust_failure`, `compiler.dependency_trust_failure` |
-| `runtime` | `audit.init`, `audit.recovery`, `audit.rotation`, `audit.checkpoint`, `audit.shutdown`, `runtime.init`, `runtime.nve_guard_rejected`, `runtime.nve_rejection`, `runtime.nve_enforcement_error`, `runtime.nve_resource_limit` | `audit.integrity_failure`, `audit.delivery_failure`, `audit.rollback_detected`, `audit.truncation_detected`, `runtime.shutdown`, `runtime.provider_failure`, `runtime.permission_failure` |
+| `runtime` | `audit.init`, `audit.recovery`, `audit.rotation`, `audit.checkpoint`, `audit.shutdown`, `runtime.init`, `runtime.nve_guard_rejected`, `runtime.nve_rejection`, `runtime.nve_enforcement_error`, `runtime.nve_resource_limit`, `runtime.isolation_policy_denied`, `runtime.isolation_launch`, `runtime.isolation_launch_failed`, `runtime.isolation_limit_exceeded`, `runtime.isolation_capability_revoked`, `runtime.isolation_cleanup` | `audit.integrity_failure`, `audit.delivery_failure`, `audit.rollback_detected`, `audit.truncation_detected`, `runtime.shutdown`, `runtime.provider_failure`, `runtime.permission_failure`, `runtime.isolation_terminated`, `runtime.isolation_verification_failure` |
 | `application` | events named `app.*` only | none beyond the `app.*` rule |
+
+The S7 execution-isolation events are emitted by the runtime process boundary
+through the same trusted runtime audit path when an audit sink is configured:
+`runtime.isolation_policy_denied` on policy validation/launch denial,
+`runtime.isolation_launch` on launch transition and successful launch,
+`runtime.isolation_launch_failed` on launch failure,
+`runtime.isolation_limit_exceeded` when a limit termination is classified
+(for example `wall_timeout`), `runtime.isolation_capability_revoked` when a
+capability revoke/expiry/release terminates the isolated tree, and
+`runtime.isolation_cleanup` on teardown. `runtime.isolation_terminated` and
+`runtime.isolation_verification_failure` are reserved catalog names without a
+current emitter. In required audit mode, a pre-launch or post-launch required
+isolation event delivery failure makes the isolated operation fail closed with
+`-NRQ_ISO_ERR_AUDIT`. Isolation audit records never include environment
+variable values or secrets.
 
 In particular, the compiler emits the S6 supply-chain `compiler.*` events
 through `nrq_audit_emit_compiler_event` when an audit sink is configured. That
