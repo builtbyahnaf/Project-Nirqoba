@@ -114,6 +114,33 @@ TEST(AuditComponentsTest, IsolationFailsClosedWhenRequiredAuditDeliveryFails) {
 }
 
 
+
+TEST(AuditComponentsTest, IsolationLaunchFailureEmitsLaunchFailedEvent) {
+#if defined(_WIN32)
+  ComponentAuditSink sink("isolation_launch_failed");
+  ASSERT_EQ(sink.configure(), NRQ_AUDIT_OK);
+  const std::string missing =
+      unique_component_dir("missing") + "\\does_not_exist.exe";
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_isolation_policy_create(&policy), int32_t{0});
+  void* command = nullptr;
+  ASSERT_EQ(nrq_process_command_create(missing.c_str(), &command),
+            int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_stdio(command, 1, 1), int32_t{0});
+  void* process = reinterpret_cast<void*>(1);
+  const int32_t status =
+      nrq_process_spawn_isolated(command, policy, &process);
+  ASSERT_TRUE(status > int32_t{0});
+  ASSERT_EQ(process, static_cast<void*>(nullptr));
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+
+  const std::string log = sink.read_log();
+  ASSERT_TRUE(log.find("runtime.isolation_launch_failed") !=
+              std::string::npos);
+#endif
+}
+
 TEST(AuditComponentsTest, IsolationLimitTerminationEmitsLimitAndCleanupEvents) {
 #if defined(_WIN32)
   ComponentAuditSink sink("isolation_limit");
