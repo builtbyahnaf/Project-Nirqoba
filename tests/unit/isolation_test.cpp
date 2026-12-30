@@ -558,6 +558,58 @@ TEST(IsolationTest, LaunchRootsRejectReparsePointComponents) {
 #endif
 }
 
+
+TEST(IsolationTest, BoundaryInfoRejectsOrdinaryProcesses) {
+#if defined(_WIN32)
+  void* command = create_shell("exit 0");
+  set_captured_stdio(command);
+  void* process = nullptr;
+  ASSERT_EQ(nrq_process_spawn(command, &process), int32_t{0});
+  ASSERT_NE(process, nullptr);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  NrqIsolationBoundaryInfo info{};
+  ASSERT_EQ(nrq_isolation_process_info(process, &info),
+            -NRQ_ISO_ERR_INVALID);
+  ASSERT_EQ(nrq_isolation_process_info(process, nullptr),
+            -NRQ_ISO_ERR_INVALID);
+  ASSERT_EQ(nrq_isolation_process_info(nullptr, &info),
+            -NRQ_ISO_ERR_INVALID);
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+#endif
+}
+
+TEST(IsolationTest, PolicyIsCopiedAtSpawnAndTreeTerminationIsReported) {
+#if defined(_WIN32)
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  void* command = create_shell("for /L %i in (1,0,2) do @rem");
+  set_captured_stdio(command);
+  void* process = spawn_isolated_or_fail(command, policy);
+  // Mutate and release the caller policy after launch. The running boundary
+  // must keep the copy taken at spawn time.
+  ASSERT_EQ(nrq_isolation_policy_set_limits(policy, 50, 0, 0, 1, 1024),
+            int32_t{0});
+  nrq_isolation_policy_free(policy);
+  int32_t timed_out = 0;
+  ASSERT_EQ(nrq_process_wait_timeout(process, 250, &timed_out),
+            int32_t{0});
+  ASSERT_EQ(timed_out, int32_t{1});
+  int32_t requested = 0;
+  ASSERT_EQ(nrq_process_terminate_tree(process, &requested), int32_t{0});
+  ASSERT_EQ(requested, int32_t{1});
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  const NrqIsolationBoundaryInfo info = query_info(process);
+  ASSERT_EQ(info.running, int32_t{0});
+  ASSERT_EQ(info.termination_reason, NRQ_ISO_REASON_TERMINATED);
+  ASSERT_EQ(info.wall_timeout_ms, static_cast<uint64_t>(0));
+  ASSERT_EQ(info.max_output_bytes,
+            static_cast<uint64_t>(16ull * 1024ull * 1024ull));
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+#endif
+}
+
 TEST(IsolationTest, NetworkDenyFailsClosedBeforeLaunch) {
 #if defined(_WIN32)
   void* policy = nullptr;
