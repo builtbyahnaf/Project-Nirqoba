@@ -11,7 +11,9 @@
 #include "nirqoba/SupplyChain/ArtifactManifest.h"
 #include "nirqoba/SupplyChain/Attestation.h"
 #include "nirqoba/SupplyChain/BuildProvenance.h"
+#include "nirqoba/SupplyChain/AuditEmitter.h"
 #include "nirqoba/SupplyChain/Digest.h"
+#include "nirqoba/SupplyChain/EvidenceIO.h"
 
 using namespace nirq::supplychain;
 
@@ -237,4 +239,271 @@ TEST(SupplyChainArtifactManifest, VerifiesPayloadAndRejectsEscapes) {
   ASSERT_TRUE(is_safe_relative_path("a/b.bin"));
   std::error_code ec;
   std::filesystem::remove_all(root, ec);
+}
+
+TEST(SupplyChainEvidenceIO, LoadsValidDocumentsAndRejectsUnsafeInput) {
+  const auto dir = unique_ev_dir("io");
+  std::string error;
+
+  // Policy document: canonical round-trip, missing path, directory, oversized
+  // document, tampered body and non-canonical line endings.
+  SupplyChainPolicy policy;
+  policy.require_provenance = true;
+  policy.require_attestation = true;
+  policy.require_signature = true;
+  policy.require_lockfile = true;
+  policy.require_audit = true;
+  policy.rollback_mode = "enforce";
+  policy.allowed_algorithms = {"hmac-sha256-v1"};
+  std::string policy_text;
+  ASSERT_TRUE(policy.to_text(policy_text, error));
+  ASSERT_TRUE(write_file_atomic(dir / "policy.txt", policy_text, error));
+  SupplyChainPolicy loaded_policy;
+  ASSERT_TRUE(load_policy_document(dir / "policy.txt", loaded_policy, error));
+  ASSERT_TRUE(loaded_policy.require_audit);
+  ASSERT_TRUE(loaded_policy.require_signature);
+  ASSERT_EQ(loaded_policy.rollback_mode, std::string("enforce"));
+
+  ASSERT_FALSE(load_policy_document(dir / "missing.txt", loaded_policy, error));
+  ASSERT_TRUE(error.find("not a plain regular file") != std::string::npos);
+  ASSERT_FALSE(load_policy_document(dir, loaded_policy, error));
+  ASSERT_TRUE(error.find("not a plain regular file") != std::string::npos);
+
+  const std::string oversized(kMaxRollbackDocumentBytes + 1, 'a');
+  ASSERT_TRUE(write_file_atomic(dir / "oversized.txt", oversized, error));
+  RollbackState oversized_state;
+  ASSERT_FALSE(
+      load_rollback_document(dir / "oversized.txt", oversized_state, error));
+  ASSERT_TRUE(error.find("length limit") != std::string::npos);
+
+  std::string tampered_policy = policy_text;
+  const std::size_t flag_pos = tampered_policy.find("require_signature=true");
+  ASSERT_TRUE(flag_pos != std::string::npos);
+  tampered_policy[flag_pos + 18] = 'X';
+  ASSERT_TRUE(write_file_atomic(dir / "tampered_policy.txt", tampered_policy,
+                                error));
+  ASSERT_FALSE(
+      load_policy_document(dir / "tampered_policy.txt", loaded_policy, error));
+  ASSERT_TRUE(error.find("invalid policy") != std::string::npos);
+  ASSERT_TRUE(error.find("require_signature=Xrue") == std::string::npos);
+
+  std::string crlf_policy;
+  for (const char ch : policy_text) {
+    if (ch == '\n') crlf_policy.push_back('\r');
+    crlf_policy.push_back(ch);
+  }
+  ASSERT_TRUE(write_file_atomic(dir / "crlf_policy.txt", crlf_policy, error));
+  ASSERT_FALSE(
+      load_policy_document(dir / "crlf_policy.txt", loaded_policy, error));
+
+  // HMAC key files: 16..64 bytes accepted; outside that range rejected without
+  // echoing key bytes.
+  std::vector<std::uint8_t> key = {
+      '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b',
+      'c', 'd', 'e', 'f', '0', '1', '2', '3', '4', '5', '6', '7',
+      '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
+  ASSERT_TRUE(write_file_atomic(dir / "key.bin",
+                                std::string(key.begin(), key.end()), error));
+  std::vector<std::uint8_t> loaded_key;
+  ASSERT_TRUE(load_hmac_key_document(dir / "key.bin", loaded_key, error));
+  ASSERT_TRUE(loaded_key == key);
+
+  for (const std::size_t size : {std::size_t{16}, std::size_t{64}}) {
+    const std::string valid_key = std::string(size, 'v');
+    ASSERT_TRUE(write_file_atomic(dir / "sized.key", valid_key, error));
+    ASSERT_TRUE(load_hmac_key_document(dir / "sized.key", loaded_key, error));
+    ASSERT_EQ(loaded_key.size(), size);
+  }
+  const std::string short_key = "shortkey-15byte";
+  ASSERT_EQ(short_key.size(), std::size_t{15});
+  ASSERT_TRUE(write_file_atomic(dir / "short.key", short_key, error));
+  ASSERT_FALSE(load_hmac_key_document(dir / "short.key", loaded_key, error));
+  ASSERT_TRUE(error.find("16..64 bytes") != std::string::npos);
+  ASSERT_TRUE(error.find(short_key) == std::string::npos);
+
+  const std::string long_key(65, 'k');
+  ASSERT_TRUE(write_file_atomic(dir / "long.key", long_key, error));
+  ASSERT_FALSE(load_hmac_key_document(dir / "long.key", loaded_key, error));
+  ASSERT_TRUE(error.find("length limit") != std::string::npos);
+  ASSERT_TRUE(error.find(long_key) == std::string::npos);
+  ASSERT_FALSE(load_hmac_key_document(dir / "missing.key", loaded_key, error));
+
+  // Trust store: HMAC key identifier only, no secret material.
+  TrustStore store;
+  store.keys.push_back({hmac_key_id(key), std::string(kHmacSha256V1), "active",
+                        {}});
+  std::string store_text;
+  ASSERT_TRUE(store.to_text(store_text, error));
+  ASSERT_TRUE(write_file_atomic(dir / "trust.txt", store_text, error));
+  TrustStore loaded_store;
+  ASSERT_TRUE(load_trust_store_document(dir / "trust.txt", loaded_store, error));
+  ASSERT_EQ(loaded_store.keys.size(), std::size_t{1});
+  ASSERT_TRUE(loaded_store.find(hmac_key_id(key)) != nullptr);
+  ASSERT_TRUE(loaded_store.find("hmac-0000000000000000") == nullptr);
+
+  TrustStore secret_store = store;
+  secret_store.keys[0].material = {1, 2, 3};
+  std::string secret_store_text;
+  ASSERT_FALSE(secret_store.to_text(secret_store_text, error));
+  ASSERT_TRUE(error.find("must not contain HMAC secret material") !=
+              std::string::npos);
+
+  // Signature envelope over a payload.
+  SignatureEnvelope envelope;
+  ASSERT_TRUE(sign_hmac_sha256(key, "payload bytes", envelope, error));
+  std::string envelope_text;
+  ASSERT_TRUE(envelope.to_text(envelope_text, error));
+  ASSERT_TRUE(
+      write_file_atomic(dir / "signature.txt", envelope_text, error));
+  SignatureEnvelope loaded_envelope;
+  ASSERT_TRUE(load_signature_document(dir / "signature.txt", loaded_envelope,
+                                      error));
+  ASSERT_EQ(loaded_envelope.key_id, envelope.key_id);
+  ASSERT_EQ(loaded_envelope.signature_hex, envelope.signature_hex);
+  std::string bad_envelope = envelope_text;
+  const std::size_t envelope_pos = bad_envelope.find("payload_sha256=");
+  ASSERT_TRUE(envelope_pos != std::string::npos);
+  bad_envelope[envelope_pos + 16] =
+      bad_envelope[envelope_pos + 16] == '0' ? '1' : '0';
+  ASSERT_TRUE(
+      write_file_atomic(dir / "bad_signature.txt", bad_envelope, error));
+  ASSERT_FALSE(load_signature_document(dir / "bad_signature.txt",
+                                       loaded_envelope, error));
+  ASSERT_TRUE(error.find("invalid signature") != std::string::npos);
+
+  // Provenance and attestation documents.
+  BuildProvenance provenance = sample_provenance();
+  std::string provenance_text;
+  ASSERT_TRUE(provenance.to_text(provenance_text, error));
+  ASSERT_TRUE(write_file_atomic(dir / "provenance.txt", provenance_text,
+                                error));
+  BuildProvenance loaded_provenance;
+  std::string loaded_raw;
+  ASSERT_TRUE(load_provenance_document(dir / "provenance.txt",
+                                       loaded_provenance, loaded_raw, error));
+  ASSERT_EQ(loaded_raw, provenance_text);
+  ASSERT_EQ(loaded_provenance.artifact_sha256, provenance.artifact_sha256);
+  std::string bad_provenance = provenance_text;
+  bad_provenance[bad_provenance.find("build_target=") + 13] = 'y';
+  ASSERT_TRUE(write_file_atomic(dir / "bad_provenance.txt", bad_provenance,
+                                error));
+  ASSERT_FALSE(load_provenance_document(dir / "bad_provenance.txt",
+                                        loaded_provenance, loaded_raw, error));
+  ASSERT_TRUE(error.find("invalid provenance") != std::string::npos);
+
+  FileDigest artifact;
+  ASSERT_TRUE(digest_bytes("MZ artifact bytes", artifact));
+  Attestation attestation;
+  ASSERT_TRUE(create_attestation(provenance, provenance_text, "app.exe",
+                                 artifact, attestation, error));
+  std::string attestation_text;
+  ASSERT_TRUE(attestation.to_text(attestation_text, error));
+  ASSERT_TRUE(write_file_atomic(dir / "attestation.txt", attestation_text,
+                                error));
+  Attestation loaded_attestation;
+  std::string loaded_attestation_raw;
+  ASSERT_TRUE(load_attestation_document(dir / "attestation.txt",
+                                        loaded_attestation,
+                                        loaded_attestation_raw, error));
+  ASSERT_EQ(loaded_attestation_raw, attestation_text);
+  ASSERT_TRUE(loaded_attestation_raw == attestation_text);
+  std::string bad_attestation = attestation_text;
+  const std::size_t att_pos = bad_attestation.find("artifact_name=");
+  ASSERT_TRUE(att_pos != std::string::npos);
+  bad_attestation[att_pos + 16] =
+      bad_attestation[att_pos + 16] == 'a' ? 'b' : 'a';
+  ASSERT_TRUE(write_file_atomic(dir / "bad_attestation.txt", bad_attestation,
+                                error));
+  ASSERT_FALSE(load_attestation_document(dir / "bad_attestation.txt",
+                                         loaded_attestation,
+                                         loaded_attestation_raw, error));
+
+  // Lockfile document.
+  Lockfile lock;
+  lock.root_name = "app";
+  lock.root_version = "1.0.0";
+  lock.root_tree_sha256 = nirq::nve::proof::sha256_hex("root-tree");
+  lock.dependencies.push_back(
+      {"dep", "0.2.0", nirq::nve::proof::sha256_hex("dep-tree")});
+  std::string lock_text;
+  ASSERT_TRUE(lock.to_text(lock_text, error));
+  ASSERT_TRUE(write_file_atomic(dir / "Nirqoba.lock", lock_text, error));
+  Lockfile loaded_lock;
+  ASSERT_TRUE(load_lockfile_document(dir / "Nirqoba.lock", loaded_lock, error));
+  ASSERT_EQ(loaded_lock.dependencies.size(), std::size_t{1});
+  ASSERT_EQ(loaded_lock.dependencies[0].version, std::string("0.2.0"));
+  std::string bad_lock = lock_text;
+  const std::size_t lock_pos = bad_lock.find("root_version=");
+  ASSERT_TRUE(lock_pos != std::string::npos);
+  bad_lock[lock_pos + 15] = '2';
+  ASSERT_TRUE(write_file_atomic(dir / "bad.lock", bad_lock, error));
+  ASSERT_FALSE(load_lockfile_document(dir / "bad.lock", loaded_lock, error));
+
+  // Authenticated rollback state.
+  RollbackState rollback;
+  rollback.product = "nirqoba";
+  rollback.version = "1.262-beta";
+  rollback.epoch = 1;
+  rollback.artifact_sha256 = artifact.sha256;
+  ASSERT_TRUE(sign_rollback_state(key, rollback, error));
+  std::string rollback_text;
+  ASSERT_TRUE(rollback.to_text(rollback_text, error));
+  ASSERT_TRUE(write_file_atomic(dir / "rollback.txt", rollback_text, error));
+  RollbackState loaded_rollback;
+  ASSERT_TRUE(load_rollback_document(dir / "rollback.txt", loaded_rollback,
+                                     error));
+  ASSERT_TRUE(verify_rollback_state(key, loaded_rollback, error));
+  std::string bad_rollback = rollback_text;
+  const std::size_t rb_pos = bad_rollback.find("epoch=1");
+  ASSERT_TRUE(rb_pos != std::string::npos);
+  bad_rollback[rb_pos + 6] = '2';
+  ASSERT_TRUE(write_file_atomic(dir / "bad_rollback.txt", bad_rollback, error));
+  ASSERT_FALSE(
+      load_rollback_document(dir / "bad_rollback.txt", loaded_rollback, error));
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST(SupplyChainAuditEmitter, EnforcesDeliveryRulesAndRejectsInvalidEvents) {
+  std::string error;
+  AuditOutcome recorded;
+  recorded.delivery = AuditDelivery::Recorded;
+  recorded.code = 0;
+  ASSERT_TRUE(audit_policy_satisfied(recorded, false,
+                                     "compiler.artifact_verified", error));
+  ASSERT_TRUE(audit_policy_satisfied(recorded, true,
+                                     "compiler.artifact_verified", error));
+
+  AuditOutcome unconfigured;
+  unconfigured.delivery = AuditDelivery::Unconfigured;
+  ASSERT_TRUE(audit_policy_satisfied(unconfigured, false,
+                                     "compiler.artifact_verified", error));
+  ASSERT_FALSE(audit_policy_satisfied(unconfigured, true,
+                                      "compiler.artifact_verified", error));
+  ASSERT_TRUE(error.find("requires audit delivery") != std::string::npos);
+  ASSERT_TRUE(error.find("compiler.artifact_verified") != std::string::npos);
+
+  AuditOutcome failed;
+  failed.delivery = AuditDelivery::Failed;
+  failed.code = -4;
+  ASSERT_FALSE(audit_policy_satisfied(failed, false,
+                                      "compiler.signature_verified", error));
+  ASSERT_TRUE(error.find("audit delivery failed") != std::string::npos);
+  ASSERT_TRUE(error.find("-4") != std::string::npos);
+  ASSERT_FALSE(audit_policy_satisfied(failed, true,
+                                      "compiler.signature_verified", error));
+
+  // Shape errors are rejected before any audit sink is consulted, so the
+  // emitter reports a failed delivery deterministically.
+  AuditOutcome invalid = emit_compiler_event(
+      "app.forbidden", "success", "reason", "verify", "artifact", "corr", 0);
+  ASSERT_TRUE(invalid.delivery == AuditDelivery::Failed);
+  ASSERT_TRUE(invalid.code < 0);
+  invalid = emit_compiler_event("compiler.artifact_verified", "bogus",
+                                "reason", "verify", "artifact", "corr", 0);
+  ASSERT_TRUE(invalid.delivery == AuditDelivery::Failed);
+  invalid = emit_compiler_event(nullptr, "success", "reason", "verify",
+                                "artifact", "corr", 0);
+  ASSERT_TRUE(invalid.delivery == AuditDelivery::Failed);
 }
