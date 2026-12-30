@@ -141,6 +141,9 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/glob_linux.cpp
     src/process_linux.cpp
     src/isolation_common.cpp
+    src/ipc_protocol.cpp
+    src/ipc_runtime.cpp
+    src/ipc_transport_linux.cpp
     src/dns_deadline.h
     src/dns_deadline.cpp
     src/net_linux.cpp
