@@ -94,7 +94,14 @@ bool hex_decode(const std::string& text, std::vector<uint8_t>& out) {
   for (std::size_t i = 0; i < text.size(); i += 2) {
     const int high = hex_value(text[i]);
     const int low = hex_value(text[i + 1]);
-    if (high < 0 || low < 0) return false;
+    if (high < 0 || low < 0) {
+      // Wipe any decoded prefix before returning; clearing a vector does not
+      // erase its capacity.
+      for (uint8_t& byte : out) byte = 0;
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+      out.clear();
+      return false;
+    }
     out.push_back(static_cast<uint8_t>((high << 4) | low));
   }
   return true;
@@ -1265,6 +1272,14 @@ void ensure_auto_config_locked(AuditState& st) {
   const char* anchor_path = std::getenv("NIRQOBA_AUDIT_ANCHOR_PATH");
   const char* anchor_key_text = std::getenv("NIRQOBA_AUDIT_ANCHOR_KEY");
   std::vector<uint8_t> anchor_key;
+  struct EnvKeyWipe {
+    std::vector<uint8_t>& record;
+    std::vector<uint8_t>& anchor;
+    ~EnvKeyWipe() {
+      secure_zero_bytes(record);
+      secure_zero_bytes(anchor);
+    }
+  } env_key_wipe{key, anchor_key};
   const bool has_anchor = anchor_path != nullptr && anchor_path[0] != '\0';
   if (has_anchor) {
     if (anchor_key_text == nullptr || anchor_key_text[0] == '\0' ||

@@ -380,8 +380,17 @@ int hex_nibble(char ch) {
   return -1;
 }
 
+void wipe_key_buffer(std::vector<uint8_t>& bytes) {
+  if (!bytes.empty()) {
+    volatile uint8_t* out = static_cast<volatile uint8_t*>(bytes.data());
+    for (std::size_t i = 0; i < bytes.size(); ++i) out[i] = 0;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+  }
+  bytes.clear();
+}
+
 bool decode_hex_key(const char* text, std::vector<uint8_t>& out) {
-  out.clear();
+  wipe_key_buffer(out);
   if (text == nullptr) return false;
   const std::size_t length = std::strlen(text);
   if (length < 32 || length > 128 || length % 2 != 0) return false;
@@ -390,21 +399,12 @@ bool decode_hex_key(const char* text, std::vector<uint8_t>& out) {
     const int high = hex_nibble(text[i]);
     const int low = hex_nibble(text[i + 1]);
     if (high < 0 || low < 0) {
-      out.clear();
+      wipe_key_buffer(out);
       return false;
     }
     out.push_back(static_cast<uint8_t>((high << 4) | low));
   }
   return true;
-}
-
-void wipe_key_buffer(std::vector<uint8_t>& bytes) {
-  if (!bytes.empty()) {
-    volatile uint8_t* out = static_cast<volatile uint8_t*>(bytes.data());
-    for (std::size_t i = 0; i < bytes.size(); ++i) out[i] = 0;
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-  }
-  bytes.clear();
 }
 
 int32_t create_handle(std::shared_ptr<Grant> grant, void** out_handle) {
@@ -1022,6 +1022,7 @@ int32_t nrq_cap_audit_configure(void* handle, const char* log_path,
   const bool has_anchor = anchor_path != nullptr && anchor_path[0] != '\0';
   if (has_anchor && !decode_hex_key(anchor_key_hex, anchor_key)) {
     wipe_key_buffer(record_key);
+    wipe_key_buffer(anchor_key);
     (void)emit_capability_event("capability.operation_failed", "failure",
                                 "audit_anchor_key_invalid",
                                 "audit.configure", log_path,

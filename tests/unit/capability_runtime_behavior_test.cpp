@@ -835,6 +835,13 @@ TEST(CapabilityRuntimeTest, AuditConfigureRejectsInvalidKeysAndRecordsFailure) {
                                     anchor.c_str(), "bogus-anchor", 0, 0,
                                     NRQ_AUDIT_SYNC_DURABLE, 0),
             int32_t{NRQ_AUDIT_ERR_INVALID});
+  // Rejected reconfiguration leaves the previously verified sink active.
+  ASSERT_EQ(nrq_audit_emit_application("app.after_failed_configure", "info",
+                                      "ok", "app.emit", "", "c"),
+            NRQ_AUDIT_OK);
+  NrqAuditVerification verification{};
+  ASSERT_EQ(nrq_audit_verify(&verification), NRQ_AUDIT_OK);
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
 
   void* reader = nullptr;
   ASSERT_EQ(nrq_cap_bind("audit.read", log.c_str(), -1, &reader), int32_t{0});
@@ -845,6 +852,7 @@ TEST(CapabilityRuntimeTest, AuditConfigureRejectsInvalidKeysAndRecordsFailure) {
   const std::string contents(static_cast<const char*>(raw), length);
   nrq_fs_free_bytes(raw);
   ASSERT_TRUE(contents.find("capability.operation_failed") != std::string::npos);
+  ASSERT_TRUE(contents.find("app.after_failed_configure") != std::string::npos);
   ASSERT_TRUE(contents.find("audit_key_invalid") != std::string::npos);
   ASSERT_TRUE(contents.find("audit_anchor_key_invalid") != std::string::npos);
   ASSERT_TRUE(contents.find(malformed) == std::string::npos);
