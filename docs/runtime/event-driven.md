@@ -16,7 +16,7 @@ examples under `examples/events_callbacks/` for complete programs.
 Native callbacks are **capture-free functions** (or capture-free closures that
 degrade to a C function pointer). A capturing closure is still rejected where
 a C function pointer or native callback is required. Captures belong to
-Nirqoba closure environments and are documented in [closure.md](closure.md).
+Nirqoba closure environments and are documented in [closure.md](../language/closure.md).
 
 `1.147-beta` adds explicit context and lifetime control for the runtime's
 future continuations and cancellation callbacks. A context is an opaque
@@ -173,14 +173,14 @@ Cancellation is distinct from success and failure in cancellation-aware waits:
 event waits return `CANCELLED = -2`, timer waits return `CANCELLED = 2`, and a
 cancelled token does not consume a pending event/timer notification. Cleanup
 is safe along every path: clearing or destroying a pending registration
-releases an owned context exactly once. See [concurrency.md](concurrency.md)
+releases an owned context exactly once. See [concurrency.md](../stdlib/concurrency.md)
 for the full token table and task cancellation (`task.cancel`, task scopes),
 which is a separate cooperative mechanism.
 
 ## 4. Task lifecycle and structured coordination
 
 Coroutine tasks remain coordinated by the existing structured concurrency
-surface (see [concurrency.md](concurrency.md)); `1.147-beta` adds examples and
+surface (see [concurrency.md](../stdlib/concurrency.md)); `1.147-beta` adds examples and
 fixtures that show how cancellation, joining and error propagation interact
 with events and timer waits:
 
@@ -360,6 +360,6 @@ Tests added for `1.147-beta`:
   over the builtin namespaces; existing `std_cancel_api`, `std_future_api`,
   `task_cancellation_basic` and `task_scope_failure_cancels_siblings` pass.
 
-See [VERSION_LOG_v2.md](VERSION_LOG_v2.md) for exact Windows x64 validation
+See [VERSION_LOG_v2.md](../releases/VERSION_LOG_v2.md) for exact Windows x64 validation
 results and [../TODO_FOR_LINUX.md](../TODO_FOR_LINUX.md) for deferred Linux
 work and limits.

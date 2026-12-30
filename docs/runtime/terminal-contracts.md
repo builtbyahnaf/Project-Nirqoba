@@ -87,7 +87,7 @@ status:
 
 NirqoTUI owns its terminal backend, input processing, output serialization,
 frame pacing, alternate-screen handling, and session management. See
-`docs/nirqotui-integration.md` for integration guidance and `TODO_FOR_LINUX.md`
+`docs/runtime/nirqotui-integration.md` for integration guidance and `TODO_FOR_LINUX.md`
 for the deferred POSIX backend requirements.
 
 ## 6. `1.167-beta` native input layer
@@ -105,7 +105,7 @@ stays with NirqoTUI.
   mouse and legacy X10 mouse (press, release, drag/motion, wheel, X1/X2 and
   modifiers). Unknown well-formed CSI, private-prefix CSI, OSC and DCS are
   ignored; malformed input increments `malformed_count()` without poisoning the
-  source. Details are in `docs/input.md`.
+  source. Details are in `docs/stdlib/input.md`.
 - **Console input** gains a native Windows source (`Source.open_console()`):
   `ReadConsoleInputW` records decode to the same typed events (key down/up,
   repeat count and flag, Unicode text, mouse, resize, focus), replacing the

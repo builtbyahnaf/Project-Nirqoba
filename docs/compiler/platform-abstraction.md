@@ -263,7 +263,7 @@ runnable examples.
 - [conditional-compilation.md](conditional-compilation.md) — `@cfg` syntax and semantics
 - [capability-model.md](capability-model.md) — catalog, defaults, overrides
 - [cross-compilation.md](cross-compilation.md) — what is and is not possible today
-- [docs/platform.md](../platform.md) — `platform` standard module
-- [docs/imports.md](../imports.md) — import resolution, visibility, cycles
-- [docs/portable-programming.md](../portable-programming.md) — practical guide
+- [docs/runtime/platform.md](../runtime/platform.md) — `platform` standard module
+- [docs/language/imports.md](../language/imports.md) — import resolution, visibility, cycles
+- [docs/runtime/portable-programming.md](../runtime/portable-programming.md) — practical guide
 - `examples/portable/` — complete multi-file demonstration

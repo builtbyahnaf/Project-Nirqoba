@@ -3,7 +3,7 @@
 **Status:** implemented and validated on Windows x64 in `1.025-beta` and
 completed and validated on Linux x86_64 in `1.071-beta`. Phase 17 adds runtime
 edge-case fixes plus Linux filtered/timeout and stress test tooling; the
-Linux validation record is in `docs/VERSION_LOG_v2.md`. Windows x64 was not
+Linux validation record is in `docs/releases/VERSION_LOG_v2.md`. Windows x64 was not
 revalidated for the `1.071-beta` label on this Linux host, so Windows-specific
 pass claims remain at the prior Windows validation. `1.147-beta` extends this
 surface with `event.*`/`timer.*` builtins and explicit callback contexts and
@@ -12,7 +12,7 @@ is an explicit unsupported stub, and Linux native validation is deferred in
 `TODO_FOR_LINUX.md`. macOS has no native backend and is not claimed. This
 document describes the runtime APIs, the language-level builtins, the
 guarantees the implementations actually provide, and the remaining limits. See
-[event-driven.md](event-driven.md) for the full event/callback/timer guide.
+[event-driven.md](../runtime/event-driven.md) for the full event/callback/timer guide.
 
 ## Overview
 
@@ -262,7 +262,7 @@ from the previous deadline in whole intervals (drift-aware), skip missed
 periods to the next future deadline and coalesce missed notifications into one
 pending signal. Cancel-aware timer waits poll cancellation in slices of at most
 10 ms. Destroy with an active or blocked waiter is fatal. Result codes, API
-tables and deadline rules are in [event-driven.md](event-driven.md). The Linux
+tables and deadline rules are in [event-driven.md](../runtime/event-driven.md). The Linux
 event backend returns `UNSUPPORTED`; timers are portable source but were not
 validated natively on Linux for `1.147-beta`.
 
@@ -503,7 +503,7 @@ mapping and mutex resources in that order; the OS reclaims skipped handles.
 - **Benchmark observations:** `benchmarks/concurrency/` provides a local-only
   loopback TCP and task benchmark runner (`run_benchmark.py`). Phase 17
   measured three runs on the 4-CPU native Linux host; medians with observed
-  ranges recorded in `docs/VERSION_LOG_v2.md`: `tcp_small_avg_us` `65.08`
+  ranges recorded in `docs/releases/VERSION_LOG_v2.md`: `tcp_small_avg_us` `65.08`
   (`51.188` to `74.662`), `tcp_bulk_mib_s` `291.822` (`245.068` to `325.945`),
   `tasks_per_s` `263643.554` (`161995.788` to `288766.965`), and
   `task_iterations_per_s` `263643553.915` (`161995788.11` to
@@ -561,7 +561,7 @@ mapping and mutex resources in that order; the OS reclaims skipped handles.
   `async_sync_cancel_rollback_complex_resource`,
   `async_sync_cancel_guard_before_handoff`), plus the `1.147-beta`
   `callback_*`, `event_*`, `timer_*` and `task_*` fixtures listed in
-  [event-driven.md](event-driven.md).
+  [event-driven.md](../runtime/event-driven.md).
 - Memory model: `tests/memory_model/concurrency_cleanup` leaves live thread,
   future, cancellation, sync and group handles for runtime shutdown.
 
@@ -585,4 +585,4 @@ mapping and mutex resources in that order; the OS reclaims skipped handles.
   --out PATH --timeout SECONDS` builds and runs `benchmarks/concurrency/main.nrqba`
   over a local ephemeral-port TCP echo server and task workload, validates the
   program metrics, and writes JSON results. Phase 17 medians and ranges are
-  recorded in `docs/VERSION_LOG_v2.md`; raw result files are not committed.
+  recorded in `docs/releases/VERSION_LOG_v2.md`; raw result files are not committed.

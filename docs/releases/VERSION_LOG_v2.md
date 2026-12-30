@@ -12,6 +12,33 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.262-beta
+
+### Summary of Changes (since `1.254-beta`)
+
+Release label `1.254-beta` -> `1.262-beta`. This milestone completes **NVE Phase S6: Supply Chain Trust & Compiler Audit Evidence**. The supply-chain metadata kernel adds canonical metadata and file digest primitives (`compiler/include/nirqoba/SupplyChain/Canonical.h`, `Digest.h`), build provenance and attestation documents (`BuildProvenance.h`, `Attestation.h`), signatures with trust store and policy (`Signature.h`, `Policy.h`), lockfile and project tree digest (`Lockfile.h`), authenticated rollback state (`RollbackState.h`), and artifact manifest verification (`ArtifactManifest.h`) behind `compiler/lib/SupplyChain/*.cpp`, with canonical parsing, integrity verification, and selective invalidation. S6 compiler audit events register compiler origin (`compiler.*`) in the audit event catalog and emit compiler-origin audit events through the capability-mediated audit API (`runtime/include/nirqoba/runtime/audit.h`, `runtime/src/audit_schema.cpp`, `runtime/src/audit_runtime.cpp`), with bounded evidence document loaders (`compiler/include/nirqoba/SupplyChain/EvidenceIO.h`, `compiler/lib/SupplyChain/EvidenceIO.cpp`) and a `require_audit` policy rule (`compiler/include/nirqoba/SupplyChain/Policy.h`, `compiler/lib/SupplyChain/Policy.cpp`). Project dependency metadata rejects unknown and duplicate dependency fields (`compiler/lib/Project/Manifest.cpp`). Supply-chain diagnostics add new diagnostic codes (`compiler/include/nirqoba/Diagnostics/Diagnostic.h`). NVE adds an incremental SHA-256 hasher for proof and certificate computation (`compiler/include/nirqoba/NVE/ProofCrypto.h`, `compiler/lib/NVE/ProofCrypto.cpp`). The driver captures resolved build inputs from the pipeline (`compiler/include/nirqoba/Driver/CompilationPipeline.h`, `compiler/lib/Driver/CompilationPipeline.cpp`). Windows x64 (`RelWithDebInfo`): S6 metadata kernel unit tests (canonical, evidence, lockfile, rollback, signature) and compiler-origin event emission tests passed.
+
+### Changes in the release
+
+- **Supply-chain metadata kernel (`compiler/include/nirqoba/SupplyChain/Canonical.h`, `compiler/include/nirqoba/SupplyChain/Digest.h`, `compiler/include/nirqoba/SupplyChain/BuildProvenance.h`, `compiler/include/nirqoba/SupplyChain/Attestation.h`, `compiler/include/nirqoba/SupplyChain/Signature.h`, `compiler/include/nirqoba/SupplyChain/Policy.h`, `compiler/include/nirqoba/SupplyChain/Lockfile.h`, `compiler/include/nirqoba/SupplyChain/RollbackState.h`, `compiler/include/nirqoba/SupplyChain/ArtifactManifest.h`, `compiler/include/nirqoba/SupplyChain/EvidenceIO.h`, `compiler/include/nirqoba/SupplyChain/AuditEmitter.h`, `compiler/lib/SupplyChain/Canonical.cpp`, `compiler/lib/SupplyChain/Digest.cpp`, `compiler/lib/SupplyChain/BuildProvenance.cpp`, `compiler/lib/SupplyChain/Attestation.cpp`, `compiler/lib/SupplyChain/Signature.cpp`, `compiler/lib/SupplyChain/Policy.cpp`, `compiler/lib/SupplyChain/Lockfile.cpp`, `compiler/lib/SupplyChain/RollbackState.cpp`, `compiler/lib/SupplyChain/ArtifactManifest.cpp`, `compiler/lib/SupplyChain/EvidenceIO.cpp`, `compiler/lib/SupplyChain/AuditEmitter.cpp`, `compiler/CMakeLists.txt`):** canonical metadata and file digest primitives, build provenance and attestation documents, signatures with trust store and policy, lockfile and project tree digest, authenticated rollback state, artifact manifest verification, bounded evidence document loaders, compiler audit event emitter, supply-chain metadata kernel library target.
+- **Compiler audit events (`runtime/include/nirqoba/runtime/audit.h`, `runtime/src/audit_schema.cpp`, `runtime/src/audit_schema.h`, `runtime/src/audit_runtime.cpp`):** compiler origin registration in the audit event catalog, compiler-origin audit event emission API, schema and runtime support for `compiler.*` event names.
+- **Project metadata (`compiler/lib/Project/Manifest.cpp`):** reject unknown and duplicate dependency fields in project manifests.
+- **NVE crypto (`compiler/include/nirqoba/NVE/ProofCrypto.h`, `compiler/lib/NVE/ProofCrypto.cpp`):** incremental SHA-256 hasher for proof and certificate computation.
+- **Driver (`compiler/include/nirqoba/Driver/CompilationPipeline.h`, `compiler/lib/Driver/CompilationPipeline.cpp`):** capture resolved build inputs from the pipeline.
+- **Diagnostics (`compiler/include/nirqoba/Diagnostics/Diagnostic.h`):** supply-chain diagnostic codes.
+- **Tests (`tests/unit/supply_chain_canonical_test.cpp`, `tests/unit/supply_chain_evidence_test.cpp`, `tests/unit/supply_chain_lockfile_test.cpp`, `tests/unit/supply_chain_rollback_test.cpp`, `tests/unit/supply_chain_signature_test.cpp`, `tests/unit/audit_runtime_test.cpp`, `tests/unit/audit_schema_test.cpp`, `tests/CMakeLists.txt`):** S6 metadata kernel unit tests (canonical, evidence, lockfile, rollback, signature), compiler-origin event emission and failure paths.
+- **Documentation and version (`docs/stdlib/audit.md`, `docs/releases/VERSION_LOG_v2.md`, `CMakeLists.txt`):** compiler event emission and catalog boundary documentation, release label `1.262-beta`.
+
+### Limits and non-claims
+
+- Supply-chain trust metadata verifies integrity and provenance of project inputs; it does not validate the correctness or security of external dependencies themselves. No universal supply-chain immunity is claimed.
+- Compiler audit events cover only instrumented compiler paths; uninstrumented code paths produce no audit events.
+- Incremental SHA-256 is a computation primitive, not a proof of content authenticity by itself.
+- Supply-chain diagnostics are reported by the compiler; they do not mediate FFI, native code, or external tool behavior.
+- Qualified on Windows x86_64 (`RelWithDebInfo`) only; Debug is unsupported by design.
+
+---
+
 ## Version 1.254-beta
 
 ### Summary of Changes (since `1.247-beta`)

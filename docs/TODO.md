@@ -3,7 +3,7 @@
 This file records capabilities that are intentionally not complete in the
 current checkout. It was originally created in V2 Micro-Phase 6 (`1.014-beta`)
 to record portability and validation gaps. Audited on 2026-12-25 against
-`docs/VERSION_LOG_v2.md` through `1.147-beta`: stale entries already implemented
+`docs/releases/VERSION_LOG_v2.md` through `1.147-beta`: stale entries already implemented
 or closed in earlier releases were removed, and only remaining limitations,
 deferred platform work and open capability gaps are retained.
 
@@ -22,7 +22,7 @@ deferred platform work and open capability gaps are retained.
 > sections.
 
 All follow-ups originally tracked here were closed in `1.1-stable` (see
-`docs/VERSION_LOG_v2.md`); only the documented residual limits remain:
+`docs/releases/VERSION_LOG_v2.md`); only the documented residual limits remain:
 
 - **TIR cleanup limits:** generic owning-element teardown for an `owned_array`
   stays with container `Drop`/`OwnedSlab<T>` (the automatic scan covers
@@ -123,7 +123,7 @@ Phase 17 validation), and the historical Windows-only Micro-Phase 6 checklist
 previously retained here is closed for Linux and removed.
 
 Native Linux validation for the newer `1.134-beta`, `1.138-beta` and `1.143-beta`
-milestones remains deferred and is tracked in `../TODO_FOR_LINUX.md`. macOS
+milestones remains deferred and is tracked in `TODO_FOR_LINUX.md`. macOS
 remains unimplemented: no Darwin runtime backend or validation exists, and
 macOS must not be reported as supported or passed until Darwin backends exist,
 compile and pass the reproducible test procedures.
@@ -157,12 +157,12 @@ accessors. Exact binary output including NUL is available through
 `Process.stdout_bytes()` / `Process.stderr_bytes()` after `Command.spawn()`, or
 incrementally and with bounded memory through `stdio_stream()` +
 `Process.read_stream_bytes()` / `StreamChunk`; `process.run()` still returns
-text fields only. Documented in `docs/io.md`; a future API addition could
+text fields only. Documented in `docs/stdlib/io.md`; a future API addition could
 expose owned byte lists in `Output` if callers need exact binary capture
 through the one-shot helper.
 ## Process I/O and child-process control (Micro-Phase 18) limitations
 
-**Status:** implemented and validated on Windows x64 (see `docs/io.md`). The
+**Status:** implemented and validated on Windows x64 (see `docs/stdlib/io.md`). The
 release adds `stdio_stream()` mode-3 spooled output with incremental binary-safe
 reads, `set_output_file`/`redirect_stdout`/`redirect_stderr` mode-4 direct file
 redirection, separate stdin locking so reaping/termination unblocks a blocked
@@ -192,12 +192,12 @@ workstream, and macOS remains unimplemented.
   handle closes; children that break away should not inherit capture pipes.
 - **Platform validation:** Windows x64 was the only backend validated in
   Micro-Phase 18. Linux POSIX backends were later built and validated in the
-  native Linux runs recorded in `docs/VERSION_LOG_v2.md`; macOS process I/O
+  native Linux runs recorded in `docs/releases/VERSION_LOG_v2.md`; macOS process I/O
   remains unimplemented.
 ## Altair integration
 
 **Status:** intentionally out of scope for this repository phase. The contract
-for a separate Altair task is documented in `docs/io.md` section 4; Altair was
+for a separate Altair task is documented in `docs/stdlib/io.md` section 4; Altair was
 not modified, no build graph or shell engine was added, and Phase 4 archive,
 compression, and import-resolution work was preserved. Micro-Phase 19
 (`1.078-beta`) added typed TOML configuration access and diagnostics,
@@ -217,13 +217,17 @@ or insufficient Nirqoba capability that constrains Altair, recorded with the
 observed reproduction, expected and actual behavior, impact, required fix,
 current mitigation, and acceptance criteria.
 
-- **Verified toolchain:** `Nirqoba version 1.1-stable` (LLVM/MLIR `23.1.4`,
-  variant target `x86_64-pc-windows-msvc`) on Windows x64.
+- **Original verified toolchain:** `Nirqoba version 1.1-stable` (LLVM/MLIR
+  `23.1.4`, variant target `x86_64-pc-windows-msvc`) on Windows x64.
+- **Update verification toolchain (2026-12-26):** `Nirqoba version 1.155-beta`
+  (LLVM/MLIR `23.1.4`, variant target `x86_64-pc-windows-msvc`) on Windows x64,
+  built from the current worktree. Each entry keeps its original `1.1-stable`
+  evidence; the **Update** lines record what changed and what remains blocked.
 - **Verified consumer:** Altair `0.1.39-rc` (`scripts/test.ps1`,
   `scripts/acceptance.ps1`, `scripts/package.ps1`, `scripts/test-install.ps1`,
   and `scripts/benchmark.ps1` executed against the installed toolchain).
 - **Related records:** Altair records its own consumer-side blockers in its
-  own `docs/TODO.md`; `../TODO_FOR_LINUX.md` records the Linux validation
+  own `docs/TODO.md`; `TODO_FOR_LINUX.md` records the Linux validation
   gaps. Entries below are the language/toolchain blockers that require
   Nirqoba changes, not Altair workarounds.
 
@@ -235,7 +239,13 @@ in a verified form and must not be claimed or silently substituted.
 
 ### 1. Library artifact emission and reusable compilation units
 
-- **Status:** BLOCKED: Awaiting Nirqoba implementation
+- **Status:** PARTIALLY IMPLEMENTED (2026-12-26): object emission verified;
+  static-library/archive and shared-library/DLL/import-library emission remain
+  BLOCKED: Awaiting Nirqoba implementation
+- **Update (2026-12-26):** `--emit=obj` emits an object file without linking
+  and is verified and documented in `docs/compiler/cli.md`. Archive/static-
+  library creation, DLL/import-library emission, and the documented library
+  linking contract are still absent, so library output kinds remain blocked.
 - **Capability name:** Separate compilation to object files and creation of
   static libraries, shared libraries/DLLs, and import libraries.
 - **Purpose:** Altair must support `output.kind = static-library` and
@@ -298,7 +308,16 @@ in a verified form and must not be claimed or silently substituted.
 
 ### 2. Library search-directory option in the compiler driver
 
-- **Status:** BLOCKED: Awaiting Nirqoba implementation
+- **Status:** IMPLEMENTED (2026-12-26): `--link-search-path` verified in the
+  Nirqoba compiler; Altair-side manifest adoption is separate Altair work
+- **Update (2026-12-26):** `--link-search-path <dir>` (repeatable, also
+  `--link-search-path=<dir>`) is implemented and documented in
+  `docs/compiler/cli.md`. A missing or non-directory path reports `NRQ5002`
+  (exit `2`); valid paths are forwarded as `/LIBPATH:<dir>` on Windows and
+  `-L<dir>` on POSIX. End-to-end verified by linking an MSVC static library
+  from a non-system directory; unit coverage is in `tests/unit/cli_test.cpp`.
+  Unresolved-library diagnostics still come from the platform linker rather
+  than a compiler-generated list of searched directories.
 - **Capability name:** A verified compiler flag for specifying library search
   directories (for example `--link-search-path <dir>`), or documented search
   behavior for `--link-lib`.
@@ -346,6 +365,11 @@ in a verified form and must not be claimed or silently substituted.
 
 - **Status:** BLOCKED: Awaiting Nirqoba implementation (for procedural build
   configuration)
+- **Update (2026-12-26):** No sandboxed evaluator, capability/effect policy,
+  filesystem/environment/process/network restriction model, or deterministic
+  script-evaluation contract was added. Process timeout and tree termination
+  (item 7) are verified building blocks, but the evaluator itself remains
+  absent and Altair remains declarative-only.
 - **Capability name:** A safe, sandboxed evaluator or capability-restricted
   execution facility suitable for evaluating untrusted build-manifest logic.
 - **Purpose:** Altair's `build.altair` is strictly declarative: it has no
@@ -402,7 +426,21 @@ in a verified form and must not be claimed or silently substituted.
 
 ### 4. `NRQ3037`: false non-exhaustive match and large-payload enum runtime crash
 
-- **Status:** BLOCKED: Awaiting Nirqoba fix
+- **Status:** FIXED IN NIRQOBA (2026-12-26): `NRQ3037` regression and
+  large-payload enum runtime probes verified; Altair-side workaround removal
+  and loader-test migration remain Altair work
+- **Update (2026-12-26):** Exhaustiveness checking now short-circuits on
+  all-wildcard coverage in `compiler/lib/Sema/TypeChecker.cpp`, so exhaustive
+  `Result<LoadedProject, ProjectLoadError>` and `Result<ProjectModel, int>`
+  matches compile while genuinely missing arms still report `NRQ3037` and
+  duplicate/unreachable arms report `NRQ3015`. A large-payload enum runtime
+  probe exits `0` and prints the expected values (`1`, `154`, `7`). A temporary
+  copy of Altair `src/` and `tests/` under `build/tmp-altair-check` with all
+  four `is Result.Ok`/`Result.Err` loader-test checks rewritten as direct
+  `match` passes `nirqoba check --warnings=all` (exit `0`, no diagnostics) and
+  `nirqoba run tests/loader_test.nrqba` (`PASS: loader_test`, exit `0`). The
+  real Altair repository was intentionally left untouched, so its workarounds
+  still need consumer-side migration.
 - **Capability name:** Correct exhaustiveness checking, matching, and value
   return for enums whose payloads own large nested aggregates.
 - **Observed reproduction and evidence:**
@@ -462,7 +500,14 @@ in a verified form and must not be claimed or silently substituted.
 
 ### 5. `NRQ3041`: generic template instantiation convergence limit
 
-- **Status:** BLOCKED: Awaiting Nirqoba fix
+- **Status:** PARTIALLY IMPROVED (2026-12-26): instantiation cap raised from
+  128 to 4096; recursive/unbounded generic convergence remains BLOCKED:
+  Awaiting Nirqoba implementation
+- **Update (2026-12-26):** `kMaxTemplateInstances` was raised to `4096` with
+  `kMaxTypeNesting = 32` and `kMaxSynchronousDepth = 32`. The recursive generic
+  regression fixture still fails with `NRQ3041` at 32 nesting levels, so
+  convergence is not solved; the full Altair analyzer graph was not
+  re-validated against this cap in this pass.
 - **Capability name:** Convergent generic template instantiation for
   standard-library collections of structs with owned fields across
   multi-module programs.
@@ -524,7 +569,25 @@ in a verified form and must not be claimed or silently substituted.
 
 ### 6. Compiler dependency information, machine-readable diagnostics, and target query
 
-- **Status:** BLOCKED: Awaiting Nirqoba implementation
+- **Status:** PARTIALLY IMPLEMENTED (2026-12-26): dep-info, JSON diagnostics,
+  and `nirqoba target` verified; a full structured query of supported
+  platforms/architectures and compiler option allowlist remains BLOCKED:
+  Awaiting Nirqoba implementation
+- **Update (2026-12-26):** `--dep-info <path>` writes the absolute, lexically
+  normalized, forward-slash, sorted/unique list of every file read by module
+  resolution (roots, transitive imports, stdlib, module paths) after module
+  resolution even when later diagnostics fail; write failure reports `NRQ5016`
+  (exit `1`). `--message-format=human|json` renders one JSON object per stderr
+  line with stable `severity`, `code`, `file`, `line`, `column`, `message`,
+  `help`, and `suggestion` fields, including driver-level errors.
+  `nirqoba target` reports target/host/os/arch/abi/endian/pointer-bits/vendor/
+  environment/target-is-host/cross-compiling/executable-linking/link-note/
+  capabilities. Documented in `docs/compiler/cli.md`, unit-covered in
+  `tests/unit/diagnostics_test.cpp` and `tests/unit/cli_test.cpp`, and verified
+  end-to-end (dep-info on a successful build and failed `check`, JSON `NRQ3011`
+  and `NRQ5002`, and unwritable dep-info `NRQ5016`). A structured query of
+  supported platforms/architectures/compiler option allowlist beyond the
+  current `nirqoba target` output remains absent.
 - **Capability name:** Compiler-emitted dependency information (dep-info /
   import list), machine-readable diagnostics, and a stable target/capability
   query API.
@@ -570,7 +633,19 @@ in a verified form and must not be claimed or silently substituted.
 
 ### 7. Process timeouts, process-tree termination, and cross-platform process guarantees
 
-- **Status:** BLOCKED: Awaiting Nirqoba implementation
+- **Status:** IMPLEMENTED IN `1.155-beta` (verified 2026-12-26 on Windows x64):
+  process timeout, tree termination, timed stdin writes, large concurrent
+  stdout/stderr handling, and handle cleanup are present and tested; Linux
+  paths were not re-run on Linux in this pass
+- **Update (2026-12-26):** `lib/std/process.nrqba` provides
+  `Process.wait_timeout`, `Process.terminate_tree`, `write_stdin_timeout`, and
+  `write_stdin_text_timeout`, with process-tree containment documented.
+  `ProcessRuntimeTest` passes 17/17 on Windows x64, including bounded wait
+  timeout, grandchild tree termination before reap, pipe healing after detached
+  grandchildren, timed stdin write/close, and large dual-stream I/O.
+  Integration fixtures `std_process_reliability` and
+  `std_process_altair_orchestration` pass. Altair-side build/tool timeout
+  adoption remains Altair work.
 - **Capability name:** Configurable process timeouts, explicit child process-tree
   termination, and documented cross-platform process semantics.
 - **Observed reproduction and evidence:**
@@ -614,7 +689,17 @@ in a verified form and must not be claimed or silently substituted.
 
 ### 8. Filesystem atomic replacement and advisory file locking
 
-- **Status:** BLOCKED: Awaiting Nirqoba implementation
+- **Status:** IMPLEMENTED (2026-12-26 on Windows x64): atomic replacement and
+  advisory file locks verified; Linux implementation added but not run on Linux
+- **Update (2026-12-26):** Runtime primitives `nrq_fs_write_atomic`,
+  `nrq_fs_file_lock`, `nrq_fs_file_try_lock`, and `nrq_fs_file_unlock` were
+  added (`runtime/include/nirqoba/runtime/fs_ops.h`, `runtime/src/fs.cpp`,
+  `runtime/src/fs_linux.cpp`, `runtime/src/win32_errors_linux.h`), with stdlib
+  `fs.write_atomic`, `fs.write_text_atomic`, `File.lock_shared`,
+  `File.lock_exclusive`, `File.try_lock`, `File.try_lock_shared`, and
+  `File.unlock` (`lib/std/fs.nrqba`). Unit tests `FsAtomicWriteTest` (2/2) and
+  `FsAdvisoryLockTest` (2/2) and integration fixture `std_fs_atomic_lock`
+  pass. Altair-side adoption of `write_atomic` and locks remains Altair work.
 - **Capability name:** Documented atomic file write/replace and advisory
   cross-process file locking.
 - **Observed reproduction and evidence:**
@@ -691,7 +776,7 @@ parser and document model were audited and reused, not rewritten.
   missing key reports the parent section's position.
 - TOML 1.1 extensions, streaming parsing, comment/whitespace preservation on
   serialize, and timezone conversion remain out of scope as documented in
-  `docs/serialization.md`.
+  `docs/stdlib/serialization.md`.
 - **Canonical module rename:** in Micro-Phase 20 `lib/std/toml.nrqba` was
   renamed to `lib/std/tomlsupport.nrqba` (`module tomlsupport;`). Nirqoba has no
   module re-export mechanism, so `import toml;` no longer exists; all in-repo
@@ -754,8 +839,8 @@ are implemented and validated on Windows x64 for `build`, `run`, `check` and
   `--warning-confirm=auto` prompts only when stdin is an interactive terminal;
   unattended pipelines should pass `--warning-confirm=never`. There is no
   per-warning acknowledgment cache.
-- **Code-range overlap:** warning codes `NRQ4001`â€“`NRQ4003` share the `NRQ4xxx`
-  range with the TIR/MLIR internal error codes (`NRQ4001`â€“`NRQ4008`). They are
+- **Code-range overlap:** warning codes `NRQ4001`–`NRQ4003` share the `NRQ4xxx`
+  range with the TIR/MLIR internal error codes (`NRQ4001`–`NRQ4008`). They are
   distinguished by severity (`warning[...]` vs `error[...]`) and by the warning
   catalog; internal errors are not filterable.
 - **Migration scope:** the 619 redundant qualifications removed from
@@ -795,7 +880,7 @@ The items below are not complete and must not be reported as supported.
   handle checks, wildcard-family validation and `UdpSocket` validation;
   OpenSSL initialization, error draining, partial-write and clean-close EOF
   handling, zero-length handle checks, allocation/registry failure detail, and
-  URL resolve character validation) are recorded in `docs/VERSION_LOG_v2.md`.
+  URL resolve character validation) are recorded in `docs/releases/VERSION_LOG_v2.md`.
   The non-networking Linux unit failures previously listed here were resolved
   by the Linux compatibility work in `1.061-beta`.
 - **macOS backend missing:** no Darwin implementation of the portable network
@@ -839,7 +924,7 @@ The items below are not complete and must not be reported as supported.
   `InvalidUrl(0)` rather than preserving the specific `url.UrlError`. Preserve
   detailed URL error codes in a future revision if callers need them.
 - **Altair:** not implemented. Only the reusable HTTP/streaming/TLS foundation
-  and integration contract in `docs/networking.md` are provided; registry,
+  and integration contract in `docs/stdlib/networking.md` are provided; registry,
   retries/resume, checksum/signature policy, concurrency and packaging remain
   future work.
 - **Security assurance:** tests cover controlled local servers and malformed
@@ -851,7 +936,7 @@ The items below are not complete and must not be reported as supported.
   this host (for example TCP large echo 685 vs 648 MiB/s across two
   `1.018-beta` runs, and an earlier idle-host run reported 1,045 MiB/s). Phase
   17 recorded three Linux runs on a 4-CPU native host; medians and ranges are
-  in `docs/VERSION_LOG_v2.md` and `docs/networking.md` (`tcp_large_mib_s` median
+  in `docs/releases/VERSION_LOG_v2.md` and `docs/stdlib/networking.md` (`tcp_large_mib_s` median
   `254.388`, range `222.519` to `274.725`; `http_requests_per_s` median
   `1095.902`, range `703.958` to `1404.139`). Use repeated runs or medians and
   validate on other platforms before quoting performance claims.
@@ -859,7 +944,7 @@ The items below are not complete and must not be reported as supported.
 
 **Status:** implemented in `1.025-beta` and validated on Windows x64 with
 focused unit, integration and memory-model suites plus the full Windows suite;
-see `docs/concurrency.md`. Phase 17 fixes negative timed waits, a cancelled
+see `docs/stdlib/concurrency.md`. Phase 17 fixes negative timed waits, a cancelled
 channel sender commit race, rendezvous capacity-0 behavior, atomic ordering
 validation, cancel/future/thread teardown edges, scheduler cancellation
 frame-drop and wait-any races, task timeout scope handling, and async sync
@@ -868,7 +953,7 @@ tooling plus `benchmarks/concurrency/`. Linux x86_64 is validated in
 `1.071-beta` on native Zorin OS 18.2 (4 CPUs, GCC 13.3.0, OpenSSL 3.0.13):
 unit `877/877`, full integration and memory-model `1,375/1,386` (`11`
 platform/Vulkan skips), repeated stress with zero failures/timeouts, and
-benchmarks; full details are in `docs/VERSION_LOG_v2.md`. Windows x64 was not
+benchmarks; full details are in `docs/releases/VERSION_LOG_v2.md`. Windows x64 was not
 revalidated for `1.071-beta` on this Linux host. macOS is unsupported.
 
 - **Linux validation and QEMU caveat:** Phase 17 validated Linux natively with
@@ -906,7 +991,7 @@ revalidated for `1.071-beta` on this Linux host. macOS is unsupported.
 - **Concurrency benchmark observations:** `benchmarks/concurrency/` provides
   a local-only loopback TCP and task benchmark runner. Phase 17 measured three
   Linux runs on the 4-CPU host; medians and ranges are in
-  `docs/VERSION_LOG_v2.md` and `docs/concurrency.md` (`tcp_small_avg_us` median
+  `docs/releases/VERSION_LOG_v2.md` and `docs/stdlib/concurrency.md` (`tcp_small_avg_us` median
   `65.08`, `tcp_bulk_mib_s` median `291.822`, `tasks_per_s` median
   `263643.554`). Results vary widely between runs and are local
   single-machine observations, not universal performance claims. Raw result
@@ -922,7 +1007,7 @@ revalidated for `1.071-beta` on this Linux host. macOS is unsupported.
 ## Source-aware readonly (Micro-Phase 10) limitations
 
 **Status:** implemented and validated on Windows x64 in `1.029-beta`; see
-`docs/readonly.md` and `benchmarks/readonly/`.
+`docs/language/readonly.md` and `benchmarks/readonly/`.
 
 - **Local plain-value scope only:** `readonly T&` and tracked working values
   are limited to mutable local plain value types (scalars, enums, fixed
@@ -960,7 +1045,7 @@ revalidated for `1.071-beta` on this Linux host. macOS is unsupported.
 ## Pattern matching and destructuring (Micro-Phase 11) limitations
 
 **Status:** implemented and validated on Windows x64 in `1.035-beta`; see
-`docs/patterns.md` and `benchmarks/patterns/`. Linux and concurrency work was
+`docs/language/patterns.md` and `benchmarks/patterns/`. Linux and concurrency work was
 not modified, no Linux validation is claimed, and macOS remains unsupported.
 
 - **Range bounds:** range patterns accept only integer or char constant
@@ -989,7 +1074,7 @@ not modified, no Linux validation is claimed, and macOS remains unsupported.
 ## Compile-time programming and evaluation (Micro-Phase 12) limitations
 
 **Status:** implemented and validated on Windows x64 in `1.039-beta`; see
-`docs/comptime.md` and `benchmarks/comptime/`. Linux and concurrency work was
+`docs/language/comptime.md` and `benchmarks/comptime/`. Linux and concurrency work was
 not modified, no Linux validation is claimed, and macOS remains unsupported.
 
 - **Restricted compile-time statements:** `comptime` functions support
@@ -1034,7 +1119,7 @@ not modified, no Linux validation is claimed, and macOS remains unsupported.
 ## Generic programming (Micro-Phase 13) limitations
 
 **Status:** implemented and validated on Windows x64 in `1.047-beta`; see
-`docs/generics.md`. Unit suite `846/846` passed and the full Windows integration
+`docs/language/generics.md`. Unit suite `846/846` passed and the full Windows integration
 and memory-model suite passed `1,338/1,340` (`0` failed, `2` pre-existing PGO
 skips). The `1.103-beta` extension adds associated types, interface composition,
 default interface methods and associated-type equality bounds; its focused
@@ -1085,7 +1170,7 @@ available, and Linux/concurrency work was left untouched.
 ## Advanced pattern matching (Micro-Phase 14) limitations
 
 **Status:** implemented and validated on Windows x64 in `1.051-beta`; see
-`docs/patterns.md`. Unit suite `851/851` passed and the full Windows integration
+`docs/language/patterns.md`. Unit suite `851/851` passed and the full Windows integration
 and memory-model suite passed `1,354/1,356` (`0` failed, `2` pre-existing PGO
 skips). Linux and macOS were not validated for this phase, and Linux/concurrency
 work was left untouched.
@@ -1128,7 +1213,7 @@ work was left untouched.
 ## Explicit error propagation (Micro-Phase 14) limitations
 
 **Status:** implemented and validated on Windows x64 in `1.055-beta`; see
-`docs/propagation.md`. Unit suite `853/853` passed and the full Windows
+`docs/language/propagation.md`. Unit suite `853/853` passed and the full Windows
 integration and memory-model suite passed `1,373/1,375` (`0` failed, `2`
 pre-existing PGO skips). Linux and macOS were not validated for this phase, and
 Linux/concurrency work was left untouched.
@@ -1161,7 +1246,7 @@ Linux/concurrency work was left untouched.
 ## Closures, captures and environment lifetimes (Micro-Phase 16) limitations
 
 **Status:** implemented and validated on Windows x64 in `1.064-beta`; see
-`docs/closure.md`. The full Windows fixture suite passed `1,382/1,384` (`0`
+`docs/language/closure.md`. The full Windows fixture suite passed `1,382/1,384` (`0`
 failed, `2` pre-existing PGO skips). Unit suite ran `857` tests with `856`
 passing; the remaining `ProcessRuntimeTest.RunsExecutableCapturesOutputAndWorkingDirectory`
 failure is an existing environment-specific cwd/`pwd` test unrelated to
@@ -1326,7 +1411,7 @@ specialization overrides and `ComputePipelineCache`, async/indirect compute
 dispatch with device-limit validation, instanced and indirect draws, 4-target
 MRT offscreen passes, D24S8 depth/stencil attachments and clears, per-target
 blend and stencil pipeline state, primitive restart, subresource/cubemap/array
-views, blit-based mipmap generation, `readback_image_mip`, 4Ã— MSAA color+depth
+views, blit-based mipmap generation, `readback_image_mip`, 4× MSAA color+depth
 with single-target resolve, extended transfer ops (fill/clear/copy/blit),
 per-frame-slot timestamp pairs and `read_timestamps`, optional debug labels
 (`VK_EXT_debug_utils`) and device memory statistics/budget
@@ -1369,7 +1454,7 @@ Remaining limitations and deferred work (not delivered, or not validated):
   beyond these remain unimplemented.
 - **Graphics pipeline validation depth:** `create_graphics_pipeline` still does
   not compare shader reflection metadata (bindings, push-constant size) against
-  the layout; `validate_shader_interface` is a CPU-side vertexâ†’fragment
+  the layout; `validate_shader_interface` is a CPU-side vertex→fragment
   interface check only. Compute pipeline creation does check reflected
   bindings against the descriptor layout.
 - **Compute scope:** `validate_compute_pipeline_shader` evaluates `LocalSize`
@@ -1494,7 +1579,7 @@ Limitations and deferred work:
 - **Validation scope:** the `1.134-beta` validation is a targeted platform
   run (platform unit tests, CLI tests, WORA/target-profile fixtures and
   cross-target IR/object/check fixtures on Windows x64), not a full-suite
-  rerun; see `docs/VERSION_LOG_v2.md` for exact numbers. The pre-existing
+  rerun; see `docs/releases/VERSION_LOG_v2.md` for exact numbers. The pre-existing
   uncommitted GPU documentation changes in the workspace were left
   untouched.
 
@@ -1555,7 +1640,7 @@ Implemented scope (Windows x64 validated):
 - Tests: extended `tests/unit/cfg_test.cpp`, new
   `tests/unit/cfg_semantics_test.cpp`, extended `tests/unit/cli_test.cpp`, and
   new positive/negative integration fixtures listed in
-  `docs/VERSION_LOG_v2.md`.
+  `docs/releases/VERSION_LOG_v2.md`.
 
 Missing capabilities and limitations:
 
@@ -1589,7 +1674,7 @@ Missing capabilities and limitations:
 - **Overlay selector limits:** directory selectors match OS, architecture,
   ABI and environment components only; vendor and pointer width require
   in-source `@cfg`. Selector matching folds property casing but overlay
-  lookup is not a cross-module interface signature check â€” a winning overlay
+  lookup is not a cross-module interface signature check — a winning overlay
   is type-checked normally through its import, so contract mismatches surface
   as ordinary type/member errors in consumers rather than an overlay-specific
   diagnostic.
@@ -1614,7 +1699,7 @@ Missing capabilities and limitations:
   duplicated; `Nirqoba-Graphics` remains a separate repository.
 - **Validation scope:** targeted unit and integration suites for `1.138-beta`
   on Windows x64 plus cross-target checks recorded in
-  `docs/VERSION_LOG_v2.md`; not a full-suite rerun. Any native Linux run must
+  `docs/releases/VERSION_LOG_v2.md`; not a full-suite rerun. Any native Linux run must
   use the checklist and future VM commands in `TODO_FOR_LINUX.md`.
 ## Legacy `1.1-stable` terminal layer gaps
 
@@ -1649,7 +1734,7 @@ capability remains unavailable by default.
 
 - **Unicode 15.1.0:** `lib/std/unicode.nrqba`, `runtime/src/unicode.cpp`,
   generated `runtime/src/unicode_tables.inc`; strict UTF-8/UTF-16,
-  surrogate pairs, UAX #29 extended grapheme clusters (GB3â€“GB13 incl. GB9c),
+  surrogate pairs, UAX #29 extended grapheme clusters (GB3–GB13 incl. GB9c),
   display width, safe slicing. Official `GraphemeBreakTest-15.1.0.txt` (1187
   test lines) passes in `UnicodeTest`.
 - **Windows FFI/ABI:** validated real calls to `ReadConsoleInputW`,
@@ -1670,33 +1755,33 @@ capability remains unavailable by default.
   audited and validated with native-handle leak checks; no competing memory
   model added.
 - **Examples:** ten minimal probes in `examples/nirqotui/` with matching
-  integration fixtures and guidance in `docs/nirqotui-integration.md`.
+  integration fixtures and guidance in `docs/runtime/nirqotui-integration.md`.
   NirqoTUI framework/rendering/event-loop/POSIX backend was not implemented;
   no Nirqoba-Graphics functionality was duplicated.
 
 ### Missing Nirqoba capabilities identified and recorded
 
-1. **C `union` type declarations** â€” required to model Win32 structures such
+1. **C `union` type declarations** — required to model Win32 structures such
    as `INPUT_RECORD` (all arms: key/window/mouse/focus/menu) and other C
    headers without manual offset mirroring. Current workaround: `@repr(C)`
    layout-compatible struct for the KEY_EVENT arm only; documented in
-   `docs/ffi-abi.md`. A real language union is future work.
-2. **C bitfields** â€” no bitfield declaration syntax; FFI code uses explicit
+   `docs/runtime/ffi-abi.md`. A real language union is future work.
+2. **C bitfields** — no bitfield declaration syntax; FFI code uses explicit
    integer fields and masks.
-3. **Pointer-to-integer / integer-to-pointer casts** â€” handles remain opaque
+3. **Pointer-to-integer / integer-to-pointer casts** — handles remain opaque
    `ptr void`/`ptr byte` handles and the timing wait API accepts `ptr void`.
    APIs that require integer handle values would need an explicit native
    helper or future cast support.
-4. **Mutable module-level state / callback context** â€” C callbacks are
+4. **Mutable module-level state / callback context** — C callbacks are
    capture-free function pointers; there is no mutable module-level global
    for callback state. The stateless `SetConsoleCtrlHandler` callback works;
    stateful session handlers must use OS-provided context slots or future
-   language/runtime support. Recorded in `docs/ffi-abi.md` and
-   `docs/cleanup.md`.
-5. **POSIX terminal backend and POSIX handle waiting** â€” intentionally
+   language/runtime support. Recorded in `docs/runtime/ffi-abi.md` and
+   `docs/runtime/cleanup.md`.
+5. **POSIX terminal backend and POSIX handle waiting** — intentionally
    deferred to `TODO_FOR_LINUX.md`; Linux terminal capability stays off by
    default and handle-wait Linux stubs return failure.
-6. **Unicode scope limits** â€” no normalization, case folding, bidi, line/word
+6. **Unicode scope limits** — no normalization, case folding, bidi, line/word
    segmentation, locale tailoring, or per-terminal ambiguous-width/font
    configuration; Unicode tables are fixed at 15.1.0 and require regeneration
    for newer releases.
@@ -1715,11 +1800,11 @@ capability remains unavailable by default.
   backward compatibility and is not a Unicode input path; legacy `Terminal`
   does not set output code page CP65001. NirqoTUI should use `ReadConsoleInputW`
   and `WriteConsoleW`/its own session handling; see
-  `docs/terminal-contracts.md`.
+  `docs/runtime/terminal-contracts.md`.
 
 ### Validation and deferred record
 
-- Windows x64 targeted validation recorded in `docs/VERSION_LOG_v2.md`
+- Windows x64 targeted validation recorded in `docs/releases/VERSION_LOG_v2.md`
   (`UnicodeTest 4/4`, `TimeWallClockTest 4/4`, `IoTest 7/7`, focused
   terminal/time/IO/FFI/platform fixtures, cleanup memory-model fixtures, and
   all ten probes).
@@ -1784,7 +1869,7 @@ Nirqoba-Graphics.
   examples under `examples/events_callbacks/`, positive/negative/shadow/
   regression/stress fixtures, unit suites `EventTest`/`TimerTest` plus
   extended `CancelTest`/`FutureTest`, and new/updated docs
-  (`docs/event-driven.md`, closure, FFI/ABI, concurrency, timing, cleanup,
+  (`docs/runtime/event-driven.md`, closure, FFI/ABI, concurrency, timing, cleanup,
   platform, portable programming, NirqoTUI guidance).
 
 ### Missing capabilities and open limits identified
@@ -1799,7 +1884,7 @@ Nirqoba-Graphics.
    Arbitrary raw Win32/FFI callbacks (for example `SetConsoleCtrlHandler`) still
    have no general context mechanism; OS-provided context slots remain the
    pattern. Capture-free native callbacks and no mutable module-level callback
-   globals remain language limits (see `docs/ffi-abi.md`).
+   globals remain language limits (see `docs/runtime/ffi-abi.md`).
 3. **Event wait-all cancellation:** `event.wait_all` has no cancellation-token
    parameter. Code needing cancellation must use a cancel-aware wait-any set or
    bounded wait-all slices and re-check the token. Wait arrays are capped at 64
@@ -1832,7 +1917,7 @@ Nirqoba-Graphics.
 
 ### Validation and deferred record
 
-- Windows x64 results are recorded in `docs/VERSION_LOG_v2.md` under
+- Windows x64 results are recorded in `docs/releases/VERSION_LOG_v2.md` under
   `Version 1.147-beta` (unit suites `EventTest` 14/14, `TimerTest` 11/11,
   `CancelTest` 23/23, `FutureTest` 24/24; targeted integration including the
   five negative compile diagnostics, shadowing regression, 100-round stress
@@ -1856,9 +1941,9 @@ as historical records and are not deleted.
 
 | Entry / area | Classification | Evidence or remaining action |
 |---|---|---|
-| GZIP same-path identity-check/open TOCTOU (existing destination) | **Fixed** | `gzip_compress_file_with_buffer` opens destination without `open_truncate`, compares the opened handles with `File.same_file` (`nrq_fs_file_same`), and only then calls `File.truncate(0)` (`nrq_fs_file_truncate`). Unit tests `HandleIdentityDetectsHardLinksAndDistinctFiles` / `HandleTruncateResizesAndPreservesOffset`, plus `std_fs_handle_identity_truncate` and `std_compression_gzip_truncate_existing`; see `docs/compression.md`. |
+| GZIP same-path identity-check/open TOCTOU (existing destination) | **Fixed** | `gzip_compress_file_with_buffer` opens destination without `open_truncate`, compares the opened handles with `File.same_file` (`nrq_fs_file_same`), and only then calls `File.truncate(0)` (`nrq_fs_file_truncate`). Unit tests `HandleIdentityDetectsHardLinksAndDistinctFiles` / `HandleTruncateResizesAndPreservesOffset`, plus `std_fs_handle_identity_truncate` and `std_compression_gzip_truncate_existing`; see `docs/stdlib/compression.md`. |
 | GZIP residual alias/missing-path behavior | **Accepted** | The lexical precheck still conservatively rejects ASCII case variants on case-sensitive filesystems; missing files still produce the normal open error; only Windows handle identity/truncation was run natively. No atomic compare-and-open primitive is claimed. |
-| JSON object index capacity after removals | **Fixed (large tables), Accepted (small-table floor)** | `index_rehash` moves only occupied slots and `index_shrink` rehashes tables above 1024 slots down to the larger of 1024 and the half-load power of two when live entries are at most `capacity / 64`. Tables at or below 1024 slots are deliberately retained. `std_json_index_invariants` removes 2490 of 2500 keys and checks order/lookups/serialization; see `docs/serialization.md`. |
+| JSON object index capacity after removals | **Fixed (large tables), Accepted (small-table floor)** | `index_rehash` moves only occupied slots and `index_shrink` rehashes tables above 1024 slots down to the larger of 1024 and the half-load power of two when live entries are at most `capacity / 64`. Tables at or below 1024 slots are deliberately retained. `std_json_index_invariants` removes 2490 of 2500 keys and checks order/lookups/serialization; see `docs/stdlib/serialization.md`. |
 | JSON `alloc_node` parallel-list append overhead | **Accepted** | No data-layout change was made; the node pool remains flat parallel lists. Paired `json_wide_parse_us` and small-parse medians were flat/slightly slower on this host, so no speedup or regression-independent win is claimed. |
 | JSON checked-serialization full validation pass | **Improved (clean parsed documents), Accepted (flagged documents)** | Parsed documents leave `may_be_unserializable` clear and `try_stringify` uses one strict encode/validate traversal (`write_node_strict`). Public builders/mutators set the conservative hint without scanning text; a flagged document validates first so a late invalid value fails before formatting the prefix. `std_json_serialization_checked` has `expect.json` and passes; the paired checked-serialization timings were flat/noisy, so no speedup claim is made. |
 | JSON escaped-string per-segment slice allocation | **Fixed** | New `string_builder.append_range` runtime builtin copies `(text, start, length)` directly into the builder; `append_escaped_valid` and parser plain segments use it. Fixture `string_builder_append_range`; paired `json_escaped_stringify_us` improved `10.8%` with `5/6` session wins. |
@@ -1866,18 +1951,18 @@ as historical records and are not deleted.
 | JSON mutation regression (`json_mutation_us`) | **Unresolved (observed tradeoff, follow-up)** | Paired median worsened `5.8%` with `1/6` wins. The 512-entry benchmark object stays at the 1024-slot floor (no shrink/regrow); added hint updates and the shrink check are not free. Revisit together with module-size/inlining tuning rather than adding per-element runtime guards. |
 | SHA partial-block and per-byte incremental copies | **Accepted** | No SHA implementation change in this milestone. Paired SHA-256/SHA-512 block and incremental timings were mixed/flat; no incremental or one-shot speedup is claimed. |
 | SHA-NI/hardware-accelerated hashing | **Deferred** | Existing runtime exposes no SHA-NI detection or crypto dispatch dependency; no hardware path was implemented or verified, so none is claimed. |
-| TIR cleanup limits (generic owning-element `owned_array` teardown; foreign-returned nested aggregates; borrowed/deferred temporary pointee lifetime) | **Accepted** | Re-audited in `docs/cleanup.md` Â§5a; no TIR cleanup change was made. Compiler-proven cleanup remains the rule; no expensive per-element runtime guard was added. Existing early-return, propagated-error, partial-init, reassignment, aliasing, ADT/attempt and owned-array overwrite fixtures are rerun as regression evidence. |
+| TIR cleanup limits (generic owning-element `owned_array` teardown; foreign-returned nested aggregates; borrowed/deferred temporary pointee lifetime) | **Accepted** | Re-audited in `docs/runtime/cleanup.md` §5a; no TIR cleanup change was made. Compiler-proven cleanup remains the rule; no expensive per-element runtime guard was added. Existing early-return, propagated-error, partial-init, reassignment, aliasing, ADT/attempt and owned-array overwrite fixtures are rerun as regression evidence. |
 | QA2-03 dynamic-index fixed-array element moves | **Unresolved** | Remains rejected rather than tracked; no compiler change or new closure is claimed. |
 | QA2-03 dynamic/owned array element teardown loops and ADT nested-drop guards | **Accepted** | Automatic teardown stays with container `Drop`/`OwnedSlab<T>` and proven ownership; no per-element runtime guard was added. |
 | QA2-03 `owned_array` element overwrite auto-destruction | **Accepted** | Existing explicit/`Drop` behavior retained; overwrite auto-destroy is not newly implemented or claimed closed. |
 | QA2-03 closure environment nested moves | **Unresolved** | Still only partly supported; no closure/TIR code changed in this milestone. |
 | SC-02 / SC-03 borrow-flow candidates | **Unresolved** | Still source-only candidates without a concrete failing regression fixture; no speculative compiler change was made. |
-| Archive rollback/restore, backup cleanup, duplicate detection, hard-link targets, concurrent modification | **Unresolved** | Audited against `docs/archive.md` and existing tests only; no archive runtime change or new deterministic failure-injection test was added in this milestone. Existing limits (rollback reports only `ERR_IO`, leftover `backup_<n>.tmp` possible, restore/backup races with destination writers, hard-link targets overwritten through the link, no process-kill/power-loss recovery, non-ASCII duplicates caught at exclusive-create recheck) remain documented above. Extract untrusted archives into a fresh destination with `overwrite=false`. |
+| Archive rollback/restore, backup cleanup, duplicate detection, hard-link targets, concurrent modification | **Unresolved** | Audited against `docs/stdlib/archive.md` and existing tests only; no archive runtime change or new deterministic failure-injection test was added in this milestone. Existing limits (rollback reports only `ERR_IO`, leftover `backup_<n>.tmp` possible, restore/backup races with destination writers, hard-link targets overwritten through the link, no process-kill/power-loss recovery, non-ASCII duplicates caught at exclusive-create recheck) remain documented above. Extract untrusted archives into a fresh destination with `overwrite=false`. |
 | Archive secure-open extraction cost | **Accepted** | Measured ~1.57x slower for ZIP/TAR and ~2.81x for directory ZIP as the retained security cost of pinned-handle validation; no optimization was attempted. |
 | Archive untrusted extraction security | **Accepted** | Secure-open path validation and destination-local rollback backups are unchanged; no regression was claimed. Deterministic failure-injection coverage remains part of the unresolved archive item above. |
 | F-09 DNS worker exhaustion by permanently stuck lookups | **Accepted** | Resolver cannot be cancelled; a stuck lookup can occupy one bounded worker after caller timeout. Windows worker-pool mirror remains unvalidated in this milestone; no DNS code was changed. |
 | Async-sync cancellation rollback for indirect resource acquisition | **Accepted** | Rollback covers only direct awaited `mutex.lock`/`semaphore.acquire`; aliases/call results are captured once, but indirect wrappers or arbitrary user code acquiring resources internally are not rolled back. No async/runtime change was made. |
-| Process cancellation integration, blocking stdin writes, child termination/reaping/shutdown, captured-pipe inheritance and reader-thread lifetime, timeout/cancellation races/leaks/deadlocks | **Accepted / Unresolved** | Audited from `docs/io.md`, `docs/TODO.md` and runtime source. No process code was changed and no new failure-injection or race test was added. Process operations remain synchronous with no process-level cancel token; `write_stdin` can block until close/terminate/reap; inherited capture-pipe handles keep reader threads alive after direct child exit; mode-1 capture remains capped at 16 MiB per stream; no child-process-tree timeout/kill guarantee is claimed (Altair item 7 remains blocked). |
+| Process cancellation integration, blocking stdin writes, child termination/reaping/shutdown, captured-pipe inheritance and reader-thread lifetime, timeout/cancellation races/leaks/deadlocks | **Accepted / Unresolved** | Audited from `docs/stdlib/io.md`, `docs/TODO.md` and runtime source. No process code was changed and no new failure-injection or race test was added. Process operations remain synchronous with no process-level cancel token; `write_stdin` can block until close/terminate/reap; inherited capture-pipe handles keep reader threads alive after direct child exit; mode-1 capture remains capped at 16 MiB per stream; no child-process-tree timeout/kill guarantee is claimed (Altair item 7 remains blocked). |
 | Process output text embedded NUL truncation | **Accepted** | Existing documented limit; exact binary capture uses `stdout_bytes`/`stderr_bytes` or mode-3 stream reads; no API change was made. |
 | Multi-thread allocator / fragmentation / peak-memory benchmark dimensions for HMMM/CDMM | **Deferred** | No new synthetic harness or allocator algorithm was added. HMMM/CDMM documentation uses the existing `benchmarks/phase5_arena/`, `benchmarks/aor/phase7/` and new paired stdlib results; no unsupported multithread-allocator claim is made. |
 | Windows installer executable rebuild | **Unresolved** | Packaging payload remains stale relative to source as recorded earlier; installer was not rebuilt in this milestone. |
@@ -1915,7 +2000,7 @@ as historical records and are not deleted.
 
 ### Validation and deferred record
 
-- Windows x64 validation counts are recorded in `docs/VERSION_LOG_v2.md` under
+- Windows x64 validation counts are recorded in `docs/releases/VERSION_LOG_v2.md` under
   `Version 1.151-beta` and in `benchmarks/stdlib_perf/README.md`.
 - Linux: the `1.151-beta` deferred checklist in `TODO_FOR_LINUX.md` lists the
   handle identity/truncate, `append_range`, JSON/compression and paired
@@ -1944,17 +2029,17 @@ as historical records and are not deleted.
 | JSON positional-access regression (`json_at_us`) | **Closed as a confirmed regression (no speedup claimed)** | Paired 6-session run against `fae67d81` (`1.151-beta`): median `0.0%` (`2/6` wins), previously `-13.6%` (`0/6`). `at`/`as_int` retain their original bodies; an exploratory inline-accessor variant was rejected after it worsened `json_array_at_us` to `-15.4%` (`0/6`). Raw result: `benchmarks/stdlib_perf/results-1.155-beta-windows-x64.json`. |
 | JSON mutation regression (`json_mutation_us`) | **Closed as a confirmed regression (no speedup claimed)** | Paired median `-3.2%` (`3/6` wins), previously `-5.8%` (`1/6`); below the 5%/3-of-6 regression threshold. Only the inline shrink precondition in `index_remove` remained after isolation; `json_mutation_us` itself is within noise, so this is maintenance rather than a claimed win. `INDEX_SHRINK_MIN_CAPACITY = 1024` floor retained. |
 | JSON array access (`json_array_at_us`) | **Kept flat; exploratory regression caught** | Final paired median `0.0%` (`2/6`); the rejected inline-accessor variant had regressed it `-15.4%` (`0/6`), so `at`/`as_int` were reverted. |
-| Archive extraction rollback failure injection, recovery and cleanup ordering | **Mitigated (cooperative journal + explicit recovery); residual limits accepted** | `lib/std/archive.nrqba` writes and flushes the complete plan to `<destination>/nrqba_archive_backup/journal.txt` before changing targets (`R`/`D`/`F` records, `K` size/CRC backup confirmation before truncating a target). A pending journal blocks new extraction with `ERR_RECOVERY_REQUIRED = 12`. `archive.recover_extraction(destination)` returns `RecoveryReport` and strictly validates canonical/duplicate/tab-shape records without touching targets on malformed input. Success removes the journal first (commit point); recovery deletes backups before the journal commit and tolerates a missing confirmed backup only when the target already matches the recorded size/CRC, making cleanup retry-safe. Fixtures: `std_archive_recovery` (72 checks + `archive_recovery_ok`), malformed/tampered journal cases, retry after backup removal, and all archive fixtures pass. Residual: cooperative recovery only (callers must quiesce concurrent writers; no process-kill/power-loss guarantee), journal is flushed but not atomically renamed and directory fsync is not used, a writer that tampers with journal and backups consistently can pass the CRC check, leftover reserved-directory files can prevent removal, cleanup failure after the journal commit reports `complete=false` with no retry journal, and success-cleanup backup failure may leave orphan backups without a journal. See `docs/archive.md`. |
+| Archive extraction rollback failure injection, recovery and cleanup ordering | **Mitigated (cooperative journal + explicit recovery); residual limits accepted** | `lib/std/archive.nrqba` writes and flushes the complete plan to `<destination>/nrqba_archive_backup/journal.txt` before changing targets (`R`/`D`/`F` records, `K` size/CRC backup confirmation before truncating a target). A pending journal blocks new extraction with `ERR_RECOVERY_REQUIRED = 12`. `archive.recover_extraction(destination)` returns `RecoveryReport` and strictly validates canonical/duplicate/tab-shape records without touching targets on malformed input. Success removes the journal first (commit point); recovery deletes backups before the journal commit and tolerates a missing confirmed backup only when the target already matches the recorded size/CRC, making cleanup retry-safe. Fixtures: `std_archive_recovery` (72 checks + `archive_recovery_ok`), malformed/tampered journal cases, retry after backup removal, and all archive fixtures pass. Residual: cooperative recovery only (callers must quiesce concurrent writers; no process-kill/power-loss guarantee), journal is flushed but not atomically renamed and directory fsync is not used, a writer that tampers with journal and backups consistently can pass the CRC check, leftover reserved-directory files can prevent removal, cleanup failure after the journal commit reports `complete=false` with no retry journal, and success-cleanup backup failure may leave orphan backups without a journal. See `docs/stdlib/archive.md`. |
 | Archive hard-link overwrite targets | **Fixed at preflight; post-preflight race accepted** | New runtime `nrq_fs_link_count` + std `fs.link_count`; archive refuses overwriting an existing target whose link count is greater than one with `ERR_UNSAFE_PATH` before output changes. Fixtures `std_archive_hardlink_overwrite` and `FsStreamRuntimeTest.HandleIdentityDetectsHardLinksAndDistinctFiles` pass. Residual: a hard link created after preflight by another actor is still a documented race. |
 | Archive duplicates, concurrent destination modification and secure-open cost | **Accepted** | Non-ASCII duplicate detection stays at the exclusive-create recheck; concurrent destination writers are outside the rollback guarantee; secure-open validation cost is retained unchanged. No new claims. |
-| Process cancellation-independent operations and `write_stdin` blocking | **Fixed / mitigated with explicit APIs** | Windows stdin is overlapped with stop/io events, so `write_stdin` can be interrupted by `close_stdin` or process teardown; new `write_stdin_timeout`/`write_stdin_text_timeout` return `StdinWrite {written, timed_out}` where `written` is a lower bound on timeout. Wait/reap/shutdown no longer hold the state lock; process handle stays open until free. Process-level cancellation tokens are still not integrated: callers use `wait_timeout` (`Ok(true)` exited/reaped, `Ok(false)` timeout) plus `terminate_tree`/`terminate`. Fixtures `std_process_reliability` and `ProcessRuntimeTest` (`17/17`) pass; see `docs/io.md`. |
+| Process cancellation-independent operations and `write_stdin` blocking | **Fixed / mitigated with explicit APIs** | Windows stdin is overlapped with stop/io events, so `write_stdin` can be interrupted by `close_stdin` or process teardown; new `write_stdin_timeout`/`write_stdin_text_timeout` return `StdinWrite {written, timed_out}` where `written` is a lower bound on timeout. Wait/reap/shutdown no longer hold the state lock; process handle stays open until free. Process-level cancellation tokens are still not integrated: callers use `wait_timeout` (`Ok(true)` exited/reaped, `Ok(false)` timeout) plus `terminate_tree`/`terminate`. Fixtures `std_process_reliability` and `ProcessRuntimeTest` (`17/17`) pass; see `docs/stdlib/io.md`. |
 | Process kill/wait/reap/shutdown races and child-tree containment | **Fixed on Windows; POSIX mirror unvalidated** | Each Windows child gets a Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`; children are created suspended, assigned to the job, then resumed. Reap/close terminates descendants before joining reader threads; reader joins are bounded and use `CancelSynchronousIo`; pipe-close is normalized to `ERROR_BROKEN_PIPE`. `terminate_tree` kills the tree on Windows; the POSIX source mirror delegates to direct-child termination only and was not compiled or tested on Linux. |
-| Captured-pipe inheritance, reader lifetime and mode-1 truncation | **Mitigated with explicit truncation reporting** | Mode-1 capture and mode-3 unread spool are capped at 16 MiB per stream. Mode-1 drains/discards beyond the cap and exposes `stream_truncated`/`stdout_truncated`/`stderr_truncated`; `run()` has no truncation flag yet. Captured handles are no longer inherited into unrelated children (per-child job + handle setup in the runtime); reader threads are bounded as above. See `docs/io.md`. |
+| Captured-pipe inheritance, reader lifetime and mode-1 truncation | **Mitigated with explicit truncation reporting** | Mode-1 capture and mode-3 unread spool are capped at 16 MiB per stream. Mode-1 drains/discards beyond the cap and exposes `stream_truncated`/`stdout_truncated`/`stderr_truncated`; `run()` has no truncation flag yet. Captured handles are no longer inherited into unrelated children (per-child job + handle setup in the runtime); reader threads are bounded as above. See `docs/stdlib/io.md`. |
 | Mode-3 unread spool failures | **Mitigated (explicit read error + debug fault hook)** | A spool write failure is surfaced as an error from `read_stream_bytes` rather than silent truncation. Debug-only `nrq_debug_process_set_fail_spool(mode)` supports failure-injection tests registered in `ProcessRuntimeTest`; the hook is test-only and not a production API. |
 | Process output embedded NUL truncation | **Accepted** | Existing documented limit retained; exact binary capture uses `stdout_bytes`/`stderr_bytes` or mode-3 stream reads. No API change. |
-| DNS worker exhaustion and Windows pool mirror | **Mitigated (bounded queue + explicit `Busy`)** | Resolver admission is bounded: four workers with `kMaxQueuedWideDnsRequests = 32` / `kMaxQueuedDnsRequests = 32`; queue saturation immediately returns `NRQ_NET_ERR_BUSY = 14` with detail `0`, surfaced as `NetError.Busy`/`TlsError.Busy`/`HttpError.Busy` (`error_name` `busy`). Debug `nrq_debug_dns_queue_capacity` and persistent debug hook support tests. `DeadlineLookupsCoverBlockedDnsResolution` and `DnsPoolBoundsQueueAndRecoversAfterSaturation` pass in `NetTest` (`12/12`); networking/TLS/HTTP fixtures pass. Residual: a permanently stuck in-flight lookup still occupies one of four workers (resolver is not cancellable); Linux resolver-pool source mirrors were not natively validated. See `docs/networking.md`. |
-| Async-sync cancellation rollback for indirect resource acquisition | **Accepted architectural limit (re-audited)** | Rollback covers only direct awaited `mutex.lock`/`semaphore.acquire`; one-argument resource expressions including aliases and call results are captured once before prepare. Arbitrary indirect wrappers/helper ownership cannot be inferred soundly, so no compiler/runtime change was made. Workaround documented in `docs/concurrency.md`: await directly in the task that will release the resource and unlock on every normal and error path. `async_sync_cancel_*` fixtures `3/3` pass. |
-| TIR cleanup limits (generic owning-element `owned_array` teardown; foreign-returned nested aggregates; borrowed/deferred temporary pointee lifetime) | **Accepted** | Re-audited in `docs/cleanup.md`; no TIR cleanup change. Generic owning-element teardown stays with container `Drop`/`OwnedSlab<T>` and compile-time ownership; no per-element runtime guards were added. Existing cleanup memory-model selection `28/28` passes as regression evidence only. |
+| DNS worker exhaustion and Windows pool mirror | **Mitigated (bounded queue + explicit `Busy`)** | Resolver admission is bounded: four workers with `kMaxQueuedWideDnsRequests = 32` / `kMaxQueuedDnsRequests = 32`; queue saturation immediately returns `NRQ_NET_ERR_BUSY = 14` with detail `0`, surfaced as `NetError.Busy`/`TlsError.Busy`/`HttpError.Busy` (`error_name` `busy`). Debug `nrq_debug_dns_queue_capacity` and persistent debug hook support tests. `DeadlineLookupsCoverBlockedDnsResolution` and `DnsPoolBoundsQueueAndRecoversAfterSaturation` pass in `NetTest` (`12/12`); networking/TLS/HTTP fixtures pass. Residual: a permanently stuck in-flight lookup still occupies one of four workers (resolver is not cancellable); Linux resolver-pool source mirrors were not natively validated. See `docs/stdlib/networking.md`. |
+| Async-sync cancellation rollback for indirect resource acquisition | **Accepted architectural limit (re-audited)** | Rollback covers only direct awaited `mutex.lock`/`semaphore.acquire`; one-argument resource expressions including aliases and call results are captured once before prepare. Arbitrary indirect wrappers/helper ownership cannot be inferred soundly, so no compiler/runtime change was made. Workaround documented in `docs/stdlib/concurrency.md`: await directly in the task that will release the resource and unlock on every normal and error path. `async_sync_cancel_*` fixtures `3/3` pass. |
+| TIR cleanup limits (generic owning-element `owned_array` teardown; foreign-returned nested aggregates; borrowed/deferred temporary pointee lifetime) | **Accepted** | Re-audited in `docs/runtime/cleanup.md`; no TIR cleanup change. Generic owning-element teardown stays with container `Drop`/`OwnedSlab<T>` and compile-time ownership; no per-element runtime guards were added. Existing cleanup memory-model selection `28/28` passes as regression evidence only. |
 | QA2-03 dynamic-index fixed-array element moves | **Unresolved** | Still rejected rather than tracked; no compiler change. |
 | QA2-03 dynamic/owned array element teardown loops and ADT nested-drop guards | **Accepted** | Automatic teardown stays with container `Drop` and proven ownership; no per-element runtime guard. |
 | QA2-03 `owned_array` element overwrite auto-destruction | **Accepted** | Existing explicit/`Drop` behavior retained. |
@@ -1998,15 +2083,15 @@ as historical records and are not deleted.
   truncating targets, blocks extraction while a journal is pending with
   `ERR_RECOVERY_REQUIRED`, exposes `archive.recover_extraction` and
   `RecoveryReport`, removes the success journal before backup cleanup, and
-  makes recovery backup cleanup retry-safe as described in `docs/archive.md`.
+  makes recovery backup cleanup retry-safe as described in `docs/stdlib/archive.md`.
 - **DNS admission control:** bounded waiting queue (32 wide/narrow requests)
   over four workers, immediate `NRQ_NET_ERR_BUSY = 14` detail `0` on
   saturation, `NetError.Busy`/`TlsError.Busy`/`HttpError.Busy` with
   `error_name` `busy`, debug queue-capacity query and persistent debug hook.
-- **Documentation and deferred records:** `docs/archive.md`, `docs/io.md`,
-  `docs/networking.md`, `docs/concurrency.md`, `docs/cleanup.md`,
+- **Documentation and deferred records:** `docs/stdlib/archive.md`, `docs/stdlib/io.md`,
+  `docs/stdlib/networking.md`, `docs/stdlib/concurrency.md`, `docs/runtime/cleanup.md`,
   `TODO_FOR_LINUX.md`, `benchmarks/stdlib_perf/README.md`,
-  `docs/VERSION_LOG_v2.md`, `README.md` and this section.
+  `docs/releases/VERSION_LOG_v2.md`, `README.md` and this section.
 
 ### Validation and deferred record
 
@@ -2027,7 +2112,7 @@ as historical records and are not deleted.
   `async_sync_cancel_*` fixtures.
 - **Windows x64 cleanup/archive/process/networking memory-model selection:**
   **28 selected, 28 passed, 0 failed, 0 skipped** (the fixture set described in
-  `docs/VERSION_LOG_v2.md` under `Version 1.155-beta`).
+  `docs/releases/VERSION_LOG_v2.md` under `Version 1.155-beta`).
 - **Paired stdlib benchmark:** baseline `fae67d81` (`1.151-beta`) vs this
   worktree, six timed sessions after one warmup, alternating order, same
   candidate compiler (`-O2`, `--warnings=none`) with differing module path;
@@ -2049,12 +2134,12 @@ as historical records and are not deleted.
 ## Standalone Nirqoba Graphics (`lib/nirqoba_graphics`) requirements
 
 - **Vulkan bindings: dynamic rendering — shared bindings addressed in
-  `1.175-beta`.** The standalone graphics library's `0.3.0-beta` milestone
-  records a missing shared-binding capability: `lib/vulkan` does not expose
-  `vkCmdBeginRendering`, `vkCmdEndRendering`, `VkRenderingInfo`, or
-  `VkRenderingAttachmentInfo` (and no dynamic-rendering feature/core-version
-  query). Render passes in that library therefore remain on
-  `VkRenderPass`/`VkFramebuffer` objects; expose the dynamic-rendering
+  `1.175-beta`.** The standalone graphics library's `0.3.0-beta` and
+  `0.4.0-beta` milestones record a missing shared-binding capability:
+  `lib/vulkan` does not expose `vkCmdBeginRendering`, `vkCmdEndRendering`,
+  `VkRenderingInfo`, or `VkRenderingAttachmentInfo` (and no dynamic-rendering
+  feature/core-version query). Render passes in that library therefore remain
+  on `VkRenderPass`/`VkFramebuffer` objects; expose the dynamic-rendering
   commands and structures here so the pass implementation can move to them
   without a public API change.
   **Addressed:** `lib/vulkan/types.nrqba` declares the five core
@@ -2072,6 +2157,26 @@ as historical records and are not deleted.
   caller-owned, and no dedicated feature/core-version query helper was added.
   The swapchain wrapper and render-pass convenience API are unchanged; the
   standalone Graphics pass implementation can now migrate separately.
+- **Vulkan bindings: swapchain wrapper.** `lib/vulkan/swapchain.nrqba` is
+  FIFO-only, calls `vkDeviceWaitIdle` on recreation, and offers no
+  present-mode, image-count, composite-alpha, usage, or `oldSwapchain`
+  selection. The raw `VkSwapchainCreateInfoKHR`/`VkPresentInfoKHR` structs
+  and swapchain PFNs are already exported, so the `0.4.0-beta` graphics
+  library owns its swapchain implementation; extend or retire the wrapper
+  so other consumers do not duplicate it.
+- **Win32 bindings: window management.** `lib/win32` covers class
+  registration, `CreateWindowExA`, `ShowWindow`, `DestroyWindow`, the
+  message pump, mouse state, and `win32_vulkan` surface creation, but not
+  DPI awareness/query (`SetProcessDpiAwarenessContext`, `GetDpiForWindow`,
+  `GetDpiForSystem`), geometry/title/state calls (`SetWindowPos`,
+  `GetWindowRect`, `SetWindowTextA`, `AdjustWindowRectEx`, `IsIconic`,
+  `IsWindowVisible`), the message constants needed for resize, focus,
+  visibility, DPI change, keyboard, right mouse, and mouse wheel events, or
+  a per-window `WndProc` user-data registry for multi-window applications.
+  The `0.4.0-beta` graphics library declares these imports inside its single
+  platform boundary (`internal/platform.nrqba`) so its backend-independent
+  `Window` API stays free of native types; expose them here so the boundary
+  can shrink to wrappers.
 
 ## Nirqoba Verified Execution (`1.159-beta`) limitations and deferred work
 
@@ -2100,6 +2205,7 @@ approximated):
 - **Platform validation:** native Linux validation for `1.159-beta` is deferred
   in `TODO_FOR_LINUX.md`; macOS and non-Windows-x64 targets remain unvalidated.
   Windows x64 is the validated target.
+
 ## Nirqoba Verified Execution (`1.163-beta`) contract and invariant limits
 
 `1.163-beta` completes NVE Phase 4 for the supported static subset:
@@ -2147,7 +2253,7 @@ approximated):
 ## Native input and I/O foundations (`1.167-beta`) status and limitations
 
 `1.167-beta` adds `lib/std/input.nrqba` and the runtime input ABI in
-`runtime/include/nirqoba/runtime/input.h` (see `docs/input.md`). Windows x64 is
+`runtime/include/nirqoba/runtime/input.h` (see `docs/stdlib/input.md`). Windows x64 is
 the validated target; the remaining limits are intentional or deferred:
 
 - **Platform validation:** native Linux build, unit, integration and benchmark

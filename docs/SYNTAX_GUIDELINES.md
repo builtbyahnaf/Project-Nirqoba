@@ -4,7 +4,7 @@
 > **Release:** `1.1-stable` (LLVM/MLIR 23.1.4)  
 > **Audience:** Human Developers & AI Coding Agents  
 > **Companion Drop-In File:** [docs/CODING_AGENTS.md](CODING_AGENTS.md) | **Implementation & Operations Companion (`1.1-stable`):** [docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md](NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)  
-> **Graphics References:** [docs/win32-api-reference.md](win32-api-reference.md) | [docs/vulkan-reference.md](vulkan-reference.md)  
+> **Graphics References:** [docs/reference/win32-api-reference.md](reference/win32-api-reference.md) | [docs/reference/vulkan-reference.md](reference/vulkan-reference.md)  
 > **Verification Status:** Every grammar rule, standard library signature, Win32 & Vulkan binding, diagnostic code, and reference program in this document is verified against the `1.1-stable` compiler on Windows x64 (`992/992` unit tests, `1,520/1,520` integration & memory-model fixtures, `0` failed, `0` skipped, `452` runtime-check parity checks) and natively on Linux x86_64 (Zorin OS 18.2, Linux `7.0.0-44-generic`, GCC `13.3.0`, LLVM/MLIR `23.1.4`: `1,010/1,010` unit tests, `1,504/1,520` integration & memory-model fixtures, `0` failed, `16` skipped — `15` `win32`-target fixtures and `1` Vulkan ICD fixture, skips not counted as passes — plus both PGO fixtures `2/2`). macOS is unsupported. Content added after `1.0-stable` is validated on both Windows x64 and Linux x86_64 unless a section states otherwise.
 
 ---
@@ -648,7 +648,7 @@ static_assert(TABLE[3] == 16, "fourth square");
 - Introspection builtins: `sizeof(T)`, `alignof(T)`, `type_name(T)`, `is_integer_type(T)`, `is_unsigned_type(T)`, `is_float_type(T)`, `is_bool_type(T)`, `is_pointer_type(T)`, `is_array_type(T)`, `is_struct_type(T)`, `is_enum_type(T)`. Unknown types and types without fixed layout (such as `void` or `array_view<T>` for `sizeof`/`alignof`) are rejected with focused diagnostics.
 - Evaluation is deterministic and bounded: 100,000 expressions, 200,000 steps, call depth 64 and 1,024 aggregate elements per evaluation. There is no host I/O, time, randomness, process, filesystem or network access at compile time.
 - `match` expressions and statements, `switch` statements, destructuring declarations and `is` tests are supported in compile-time evaluation over compile-time value types. `goto`, `defer`, `async`, `attempt`, method/indirect calls and generic `comptime` methods are not supported in compile-time evaluation yet. Generic `comptime` functions may declare type parameters and non-negative `int` value parameters interleaved as `<T, const N: int>`; explicit type arguments are written `identity<int>(9)`, asserted calls may infer type arguments (`identity(7)`), and calls to a template with value parameters must spell every generic argument (`add_n<4>(9)`). Internally `T[N]`/`int[N]` are substituted with the concrete length. Runtime `.length` on a folded string constant and `.length` on fixed-array fields are not folded at runtime use sites; assign a module-level `const int` when a folded length is needed.
-- See `docs/comptime.md` for the full language guide, ownership rules, diagnostics, fixtures, benchmark baseline and limitations.
+- See `docs/language/comptime.md` for the full language guide, ownership rules, diagnostics, fixtures, benchmark baseline and limitations.
 
 ---
 
@@ -659,7 +659,7 @@ This section embeds the complete V2 compile-time programming guide (introduced i
 
 **Status:** implemented and validated on Windows x64 in `1.039-beta` (V2
 Micro-Phase 12); generic `comptime` template support was extended and validated
-in `1.047-beta` (Micro-Phase 13; see `docs/generics.md`). No Linux-specific
+in `1.047-beta` (Micro-Phase 13; see `docs/language/generics.md`). No Linux-specific
 validation was performed for these phases; Linux and concurrency work was left
 untouched, and macOS remains unsupported.
 
@@ -777,7 +777,7 @@ const int E = first<int, 3>([4, 5, 6]); // symbolic array length substituted
 - Statement-level limitations still apply inside generic comptime bodies (no
   `goto`, `defer`, `async` or `attempt`). `match` expressions, `match`
   statements, `switch` statements, destructuring declarations and `is` tests
-  are supported (see `docs/patterns.md`). Methods cannot
+  are supported (see `docs/language/patterns.md`). Methods cannot
   declare compile-time value parameters yet.
 
 ##### Constants and Lazy Evaluation
@@ -1493,7 +1493,7 @@ let int score = match payload {
 };
 ```
 
-`if (value is Pattern)` supports ADT subjects with a top-level variant, literal, or binding pattern, including nested variant payloads. Bindings introduced by `is` are borrowed for the guarded block; they do not move or drop the subject. Destructuring declarations such as `let Point { x, y } = p;` and `let [head, .., tail] = arr;` require irrefutable patterns and reject resource-bearing aggregates, owned element types, and borrowed array views. See `docs/patterns.md` for the full ownership and diagnostic rules.
+`if (value is Pattern)` supports ADT subjects with a top-level variant, literal, or binding pattern, including nested variant payloads. Bindings introduced by `is` are borrowed for the guarded block; they do not move or drop the subject. Destructuring declarations such as `let Point { x, y } = p;` and `let [head, .., tail] = arr;` require irrefutable patterns and reject resource-bearing aggregates, owned element types, and borrowed array views. See `docs/language/patterns.md` for the full ownership and diagnostic rules.
 
 <a id="s6-5"></a>
 ### 6.5 `defer` Statements (LIFO Deterministic Cleanup)
@@ -2132,7 +2132,7 @@ int function handle(Message msg) {
 - `@` cannot bind a whole resource-owning aggregate while also destructuring its fields; bind the fields or the whole value instead.
 - `is` tests borrow nested bindings and never move or drop the subject. `let`/`var` destructuring is irrefutable and non-consuming, and rejects resource-bearing aggregates, owned element types, and borrowed array views.
 - Missing any variant without a wildcard `_` or complete coverage emits `NRQ3037`. Duplicate, unreachable, empty-range, non-bool guard, and malformed rest/struct patterns are rejected with focused diagnostics.
-- See `docs/patterns.md` for the full pattern language, ownership rules, lowering, diagnostics, fixtures, and benchmark baseline.
+- See `docs/language/patterns.md` for the full pattern language, ownership rules, lowering, diagnostics, fixtures, and benchmark baseline.
 
 ---
 
@@ -2577,7 +2577,7 @@ claimed.
 
 > **Navigation:** [Top](#nirqoba-syntax-guidelines--complete-language-reference) | [Prev: Part 11](#part-11) | [Next: Part 13: Error Handling](#part-13)
 >
-> See `docs/generics.md` for the complete generic programming guide, including value parameters, inference, overloads, impl selection, compile-time templates, ownership, fixtures and limitations.
+> See `docs/language/generics.md` for the complete generic programming guide, including value parameters, inference, overloads, impl selection, compile-time templates, ownership, fixtures and limitations.
 
 <a id="s12-1"></a>
 ### 12.1 Lazy Monomorphization & `where` Bounds
@@ -2766,7 +2766,7 @@ This guide covers generic functions, structs, enums, classes, interfaces and
 parameters, type inference, deterministic overload resolution, generic
 compile-time evaluation, cross-module behavior, ownership, diagnostics, tests
 and limitations. See `docs/SYNTAX_GUIDELINES.md` part 12 for the surrounding
-interface/`impl`/`Drop` syntax and `docs/comptime.md` for compile-time rules.
+interface/`impl`/`Drop` syntax and `docs/language/comptime.md` for compile-time rules.
 
 #### Syntax
 
@@ -3160,7 +3160,7 @@ option.Option<int> function required(option.Option<int> value) {
 }
 ```
 
-Postfix `?` remains fully supported with its existing rules: it accepts only a `Result` from a call or binding, requires the enclosing function to return a `Result` with the exact same error type, and performs no conversion or `Option` propagation. `value?` and `propagate value` share the same `Result` enum and cleanup path. Migrate `call()?` to `propagate call()` when an explicit spelling is preferred; add an `Into<TargetError>` impl when converting error types. The full design and migration rules are in `docs/propagation.md`.
+Postfix `?` remains fully supported with its existing rules: it accepts only a `Result` from a call or binding, requires the enclosing function to return a `Result` with the exact same error type, and performs no conversion or `Option` propagation. `value?` and `propagate value` share the same `Result` enum and cleanup path. Migrate `call()?` to `propagate call()` when an explicit spelling is preferred; add an `Into<TargetError>` impl when converting error types. The full design and migration rules are in `docs/language/propagation.md`.
 
 The postfix example below is unchanged:
 
@@ -4381,7 +4381,7 @@ int function main() {
 - **Unqualified imports (`import module;`):** Public exports of an imported module are visible unqualified in the importing module in addition to the existing `module.name` qualified access. Unqualified binding is compile-time only and emits direct references; no runtime module lookup is added. Locals/parameters shadow imported names, current-module declarations take priority over imports, and the resolution order is locals/parameters -> current module -> selective imports (`import module.item;`) -> whole-module imports (including aliased imports) -> root fallback. Struct field types resolve in their declaring module context.
 - **Selective imports (`import module.item;`):** Bring only the named public item(s) from a module into unqualified scope. Selective imports take priority over whole-module imports from other modules. Aliases remain supported and continue to bind the qualified `alias.name` form.
 - **Import ambiguity (`NRQ3042` / `kAmbiguousImport`):** If two or more imported modules expose the same unqualified public name at the same priority level, compilation fails with deterministic `NRQ3042`; the diagnostic lists the competing modules in sorted, deduplicated order. Resolve with a selective import, an alias, or qualified access.
-- **Diagnostics:** Missing module -> `NRQ3028`; Cyclic import -> `NRQ3029`; Private access -> `NRQ3030`; Duplicate module -> `NRQ3031`; Import conflict / duplicate alias -> `NRQ3032`; Ambiguous unqualified import -> `NRQ3042`. See `docs/imports.md` for the full resolution model.
+- **Diagnostics:** Missing module -> `NRQ3028`; Cyclic import -> `NRQ3029`; Private access -> `NRQ3030`; Duplicate module -> `NRQ3031`; Import conflict / duplicate alias -> `NRQ3032`; Ambiguous unqualified import -> `NRQ3042`. See `docs/language/imports.md` for the full resolution model.
 
 <a id="s17-2"></a>
 ### 17.2 Project Manifest (`Nirqoba.toml`)
@@ -4636,7 +4636,7 @@ those roots reports zero `NRQ4001` warnings. `path.join` remains qualified in
 the Altair loader examples because `string.join` is also imported and the bare
 `join` would be genuinely ambiguous.
 
-See [warnings.md](warnings.md) for warning levels, filtering flags and the
+See [warnings.md](stdlib/warnings.md) for warning levels, filtering flags and the
 interactive High-warning confirmation policy.
 
 #### Scope and Visibility
@@ -4736,7 +4736,7 @@ syntax; it makes existing module imports deterministic and diagnosable:
   the same deterministic result.
 
 Fixtures covering these rules are listed in
-`docs/serialization.md` section 6 and `tests/integration/projects/`; the
+`docs/stdlib/serialization.md` section 6 and `tests/integration/projects/`; the
 generated 34-file, 97-edge module-graph check and run are measured in
 `benchmarks/phase20_tooling/`.
 
@@ -5764,7 +5764,7 @@ C math library (`ucrt`/`libm`) bindings and 2D physics primitives:
 ### 19.14 `lib/std/io.nrqba`, `fs.nrqba`, `env`, `path`, `glob`, `process` — System Programming (`import fs;`)
 
 Windows system-programming foundation backed by UTF-16 Win32 runtime APIs; all public paths, environment values, argv, and captured output are UTF-8 and every fallible operation returns a Win32 error code in `Result<T, int>` (with structured `SpawnError` for `process.run`).
-- **`io`** (`lib/std/io.nrqba`): `write_stdout(string) -> bool` and `write_stderr(string) -> bool` write exact bytes directly to the current standard handle (unbuffered, no added newline, empty string succeeds as a no-op, returns false on failure without panicking), with per-stream serialization for concurrent calls. See [docs/io.md](io.md).
+- **`io`** (`lib/std/io.nrqba`): `write_stdout(string) -> bool` and `write_stderr(string) -> bool` write exact bytes directly to the current standard handle (unbuffered, no added newline, empty string succeeds as a no-op, returns false on failure without panicking), with per-stream serialization for concurrent calls. See [docs/stdlib/io.md](stdlib/io.md).
 
 - **`fs`** (`lib/std/fs.nrqba`): whole-file `read_bytes`, `write_bytes`, `read_text`, `write_text`, `append_text`, `append_bytes`; existence/type `exists`, `is_file`, `is_dir`, `file_size`, `file_type`; directories `create_dir`, `create_dir_all`, `remove_dir`, `remove_dir_all`, `list_dir`, `walk`; file ops `remove_file`, `rename`, `copy_file`, `move_file` with overwrite policies; metadata `FileMetadata`, `WalkEntry`, `metadata`, `modified_time_ms`, `set_readonly`, attribute/open/seek constants; temp helpers `temp_dir`, `create_temp_file`, `create_temp_dir`; `current_dir`, `error_message`; and streaming `fs.File` (`open`, `open_existing`, `read_chunk`, `write_bytes`, `write_text`, `flush`, `seek`, `tell`, `size`, `close`, `Drop`).
 - **`env`** (`lib/std/env.nrqba`): `Entry`, `args`, `exists`, `var` (missing = `Err(203)`), `set`, `remove`, `entries`, `exit`. Process-scoped mutation; child isolation through `process.Command`.
@@ -5772,7 +5772,7 @@ Windows system-programming foundation backed by UTF-16 Win32 runtime APIs; all p
 - **`glob`** (`lib/std/glob.nrqba`): `matches`, `glob`, `glob_excluding`, `glob_many` with `*`, `?`, whole-component `**`, exclusions, hidden policy, deterministic sorted duplicate-free results, Unicode-aware `?`, and one shared directory-listing cache per request.
 - **`process`** (`lib/std/process.nrqba`): `Command` (`new`, `arg`, `args`, `working_directory`, `inherit_environment`, `set_env`, `remove_env`, `set_stdio`, `set_output_file`, `redirect_stdout`, `redirect_stderr`, `spawn`, `run`, `Drop`), `Process` (`wait`, `is_running`, `exit_status`, `terminate`, `write_stdin`, `write_stdin_text`, `close_stdin`, `stdout_text`, `stderr_text`, `stdout_bytes`, `stderr_bytes`, `read_stream_bytes`, `read_stdout_bytes`, `read_stderr_bytes`, `close`, `Drop`), `Output` (`exit_code`, `stdout`, `stderr`), `SpawnError` (`ProgramNotFound`, `PermissionDenied`, `InvalidWorkingDirectory`, `IoError(int)`), free `process.run(borrow ptr Command)`, `ExitStatus`, `current_executable`, `error_message`, and stdio/stream constants (`stdio_inherit()`, `stdio_pipe()`, `stdio_null()`, `stdio_stream()` spooled mode 3, and output-file mode 4 via `set_output_file`/`redirect_stdout`/`redirect_stderr`). Launches directly through `CreateProcessW` without a shell; stdout/stderr pipes are drained by reader threads so concurrent large output does not deadlock. `run()`/`process.run()` set stdin to the null device and capture separate stdout/stderr text with structured startup errors; non-zero exit codes are successful `Ok(Output)` results.
 
-See [docs/system-programming.md](system-programming.md) and [docs/io.md](io.md) for complete signatures, parameters, error behavior, ownership rules, examples, Windows limitations, distribution root cause, Altair integration contract, and future cross-platform contracts.
+See [docs/runtime/system-programming.md](runtime/system-programming.md) and [docs/stdlib/io.md](stdlib/io.md) for complete signatures, parameters, error behavior, ownership rules, examples, Windows limitations, distribution root cause, Altair integration contract, and future cross-platform contracts.
 
 <a id="s19-15"></a>
 ### 19.15 `lib/win32/` Native Windows App & 2D Game Engine Foundation
@@ -5786,7 +5786,7 @@ Add `win32 = { path = "<path>/lib/win32" }` to `[dependencies]` in `Nirqoba.toml
 - `lib/win32/window.nrqba` (`import win32;`): `win32.window_proc` (handles `WM_DESTROY`, `WM_MOUSEMOVE`, `WM_LBUTTONDOWN`, `WM_LBUTTONUP`) and `win32.NativeWindow` (`create`, `is_valid`, `handle`, `show`, `destroy`, `request_close`, `poll_events`, `mouse_x`, `mouse_y`, `is_mouse_down`, `post_mouse_move`, `post_mouse_button`).
 - `lib/win32/vulkan.nrqba` (`import win32_vulkan;`): `VK_KHR_SURFACE_EXTENSION_NAME`, `VK_KHR_WIN32_SURFACE_EXTENSION_NAME`, `VK_KHR_SWAPCHAIN_EXTENSION_NAME`, `@repr(C)` `VkWin32SurfaceCreateInfoKHR` (40B), `PFN_vkCreateWin32SurfaceKHR`, `load_create_win32_surface`, `create_win32_surface_hwnd`, and `create_win32_surface`.
 
-See [docs/win32-game-engine.md](win32-game-engine.md) for 2D game loop walkthroughs and [docs/win32-api-reference.md](win32-api-reference.md) for full FFI & struct signatures.
+See [docs/reference/win32-game-engine.md](reference/win32-game-engine.md) for 2D game loop walkthroughs and [docs/reference/win32-api-reference.md](reference/win32-api-reference.md) for full FFI & struct signatures.
 
 <a id="s19-16"></a>
 ### 19.16 `lib/std/math3d.nrqba` (`import math3d;`)
@@ -5805,7 +5805,7 @@ Add `win32 = { path = "<path>/lib/win32" }` and `vulkan = { path = "<path>/lib/v
 - `lib/vulkan/swapchain.nrqba` (`import swapchain;`): `clamp_u32`, `choose_surface_format`, and `Swapchain` (`create`, `is_valid`, `handle`, `format`, `width`, `height`, `image_count`, `image_view`, `destroy`).
 - `lib/vulkan/pipeline.nrqba` (`import pipeline;`): `load_shader_module` (loads binary `.spv` files via `fs.read_bytes`), `create_color_render_pass`, `GraphicsPipeline` (64-byte vertex `Mat4` push constants + dynamic viewport/scissor), `create_framebuffers`, and `destroy_framebuffers`.
 
-See [docs/vulkan-reference.md](vulkan-reference.md) for the complete Vulkan 3D API reference, shader setup, and teardown order.
+See [docs/reference/vulkan-reference.md](reference/vulkan-reference.md) for the complete Vulkan 3D API reference, shader setup, and teardown order.
 
 ---
 
@@ -6543,7 +6543,7 @@ public struct Output {
   for example `2` (`ERROR_FILE_NOT_FOUND`), `3` (`ERROR_PATH_NOT_FOUND`), `267`
   (`ERROR_DIRECTORY`), `193` (`ERROR_BAD_EXE_FORMAT`), or `5`
   (`ERROR_ACCESS_DENIED`).
-- **`run()`**: One-shot execution with stdin set to the null device and stdout/stderr captured on separate in-memory pipes, overriding previous stdio choices and clearing output-file redirects on this builder. Waits for exit and returns `Ok(Output)` for any started process (including non-zero exit codes) or `Err(SpawnError)` for startup/pipe/wait failures. Arguments, working directory, and environment configuration are preserved. See `docs/io.md` for error classification, ownership, and NUL/UTF-8 output details.
+- **`run()`**: One-shot execution with stdin set to the null device and stdout/stderr captured on separate in-memory pipes, overriding previous stdio choices and clearing output-file redirects on this builder. Waits for exit and returns `Ok(Output)` for any started process (including non-zero exit codes) or `Err(SpawnError)` for startup/pipe/wait failures. Arguments, working directory, and environment configuration are preserved. See `docs/stdlib/io.md` for error classification, ownership, and NUL/UTF-8 output details.
 
 `process.run(&command)` is a free convenience function equivalent to
 `command.run()`. `SpawnError` classifies Win32 startup failures as
@@ -7394,7 +7394,7 @@ Micro-Phase 6 (`1.014-beta`) additions verified on Windows:
   codes, stdin-null behavior, invalid UTF-8 byte preservation, repeated runs,
   and deterministic cleanup.
 - Process-module distribution discrepancy fixed by regenerating the staged
-  package; see `docs/io.md` section 3 for root cause and verification.
+  package; see `docs/stdlib/io.md` section 3 for root cause and verification.
 
 Micro-Phase 18 (`1.075-beta`) additions verified on Windows:
 
@@ -8013,7 +8013,7 @@ The module was added in V2 Micro-Phase 4 (release `1.011-beta`).
 | GZIP (RFC 1952) | compression | Deterministic single member with a 10-byte header (`MTIME=0`, `OS=255`), raw DEFLATE payload, CRC-32 and ISIZE |
 
 GZIP is a container format. It is not encryption, authentication or a
-signature scheme. See `docs/archive.md` for how DEFLATE is used inside ZIP.
+signature scheme. See `docs/stdlib/archive.md` for how DEFLATE is used inside ZIP.
 
 #### Public API
 
@@ -10761,7 +10761,7 @@ Warning options are accepted by `build`, `run`, `check` and `test`; use
 `nirqoba help warnings` for the catalog, examples and prompt behavior. Warning
 codes are validated against the warning catalog and unknown codes are rejected
 as usage errors. Warnings are non-fatal and separate from errors (see
-[warnings.md](warnings.md)).
+[warnings.md](stdlib/warnings.md)).
 
 ##### PGO Runtime Discovery
 
@@ -10815,7 +10815,7 @@ Path imports support local aliases (`import "path/to/module" as alias;`) to disa
 
 ##### Standard Library Modules, Native Libraries & Built-ins
 
-Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`list`, `hashmap`, `set`, `text_map`, `io`, `process`, `env`, `file`, `fs`, `path`, `glob`, `hash`, `compression`, `archive`, `json`, `tomlsupport`, `text_codec`, `net`, `tls`, `url`, `http`, `font`, `image`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, and `memory.*` are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [system-programming.md](system-programming.md), [io.md](io.md), [serialization.md](serialization.md), [hashing.md](hashing.md), [compression.md](compression.md), [archive.md](archive.md), [networking.md](networking.md), [win32-api-reference.md](win32-api-reference.md), and [vulkan-reference.md](vulkan-reference.md) for the complete API references.
+Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`list`, `hashmap`, `set`, `text_map`, `io`, `process`, `env`, `file`, `fs`, `path`, `glob`, `hash`, `compression`, `archive`, `json`, `tomlsupport`, `text_codec`, `net`, `tls`, `url`, `http`, `font`, `image`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, and `memory.*` are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [system-programming.md](runtime/system-programming.md), [io.md](stdlib/io.md), [serialization.md](stdlib/serialization.md), [hashing.md](stdlib/hashing.md), [compression.md](stdlib/compression.md), [archive.md](stdlib/archive.md), [networking.md](stdlib/networking.md), [win32-api-reference.md](reference/win32-api-reference.md), and [vulkan-reference.md](reference/vulkan-reference.md) for the complete API references.
 
 ##### Exit Codes
 
@@ -10835,7 +10835,7 @@ Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and ar
 | `NRQ1xxx` | Lexer errors (empty source, invalid escapes, unterminated literals, integer overflow) |
 | `NRQ2xxx` | Parser errors (unexpected/missing tokens, unknown types, syntax errors) |
 | `NRQ3xxx` | Semantic, type, generic, trait, visibility, ownership, and borrow-checker errors |
-| `NRQ4xxx` | User-facing warnings (`NRQ4001`–`NRQ4003`, see [warnings.md](warnings.md)) and TIR verification / MLIR lowering internal/contract errors (error severity, `NRQ4001`–`NRQ4008`) |
+| `NRQ4xxx` | User-facing warnings (`NRQ4001`–`NRQ4003`, see [warnings.md](stdlib/warnings.md)) and TIR verification / MLIR lowering internal/contract errors (error severity, `NRQ4001`–`NRQ4008`) |
 | `NRQ5xxx` | Backend, optimization, PGO, target, object emission, linker, and artifact publication errors |
 
 Warning codes (`warning[NRQ4001]`, `warning[NRQ4002]`, `warning[NRQ4003]`) are
@@ -10913,7 +10913,7 @@ complete diagnostic code table and fix patterns.
 | `NRQ3044` | Sema | Closure capture depends on storage that dies with the defining scope and escapes through return, storage, assignment or a call boundary. | Keep the closure local, or capture owned values so the environment owns what it needs. |
 | `NRQ3045` | Sema | Checked AST nesting exceeds the semantic analysis recursion bound. | Split deeply nested statements or expressions into smaller functions or blocks. |
 | `NRQ3046` | TIR | Checked AST nesting exceeds the TIR lowering recursion bound. | Split deeply nested statements or expressions into smaller functions or blocks. |
-| `NRQ4001` (warning, High) | Sema | Redundant module qualification: `module.symbol` / `alias.symbol` names a public symbol already available unqualified through an imported module. | Remove the module prefix; use the replacement suggestion. Qualification stays warning-free when it disambiguates, reaches a non-exported symbol or is shadowed. See `docs/warnings.md`. |
+| `NRQ4001` (warning, High) | Sema | Redundant module qualification: `module.symbol` / `alias.symbol` names a public symbol already available unqualified through an imported module. | Remove the module prefix; use the replacement suggestion. Qualification stays warning-free when it disambiguates, reaches a non-exported symbol or is shadowed. See `docs/stdlib/warnings.md`. |
 | `NRQ4002` (warning, Medium) | Sema | Redundant module alias: `import foo as foo;` repeats the module's existing name. | Remove the `as <alias>` clause. |
 | `NRQ4003` (warning, Low) | Sema | Duplicate selective import (`import module.item;` written more than once). | Delete the repeated selective import. |
 | `NRQ4001–NRQ4008` (error) | TIR / MLIR | Internal TIR/MLIR verification or ownership/borrow/drop contract failure. | Inspect with `--emit=tir --debug` and report if triggered by valid code. |
@@ -10930,7 +10930,7 @@ Warnings use the same source snippets and caret underlines. Select warnings with
 `--warnings=<spec>`, `--warning-level=low|medium|high` or `--no-warnings`, and
 control the High-severity confirmation prompt with
 `--warning-confirm=auto|always|never` (see `nirqoba help warnings` and
-`docs/warnings.md`).
+`docs/stdlib/warnings.md`).
 
 <a id="s21-3"></a>
 ### 21.3 Compiler-Verified Anti-Pattern & Rejection Gallery
@@ -14787,7 +14787,7 @@ int function distance_squared(Point a, Point b) {
 
 // A parameter is assignable inside the body. Aggregate arguments are values, so
 // the callee fills its own copy and returns the result; the caller's array is
-// untouched (see docs/readiness.md).
+// untouched (see docs/releases/readiness.md).
 int function fill(int[3] buffer, int seed) {
     buffer[0] = seed;
     buffer[1] = seed + 1;

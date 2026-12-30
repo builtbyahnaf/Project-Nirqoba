@@ -114,7 +114,7 @@ Nested `@repr(C)` `Coord` and `SmallRect` structs produce the exact layout.
   release responsibility to the runtime via a capture-free `release(context)`
   callback that runs exactly once. These are Nirqoba runtime APIs, not a
   general solution for arbitrary C callbacks; see
-  [event-driven.md](event-driven.md) and [closure.md](closure.md).
+  [event-driven.md](event-driven.md) and [closure.md](../language/closure.md).
 
 ## 5. Native error propagation
 
@@ -126,7 +126,7 @@ There are two levels:
 2. **Runtime wrappers:** `time.wait_handle_ms/us/until` return `WAIT_OBJECT`
    (`0`), `WAIT_TIMEOUT` (`1`), `WAIT_ABANDONED` (`2`), `WAIT_ERROR` (`-1`) or
    `WAIT_INVALID` (`-2`). These codes are independent of `GetLastError` and are
-   documented in `docs/timing.md`.
+   documented in `docs/runtime/timing.md`.
 
 Native Win32 error codes remain raw `int`/`uint32` values; the runtime does not
 rewrite them to POSIX errno values. UTF-8/UTF-16 conversion errors from the
@@ -166,7 +166,7 @@ On Windows x64:
 The input runtime exposes a small C ABI in
 `runtime/include/nirqoba/runtime/input.h`; `lib/std/input.nrqba` binds it with
 `extern "C" __cdecl` and mirrors the event layout as `@repr(C) struct Event`.
-The API, event fields and error model are documented in `docs/input.md`.
+The API, event fields and error model are documented in `docs/stdlib/input.md`.
 
 - **Opaque handles:** `nrq_input_create(kind)` returns a generation token as
   `ptr void`. Callers never dereference it; stale, destroyed or unknown handles

@@ -2,7 +2,7 @@
 
 **Status:** implemented and validated on Windows x64 in `1.039-beta` (V2
 Micro-Phase 12); generic `comptime` template support was extended and validated
-in `1.047-beta` (Micro-Phase 13; see `docs/generics.md`). No Linux-specific
+in `1.047-beta` (Micro-Phase 13; see `docs/language/generics.md`). No Linux-specific
 validation was performed for these phases; Linux and concurrency work was left
 untouched, and macOS remains unsupported.
 
@@ -120,7 +120,7 @@ const int E = first<int, 3>([4, 5, 6]); // symbolic array length substituted
 - Statement-level limitations still apply inside generic comptime bodies (no
   `goto`, `defer`, `async` or `attempt`). `match` expressions, `match`
   statements, `switch` statements, destructuring declarations and `is` tests
-  are supported (see `docs/patterns.md`). Methods cannot
+  are supported (see `docs/language/patterns.md`). Methods cannot
   declare compile-time value parameters yet.
 
 ### Constants and Lazy Evaluation
@@ -233,7 +233,7 @@ not a compile-time boolean). For conditional declarations and imports, use
 `@cfg(...)` rather than runtime branches. See
 [compiler/target-model.md](compiler/target-model.md),
 [compiler/capability-model.md](compiler/capability-model.md),
-[platform.md](platform.md) and
+[platform.md](../runtime/platform.md) and
 [compiler/conditional-compilation.md](compiler/conditional-compilation.md).
 
 ## Compile-Time vs Runtime Separation

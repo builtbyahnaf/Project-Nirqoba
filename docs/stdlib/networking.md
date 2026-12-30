@@ -826,7 +826,7 @@ are:
   servers and must not run alongside them. Recorded baseline results in
   `results.json` remain the Windows observations. Phase 17 measured three
   Linux runs on the 4-CPU native host (medians with observed ranges, recorded
-  in `docs/VERSION_LOG_v2.md`): `tcp_small_avg_us` `91.602` (`63.592` to
+  in `docs/releases/VERSION_LOG_v2.md`): `tcp_small_avg_us` `91.602` (`63.592` to
   `100.972`), `tcp_large_mib_s` `254.388` (`222.519` to `274.725`),
   `tcp_streamed_mib_s` `304.298` (`270.106` to `359.163`), `udp_mib_s`
   `12.306` (`8.875` to `13.671`), `tls_handshake_avg_us` `4425.25` (`3994.0`

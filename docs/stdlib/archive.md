@@ -392,7 +392,7 @@ and the report counts only completed actions.
   separate check-then-open calls. This behaviour was validated on Windows x64
   only; other platforms treat `open_secure()` as a hint and were not built or
   tested for this release. Secure traversal costs measurable extraction time
-  (see `docs/VERSION_LOG_v2.md`).
+  (see `docs/releases/VERSION_LOG_v2.md`).
 - On case-insensitive filesystems, overwriting an existing target whose
   on-disk spelling differs from the archive name only by non-ASCII case is
   rejected conservatively with `ERR_EXISTS`, even for a single entry, because

@@ -631,7 +631,7 @@ helpers and added regression coverage:
 Native keyboard, mouse, terminal and window input lives in `import input;`
 (`lib/std/input.nrqba`, runtime `runtime/include/nirqoba/runtime/input.h`); it
 is separate from `import io;` and does not change the output paths above.
-`docs/input.md` is the full guide.
+`docs/stdlib/input.md` is the full guide.
 
 - `Source.open_console()` opens the process's **current standard input handle**
   as a Win32 console source (`ReadConsoleInputW` records decoded to typed

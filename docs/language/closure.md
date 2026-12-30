@@ -9,7 +9,7 @@ guarantees, lowering details, diagnostics, tests and limitations. The
 context and lifetime control for capture-free native callbacks registered with
 the runtime (`future.then_ctx`/`then_owned`,
 `cancel.on_cancel_ctx`/`on_cancel_owned`); see
-[event-driven.md](event-driven.md) for the full callback/event/timer guide.
+[event-driven.md](../runtime/event-driven.md) for the full callback/event/timer guide.
 
 ## Capture Modes
 

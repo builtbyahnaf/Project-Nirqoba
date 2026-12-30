@@ -719,7 +719,7 @@ are `ownership_dynamic_array_element_overwrite`,
 `ownership_dynamic_array_member_overwrite`. Known remaining leaks (a
 call-returned aggregate overwrite `*p = make_box(1)`, owned-pointer temporaries
 with managed fields, and direct `owned_array<string_owned>` element teardown)
-are recorded in `docs/KNOWN_DEFECTS.md`.
+are recorded in `docs/reference/KNOWN_DEFECTS.md`.
 
 ## The arc is closed
 

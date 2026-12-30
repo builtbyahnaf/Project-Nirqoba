@@ -5,7 +5,7 @@
 > earlier `0.670-beta` body. It is retained for audit history only. For the
 > current language surface and release status, see
 > [`NIRQOBA_DOCUMENTATION_FOR_AGENTS.md`](NIRQOBA_DOCUMENTATION_FOR_AGENTS.md)
-> and [`readiness.md`](readiness.md).
+> and [`readiness.md`](../releases/readiness.md).
 
 **Version audited:** `0.918-beta` (2026-12-01, §0). The body below is the
 `0.670-beta` measurement; §0a is the `0.761-beta` correction and §0b the
@@ -148,7 +148,7 @@ Ordered by how much they block ordinary programs, not by implementation cost.
 ### 0.6 Every existing hole to plug
 
 Grouped by area. Items 35–36 are tracked as open defects in
-`docs/KNOWN_DEFECTS.md`; the rest are source-visible limits or documented phase
+`docs/reference/KNOWN_DEFECTS.md`; the rest are source-visible limits or documented phase
 boundaries.
 
 **Language and grammar**
@@ -249,7 +249,7 @@ boundaries.
 **Memory and runtime**
 
 35. **KD-001: headerless mark-loss race** in full collections (open,
-    unmitigated). See `docs/KNOWN_DEFECTS.md`.
+    unmitigated). See `docs/reference/KNOWN_DEFECTS.md`.
 36. **KD-002: H0 TLAB performance inversion** and refill overhead (open,
     unmitigated).
 37. **`dynamic_array` cannot be embedded in an array or tuple** because element
@@ -890,7 +890,7 @@ owned array that both reach live count zero on the error path. `panic(message)` 
 `Into<T>` error conversion, while postfix `?` intentionally keeps its exact-type
 Result-only rule; there is still no implicit conversion and the standard library
 does not yet return `Result` from every operation that can fail. See
-`docs/propagation.md`.
+`docs/language/propagation.md`.
 
 **B2 — FFI cannot take a struct by value.** *The scalar half closed in
 `0.675-beta` (a declared function outranks a same-named math builtin, and a `string`

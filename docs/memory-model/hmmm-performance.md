@@ -132,7 +132,7 @@ program.
 - **Cleanup is lexical and path-sensitive.** Normal scope exit, early `return`,
   propagated `Result`/`Option` errors and partially initialized owned fields run
   cleanup. `Drop` and `defer` use the same ownership state; see
-  [../cleanup.md](../cleanup.md).
+  [../cleanup.md](../runtime/cleanup.md).
 - **Collector storage is opt-in.** It is non-moving, precise, generational and
   incremental; automatic collection starts disabled. Its adaptive object
   representation belongs to collector pages, so a collector object can be `H0`,
@@ -270,7 +270,7 @@ The following are intentionally not claimed closed by `1.151-beta`:
 - [../memory/management.md](../memory/management.md) — owned/manual/GC memory.
 - [../memory/ownership-representation.md](../memory/ownership-representation.md)
   — TIR ownership representation.
-- [../cleanup.md](../cleanup.md) — cleanup guarantees and limits.
+- [../cleanup.md](../runtime/cleanup.md) — cleanup guarantees and limits.
 - `benchmarks/phase5_arena/`, `benchmarks/aor/phase7/`,
   `benchmarks/stdlib_perf/`, `benchmarks/nve/results-memory-1.189-beta.json` —
   recorded evidence.

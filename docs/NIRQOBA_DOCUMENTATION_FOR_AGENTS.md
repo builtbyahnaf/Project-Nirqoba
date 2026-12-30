@@ -10,7 +10,7 @@
 
 > This file is deliberately broader than the syntax guide. It documents the compiler, runtime, memory model, standard library, platform packages, diagnostics, tests, release process, and the practical workflows an agent needs to change Nirqoba without breaking its invariants. Syntax is referenced through `docs/SYNTAX_GUIDELINES.md` rather than duplicated here.
 
-> **Release boundary:** the body chapters below are taken from the `1.0-stable` source snapshot named above unless the current-state chapters, the updated appendices or the glossary say otherwise. The `1.1-stable` release consolidates the audited `1.0-stable` language, runtime and toolchain with the V2 work and the stabilization milestones; `docs/SYNTAX_GUIDELINES.md` carries the complete current language and standard-library reference, and `docs/readiness.md` plus the live source are authoritative for current state.
+> **Release boundary:** the body chapters below are taken from the `1.0-stable` source snapshot named above unless the current-state chapters, the updated appendices or the glossary say otherwise. The `1.1-stable` release consolidates the audited `1.0-stable` language, runtime and toolchain with the V2 work and the stabilization milestones; `docs/SYNTAX_GUIDELINES.md` carries the complete current language and standard-library reference, and `docs/releases/readiness.md` plus the live source are authoritative for current state.
 
 ### Contents
 
@@ -118,14 +118,14 @@ When this document and a source file disagree, the source file wins. When this d
 | Add or fix a runtime entry point | Runtime C API appendix | `runtime/include/nirqoba/runtime`, `runtime/src` |
 | Add a standard-library function | Standard-library API appendix | `lib/std`, `tests/integration/positive`, `docs/SYNTAX_GUIDELINES.md` |
 | Work on memory management or GC | Memory-model part | `docs/memory-model`, `runtime/src/gc.cpp`, `runtime/src/allocator_windows.cpp` |
-| Work on async, channels, or scheduling | Runtime and concurrency chapters; `docs/concurrency.md` | `runtime/include/nirqoba/runtime/scheduler.h`, `channel.h`, `runtime/src/scheduler.cpp` |
+| Work on async, channels, or scheduling | Runtime and concurrency chapters; `docs/stdlib/concurrency.md` | `runtime/include/nirqoba/runtime/scheduler.h`, `channel.h`, `runtime/src/scheduler.cpp` |
 | Work on Win32, Vulkan, SQLite, image, audio, or fonts | Platform packages part | `lib/win32`, `lib/vulkan`, `lib/sqlite`, `lib/std/image`, `lib/audio`, `lib/std/font` |
 | Add or update tests | Testing chapter | `tests/unit`, `tests/integration`, `tests/memory_model`, `tests/run_tests.py` |
-| Use current language features (`comptime`, patterns, generics, `propagate`, closures, `readonly T&`, concurrency builtins) | Release, Platform and Surface Contract; `docs/SYNTAX_GUIDELINES.md` §2.8, §7.4, §11.4, §12.5, §13.5, §14.5, §16.5 | `docs/comptime.md`, `docs/patterns.md`, `docs/generics.md`, `docs/propagation.md`, `docs/closure.md`, `docs/readonly.md`, `docs/concurrency.md` |
-| Use standard-library modules (`io`, `process`, `fs`, `env`, `path`, `glob`, `hash`, `compression`, `archive`, `json`, `tomlsupport`, `net`, `tls`, `url`, `http`, `text_codec`, `font`, `image`) | Release, Platform and Surface Contract (Standard-Library Surface), then `docs/SYNTAX_GUIDELINES.md` §19.18–§19.25 | `lib/std/*.nrqba`, `docs/io.md`, `docs/system-programming.md`, `docs/serialization.md`, `docs/hashing.md`, `docs/compression.md`, `docs/archive.md`, `docs/networking.md` |
-| Work on imports, warnings, or warning CLI flags | `docs/SYNTAX_GUIDELINES.md` §17.3, §20.4, §21.4 | `docs/imports.md`, `docs/warnings.md`, `compiler/lib/Diagnostics/DiagnosticEngine.cpp`, `compiler/lib/CLI/Driver.cpp` |
-| Check platform validation claims | Release, Platform and Surface Contract ("Platform Support and Validation"), Part VIII ("Platform Support and Validation Gates") | `docs/readiness.md`, `TODO_FOR_LINUX.md`, `docs/KNOWN_DEFECTS.md` |
-| Prepare a release or update docs | Release Procedure (Part VIII), §20 'Keeping This Document Current' | `docs/readiness.md`, `docs/compiler/cli.md` |
+| Use current language features (`comptime`, patterns, generics, `propagate`, closures, `readonly T&`, concurrency builtins) | Release, Platform and Surface Contract; `docs/SYNTAX_GUIDELINES.md` §2.8, §7.4, §11.4, §12.5, §13.5, §14.5, §16.5 | `docs/language/comptime.md`, `docs/language/patterns.md`, `docs/language/generics.md`, `docs/language/propagation.md`, `docs/language/closure.md`, `docs/language/readonly.md`, `docs/stdlib/concurrency.md` |
+| Use standard-library modules (`io`, `process`, `fs`, `env`, `path`, `glob`, `hash`, `compression`, `archive`, `json`, `tomlsupport`, `net`, `tls`, `url`, `http`, `text_codec`, `font`, `image`) | Release, Platform and Surface Contract (Standard-Library Surface), then `docs/SYNTAX_GUIDELINES.md` §19.18–§19.25 | `lib/std/*.nrqba`, `docs/stdlib/io.md`, `docs/runtime/system-programming.md`, `docs/stdlib/serialization.md`, `docs/stdlib/hashing.md`, `docs/stdlib/compression.md`, `docs/stdlib/archive.md`, `docs/stdlib/networking.md` |
+| Work on imports, warnings, or warning CLI flags | `docs/SYNTAX_GUIDELINES.md` §17.3, §20.4, §21.4 | `docs/language/imports.md`, `docs/stdlib/warnings.md`, `compiler/lib/Diagnostics/DiagnosticEngine.cpp`, `compiler/lib/CLI/Driver.cpp` |
+| Check platform validation claims | Release, Platform and Surface Contract ("Platform Support and Validation"), Part VIII ("Platform Support and Validation Gates") | `docs/releases/readiness.md`, `TODO_FOR_LINUX.md`, `docs/reference/KNOWN_DEFECTS.md` |
+| Prepare a release or update docs | Release Procedure (Part VIII), §20 'Keeping This Document Current' | `docs/releases/readiness.md`, `docs/compiler/cli.md` |
 
 ### Conventions used here
 
@@ -186,10 +186,10 @@ Current behavioral contracts worth checking before editing:
 | `docs/SYNTAX_GUIDELINES.md` | Language grammar, semantics, standard-library reference, CLI reference, and reference programs |
 | `docs/CODING_AGENTS.md` | Short drop-in rule sheet and quick standard-library map |
 | `docs/NIRQOBA_DOCUMENTATION_FOR_AGENTS.md` | This implementation and operations guide |
-| `docs/readiness.md` | Current validation gates and release status |
-| `docs/KNOWN_DEFECTS.md` | Open defects, mitigations, and residual limits |
+| `docs/releases/readiness.md` | Current validation gates and release status |
+| `docs/reference/KNOWN_DEFECTS.md` | Open defects, mitigations, and residual limits |
 | `TODO_FOR_LINUX.md` | Native Linux validation record and remaining platform gaps |
-| `docs/archive.md`, `docs/compression.md`, `docs/hashing.md`, `docs/serialization.md`, `docs/io.md`, `docs/system-programming.md` | Feature-level contracts for the standard-library modules |
+| `docs/stdlib/archive.md`, `docs/stdlib/compression.md`, `docs/stdlib/hashing.md`, `docs/stdlib/serialization.md`, `docs/stdlib/io.md`, `docs/runtime/system-programming.md` | Feature-level contracts for the standard-library modules |
 
 # Part I — Orientation
 
@@ -209,7 +209,7 @@ The defining engineering choices are:
 
 ### 1.1 Release and repository labels
 
-The documented release label is `1.1-stable`. The body chapters below are the `1.0-stable` baseline (source snapshot `0cc09a47`) updated by the release tree at `e404d50b` and the current-state chapters; see the Release, Platform and Surface Contract chapter before Part I for the current platform, language and standard-library surfaces. When checking a compatibility claim, read the current compiler source, the release label in `CMakeLists.txt`, the build output (`nirqoba --version` reports `Nirqoba version 1.1-stable`), `docs/readiness.md`, and `docs/KNOWN_DEFECTS.md`.
+The documented release label is `1.1-stable`. The body chapters below are the `1.0-stable` baseline (source snapshot `0cc09a47`) updated by the release tree at `e404d50b` and the current-state chapters; see the Release, Platform and Surface Contract chapter before Part I for the current platform, language and standard-library surfaces. When checking a compatibility claim, read the current compiler source, the release label in `CMakeLists.txt`, the build output (`nirqoba --version` reports `Nirqoba version 1.1-stable`), `docs/releases/readiness.md`, and `docs/reference/KNOWN_DEFECTS.md`.
 
 ### 1.2 Non-negotiable invariants
 
@@ -360,7 +360,7 @@ Path imports support local aliases (`import "path/to/module" as alias;`) to disa
 
 #### Standard Library Modules, Native Libraries & Built-ins
 
-Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`list`, `hashmap`, `set`, `text_map`, `env`, `file`, `fs`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, and `memory.*` are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [win32-api-reference.md](win32-api-reference.md), and [vulkan-reference.md](vulkan-reference.md) for the complete API references.
+Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`list`, `hashmap`, `set`, `text_map`, `env`, `file`, `fs`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, and `memory.*` are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [win32-api-reference.md](reference/win32-api-reference.md), and [vulkan-reference.md](reference/vulkan-reference.md) for the complete API references.
 
 #### Exit Codes
 
@@ -5148,11 +5148,11 @@ Platform packages are linked only when used. Their `Nirqoba.toml` manifests decl
 When changing a platform package, verify both the direct build and a `Nirqoba.toml` project that imports it. The manifest's link libraries are part of the public contract.
 
 ## Win32 Native Application & 2D Game Engine Guide (`0.996-prerelease`)
-> Source: `docs/win32-game-engine.md`
+> Source: `docs/reference/win32-game-engine.md`
 
 > **Full API & 3D References:**
-> - Complete Win32 FFI bindings, `@repr(C)` structs & `PixelBuffer` reference: [win32-api-reference.md](win32-api-reference.md)
-> - Hardware-accelerated Vulkan 1.x 3D & `win32_vulkan` surface bridge: [vulkan-reference.md](vulkan-reference.md)
+> - Complete Win32 FFI bindings, `@repr(C)` structs & `PixelBuffer` reference: [win32-api-reference.md](reference/win32-api-reference.md)
+> - Hardware-accelerated Vulkan 1.x 3D & `win32_vulkan` surface bridge: [vulkan-reference.md](reference/vulkan-reference.md)
 
 This guide documents Nirqoba's native Windows application and 2D game engine foundation introduced across `0.992-prerelease` through `0.996-prerelease`. Every API in this guide compiles directly to native x64 machine code with zero garbage-collector overhead on release paths and deterministic CDMM cleanup for all buffers and assets.
 
@@ -5367,13 +5367,13 @@ int function main() {
 
 ## Win32 API Reference for Nirqoba (`0.996-prerelease`)
 > Reference originally written during the Win32 0.99x line; validate exact symbols against `lib/win32`.
-> Source: `docs/win32-api-reference.md`
+> Source: `docs/reference/win32-api-reference.md`
 
 This reference documents every Nirqoba binding, `@repr(C)` layout, constant, and CDMM-safe wrapper in [lib/win32/](../lib/win32/). All signatures and byte layouts target Windows x64 (`x86_64-pc-windows-msvc`).
 
 > **Companion Guides:**
-> - Task-focused 2D engine walkthrough: [win32-game-engine.md](win32-game-engine.md)
-> - Hardware-accelerated Vulkan 1.x 3D API reference: [vulkan-reference.md](vulkan-reference.md)
+> - Task-focused 2D engine walkthrough: [win32-game-engine.md](reference/win32-game-engine.md)
+> - Hardware-accelerated Vulkan 1.x 3D API reference: [vulkan-reference.md](reference/vulkan-reference.md)
 > - Complete Nirqoba syntax & FFI rules: [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md)
 
 ---
@@ -5892,7 +5892,7 @@ Bridges `win32.NativeWindow` (`HWND`) directly to Vulkan's `VkSurfaceKHR` via `V
   - `create_win32_surface_hwnd(vulkan_types.VkInstance instance, types.HWND hwnd, borrow mut ptr vulkan_types.VkSurfaceKHR out_surface) -> vulkan_types.VkResult`
   - `create_win32_surface(vulkan_types.VkInstance instance, borrow ptr win32.NativeWindow window, borrow mut ptr vulkan_types.VkSurfaceKHR out_surface) -> vulkan_types.VkResult`
 
-See [vulkan-reference.md](vulkan-reference.md) for the complete Vulkan 3D pipeline guide.
+See [vulkan-reference.md](reference/vulkan-reference.md) for the complete Vulkan 3D pipeline guide.
 
 ---
 
@@ -5964,13 +5964,13 @@ int function main() {
 
 ## Vulkan 1.x 3D API Reference for Nirqoba (`0.996-prerelease`)
 > Reference originally written during the Vulkan 0.99x line; validate exact symbols against `lib/vulkan`.
-> Source: `docs/vulkan-reference.md`
+> Source: `docs/reference/vulkan-reference.md`
 
 This reference documents Nirqoba's hardware-accelerated Vulkan 1.x 3D foundation across [lib/vulkan/](../lib/vulkan/), [lib/win32/vulkan.nrqba](../lib/win32/vulkan.nrqba), and [lib/std/math3d.nrqba](../lib/std/math3d.nrqba). All `@repr(C)` structures, calling conventions, dynamic loaders, and camera math target Windows x64 (`x86_64-pc-windows-msvc`).
 
 > **Companion Guides:**
-> - Win32 windowing, timing, GDI, & surface reference: [win32-api-reference.md](win32-api-reference.md)
-> - End-to-end 2D Win32 guide: [win32-game-engine.md](win32-game-engine.md)
+> - Win32 windowing, timing, GDI, & surface reference: [win32-api-reference.md](reference/win32-api-reference.md)
+> - End-to-end 2D Win32 guide: [win32-game-engine.md](reference/win32-game-engine.md)
 > - Verified live 3D fixture: [tests/integration/projects/win32_vulkan_3d/src/main.nrqba](../tests/integration/projects/win32_vulkan_3d/src/main.nrqba)
 
 ---
@@ -6657,7 +6657,7 @@ Classification is only real if a mechanism cannot drift across the boundary:
    development-runtime suite; an essential or accuracy test belongs in both.
 
 ## Known Defects
-> Source: `docs/KNOWN_DEFECTS.md`
+> Source: `docs/reference/KNOWN_DEFECTS.md`
 
 Defects that are understood well enough to describe, measured well enough to
 bound, and not yet fixed. Each entry records the symptom as the tooling reports
@@ -6820,7 +6820,7 @@ A change that meets the flakiness gate by making the collector stop making progr
 in an existing test is not a mitigation, so the rule was reverted and the tree
 returned to `5f3d249` behaviour. This candidate remained open during the Phase 14w
 investigation and was later resolved and gate-verified in `0.957-beta`; see the
-KD-001 resolution in `docs/KNOWN_DEFECTS.md`.
+KD-001 resolution in `docs/reference/KNOWN_DEFECTS.md`.
 
 #### Temporary workaround, verbatim
 
@@ -7073,7 +7073,7 @@ the locked path and peak RSS <= the locked path** on both shapes above, with
   `tests/run_tests.py` **951/951** green.
 
 ## Language Readiness Audit and Benchmark
-> Source: `docs/readiness.md`
+> Source: `docs/releases/readiness.md`
 
 > **Prerelease Status (`0.996-prerelease`, 2026-12-07):** Nirqoba has advanced
 > past the historical Phase 6 readiness audit recorded below and is now a
@@ -7087,8 +7087,8 @@ the locked path and peak RSS <= the locked path** on both shapes above, with
 >   - **Dynamic collections:** Generic `List<T>`, `HashMap<K, V>`, `Set<T>`, and `TextMap` with dynamic growth and owning-element `Drop` destructors live in `lib/std/collections/`.
 >   - **Reference/borrow parameters & methods:** `borrow T`, `borrow mut T`, `impl` methods, traits, generics, and OOP encapsulation (`public`/`private`) are implemented.
 >   - **Multi-file projects, module aliasing, graphics & native FFI:** `Nirqoba.toml` projects (`nirqoba new`, `nirqoba test`, `[build] link_libs`), path import aliasing (`import "path/to/mod" as alias;`), `lib/std/env.nrqba`, `math` / `math3d`, `fs`, `random`, `terminal`, C FFI (`extern "C" __stdcall`/`__cdecl`, `@repr(C)`, opaque `ptr void` handles), `lib/win32/` 2D game engine, `lib/vulkan/` Vulkan 1.x 3D foundation, structured `async`/`await` concurrency, and `--debug` LLVM `DIBuilder` metadata (`DICompileUnit`, `DISubprogram`, `!dbg`) are implemented.
-> - **Runtime Hardening:** `KD-001` (headerless mark-loss race) and `KD-002` (H0 TLAB performance inversion) are resolved and gate-verified in `0.957-beta` (see [KNOWN_DEFECTS.md](KNOWN_DEFECTS.md)).
-> - **Authoritative Syntax & API References:** See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [AGENTS.md](CODING_AGENTS.md), [win32-api-reference.md](win32-api-reference.md), and [vulkan-reference.md](vulkan-reference.md).
+> - **Runtime Hardening:** `KD-001` (headerless mark-loss race) and `KD-002` (H0 TLAB performance inversion) are resolved and gate-verified in `0.957-beta` (see [KNOWN_DEFECTS.md](reference/KNOWN_DEFECTS.md)).
+> - **Authoritative Syntax & API References:** See [SYNTAX_GUIDELINES.md](SYNTAX_GUIDELINES.md), [AGENTS.md](CODING_AGENTS.md), [win32-api-reference.md](reference/win32-api-reference.md), and [vulkan-reference.md](reference/vulkan-reference.md).
 >
 > **Historical Baseline Below:** Sections 1–9 preserve the original Phase 6
 > (`0.266-beta` / `0.571-beta`) readiness corpus and microbenchmarks as a
@@ -7381,7 +7381,7 @@ language rather than the build.
 
 ## Nirqoba Language Baseline — Version 1.0 Audit
 > Historical 0.918-beta audit retained as a measurement record; do not read its 'missing' rows as current capabilities.
-> Source: `docs/LANGUAGE_BASELINE.md`
+> Source: `docs/reference/LANGUAGE_BASELINE.md`
 
 **Version audited:** `0.918-beta` (2026-12-01, §0). The body below is the
 `0.670-beta` measurement; §0a is the `0.761-beta` correction and §0b the
@@ -7524,7 +7524,7 @@ Ordered by how much they block ordinary programs, not by implementation cost.
 #### 0.6 Every existing hole to plug
 
 Grouped by area. Items 35–36 are tracked as open defects in
-`docs/KNOWN_DEFECTS.md`; the rest are source-visible limits or documented phase
+`docs/reference/KNOWN_DEFECTS.md`; the rest are source-visible limits or documented phase
 boundaries.
 
 **Language and grammar**
@@ -7621,7 +7621,7 @@ boundaries.
 **Memory and runtime**
 
 35. **KD-001: headerless mark-loss race** in full collections (open,
-    unmitigated). See `docs/KNOWN_DEFECTS.md`.
+    unmitigated). See `docs/reference/KNOWN_DEFECTS.md`.
 36. **KD-002: H0 TLAB performance inversion** and refill overhead (open,
     unmitigated).
 37. **`dynamic_array` cannot be embedded in an array or tuple** because element
@@ -8741,7 +8741,7 @@ flowchart LR
 11. **Collections (`lib/std/collections/`)**: `HashMap` & `Set` are fixed-capacity (never grow/rehash) and lack `clear`/iteration; `List` lacks `pop`/`remove`/`insert`/`reserve`/`sort`/`reverse`; `text_map` lacks `remove`/`new`.
 12. **Sockets & `file.File`**: Sockets are blocking TCP client-only (no `bind`/`listen`/`accept`/UDP/async/timeouts); `lib/std/file.nrqba`'s `File` wrapper exposes no `read`/`write`/`seek`/`flush` methods and `open()` doesn't return `Result`.
 13. **Vulkan (`lib/vulkan/`) & Win32 (`lib/win32/`)**: Vulkan lacks vertex/index buffers (`VkBuffer`/`VkDeviceMemory`), textures/descriptors, depth buffers, configurable pipeline states, and swapchain recreation (`oldSwapchain`); `lib/win32/time.nrqba` shadows `lib/std/time.nrqba` (`module time;`); `NativeWindow` lacks keyboard queue, right/middle mouse, wheel, resize callbacks, and DPI awareness.
-14. **CLI, Project & Docs Drift**: `[bin].name` in `Nirqoba.toml` is parsed & dropped; contradictory `--native`/`--target-profile` flags silently accepted (`native_profile_requested` never read); stale Phase 1/4 error messages (`is_reserved_future_keyword`); `docs/LANGUAGE_BASELINE.md` stuck at `0.918-beta`; `windows_installer/src/nirqoba_gui.cpp` broken & uncompilable; installer hardcodes `DisplayVersion = "1.0.0"`.
+14. **CLI, Project & Docs Drift**: `[bin].name` in `Nirqoba.toml` is parsed & dropped; contradictory `--native`/`--target-profile` flags silently accepted (`native_profile_requested` never read); stale Phase 1/4 error messages (`is_reserved_future_keyword`); `docs/reference/LANGUAGE_BASELINE.md` stuck at `0.918-beta`; `windows_installer/src/nirqoba_gui.cpp` broken & uncompilable; installer hardcodes `DisplayVersion = "1.0.0"`.
 
 ---
 
@@ -8764,7 +8764,7 @@ flowchart LR
    - Optimize `gc.cpp` (non-atomic bitops under `gc_mutex`, word-level sweep, per-kind page lists) + `allocator_windows.cpp` (inline `shared` refcount, O(1) TLSF bitmaps, `tombstones_` fix, 64 shards) + `fs.read_bytes`/`io_windows.cpp` bulk I/O + `TypeChecker.cpp` O(1) builtin dispatch.
 
 4. **Wave 4 — Pre-v1.0 Completeness & Polish**
-   - Enable `"CodeView" = 1` + `DIType`/`DILocalVariable` in `LLVMEmitter.cpp`; fix `lib/vulkan/` 5 heap leaks + minimized swapchain handling; lift `T[]` aggregate restriction; add `HashMap`/`Set` dynamic growth; fix `nirqoba check` TIR dump & `nirqoba_gui.cpp`; update `docs/LANGUAGE_BASELINE.md`.
+   - Enable `"CodeView" = 1` + `DIType`/`DILocalVariable` in `LLVMEmitter.cpp`; fix `lib/vulkan/` 5 heap leaks + minimized swapchain handling; lift `T[]` aggregate restriction; add `HashMap`/`Set` dynamic growth; fix `nirqoba check` TIR dump & `nirqoba_gui.cpp`; update `docs/reference/LANGUAGE_BASELINE.md`.
 
 # Part VII — Agent Workflows
 
@@ -8886,8 +8886,8 @@ These areas have the highest cost of a plausible-but-wrong fix. Read the memory-
 
 1. Put user-facing syntax in `docs/SYNTAX_GUIDELINES.md`; keep this file focused on implementation and operations.
 2. Put short agent rules in `docs/CODING_AGENTS.md`; do not let the short sheet drift from the syntax guide.
-3. Record release provenance in the repository's version log (`docs/VERSION_LOG_v2.md` for the current release line); do not paste release logs into this document.
-4. Update `docs/readiness.md` only when the verification gates change; keep `docs/KNOWN_DEFECTS.md` and `TODO_FOR_LINUX.md` current when a limit is added or closed.
+3. Record release provenance in the repository's version log (`docs/releases/VERSION_LOG_v2.md` for the current release line); do not paste release logs into this document.
+4. Update `docs/releases/readiness.md` only when the verification gates change; keep `docs/reference/KNOWN_DEFECTS.md` and `TODO_FOR_LINUX.md` current when a limit is added or closed.
 5. Regenerate this document after changing runtime headers, standard-library declarations, diagnostics, or the test corpus.
 6. Check relative links from `docs/` and verify the final line count and heading structure.
 
@@ -8933,7 +8933,7 @@ These contracts are enforced by tests and must not be weakened without replacing
 
 ## Residual Limits and Follow-Ups
 
-Known limits retained in `1.1-stable` (see `docs/KNOWN_DEFECTS.md` and `TODO.md` for the full list):
+Known limits retained in `1.1-stable` (see `docs/reference/KNOWN_DEFECTS.md` and `TODO.md` for the full list):
 
 - JSON `at`/`key_at`/`value_at` still walk the sibling list; the per-document key index retains stale slots and grows under replace/remove churn (it doubles capacity and rebuilds); each document pays a 64-slot index overhead; checked serialization formats floats twice; `alloc_node` appends roughly 13 parallel lists per node; `parse_raw_string` and escaping allocate one slice per plain segment.
 - SHA-256 `update` copies into the 64-byte block byte-by-byte and `sha256_k` is a per-round switch (a 64-entry `uint32` table is a possible follow-up); SHA-512 is untouched.
@@ -8947,7 +8947,7 @@ Known limits retained in `1.1-stable` (see `docs/KNOWN_DEFECTS.md` and `TODO.md`
 ## Release Procedure
 
 1. Keep the release label in `CMakeLists.txt` (`NIRQOBA_VERSION_LABEL`) as the single source of truth; `nirqoba --version` must print `Nirqoba version <label>`.
-2. Record the change in `docs/VERSION_LOG_v2.md` (or the matching version log for the release line) and update `docs/readiness.md` only when the verification gates change.
+2. Record the change in `docs/releases/VERSION_LOG_v2.md` (or the matching version log for the release line) and update `docs/releases/readiness.md` only when the verification gates change.
 3. Update `docs/SYNTAX_GUIDELINES.md` for any user-facing language, standard-library, diagnostic or CLI change; keep `docs/CODING_AGENTS.md` aligned and regenerate this document's generated appendices when headers, declarations, diagnostics or tests change.
 4. Run the Windows x64 and native Linux x86_64 gates sequentially: unit suite, integration and memory-model suite, runtime-check parity, PGO fixtures, and the stress runner. Record skips separately from passes.
 5. To add a runtime entry point, declare it in the matching `runtime/include/nirqoba/runtime/*.h`, implement it in `runtime/src`, verify both runtime configurations link, add a C++ unit test for success/failure/cleanup, expose a `lib/` wrapper only when the language surface needs one, and regenerate the appendices.
@@ -15893,7 +15893,7 @@ Catalogued diagnostic codes: **72**.
 
 `Reference sites` counts textual `diag::` mentions in `compiler/lib/**/*.cpp`; it is a navigation aid, not an exact emit-site count. `Fixtures naming code` counts integration fixtures whose `expect.json` explicitly mentions the code; most negative fixtures pin the message instead.
 
-`NRQ4001`–`NRQ4003` are compiler warnings catalogued by the DiagnosticEngine warning catalog (High, Medium and Low severity); they never increment the error count and are distinct from the internal TIR/MLIR `NRQ4xxx` contract errors, which remain error-severity diagnostics. See `docs/warnings.md` and `docs/SYNTAX_GUIDELINES.md` §21.4.
+`NRQ4001`–`NRQ4003` are compiler warnings catalogued by the DiagnosticEngine warning catalog (High, Medium and Low severity); they never increment the error count and are distinct from the internal TIR/MLIR `NRQ4xxx` contract errors, which remain error-severity diagnostics. See `docs/stdlib/warnings.md` and `docs/SYNTAX_GUIDELINES.md` §21.4.
 
 The classification chapter earlier in this document explains the diagnostic families and the intended repair hints. The source of truth is `compiler/include/nirqoba/Diagnostics/Diagnostic.h`.
 
@@ -18128,7 +18128,7 @@ This revision documents `1.1-stable`: the `1.0-stable` baseline chapters updated
 
 1. **The Release, Platform and Surface Contract chapter** before Part I when a language feature, standard-library module, diagnostic, warning, CLI option or platform-validation result changes; update the matching `docs/SYNTAX_GUIDELINES.md` section and `docs/CODING_AGENTS.md` in the same change.
 2. **The generated appendices in Part IX** when the source changes. Documented `1.1-stable` totals are `72` diagnostic codes in `compiler/include/nirqoba/Diagnostics/Diagnostic.h`, `30` driver-declared long options in `compiler/lib/CLI/Driver.cpp`, `37` runtime headers under `runtime/include/nirqoba/runtime/`, `46` standard-library modules under `lib/`, and the six exit codes `0`–`5` (`0` success, `1` compilation or linking failure, `2` invalid command-line usage, `3` input/file I/O error, `4` environment/toolchain error, `5` aborted at a High-severity warning prompt).
-3. **Part VIII** when the validation gates, security/ownership invariants, residual limits or release procedure change; keep `docs/readiness.md`, `docs/KNOWN_DEFECTS.md` and `TODO_FOR_LINUX.md` as the live sources for those facts.
+3. **Part VIII** when the validation gates, security/ownership invariants, residual limits or release procedure change; keep `docs/releases/readiness.md`, `docs/reference/KNOWN_DEFECTS.md` and `TODO_FOR_LINUX.md` as the live sources for those facts.
 4. **Part X and the glossary** when a term or maintenance rule changes.
 
 The generated parts are rebuilt from:
@@ -18146,4 +18146,4 @@ The generator lives outside the repository's committed source; the committed art
 
 **End of `NIRQOBA_DOCUMENTATION_FOR_AGENTS.md`.**
 
-For language spelling and examples, use `docs/SYNTAX_GUIDELINES.md`. For the short drop-in rule sheet, use `docs/CODING_AGENTS.md`. For current validation gates and residual limits, use `docs/readiness.md`, `docs/KNOWN_DEFECTS.md` and `TODO_FOR_LINUX.md`.
+For language spelling and examples, use `docs/SYNTAX_GUIDELINES.md`. For the short drop-in rule sheet, use `docs/CODING_AGENTS.md`. For current validation gates and residual limits, use `docs/releases/readiness.md`, `docs/reference/KNOWN_DEFECTS.md` and `TODO_FOR_LINUX.md`.

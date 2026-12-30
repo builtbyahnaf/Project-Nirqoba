@@ -340,5 +340,5 @@ nirqoba target --cfg-symbol=simd
   and overrides
 - [platform-abstraction.md](platform-abstraction.md) — module overlays and
   alternative implementation selection
-- [portable-programming.md](../portable-programming.md) — practical recipes
+- [portable-programming.md](../runtime/portable-programming.md) — practical recipes
 - `examples/portable/` — runnable examples for this milestone

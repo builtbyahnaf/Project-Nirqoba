@@ -116,7 +116,7 @@ A skip is reported as skipped, never as a pass.
 
 ### Input and timing
 
-- For new code, use `import input;` (`docs/input.md`) instead of raw
+- For new code, use `import input;` (`docs/stdlib/input.md`) instead of raw
   `ReadConsoleInputW`: `Source.open_console()` decodes Windows console records
   into typed events, `Source.open_terminal()` parses fed UTF-8/VT bytes, and
   `Source.open_window()` decodes forwarded Win32 messages. Legacy

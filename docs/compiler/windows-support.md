@@ -56,7 +56,7 @@ string function surface_name() { return "portable"; }
 - Win32 bindings live in `lib/win32/` and are loaded only through explicit
   imports. Portable code should hide them behind a `@cfg(os("windows"))`
   facade (see [platform-abstraction.md](platform-abstraction.md) and
-  [docs/portable-programming.md](../portable-programming.md)).
+  [docs/runtime/portable-programming.md](../runtime/portable-programming.md)).
 - `@repr(C)` structs may combine with `@cfg` in either order for ABI-exact
   layout on Windows. `@cfg` may also sit on struct fields and class/interface/
   impl members, so Windows-only handles or reserve fields are excluded from
@@ -69,11 +69,11 @@ string function surface_name() { return "portable"; }
 - `--cfg-symbol=<name>` toggles `@cfg(config("..."))` branches without
   changing the Windows target, ABI or capability defaults.
 - The existing `fs` secure-open guarantees, console handling, process
-  launching and networking behavior documented in `docs/system-programming.md`,
-  `docs/io.md` and `docs/networking.md` are unchanged by this milestone.
+  launching and networking behavior documented in `docs/runtime/system-programming.md`,
+  `docs/stdlib/io.md` and `docs/stdlib/networking.md` are unchanged by this milestone.
 - The Windows x64 executable targets produced by the compiler were checked by
   running the generated binaries for the portable/Windows fixtures (see
-  `docs/VERSION_LOG_v2.md` for the validation record).
+  `docs/releases/VERSION_LOG_v2.md` for the validation record).
 
 ## Limitations
 

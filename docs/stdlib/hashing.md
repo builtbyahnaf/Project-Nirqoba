@@ -555,4 +555,4 @@ python tests/run_tests.py --compiler build/msvc-dev/bin/nirqoba.exe --configurat
 ./build/msvc-dev/tests/nirqoba_unit_tests.exe
 ```
 
-See `docs/VERSION_LOG_v2.md` for the recorded `1.008-beta` result counts.
+See `docs/releases/VERSION_LOG_v2.md` for the recorded `1.008-beta` result counts.

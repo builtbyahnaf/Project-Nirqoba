@@ -28,7 +28,7 @@ limits remain open.
 > Note for `1.098-psi`: `KD-001` and `KD-002` remain resolved and gate-verified
 > in `0.957-beta`. `1.098-psi` closed the verified parser speculative-state,
 > TIR ownership, archive extraction TOCTOU, GZIP file-helper, large-file probe
-> and PGO runtime findings recorded in `docs/VERSION_LOG_v2.md`; the
+> and PGO runtime findings recorded in `docs/releases/VERSION_LOG_v2.md`; the
 > `1.097-psi` deferred list was either fixed or disproven and is removed. The
 > confirmed audit findings are listed under "Deferred audit findings
 > (`1.098-psi`)" below; that section includes post-1.098 follow-up fixes
@@ -44,7 +44,7 @@ limits remain open.
 > Note for `1.097-psi`: `KD-001` and `KD-002` remain resolved and
 > gate-verified in `0.957-beta`. `1.097-psi` fixed the confirmed
 > compiler, stdlib and Windows text-read defects recorded in
-> `docs/VERSION_LOG_v2.md`; its deferred leads are superseded by the
+> `docs/releases/VERSION_LOG_v2.md`; its deferred leads are superseded by the
 > `1.098-psi` note above.
 >
 >
@@ -70,7 +70,7 @@ limits remain open.
 > gate-verified in `0.957-beta`. `1.093-psi` fixed the confirmed
 > runtime/concurrency defects (destroy races, shutdown waits, scheduler/timer,
 > channel, async-sync, thread-registration and I/O serialization issues)
-> recorded in `docs/VERSION_LOG_v2.md`; no new unresolved correctness defect is
+> recorded in `docs/releases/VERSION_LOG_v2.md`; no new unresolved correctness defect is
 > added to this file. The deferred platform defect carried from `1.089-psi` is
 > still `LNX-01` (Linux executable lookup/exec race), documented in
 > `TODO_FOR_LINUX.md`; it is not listed as fixed. Linux/macOS parity remains
@@ -89,7 +89,7 @@ the parser, TIR ownership, archive extraction, Windows filesystem, GZIP file
 helpers and large-file read seams. The parser backtracking, TIR
 `dynamic_array` overwrite-release, rvalue-index release, archive
 check-then-open, GZIP write-count, empty-GZIP-member and skipped-PGO leads were
-fixed, disproven or reclassified as recorded in `docs/VERSION_LOG_v2.md`.
+fixed, disproven or reclassified as recorded in `docs/releases/VERSION_LOG_v2.md`.
 The `1.098-psi` audit confirmed the findings below. All of them have since
 been addressed or directly verified in the post-1.098 follow-ups on Windows
 x64 (full build with `452` runtime-parity checks, integration/memory-model
@@ -134,7 +134,7 @@ critical or high-severity issue or release blocker in the audited scope.
   `std_compression_gzip_file` fixture, the new
   `std_compression_gzip_same_path_alias` fixture and unit test
   `FsStreamRuntimeTest.SameFileComparesPhysicalIdentity`; documented in
-  `docs/compression.md`. Residual limits: an inherent TOCTOU window between
+  `docs/stdlib/compression.md`. Residual limits: an inherent TOCTOU window between
   the check and the open; the lexical check still conservatively rejects ASCII
   case variants on case-sensitive filesystems; the identity check returns
   `Err` when either path is missing and leaves the normal open error to report
@@ -157,7 +157,7 @@ critical or high-severity issue or release blocker in the audited scope.
   `<destination>/nrqba_archive_backup/` in exclusive `backup_<n>.tmp` files,
   copied through one secure source handle and one secure backup handle in
   64 KiB chunks, and restored on rollback; removal, restore and
-  backup-cleanup errors surface as `ERR_IO`. Documented in `docs/archive.md`;
+  backup-cleanup errors surface as `ERR_IO`. Documented in `docs/stdlib/archive.md`;
   covered by the extended `std_archive_overwrite_rollback` fixture. Residual
   limits: backups require read access to the target and create/write access
   inside the destination root; rollback failure returns only `ERR_IO` with no
@@ -178,11 +178,11 @@ critical or high-severity issue or release blocker in the audited scope.
   `parse_number`, and a bulk column advance/valid-UTF-8 escaping fast path;
   `lib/std/hash.nrqba` moves SHA-256 state, schedule and round arithmetic to
   native `uint32` (digests still expose `uint64[8]` with 32-bit words in the
-  low bits; 320-byte context buffers). `docs/serialization.md` documents the
+  low bits; 320-byte context buffers). `docs/stdlib/serialization.md` documents the
   JSON object key index and doubly linked sibling pointers and the new
-  index-invariants fixture; `docs/hashing.md` documents the native `uint32`
+  index-invariants fixture; `docs/stdlib/hashing.md` documents the native `uint32`
   SHA-256 arithmetic and 320-byte context buffers. Neither doc records the A/B
-  figures below; `docs/hashing.md` also notes the byte-wise `update` block copy
+  figures below; `docs/stdlib/hashing.md` also notes the byte-wise `update` block copy
   and per-round `sha256_k` switch as remaining SHA-256 follow-ups. Covered by
   the new `std_json_index_invariants` fixture and
   extended `std_json_conformance` / `std_hash_sha256_conformance` fixtures.
@@ -223,7 +223,7 @@ critical or high-severity issue or release blocker in the audited scope.
   the 64-byte block byte-by-byte and `sha256_k` is a per-round switch
   (possible 64-entry `uint32` table); SHA-512 is untouched. The `1.098-psi`
   archive secure-open path keeps its measured extraction cost (about 1.57x
-  for ZIP/TAR and 2.81x for directory ZIP; see `docs/VERSION_LOG_v2.md`)
+  for ZIP/TAR and 2.81x for directory ZIP; see `docs/releases/VERSION_LOG_v2.md`)
   because the security requirement is retained; table-driven CRC-32 variants
   were slower or neutral and were reverted in `1.097-psi`; the TOML key index
   retained in `1.097-psi` remains in place.

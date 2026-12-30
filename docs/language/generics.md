@@ -16,7 +16,7 @@ interface composition, compile-time value parameters, type inference,
 deterministic overload resolution, generic compile-time evaluation, cross-module
 behavior, ownership, diagnostics, tests and limitations. See
 `docs/SYNTAX_GUIDELINES.md` part 12 for the surrounding interface/`impl`/`Drop`
-syntax and `docs/comptime.md` for compile-time rules.
+syntax and `docs/language/comptime.md` for compile-time rules.
 
 ## Syntax
 

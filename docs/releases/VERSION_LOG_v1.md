@@ -2087,7 +2087,7 @@ it, so `gc_phase` had no mutator region at all and every allocation took the loc
 path). With the region open, the TLAB handled all 40 000 allocations
 (`slow_tlab=40000`, `slow_locked=0`) and was still **slower**: 29.86 ms against
 25.50 ms for the allocate-and-append probe, and 31.82 ms against 26.52 ms with
-collections. The redesign gate in `docs/KNOWN_DEFECTS.md` KD-002 is therefore still not
+collections. The redesign gate in `docs/reference/KNOWN_DEFECTS.md` KD-002 is therefore still not
 met, and the change was reverted; the locked path stays.
 
 #### Adaptive nursery
@@ -2539,7 +2539,7 @@ with the same result.
 Release label `0.731-beta` -> `0.733-beta`. Phase 16b closes the standard-library
 gap the 16a audit found in the "P0" surface a CLI program actually touches: text
 search, trimming and assembly, the process environment, stdin, and the missing
-math entries. The same release synchronizes `docs/LANGUAGE_BASELINE.md`, whose
+math entries. The same release synchronizes `docs/reference/LANGUAGE_BASELINE.md`, whose
 body was a `0.670-beta` snapshot that still listed implemented features as absent.
 
 The feature freeze itself is now written down: closures, user generics,
@@ -2598,7 +2598,7 @@ operands use the `f64` entry points, and `pow`/`round` are `f64` operations.
 
 #### Baseline synchronization
 
-`docs/LANGUAGE_BASELINE.md` gained a §0 that states the current answer where the
+`docs/reference/LANGUAGE_BASELINE.md` gained a §0 that states the current answer where the
 `0.670-beta` body disagrees with it: the implemented features the audit listed as
 absent, the standard library added here, and the six deferred V1.0 features with
 the reason each is out of scope. The keyword list no longer calls `switch` and
@@ -2891,7 +2891,7 @@ by rebuilding and re-running both suites.
   so it was reverted. Because a green stress gate bought by a collector that stops
   making progress is not a mitigation, and because the alternative is carrying a
   retention policy into the production fast path, the defect is accepted as
-  documented rather than papered over. `docs/KNOWN_DEFECTS.md` records the full
+  documented rather than papered over. `docs/reference/KNOWN_DEFECTS.md` records the full
   evidence, every rejected attempt and the conditions under which the entry may be
   closed. No GC work is included in this release.
 
@@ -2930,7 +2930,7 @@ Release label `0.695-beta` -> `0.718-beta`.
   and invisible to the transition's born pass, so publication is the only place its
   edges can be reached. Preparing stays excluded: tracing there would shade objects
   the root snapshot has not yet seen.
-- **`docs/KNOWN_DEFECTS.md` created, KD-001 recorded.** The remaining
+- **`docs/reference/KNOWN_DEFECTS.md` created, KD-001 recorded.** The remaining
   `GcThreadStressTest` failure - a young object reclaimed while a mutator names it,
   never offered to the marker (`seen=0 pushed=0`), on a page whose birth stamp is
   one or two cycles behind - is documented with its full record, every attempted and

@@ -276,8 +276,8 @@ in portable source unless you gate it with `@cfg(os("windows"))`.
 The host/guest stdlib modules (`fs`, `path`, `glob`, `io`, `process`, `env`,
 `net`, `tls`, `http`, `time`, `threading`-related runtime facilities, ...)
 already have Windows and Linux implementations as recorded in
-`docs/system-programming.md`, `docs/io.md`, `docs/networking.md` and
-`docs/concurrency.md`; they are the preferred portable surface over direct
+`docs/runtime/system-programming.md`, `docs/stdlib/io.md`, `docs/stdlib/networking.md` and
+`docs/stdlib/concurrency.md`; they are the preferred portable surface over direct
 Win32 imports. `terminal` is the first module with a capability contract and
 is Windows-only today. `examples/portable/` is a complete runnable source tree
 covering conditional fields, conditional interfaces/impls, conditional

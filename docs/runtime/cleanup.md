@@ -196,7 +196,7 @@ rules for user values:
 This section covers the runtime registrations only. Arbitrary Win32/FFI
 callbacks still use OS-provided context slots, because mutable module-level
 callback state and general C-callback contexts remain open language/FFI gaps
-recorded in `docs/TODO.md` and `docs/ffi-abi.md`.
+recorded in `docs/TODO.md` and `docs/runtime/ffi-abi.md`.
 
 ## 6. Validation
 

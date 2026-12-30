@@ -56,13 +56,15 @@ compiling a source file (see [Platform and Target Report](#platform-and-target-r
 | `--ignore-warnings` | Hide Warning-severity presentation on human stderr for this invocation only; analysis, recorded diagnostics, JSON output, errors and NVE enforcement stay active. |
 | `--warning-confirm=<m>` | High-severity warning prompt policy: `auto` (default; prompt only on an interactive terminal), `always` (prompt even with redirected/closed stdin), `never` (never prompt). Also accepted as two arguments. |
 | `--nve-policy=<mode>` | NVE provenance reporting policy: `advisory` (default; emit `NRQ4100`–`NRQ4109` security warnings) or `enforce` (fail compilation with `NRQ3060`). Also accepted as `--nve-policy <mode>`. Overrides root manifest `[nve] policy`; does not weaken explicit `verify`/`reject` clauses. |
+| `--message-format=<fmt>` | Diagnostic format on stderr: `human` (default) or `json` (newline-delimited JSON). Also accepted as two arguments. |
+| `--dep-info <path>` | Write the normalized absolute path of every source file read by module resolution to `<path>`, one per line. Also accepted as `--dep-info=<path>`. |
 | `--verbose` | Print compilation stages and active optimization policies. |
 
 Warning options are accepted by `build`, `run`, `check` and `test`; use
 `nirqoba help warnings` for the catalog, examples and prompt behavior. Warning
 codes are validated against the warning catalog and unknown codes are rejected
 as usage errors. Warnings are non-fatal and separate from errors (see
-[warnings.md](../warnings.md)).
+[warnings.md](../stdlib/warnings.md)).
 
 ### Per-Invocation Warning Suppression (`--ignore-warnings`)
 
@@ -119,6 +121,41 @@ The summary is omitted from JSON output and on enforce failures; clean default
 builds stay quiet. A clean advisory build is not a verification claim. See
 `docs/nve/OPT_IN_POLICY.md` for the full contract, warning catalog and coverage
 limits.
+
+### Dependency Information (`--dep-info`)
+
+`--dep-info <path>` (accepted by `build`, `run`, `check`, `test` and `target`)
+writes the exact set of `.nrqba` files read by module resolution: the root
+source files and every transitively imported module, including standard-library
+and `--module-path` modules. The format is one absolute, lexically normalized,
+forward-slash path per line (no header, no duplicates), sorted bytewise for
+deterministic output; symlinks are not resolved. An empty file means resolution
+read no source file.
+
+The file is written as soon as module resolution finishes, even when resolution
+or a later stage reports diagnostics, so callers can cache the input set for
+failed builds too. If `<path>` cannot be created or written, the compiler
+reports `error[NRQ5016]` and exits `1`.
+
+### Machine-Readable Diagnostics (`--message-format=json`)
+
+`--message-format=json` renders every diagnostic, including driver and
+pipeline errors, as one JSON object per line on stderr. Human-readable caret
+snippets are omitted. Each object always contains the same fields:
+
+```json
+{"severity":"error","code":"NRQ3011","file":"src/main.nrqba","line":2,"column":12,"message":"use of undeclared variable 'missing_name'","help":"","suggestion":""}
+```
+
+`severity` is one of `note`, `warning`, `error`, or `fatal`. `code` is the
+stable diagnostic code (empty for the suppressed-error notice). `file`, `line`
+and `column` identify the source location; diagnostics without a location use
+`""`, `0`, `0`. `message`, `help` and `suggestion` are always present and may be
+empty. Since `1.193-beta`, every object also carries `category`,
+`ai_agent_directive` and `limits` (empty strings when not applicable); security
+warnings (`NRQ4100`–`NRQ4109`) set `category` to `security` and populate the
+directive and limits fields. The schema is stable within the `1.x` release
+line.
 
 ### PGO Runtime Discovery
 
@@ -228,7 +265,7 @@ Path imports support local aliases (`import "path/to/module" as alias;`) to disa
 
 ### Standard Library Modules, Native Libraries & Built-ins
 
-Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`platform`, `list`, `hashmap`, `set`, `text_map`, `io`, `process`, `env`, `file`, `fs`, `path`, `glob`, `hash`, `compression`, `archive`, `json`, `tomlsupport`, `text_codec`, `net`, `tls`, `url`, `http`, `font`, `image`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). `platform` provides compile-time platform queries; `terminal` is guarded by `@cfg(capability("terminal"))` and is therefore empty where the capability is absent (see [platform.md](../platform.md)). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, `memory.*`, and the compile-time platform builtins (`target_os()`, `has_capability("...")`, and others) are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](../SYNTAX_GUIDELINES.md), [system-programming.md](../system-programming.md), [io.md](../io.md), [serialization.md](../serialization.md), [platform.md](../platform.md), [hashing.md](../hashing.md), [compression.md](../compression.md), [archive.md](../archive.md), [networking.md](../networking.md), [win32-api-reference.md](../win32-api-reference.md), and [vulkan-reference.md](../vulkan-reference.md) for the complete API references.
+Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and are imported directly (`platform`, `list`, `hashmap`, `set`, `text_map`, `io`, `process`, `env`, `file`, `fs`, `path`, `glob`, `hash`, `compression`, `archive`, `json`, `tomlsupport`, `text_codec`, `net`, `tls`, `url`, `http`, `font`, `image`, `math`, `math3d`, `random`, `terminal`, `time`, `string`, `option`, `result`, plus Win32/Vulkan modules `types`, `user32`, `gdi32`, `graphics`, `audio`, `win32`, `win32_vulkan`, `vulkan_types`, `vulkan`, `swapchain`, `pipeline`). `platform` provides compile-time platform queries; `terminal` is guarded by `@cfg(capability("terminal"))` and is therefore empty where the capability is absent (see [platform.md](../runtime/platform.md)). Core intrinsics such as `print(...)`, `input()`, `math.*`, `time.now()`, `system.exit(int)`, `memory.*`, and the compile-time platform builtins (`target_os()`, `has_capability("...")`, and others) are compiler-known and require no import. See [SYNTAX_GUIDELINES.md](../SYNTAX_GUIDELINES.md), [system-programming.md](../runtime/system-programming.md), [io.md](../stdlib/io.md), [serialization.md](../stdlib/serialization.md), [platform.md](../runtime/platform.md), [hashing.md](../stdlib/hashing.md), [compression.md](../stdlib/compression.md), [archive.md](../stdlib/archive.md), [networking.md](../stdlib/networking.md), [win32-api-reference.md](../reference/win32-api-reference.md), and [vulkan-reference.md](../reference/vulkan-reference.md) for the complete API references.
 
 ### Exit Codes
 
@@ -248,7 +285,7 @@ Standard libraries live under `lib/std/`, `lib/win32/`, and `lib/vulkan/` and ar
 | `NRQ1xxx` | Lexer errors (empty source, invalid escapes, unterminated literals, integer overflow) |
 | `NRQ2xxx` | Parser errors (unexpected/missing tokens, unknown types, syntax errors) |
 | `NRQ3xxx` | Semantic, type, generic, trait, visibility, ownership, and borrow-checker errors |
-| `NRQ4xxx` | User-facing warnings (`NRQ4001`–`NRQ4003`, security advisories `NRQ4100`–`NRQ4109`, see [warnings.md](../warnings.md)) and TIR verification / MLIR lowering internal/contract errors (error severity, `NRQ4001`–`NRQ4008`) |
+| `NRQ4xxx` | User-facing warnings (`NRQ4001`–`NRQ4003`, security advisories `NRQ4100`–`NRQ4109`, see [warnings.md](../stdlib/warnings.md)) and TIR verification / MLIR lowering internal/contract errors (error severity, `NRQ4001`–`NRQ4008`) |
 | `NRQ5xxx` | Backend, optimization, PGO, target, object emission, linker, and artifact publication errors |
 
 Warning codes (`warning[NRQ4001]`, `warning[NRQ4002]`, `warning[NRQ4003]`) are

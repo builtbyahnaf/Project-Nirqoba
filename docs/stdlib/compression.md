@@ -20,7 +20,7 @@ The module was added in V2 Micro-Phase 4 (release `1.011-beta`).
 | GZIP (RFC 1952) | compression | Deterministic single member with a 10-byte header (`MTIME=0`, `OS=255`), raw DEFLATE payload, CRC-32 and ISIZE |
 
 GZIP is a container format. It is not encryption, authentication or a
-signature scheme. See `docs/archive.md` for how DEFLATE is used inside ZIP.
+signature scheme. See `docs/stdlib/archive.md` for how DEFLATE is used inside ZIP.
 
 ## Public API
 

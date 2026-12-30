@@ -218,7 +218,7 @@ those roots reports zero `NRQ4001` warnings. `path.join` remains qualified in
 the Altair loader examples because `string.join` is also imported and the bare
 `join` would be genuinely ambiguous.
 
-See [warnings.md](warnings.md) for warning levels, filtering flags and the
+See [warnings.md](../stdlib/warnings.md) for warning levels, filtering flags and the
 interactive High-warning confirmation policy.
 
 ## Scope and Visibility
@@ -318,7 +318,7 @@ syntax; it makes existing module imports deterministic and diagnosable:
   the same deterministic result.
 
 Fixtures covering these rules are listed in
-`docs/serialization.md` section 6 and `tests/integration/projects/`; the
+`docs/stdlib/serialization.md` section 6 and `tests/integration/projects/`; the
 generated 34-file, 97-edge module-graph check and run are measured in
 `benchmarks/phase20_tooling/`.
 

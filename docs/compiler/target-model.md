@@ -116,7 +116,7 @@ int function main() {
 `current_abi()`, `current_vendor()`, `current_environment()`,
 `current_endian()`, `is_windows()`, `is_linux()`, `is_host_target()`,
 `is_cross_target()`, `supports_terminal()`, `pointer_bits()`,
-`path_separator()` and `line_ending()`. See [docs/platform.md](../platform.md).
+`path_separator()` and `line_ending()`. See [docs/runtime/platform.md](../runtime/platform.md).
 
 ## Inspecting the Resolved Target
 
