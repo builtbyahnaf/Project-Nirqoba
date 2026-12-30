@@ -1122,6 +1122,49 @@ TEST(AuditRuntimeTest, ReadOnlyLogFailsConfigureAndRecoversAfterRestore) {
 }
 #endif
 
+TEST(AuditRuntimeTest, MalformedConfiguredAnchorIsRejectedAndRecoverable) {
+  AuditDir dir("malformed_anchor");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.anchor.before"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_OK);
+  const std::string original_anchor = read_text(dir.anchor());
+  ASSERT_FALSE(original_anchor.empty());
+
+  // A truncated external checkpoint fails verification with an integrity
+  // error, makes checkpoint inspection explicit, and blocks reconfiguration
+  // rather than silently regenerating a replacement anchor over local state.
+  write_text(dir.anchor(), original_anchor.substr(0, original_anchor.size() / 2));
+  const NrqAuditVerification broken = verify();
+  ASSERT_EQ(broken.status, NRQ_AUDIT_ERR_INTEGRITY);
+  const NrqAuditStatus degraded = status();
+  ASSERT_TRUE((degraded.flags & NRQ_AUDIT_STATUS_DEGRADED) != 0);
+  ASSERT_EQ(degraded.last_error, NRQ_AUDIT_ERR_INTEGRITY);
+  NrqAuditCheckpointInfo info{};
+  ASSERT_EQ(nrq_audit_checkpoint_info(&info), NRQ_AUDIT_ERR_INTEGRITY);
+  ASSERT_EQ(info.status, NRQ_AUDIT_ERR_INTEGRITY);
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_ERR_INTEGRITY);
+  const std::string contents_before_restore = read_text(dir.log());
+  ASSERT_TRUE(contents_before_restore.find("audit.checkpoint") != std::string::npos);
+
+  // Restoring the authenticated checkpoint allows a clean reconfigure and
+  // continued chain verification with the anchor back in agreement.
+  write_text(dir.anchor(), original_anchor);
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  const NrqAuditStatus recovered = status();
+  ASSERT_TRUE((recovered.flags & NRQ_AUDIT_STATUS_CONFIGURED) != 0);
+  ASSERT_TRUE((recovered.flags & NRQ_AUDIT_STATUS_ANCHORED) != 0);
+  ASSERT_FALSE((recovered.flags & NRQ_AUDIT_STATUS_DEGRADED) != 0);
+  ASSERT_EQ(emit("app.anchor.after"), NRQ_AUDIT_OK);
+  const NrqAuditVerification verification = verify();
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  ASSERT_TRUE((verification.flags & NRQ_AUDIT_VERIFY_ANCHORED) != 0);
+  const std::string contents = read_text(dir.log());
+  ASSERT_TRUE(contents.find("app.anchor.before") != std::string::npos);
+  ASSERT_TRUE(contents.find("app.anchor.after") != std::string::npos);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
 TEST(AuditRuntimeTest, ShutdownRejectsStatefulOperationsUntilReconfigured) {
   AuditDir dir("shutdown_operations");
   ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
