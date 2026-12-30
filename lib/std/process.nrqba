@@ -502,12 +502,72 @@ public class Command {
         }
         return result.err(SpawnError.IoError(0));
     }
+
+    // Runs the command to completion under an opt-in isolation policy with
+    // stdin null and stdout/stderr captured on separate pipes. This mirrors
+    // `run()` but launches through `spawn_isolated(policy)`. Policy and
+    // isolation failures are returned as `SpawnError.IoError(code)` where
+    // `code` may be a negative NRQ_ISO_ERR_* value. Non-zero child exit codes
+    // are successful executions.
+    public result.Result<Output, SpawnError> function run_isolated(
+        borrow ptr isolation.Policy policy
+    ) {
+        let stdin_result = self.set_stdio(stream_stdin(), stdio_null());
+        switch (stdin_result) {
+            case Result.Ok(bool ok): { }
+            case Result.Err(int code): { return result.err(classify_spawn_error(code)); }
+        }
+        let stdout_result = self.set_stdio(stream_stdout(), stdio_pipe());
+        switch (stdout_result) {
+            case Result.Ok(bool ok): { }
+            case Result.Err(int code): { return result.err(classify_spawn_error(code)); }
+        }
+        let stderr_result = self.set_stdio(stream_stderr(), stdio_pipe());
+        switch (stderr_result) {
+            case Result.Ok(bool ok): { }
+            case Result.Err(int code): { return result.err(classify_spawn_error(code)); }
+        }
+        let spawned = self.spawn_isolated(policy);
+        switch (spawned) {
+            case Result.Ok(Process child): {
+                let waited = child.wait();
+                switch (waited) {
+                    case Result.Ok(bool ok): { }
+                    case Result.Err(int code): { return result.err(SpawnError.IoError(code)); }
+                }
+                let finished = child.exit_status();
+                var int exit_code = 0;
+                switch (finished) {
+                    case Result.Ok(ExitStatus status): { exit_code = status.code as int; }
+                    case Result.Err(int code): { return result.err(SpawnError.IoError(code)); }
+                }
+                let string_owned captured_out = child.stdout_text();
+                let string_owned captured_err = child.stderr_text();
+                return result.ok(Output {
+                    exit_code: exit_code,
+                    stdout: captured_out,
+                    stderr: captured_err
+                });
+            }
+            case Result.Err(int code): { return result.err(classify_spawn_error(code)); }
+        }
+        return result.err(SpawnError.IoError(0));
+    }
 }
 
 // Runs an already-configured command builder with stdin null and captured
 // stdout/stderr. Equivalent to calling `command.run()` on the builder.
 public result.Result<Output, SpawnError> function run(borrow ptr Command command) {
     return command.run();
+}
+
+// Runs an already-configured command builder under an opt-in isolation policy.
+// Equivalent to calling `command.run_isolated(policy)` on the builder.
+public result.Result<Output, SpawnError> function run_isolated(
+    borrow ptr Command command,
+    borrow ptr isolation.Policy policy
+) {
+    return command.run_isolated(policy);
 }
 
 // Runtime-mediated execution of a bare `program` (no arguments, no shell)
