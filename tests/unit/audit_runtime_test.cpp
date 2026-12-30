@@ -1025,6 +1025,47 @@ TEST(AuditRuntimeTest, PendingHistoricalKeysVerifyLogAndAnchorOnConfigure) {
   ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
 }
 
+TEST(AuditRuntimeTest, CheckpointWriteFailureIsExplicitAndDegraded) {
+  AuditDir dir("checkpoint_failure");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.checkpoint.before"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_OK);
+
+  // Replacing the anchor file with a directory makes the atomic replace fail.
+  std::error_code ec;
+  std::filesystem::remove(dir.anchor(), ec);
+  ASSERT_FALSE(ec);
+  std::filesystem::create_directory(dir.anchor(), ec);
+  ASSERT_FALSE(ec);
+  ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_ERR_STORAGE);
+  NrqAuditStatus failed = status();
+  ASSERT_TRUE((failed.flags & NRQ_AUDIT_STATUS_CONFIGURED) != 0);
+  ASSERT_TRUE((failed.flags & NRQ_AUDIT_STATUS_DEGRADED) != 0);
+  ASSERT_EQ(failed.last_error, NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_EQ(emit("app.checkpoint.after"), NRQ_AUDIT_OK);
+  const NrqAuditVerification broken = verify();
+  ASSERT_EQ(broken.status, NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_EQ(std::string(broken.failure_reason), "storage");
+
+  // The log chain itself is intact; removing the obstructing directory and
+  // reconfiguring regenerates the anchor and clears the degraded state.
+  std::filesystem::remove_all(dir.anchor(), ec);
+  ASSERT_FALSE(ec);
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  const NrqAuditStatus recovered = status();
+  ASSERT_FALSE((recovered.flags & NRQ_AUDIT_STATUS_DEGRADED) != 0);
+  ASSERT_EQ(recovered.last_error, NRQ_AUDIT_OK);
+  ASSERT_TRUE((recovered.flags & NRQ_AUDIT_STATUS_ANCHORED) != 0);
+  const NrqAuditVerification verification = verify();
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  ASSERT_TRUE((verification.flags & NRQ_AUDIT_VERIFY_ANCHORED) != 0);
+  const std::string contents = read_text(dir.log());
+  ASSERT_TRUE(contents.find("app.checkpoint.before") != std::string::npos);
+  ASSERT_TRUE(contents.find("app.checkpoint.after") != std::string::npos);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
 TEST(AuditRuntimeTest, StorageFailureIsExplicitAndRecoverable) {
   AuditDir dir("storage_fail");
   const std::string bad_log = dir.path("missing_parent/audit.log");
