@@ -149,6 +149,62 @@ bool set_readonly_attribute(const std::string& path, bool readonly) {
 
 }  // namespace
 
+TEST(AuditRuntimeTest, ApplicationEmitRejectsNullAndInvalidRequiredFields) {
+  AuditDir dir("app_validation");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.valid"), NRQ_AUDIT_OK);
+  const uint64_t records = status().records;
+
+  ASSERT_EQ(nrq_audit_emit_application(nullptr, "info", "ok", "app.op", "",
+                                       "c1"),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_application("app.valid", nullptr, "ok", "app.op",
+                                       "", "c1"),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_application("app.valid", "info", nullptr, "app.op",
+                                       "", "c1"),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_application("app.valid", "debug", "ok", "app.op",
+                                       "", "c1"),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_application("app.", "info", "ok", "app.op", "",
+                                       "c1"),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_application("app.BadCase", "info", "ok", "app.op",
+                                       "", "c1"),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_application("runtime.init", "info", "ok", "app.op",
+                                       "", "c1"),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_application("app.valid", "info", "bad reason",
+                                       "app.op", "", "c1"),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_application("app.valid", "info", "ok", "app\"op",
+                                       "", "c1"),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_emit_application("app.valid", "info", "ok", "app.op",
+                                       "", "corr\n1"),
+            NRQ_AUDIT_ERR_INVALID);
+
+  // Rejected application events do not append records or mark the sink
+  // degraded, and subsequent valid events continue the same chain.
+  const NrqAuditStatus unchanged = status();
+  ASSERT_EQ(unchanged.records, records);
+  ASSERT_EQ(unchanged.last_error, NRQ_AUDIT_OK);
+  ASSERT_FALSE((unchanged.flags & NRQ_AUDIT_STATUS_DEGRADED) != 0);
+  ASSERT_EQ(emit("app.valid.two"), NRQ_AUDIT_OK);
+  const NrqAuditVerification verification = verify();
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  ASSERT_EQ(verification.records, records + 1u);
+  const std::string raw = read_text(dir.log());
+  ASSERT_TRUE(raw.find("\"event\":\"app.valid\"") != std::string::npos);
+  ASSERT_TRUE(raw.find("app.valid.two") != std::string::npos);
+  ASSERT_TRUE(raw.find("BadCase") == std::string::npos);
+  ASSERT_TRUE(raw.find("runtime.init") == std::string::npos);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
 TEST(AuditRuntimeTest, ConfigureEmitVerifyAndRedactResource) {
   AuditDir dir("basic");
   ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
