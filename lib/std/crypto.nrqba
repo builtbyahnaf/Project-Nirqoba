@@ -704,3 +704,544 @@ public result.Result<bool, CryptoError> function verify_rsa_pss_sha256(
     }
     return result.err(error_from_status(status as int));
 }
+
+// ---------------------------------------------------------------------------
+// Key lifecycle and provider-backed key handles.
+// ---------------------------------------------------------------------------
+
+extern "C" __cdecl int32 function nrq_crypto_key_generate(
+    int32 algorithm,
+    uint32 flags,
+    int64 ttl_ms,
+    ptr ptr void out_key
+);
+extern "C" __cdecl int32 function nrq_crypto_key_import(
+    int32 algorithm,
+    uint32 flags,
+    int64 ttl_ms,
+    ptr byte raw,
+    int64 raw_len,
+    ptr ptr void out_key
+);
+extern "C" __cdecl int32 function nrq_crypto_key_derive_hkdf(
+    ptr void parent,
+    ptr byte salt,
+    int64 salt_len,
+    ptr byte info,
+    int64 info_len,
+    int32 algorithm,
+    uint32 flags,
+    int64 ttl_ms,
+    ptr ptr void out_key
+);
+extern "C" __cdecl int32 function nrq_crypto_key_export(
+    ptr void key,
+    ptr byte out,
+    int64 capacity,
+    ptr int64 out_len
+);
+extern "C" __cdecl int32 function nrq_crypto_key_rotate(
+    ptr void key,
+    uint32 flags,
+    int64 ttl_ms,
+    ptr ptr void out_new_key
+);
+extern "C" __cdecl int32 function nrq_crypto_key_revoke(ptr void key);
+extern "C" __cdecl int32 function nrq_crypto_key_destroy(ptr void key);
+extern "C" __cdecl int32 function nrq_crypto_key_status(ptr void key);
+extern "C" __cdecl int32 function nrq_crypto_key_fingerprint_sha256(
+    ptr void key,
+    ptr byte out
+);
+extern "C" __cdecl int32 function nrq_crypto_key_hmac_sha256(
+    ptr void key,
+    ptr byte data,
+    int64 data_len,
+    ptr byte out_digest
+);
+extern "C" __cdecl int32 function nrq_crypto_key_hmac_sha512(
+    ptr void key,
+    ptr byte data,
+    int64 data_len,
+    ptr byte out_digest
+);
+extern "C" __cdecl int32 function nrq_crypto_key_aead_seal(
+    ptr void key,
+    ptr byte nonce,
+    ptr byte aad,
+    int64 aad_len,
+    ptr byte plain,
+    int64 plain_len,
+    ptr byte cipher,
+    int64 cipher_cap,
+    ptr byte tag
+);
+extern "C" __cdecl int32 function nrq_crypto_key_aead_open(
+    ptr void key,
+    ptr byte nonce,
+    ptr byte aad,
+    int64 aad_len,
+    ptr byte cipher,
+    int64 cipher_len,
+    ptr byte tag,
+    ptr byte plain,
+    int64 plain_cap,
+    ptr int64 out_plain_len
+);
+
+// Key algorithm identifiers matching the runtime ABI.
+public int function key_algorithm_aes256_gcm() { return 1; }
+public int function key_algorithm_hmac_sha256() { return 2; }
+public int function key_algorithm_hmac_sha512() { return 3; }
+
+// Key status values returned by `Key.status`.
+public int function key_status_active() { return 0; }
+public int function key_status_expired() { return 1; }
+public int function key_status_revoked() { return 2; }
+public int function key_status_destroyed() { return 3; }
+
+uint32 function key_flags(bool exportable) {
+    if (exportable) {
+        return 1 as uint32;
+    }
+    return 0 as uint32;
+}
+
+int32 function key_export_into(
+    ptr void key,
+    borrow mut ptr list.List<uint8> out,
+    borrow mut ptr int64 out_len
+) {
+    return nrq_crypto_key_export(
+        key,
+        &(*out).items[0],
+        (*out).cap as int64,
+        out_len
+    );
+}
+
+int32 function key_fingerprint_into(
+    ptr void key,
+    borrow mut ptr list.List<uint8> out
+) {
+    return nrq_crypto_key_fingerprint_sha256(key, &(*out).items[0]);
+}
+
+int32 function key_hmac_sha256_into(
+    ptr void key,
+    borrow ptr list.List<uint8> data,
+    borrow mut ptr list.List<uint8> out
+) {
+    let int data_len = (*data).len;
+    if (data_len > 0) {
+        return nrq_crypto_key_hmac_sha256(
+            key,
+            &(*data).items[0],
+            data_len as int64,
+            &(*out).items[0]
+        );
+    }
+    return nrq_crypto_key_hmac_sha256(
+        key,
+        nullptr,
+        0 as int64,
+        &(*out).items[0]
+    );
+}
+
+int32 function key_hmac_sha512_into(
+    ptr void key,
+    borrow ptr list.List<uint8> data,
+    borrow mut ptr list.List<uint8> out
+) {
+    let int data_len = (*data).len;
+    if (data_len > 0) {
+        return nrq_crypto_key_hmac_sha512(
+            key,
+            &(*data).items[0],
+            data_len as int64,
+            &(*out).items[0]
+        );
+    }
+    return nrq_crypto_key_hmac_sha512(
+        key,
+        nullptr,
+        0 as int64,
+        &(*out).items[0]
+    );
+}
+
+int32 function key_seal_into(
+    ptr void key,
+    borrow ptr list.List<uint8> nonce,
+    borrow ptr list.List<uint8> aad,
+    borrow ptr list.List<uint8> plain,
+    borrow mut ptr list.List<uint8> cipher,
+    borrow mut ptr list.List<uint8> tag
+) {
+    let int aad_len = (*aad).len;
+    let int plain_len = (*plain).len;
+    let int64 cipher_cap = (*cipher).cap as int64;
+    if (aad_len > 0 && plain_len > 0) {
+        return nrq_crypto_key_aead_seal(key, &(*nonce).items[0], &(*aad).items[0], aad_len as int64, &(*plain).items[0], plain_len as int64, &(*cipher).items[0], cipher_cap, &(*tag).items[0]);
+    }
+    if (aad_len > 0) {
+        return nrq_crypto_key_aead_seal(key, &(*nonce).items[0], &(*aad).items[0], aad_len as int64, nullptr, 0 as int64, nullptr, 0 as int64, &(*tag).items[0]);
+    }
+    if (plain_len > 0) {
+        return nrq_crypto_key_aead_seal(key, &(*nonce).items[0], nullptr, 0 as int64, &(*plain).items[0], plain_len as int64, &(*cipher).items[0], cipher_cap, &(*tag).items[0]);
+    }
+    return nrq_crypto_key_aead_seal(key, &(*nonce).items[0], nullptr, 0 as int64, nullptr, 0 as int64, nullptr, 0 as int64, &(*tag).items[0]);
+}
+
+int32 function key_open_into(
+    ptr void key,
+    borrow ptr list.List<uint8> nonce,
+    borrow ptr list.List<uint8> aad,
+    borrow ptr list.List<uint8> cipher,
+    borrow ptr list.List<uint8> tag,
+    borrow mut ptr list.List<uint8> plain,
+    borrow mut ptr int64 out_len
+) {
+    let int aad_len = (*aad).len;
+    let int cipher_len = (*cipher).len;
+    let int64 plain_cap = (*plain).cap as int64;
+    if (aad_len > 0 && cipher_len > 0) {
+        return nrq_crypto_key_aead_open(key, &(*nonce).items[0], &(*aad).items[0], aad_len as int64, &(*cipher).items[0], cipher_len as int64, &(*tag).items[0], &(*plain).items[0], plain_cap, out_len);
+    }
+    if (aad_len > 0) {
+        return nrq_crypto_key_aead_open(key, &(*nonce).items[0], &(*aad).items[0], aad_len as int64, nullptr, 0 as int64, &(*tag).items[0], nullptr, 0 as int64, out_len);
+    }
+    if (cipher_len > 0) {
+        return nrq_crypto_key_aead_open(key, &(*nonce).items[0], nullptr, 0 as int64, &(*cipher).items[0], cipher_len as int64, &(*tag).items[0], &(*plain).items[0], plain_cap, out_len);
+    }
+    return nrq_crypto_key_aead_open(key, &(*nonce).items[0], nullptr, 0 as int64, nullptr, 0 as int64, &(*tag).items[0], nullptr, 0 as int64, out_len);
+}
+
+// Runtime-owned key handle. Raw key bytes never leave the provider unless the
+// key was created as exportable and the caller explicitly requests export.
+// Dropping a Key destroys its runtime handle. `destroy` is idempotent; any
+// operation on a destroyed key fails with `KeyDestroyed`.
+public class Key {
+    private ptr void handle;
+
+    public static function generate(
+        int algorithm,
+        bool exportable,
+        int ttl_ms
+    ) -> result.Result<Key, CryptoError> {
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_crypto_key_generate(
+            algorithm as int32,
+            key_flags(exportable),
+            ttl_ms as int64,
+            &raw
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(error_from_status(status as int));
+        }
+        return result.ok(Key { handle: raw });
+    }
+
+    public static function from_bytes(
+        int algorithm,
+        borrow ptr list.List<uint8> raw_bytes,
+        bool exportable,
+        int ttl_ms
+    ) -> result.Result<Key, CryptoError> {
+        if (raw_bytes == nullptr || (*raw_bytes).len <= 0) {
+            return result.err(CryptoError.InvalidArgument);
+        }
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_crypto_key_import(
+            algorithm as int32,
+            key_flags(exportable),
+            ttl_ms as int64,
+            &(*raw_bytes).items[0],
+            (*raw_bytes).len as int64,
+            &raw
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(error_from_status(status as int));
+        }
+        return result.ok(Key { handle: raw });
+    }
+
+    public result.Result<list.List<uint8>, CryptoError> function export_bytes() {
+        if (self.handle == nullptr) {
+            return result.err(CryptoError.KeyDestroyed);
+        }
+        var int64 needed = 0 as int64;
+        let int32 probe = nrq_crypto_key_export(
+            self.handle,
+            nullptr,
+            0 as int64,
+            &needed
+        );
+        if (probe != (6 as int32)) {
+            return result.err(error_from_status(probe as int));
+        }
+        if (needed <= (0 as int64) || needed > (4096 as int64)) {
+            return result.err(CryptoError.ProviderFailure);
+        }
+        var list.List<uint8> out = list.list_new<uint8>(needed as int);
+        if (out.cap < (needed as int) || out.items == nullptr) {
+            return result.err(CryptoError.ConfigurationError);
+        }
+        var int64 actual = 0 as int64;
+        let int32 status = key_export_into(self.handle, &out, &actual);
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status as int));
+        }
+        if (actual < (0 as int64) || actual > (needed as int64) || actual > (out.cap as int64)) {
+            return result.err(CryptoError.ProviderFailure);
+        }
+        out.len = actual as int;
+        return result.ok(out);
+    }
+
+    public result.Result<Key, CryptoError> function derive_hkdf(
+        borrow ptr list.List<uint8> salt,
+        borrow ptr list.List<uint8> info,
+        int algorithm,
+        bool exportable,
+        int ttl_ms
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(CryptoError.KeyDestroyed);
+        }
+        if (salt == nullptr || info == nullptr) {
+            return result.err(CryptoError.InvalidArgument);
+        }
+        let int salt_len = (*salt).len;
+        let int info_len = (*info).len;
+        @Nullable var ptr void raw = nullptr;
+        var int32 status = 0 as int32;
+        if (salt_len > 0 && info_len > 0) {
+            status = nrq_crypto_key_derive_hkdf(
+                self.handle, &(*salt).items[0], salt_len as int64,
+                &(*info).items[0], info_len as int64,
+                algorithm as int32, key_flags(exportable), ttl_ms as int64, &raw
+            );
+        } else if (salt_len > 0) {
+            status = nrq_crypto_key_derive_hkdf(
+                self.handle, &(*salt).items[0], salt_len as int64,
+                nullptr, 0 as int64,
+                algorithm as int32, key_flags(exportable), ttl_ms as int64, &raw
+            );
+        } else if (info_len > 0) {
+            status = nrq_crypto_key_derive_hkdf(
+                self.handle, nullptr, 0 as int64,
+                &(*info).items[0], info_len as int64,
+                algorithm as int32, key_flags(exportable), ttl_ms as int64, &raw
+            );
+        } else {
+            status = nrq_crypto_key_derive_hkdf(
+                self.handle, nullptr, 0 as int64,
+                nullptr, 0 as int64,
+                algorithm as int32, key_flags(exportable), ttl_ms as int64, &raw
+            );
+        }
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(error_from_status(status as int));
+        }
+        return result.ok(Key { handle: raw });
+    }
+
+    public result.Result<Key, CryptoError> function rotate(
+        bool exportable,
+        int ttl_ms
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(CryptoError.KeyDestroyed);
+        }
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_crypto_key_rotate(
+            self.handle,
+            key_flags(exportable),
+            ttl_ms as int64,
+            &raw
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(error_from_status(status as int));
+        }
+        return result.ok(Key { handle: raw });
+    }
+
+    public result.Result<bool, CryptoError> function revoke() {
+        if (self.handle == nullptr) {
+            return result.err(CryptoError.KeyDestroyed);
+        }
+        let int32 status = nrq_crypto_key_revoke(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status as int));
+        }
+        return result.ok(true);
+    }
+
+    public result.Result<bool, CryptoError> function destroy() {
+        if (self.handle == nullptr) {
+            return result.ok(true);
+        }
+        let int32 status = nrq_crypto_key_destroy(self.handle);
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status as int));
+        }
+        self.handle = nullptr;
+        return result.ok(true);
+    }
+
+    // 0 active, 1 expired, 2 revoked, 3 destroyed, -1 unavailable.
+    public int function status() {
+        if (self.handle == nullptr) {
+            return 3;
+        }
+        let int32 status = nrq_crypto_key_status(self.handle);
+        if (status < (0 as int32)) {
+            return -1;
+        }
+        return status as int;
+    }
+
+    public result.Result<list.List<uint8>, CryptoError> function fingerprint_sha256() {
+        if (self.handle == nullptr) {
+            return result.err(CryptoError.KeyDestroyed);
+        }
+        var list.List<uint8> out = list.list_new<uint8>(32);
+        if (out.cap < 32 || out.items == nullptr) {
+            return result.err(CryptoError.ConfigurationError);
+        }
+        let int32 status = key_fingerprint_into(self.handle, &out);
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status as int));
+        }
+        out.len = 32;
+        return result.ok(out);
+    }
+
+    public result.Result<list.List<uint8>, CryptoError> function hmac_sha256(
+        borrow ptr list.List<uint8> data
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(CryptoError.KeyDestroyed);
+        }
+        if (data == nullptr) {
+            return result.err(CryptoError.InvalidArgument);
+        }
+        var list.List<uint8> out = list.list_new<uint8>(32);
+        if (out.cap < 32 || out.items == nullptr) {
+            return result.err(CryptoError.ConfigurationError);
+        }
+        let int32 status = key_hmac_sha256_into(self.handle, data, &out);
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status as int));
+        }
+        out.len = 32;
+        return result.ok(out);
+    }
+
+    public result.Result<list.List<uint8>, CryptoError> function hmac_sha512(
+        borrow ptr list.List<uint8> data
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(CryptoError.KeyDestroyed);
+        }
+        if (data == nullptr) {
+            return result.err(CryptoError.InvalidArgument);
+        }
+        var list.List<uint8> out = list.list_new<uint8>(64);
+        if (out.cap < 64 || out.items == nullptr) {
+            return result.err(CryptoError.ConfigurationError);
+        }
+        let int32 status = key_hmac_sha512_into(self.handle, data, &out);
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status as int));
+        }
+        out.len = 64;
+        return result.ok(out);
+    }
+
+    public result.Result<Sealed, CryptoError> function aead_seal(
+        borrow ptr list.List<uint8> nonce,
+        borrow ptr list.List<uint8> aad,
+        borrow ptr list.List<uint8> plaintext
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(CryptoError.KeyDestroyed);
+        }
+        if (nonce == nullptr || aad == nullptr || plaintext == nullptr) {
+            return result.err(CryptoError.InvalidArgument);
+        }
+        if ((*nonce).len != 12) {
+            return result.err(CryptoError.InvalidArgument);
+        }
+        let int plain_len = (*plaintext).len;
+        if (plain_len < 0) {
+            return result.err(CryptoError.InvalidArgument);
+        }
+        var list.List<uint8> cipher = list.list_new<uint8>(plain_len);
+        var list.List<uint8> tag = list.list_new<uint8>(16);
+        if (tag.cap < 16 || tag.items == nullptr) {
+            return result.err(CryptoError.ConfigurationError);
+        }
+        if (plain_len > 0 && (cipher.cap < plain_len || cipher.items == nullptr)) {
+            return result.err(CryptoError.ConfigurationError);
+        }
+        let int32 status = key_seal_into(
+            self.handle, nonce, aad, plaintext, &cipher, &tag
+        );
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status as int));
+        }
+        cipher.len = plain_len;
+        tag.len = 16;
+        return result.ok(Sealed { ciphertext: cipher, tag: tag });
+    }
+
+    public result.Result<list.List<uint8>, CryptoError> function aead_open(
+        borrow ptr list.List<uint8> nonce,
+        borrow ptr list.List<uint8> aad,
+        borrow ptr list.List<uint8> ciphertext,
+        borrow ptr list.List<uint8> tag
+    ) {
+        if (self.handle == nullptr) {
+            return result.err(CryptoError.KeyDestroyed);
+        }
+        if (nonce == nullptr || aad == nullptr || ciphertext == nullptr ||
+            tag == nullptr) {
+            return result.err(CryptoError.InvalidArgument);
+        }
+        if ((*nonce).len != 12 || (*tag).len != 16) {
+            return result.err(CryptoError.InvalidArgument);
+        }
+        let int cipher_len = (*ciphertext).len;
+        if (cipher_len < 0) {
+            return result.err(CryptoError.InvalidArgument);
+        }
+        var list.List<uint8> plain = list.list_new<uint8>(cipher_len);
+        if (cipher_len > 0 && (plain.cap < cipher_len || plain.items == nullptr)) {
+            return result.err(CryptoError.ConfigurationError);
+        }
+        var int64 out_len = 0 as int64;
+        let int32 status = key_open_into(
+            self.handle, nonce, aad, ciphertext, tag, &plain, &out_len
+        );
+        if (status != (0 as int32)) {
+            return result.err(error_from_status(status as int));
+        }
+        if (out_len < (0 as int64) || out_len > (cipher_len as int64)) {
+            return result.err(CryptoError.ProviderFailure);
+        }
+        plain.len = out_len as int;
+        return result.ok(plain);
+    }
+}
+
+impl Drop for Key {
+    void function drop() {
+        if (self.handle != nullptr) {
+            nrq_crypto_key_destroy(self.handle);
+            self.handle = nullptr;
+        }
+    }
+}
