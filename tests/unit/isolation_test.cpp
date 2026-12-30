@@ -529,6 +529,60 @@ TEST(IsolationTest, LaunchRootsConstrainProgramWorkingDirectoryAndOutput) {
 }
 
 
+
+TEST(IsolationTest, LaunchRootsRequireWriteBitForOutputRedirection) {
+#if defined(_WIN32)
+  const std::filesystem::path root = unique_temp_dir("rootwrite");
+  const std::filesystem::path shell = shell_path();
+  const std::filesystem::path shell_dir = shell.parent_path();
+  const std::filesystem::path output = root / "redirected.txt";
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, shell_dir.string().c_str(), NRQ_ISO_FS_READ),
+            int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, root.string().c_str(), NRQ_ISO_FS_READ),
+            int32_t{0});
+  void* command = create_shell("echo DENIED");
+  ASSERT_EQ(nrq_process_command_set_output_file(
+                command, 1, output.string().c_str()),
+            int32_t{0});
+  void* process = nullptr;
+  ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process),
+            -NRQ_ISO_ERR_DENIED);
+  ASSERT_EQ(process, static_cast<void*>(nullptr));
+  ASSERT_FALSE(std::filesystem::exists(output));
+  nrq_process_command_free(command);
+
+  ASSERT_EQ(nrq_isolation_policy_clear_fs_roots(policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, shell_dir.string().c_str(), NRQ_ISO_FS_READ),
+            int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, root.string().c_str(),
+                NRQ_ISO_FS_READ | NRQ_ISO_FS_WRITE),
+            int32_t{0});
+  command = create_shell("echo ALLOWED");
+  ASSERT_EQ(nrq_process_command_set_output_file(
+                command, 1, output.string().c_str()),
+            int32_t{0});
+  process = spawn_isolated_or_fail(command, policy);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  std::ifstream in(output, std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(in)),
+                   std::istreambuf_iterator<char>());
+  ASSERT_TRUE(text.find("ALLOWED") != std::string::npos);
+  const NrqIsolationBoundaryInfo info = query_info(process);
+  ASSERT_NE(info.flags & NRQ_ISO_INFO_FS_ROOTS, 0u);
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+#endif
+}
+
 TEST(IsolationTest, LaunchRootsRejectReparsePointComponents) {
 #if defined(_WIN32)
   const std::filesystem::path root = unique_temp_dir("reparse");
