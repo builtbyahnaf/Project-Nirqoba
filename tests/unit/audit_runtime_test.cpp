@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "audit_internal.h"
+#include "audit_schema.h"
 #include "nirqoba/runtime/audit.h"
 
 namespace {
@@ -662,6 +663,115 @@ TEST(AuditRuntimeTest, ExportedCheckpointDoesNotAdvanceConfiguredAnchor) {
   const NrqAuditVerification v = verify();
   ASSERT_EQ(v.status, NRQ_AUDIT_OK);
   ASSERT_TRUE((v.flags & NRQ_AUDIT_VERIFY_TAIL_AFTER_ANCHOR) != 0);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
+TEST(AuditRuntimeTest, HistoricalKeyRegistrationRestoresVerification) {
+  AuditDir dir("historic_key");
+  const auto old_key = key_bytes(1);
+  const auto new_key = key_bytes(2);
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.history"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+
+  // Without the historical key the old log cannot be verified.
+  ASSERT_EQ(nrq_audit_configure(
+                dir.log().c_str(), new_key.data(), new_key.size(), nullptr, 0,
+                nullptr, 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            NRQ_AUDIT_ERR_KEY);
+  ASSERT_EQ(nrq_audit_register_key(old_key.data(), old_key.size()),
+            NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_configure(
+                dir.log().c_str(), new_key.data(), new_key.size(), nullptr, 0,
+                nullptr, 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            NRQ_AUDIT_OK);
+  ASSERT_EQ(verify().status, NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.newkey"), NRQ_AUDIT_OK);
+  ASSERT_EQ(verify().status, NRQ_AUDIT_OK);
+  const NrqAuditStatus st = status();
+  const std::string active_id(st.active_key_id);
+  ASSERT_TRUE(active_id.rfind("rk-", 0) == 0);
+  ASSERT_TRUE(read_text(dir.log()).find("\"key_id\":\"" + active_id +
+                                        "\"") != std::string::npos);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
+TEST(AuditRuntimeTest, HistoricalAnchorKeyRegistrationRestoresAnchoring) {
+  AuditDir dir("historic_anchor");
+  const auto old_record_key = key_bytes(1);
+  const auto new_record_key = key_bytes(2);
+  const auto new_anchor_key = key_bytes(202);
+  const auto old_anchor_key = key_bytes(101);
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.oldanchor"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+
+  ASSERT_EQ(nrq_audit_register_key(old_record_key.data(),
+                                   old_record_key.size()),
+            NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_register_anchor_key(old_anchor_key.data(),
+                                          old_anchor_key.size()),
+            NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_configure(
+                dir.log().c_str(), new_record_key.data(),
+                new_record_key.size(), new_anchor_key.data(),
+                new_anchor_key.size(), dir.anchor().c_str(), 0, 0,
+                NRQ_AUDIT_SYNC_DURABLE, 0),
+            NRQ_AUDIT_OK);
+  const NrqAuditVerification v = verify();
+  ASSERT_EQ(v.status, NRQ_AUDIT_OK);
+  ASSERT_TRUE((v.flags & NRQ_AUDIT_VERIFY_ANCHORED) != 0);
+  ASSERT_EQ(emit("app.newanchor"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_OK);
+  NrqAuditCheckpointInfo info{};
+  ASSERT_EQ(nrq_audit_checkpoint_info(&info), NRQ_AUDIT_OK);
+  ASSERT_EQ(std::string(info.anchor_id),
+            nirq::audit::anchor_key_id(new_anchor_key.data(),
+                                       new_anchor_key.size()));
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
+TEST(AuditRuntimeTest, KeyRegistrationAndRotationValidateState) {
+  AuditDir dir("key_validation");
+  const auto short_key = key_bytes(1);
+  const auto valid_key = key_bytes(9);
+  ASSERT_EQ(nrq_audit_register_key(nullptr, 32), NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_register_key(short_key.data(), 15),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_register_key(short_key.data(), 65),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_register_key(valid_key.data(), 32), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_register_anchor_key(nullptr, 32),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_register_anchor_key(short_key.data(), 15),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_register_anchor_key(valid_key.data(), 32), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_rotate_key(valid_key.data(), 32),
+            NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  ASSERT_EQ(nrq_audit_rotate_anchor_key(valid_key.data(), 32),
+            NRQ_AUDIT_ERR_NOT_CONFIGURED);
+
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_rotate_key(nullptr, 32), NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_rotate_key(short_key.data(), 15),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_rotate_anchor_key(nullptr, 32),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_rotate_anchor_key(short_key.data(), 15),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+
+  AuditDir unanchored("rotate_no_anchor");
+  ASSERT_EQ(configure(unanchored, 1, 101, 0, 0, false), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_rotate_anchor_key(valid_key.data(), 32),
+            NRQ_AUDIT_ERR_CONFIG);
   ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
   ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
 }
