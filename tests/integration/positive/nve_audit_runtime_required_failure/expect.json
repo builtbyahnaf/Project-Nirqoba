@@ -1,0 +1,19 @@
+{
+  "mode": "build_and_run",
+  "platforms": ["win32"],
+  "args": [
+    "--nve-policy=enforce"
+  ],
+  "expect_exit": 0,
+  "env": {
+    "NIRQOBA_NVE_CAPABILITIES": "audit.admin,audit.read,fs.read,fs.write"
+  },
+  "expect_stdout": "configured_required\n1\nemit_before_ok\nforgotten\n-11\n-11\n-7\n-11\n-10\n-11\n-11\n-10\n",
+  "expect_stderr_contains": [
+    "nve-policy: mode=enforce"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning["
+  ]
+}
