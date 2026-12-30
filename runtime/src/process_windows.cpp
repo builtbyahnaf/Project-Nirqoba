@@ -34,6 +34,7 @@
 #include <utility>
 #include <vector>
 
+#include "isolation_internal.h"
 #include "win32_utf.h"
 
 namespace {
@@ -131,6 +132,24 @@ struct Process {
     bool exited = false;
     int64_t exit_code = 0;
     bool abnormal = false;
+
+    // S7 isolation state. Defaults preserve the historical non-isolated path.
+    bool isolated = false;
+    uint64_t output_limit_bytes = kMaxCapturedStreamBytes;
+    uint64_t wall_timeout_ms = 0;
+    uint64_t max_memory_bytes = 0;
+    uint64_t max_cpu_time_ms = 0;
+    uint32_t max_processes = 0;
+    int32_t env_mode = NRQ_ISO_ENV_CLEAR;
+    int32_t network_mode = NRQ_ISO_NETWORK_ALLOW;
+    bool has_fs_roots = false;
+    uint64_t root_process_id = 0;
+    std::atomic<bool> wall_timed_out{false};
+    std::atomic<int32_t> termination_reason{NRQ_ISO_REASON_NONE};
+    HANDLE watchdog_stop_event = nullptr;
+    std::thread watchdog_thread;
+    bool watchdog_thread_started = false;
+    std::string audit_resource;
 };
 
 bool valid_env_name(const std::wstring& name) {
@@ -560,9 +579,10 @@ void reader_loop(HANDLE handle, Process* process, bool is_stderr) {
                                               : process->stdout_consumed;
                 const uint64_t backlog =
                     produced >= consumed ? produced - consumed : 0;
+                const uint64_t output_limit = process->output_limit_bytes;
                 const size_t room =
-                    backlog < kMaxSpoolBacklogBytes
-                        ? static_cast<size_t>(kMaxSpoolBacklogBytes - backlog)
+                    backlog < output_limit
+                        ? static_cast<size_t>(output_limit - backlog)
                         : 0;
                 const size_t take =
                     std::min(room, static_cast<size_t>(got));
@@ -591,8 +611,9 @@ void reader_loop(HANDLE handle, Process* process, bool is_stderr) {
         std::lock_guard<std::mutex> lock(process->output_mutex);
         std::string& output =
             is_stderr ? process->stderr_buffer : process->stdout_buffer;
-        const size_t room = output.size() < kMaxCapturedStreamBytes
-                                ? kMaxCapturedStreamBytes - output.size()
+        const size_t room = output.size() < process->output_limit_bytes
+                                ? static_cast<size_t>(process->output_limit_bytes -
+                                                       output.size())
                                 : 0;
         const size_t take = std::min(room, static_cast<size_t>(got));
         if (take > 0) output.append(buffer, take);
@@ -647,6 +668,22 @@ int32_t finish_reap_locked(Process* process) {
         process->abnormal = (static_cast<uint32_t>(code) & 0x80000000u) != 0;
     } else {
         result = status_from(GetLastError());
+    }
+    if (process->watchdog_thread_started) {
+        if (process->watchdog_stop_event != nullptr) {
+            SetEvent(process->watchdog_stop_event);
+        }
+        process->watchdog_thread.join();
+        process->watchdog_thread_started = false;
+    }
+    if (process->isolated &&
+        process->termination_reason.load(std::memory_order_acquire) ==
+            NRQ_ISO_REASON_NONE) {
+        process->termination_reason.store(
+            process->wall_timed_out.load(std::memory_order_acquire)
+                ? NRQ_ISO_REASON_WALL_TIMEOUT
+                : NRQ_ISO_REASON_EXITED,
+            std::memory_order_release);
     }
     // Terminate any still-running descendants and release the job. Closing a
     // job with KILL_ON_JOB_CLOSE also kills anything left in it, which closes
@@ -719,6 +756,654 @@ int32_t copy_process_output_text(void* handle, bool is_stderr,
     return copy_buffer_to_malloc(
         is_stderr ? process->stderr_buffer : process->stdout_buffer, true,
         out_str, nullptr);
+}
+
+// ---------------------------------------------------------------------------
+// S7 isolation helpers
+// ---------------------------------------------------------------------------
+
+bool wide_has_dotdot(const std::wstring& path) {
+    size_t start = 0;
+    while (start <= path.size()) {
+        size_t end = path.size();
+        for (size_t i = start; i < path.size(); ++i) {
+            if (path[i] == L'/' || path[i] == L'\\') {
+                end = i;
+                break;
+            }
+        }
+        if (end - start == 2 && path[start] == L'.' && path[start + 1] == L'.') {
+            return true;
+        }
+        if (end == path.size()) break;
+        start = end + 1;
+    }
+    return false;
+}
+
+bool normalize_wide_absolute(const std::wstring& input, std::wstring& out) {
+    out.clear();
+    if (input.empty()) return false;
+    const DWORD needed = GetFullPathNameW(input.c_str(), 0, nullptr, nullptr);
+    if (needed == 0) return false;
+    std::vector<wchar_t> buffer(static_cast<size_t>(needed) + 1);
+    const DWORD written = GetFullPathNameW(input.c_str(),
+                                           static_cast<DWORD>(buffer.size()),
+                                           buffer.data(), nullptr);
+    if (written == 0 || written >= buffer.size()) return false;
+    out.assign(buffer.data(), written);
+    while (out.size() > 3 &&
+           (out.back() == L'\\' || out.back() == L'/')) {
+        out.pop_back();
+    }
+    return true;
+}
+
+bool wide_path_has_reparse(const std::wstring& absolute) {
+    if (absolute.size() < 3) return false;
+    if (!((absolute[0] >= L'A' && absolute[0] <= L'Z') ||
+          (absolute[0] >= L'a' && absolute[0] <= L'z')) ||
+        absolute[1] != L':' ||
+        (absolute[2] != L'\\' && absolute[2] != L'/')) {
+        return false;
+    }
+    size_t search = 3;
+    for (;;) {
+        const size_t separator = absolute.find_first_of(L"\\/", search);
+        if (separator == std::wstring::npos) break;
+        const std::wstring prefix = absolute.substr(0, separator);
+        if (prefix.size() > 2) {
+            const DWORD attributes = GetFileAttributesW(prefix.c_str());
+            if (attributes != INVALID_FILE_ATTRIBUTES) {
+                if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+                    return true;
+                }
+            } else {
+                const DWORD error = GetLastError();
+                if (error == ERROR_FILE_NOT_FOUND ||
+                    error == ERROR_PATH_NOT_FOUND) {
+                    return false;
+                }
+            }
+        }
+        search = separator + 1;
+    }
+    const DWORD attributes = GetFileAttributesW(absolute.c_str());
+    if (attributes != INVALID_FILE_ATTRIBUTES &&
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        return true;
+    }
+    return false;
+}
+
+bool path_matches_root(const std::wstring& path, const std::wstring& root) {
+    if (root.empty() || path.size() < root.size()) return false;
+    if (_wcsnicmp(path.c_str(), root.c_str(), root.size()) != 0) return false;
+    if (path.size() == root.size()) return true;
+    if (root.back() == L'\\' || root.back() == L'/') return true;
+    const wchar_t next = path[root.size()];
+    return next == L'\\' || next == L'/';
+}
+
+bool path_within_roots(const std::wstring& absolute,
+                       const nirq::isolation::Policy& policy,
+                       int32_t required_mode) {
+    for (const auto& root : policy.roots) {
+        if ((root.mode & required_mode) == 0) continue;
+        std::wstring wide_root;
+        std::wstring normalized_root;
+        try {
+            wide_root = utf8_path_to_wide(root.path.c_str());
+        } catch (...) {
+            continue;
+        }
+        if (!normalize_wide_absolute(wide_root, normalized_root)) continue;
+        if (wide_path_has_reparse(normalized_root)) continue;
+        if (wide_path_has_reparse(absolute)) continue;
+        if (path_matches_root(absolute, normalized_root)) return true;
+    }
+    return false;
+}
+
+bool resolve_program_for_policy(const std::wstring& program,
+                                std::wstring& absolute) {
+    if (program.find(L'/') != std::wstring::npos ||
+        program.find(L'\\') != std::wstring::npos) {
+        return normalize_wide_absolute(program, absolute);
+    }
+    std::vector<wchar_t> buffer(32768);
+    const DWORD written = SearchPathW(nullptr, program.c_str(), L".exe",
+                                      static_cast<DWORD>(buffer.size()),
+                                      buffer.data(), nullptr);
+    if (written > 0 && written < buffer.size()) {
+        std::wstring found(buffer.data(), written);
+        return normalize_wide_absolute(found, absolute);
+    }
+    return normalize_wide_absolute(program, absolute);
+}
+
+bool validate_launch_paths(const Command& command,
+                           const nirq::isolation::Policy& policy,
+                           std::string& reason) {
+    if (policy.roots.empty()) return true;
+    if (wide_has_dotdot(command.program) ||
+        (command.has_working_dir && wide_has_dotdot(command.working_dir))) {
+        reason = "path_traversal";
+        return false;
+    }
+    for (int stream = 1; stream <= 2; ++stream) {
+        if (command.stdio[stream] == 4 &&
+            wide_has_dotdot(command.output_file[stream])) {
+            reason = "path_traversal";
+            return false;
+        }
+    }
+    std::wstring program_path;
+    if (!resolve_program_for_policy(command.program, program_path) ||
+        !path_within_roots(program_path, policy, NRQ_ISO_FS_READ)) {
+        reason = "program_outside_roots";
+        return false;
+    }
+    if (command.has_working_dir) {
+        std::wstring working_path;
+        if (!normalize_wide_absolute(command.working_dir, working_path) ||
+            !path_within_roots(working_path, policy, NRQ_ISO_FS_READ)) {
+            reason = "working_directory_outside_roots";
+            return false;
+        }
+    }
+    for (int stream = 1; stream <= 2; ++stream) {
+        if (command.stdio[stream] != 4) continue;
+        std::wstring output_path;
+        if (!normalize_wide_absolute(command.output_file[stream],
+                                     output_path) ||
+            !path_within_roots(output_path, policy, NRQ_ISO_FS_WRITE)) {
+            reason = "output_path_outside_roots";
+            return false;
+        }
+    }
+    return true;
+}
+
+void watchdog_loop(HANDLE stop_event, HANDLE job, HANDLE process_handle,
+                   Process* process, uint64_t timeout_ms) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(timeout_ms);
+    for (;;) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        const int64_t remaining =
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now)
+                .count();
+        const DWORD wait_ms = static_cast<DWORD>(
+            remaining > 0x7fffffff ? 0x7fffffff : (remaining > 0 ? remaining : 1));
+        const DWORD result = WaitForSingleObject(stop_event, wait_ms);
+        if (result == WAIT_OBJECT_0) return;
+        if (result == WAIT_FAILED) return;
+    }
+    if (WaitForSingleObject(stop_event, 0) == WAIT_OBJECT_0) return;
+    if (process_handle != nullptr &&
+        WaitForSingleObject(process_handle, 0) == WAIT_OBJECT_0) {
+        return;
+    }
+    process->wall_timed_out.store(true);
+    process->termination_reason.store(NRQ_ISO_REASON_WALL_TIMEOUT);
+    if (job != nullptr) {
+        TerminateJobObject(job, 124);
+    } else if (process_handle != nullptr) {
+        TerminateProcess(process_handle, 124);
+    }
+    (void)nirq::isolation::emit_event(
+        "runtime.isolation_limit_exceeded", "denied", "wall_timeout",
+        "process.isolated", process->audit_resource.c_str(), "isolation", 124);
+}
+
+int32_t spawn_command(const Command* input,
+                      const nirq::isolation::Policy* policy,
+                      void** out_process) {
+    if (out_process == nullptr) return ERROR_INVALID_PARAMETER;
+    *out_process = nullptr;
+    if (input == nullptr) return ERROR_INVALID_PARAMETER;
+    const bool isolated = policy != nullptr;
+    Command isolated_command;
+    const Command* command = input;
+    std::string audit_resource;
+    try {
+        if (isolated) {
+            isolated_command = *input;
+            isolated_command.inherit_env =
+                policy->env_mode == NRQ_ISO_ENV_INHERIT;
+            command = &isolated_command;
+        }
+        audit_resource = wide_to_utf8(command->program);
+    } catch (...) {
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    if (isolated) {
+        const int32_t valid = nirq::isolation::validate_policy(*policy);
+        if (valid != 0) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_policy_denied", "denied", "policy_invalid",
+                "process.isolated", audit_resource.c_str(), "isolation",
+                valid);
+            return valid;
+        }
+        std::string reason;
+        if (!validate_launch_paths(*command, *policy, reason)) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_policy_denied", "denied", reason.c_str(),
+                "process.isolated", audit_resource.c_str(), "isolation", 0);
+            return -NRQ_ISO_ERR_DENIED;
+        }
+        const int32_t emit_status = nirq::isolation::emit_event(
+            "runtime.isolation_launch", "transition", "launching",
+            "process.isolated", audit_resource.c_str(), "isolation", 0);
+        if (nirq::isolation::audit_blocks(emit_status)) {
+            return -NRQ_ISO_ERR_AUDIT;
+        }
+    }
+
+    std::wstring command_line;
+    std::vector<wchar_t> environment_block;
+    std::vector<wchar_t> mutable_command;
+    std::vector<HANDLE> inherit_list;
+    std::vector<BYTE> attribute_buffer;
+    SIZE_T attribute_size = 0;
+    bool attributes_initialized = false;
+
+    try {
+        command_line = quote_windows_arg(command->program);
+        for (const std::wstring& arg : command->args) {
+            command_line.push_back(L' ');
+            command_line += quote_windows_arg(arg);
+        }
+        const int32_t env_status =
+            build_environment_block(*command, environment_block);
+        if (env_status != 0) return env_status;
+
+        inherit_list.reserve(3);
+        mutable_command.assign(command_line.begin(), command_line.end());
+        mutable_command.push_back(L'\0');
+
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &attribute_size);
+        if (attribute_size == 0) return ERROR_GEN_FAILURE;
+        attribute_buffer.resize(attribute_size);
+    } catch (...) {
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    auto* attributes = reinterpret_cast<PPROC_THREAD_ATTRIBUTE_LIST>(
+        attribute_buffer.data());
+    if (!InitializeProcThreadAttributeList(attributes, 1, 0,
+                                           &attribute_size)) {
+        return status_from(GetLastError());
+    }
+    attributes_initialized = true;
+
+    auto fail_before_spawn = [&](DWORD error, StreamHandle& in,
+                                 StreamHandle& out, StreamHandle& err) {
+        if (attributes_initialized) DeleteProcThreadAttributeList(attributes);
+        cleanup_stream(in);
+        cleanup_stream(out);
+        cleanup_stream(err);
+        const int32_t code = status_from(error);
+        if (isolated) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_launch_failed", "failure", "stdio_setup",
+                "process.isolated", audit_resource.c_str(), "isolation", code);
+        }
+        return code;
+    };
+
+    DWORD stream_error = ERROR_SUCCESS;
+    StreamHandle stdin_setup, stdout_setup, stderr_setup;
+    stdin_setup = setup_stream(command->stdio[0], true, 0, nullptr,
+                               stream_error);
+    if (stream_error != ERROR_SUCCESS) {
+        return fail_before_spawn(stream_error, stdin_setup, stdout_setup,
+                                 stderr_setup);
+    }
+    stdout_setup = setup_stream(command->stdio[1], false, 1,
+                                &command->output_file[1], stream_error);
+    if (stream_error != ERROR_SUCCESS) {
+        return fail_before_spawn(stream_error, stdin_setup, stdout_setup,
+                                 stderr_setup);
+    }
+    stderr_setup = setup_stream(command->stdio[2], false, 2,
+                                &command->output_file[2], stream_error);
+    if (stream_error != ERROR_SUCCESS) {
+        return fail_before_spawn(stream_error, stdin_setup, stdout_setup,
+                                 stderr_setup);
+    }
+
+    inherit_list.push_back(stdin_setup.child);
+    if (stdout_setup.child != stdin_setup.child) {
+        inherit_list.push_back(stdout_setup.child);
+    }
+    if (stderr_setup.child != stdin_setup.child &&
+        stderr_setup.child != stdout_setup.child) {
+        inherit_list.push_back(stderr_setup.child);
+    }
+
+    if (!UpdateProcThreadAttribute(attributes, 0,
+                                   PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                   inherit_list.data(),
+                                   inherit_list.size() * sizeof(HANDLE),
+                                   nullptr, nullptr)) {
+        const DWORD error = GetLastError();
+        if (attributes_initialized) DeleteProcThreadAttributeList(attributes);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        const int32_t code = status_from(error);
+        if (isolated) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_launch_failed", "failure",
+                "handle_list_failed", "process.isolated",
+                audit_resource.c_str(), "isolation", code);
+        }
+        return code;
+    }
+
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    DWORD job_error = ERROR_SUCCESS;
+    if (job == nullptr) {
+        job_error = GetLastError();
+    } else {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION job_limits{};
+        ULONG_PTR limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (isolated) {
+            limit_flags |= JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+            job_limits.BasicLimitInformation.ActiveProcessLimit =
+                policy->max_processes;
+            if (policy->memory_bytes > 0) {
+                limit_flags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY |
+                               JOB_OBJECT_LIMIT_JOB_MEMORY;
+                job_limits.ProcessMemoryLimit =
+                    static_cast<SIZE_T>(policy->memory_bytes);
+                job_limits.JobMemoryLimit =
+                    static_cast<SIZE_T>(policy->memory_bytes);
+            }
+            if (policy->cpu_time_ms > 0) {
+                const uint64_t max_ticks = 0x7fffffffffffffffull;
+                const uint64_t ticks =
+                    policy->cpu_time_ms > max_ticks / 10000u
+                        ? max_ticks
+                        : policy->cpu_time_ms * 10000u;
+                limit_flags |= JOB_OBJECT_LIMIT_PROCESS_TIME |
+                               JOB_OBJECT_LIMIT_JOB_TIME;
+                job_limits.BasicLimitInformation.PerProcessUserTimeLimit.QuadPart =
+                    static_cast<LONGLONG>(ticks);
+                job_limits.BasicLimitInformation.PerJobUserTimeLimit.QuadPart =
+                    static_cast<LONGLONG>(ticks);
+            }
+        }
+        job_limits.BasicLimitInformation.LimitFlags = limit_flags;
+        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation,
+                                     &job_limits, sizeof(job_limits))) {
+            job_error = GetLastError();
+            CloseHandle(job);
+            job = nullptr;
+        } else if (isolated) {
+            JOBOBJECT_BASIC_UI_RESTRICTIONS ui{};
+            ui.UIRestrictionsClass =
+                JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD |
+                JOB_OBJECT_UILIMIT_WRITECLIPBOARD |
+                JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS |
+                JOB_OBJECT_UILIMIT_DISPLAYSETTINGS |
+                JOB_OBJECT_UILIMIT_DESKTOP | JOB_OBJECT_UILIMIT_EXITWINDOWS;
+            if (!SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui,
+                                         sizeof(ui))) {
+                job_error = GetLastError();
+                CloseHandle(job);
+                job = nullptr;
+            }
+        }
+    }
+    if (job == nullptr) {
+        DeleteProcThreadAttributeList(attributes);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        const int32_t code = status_from(job_error);
+        if (isolated) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_launch_failed", "failure",
+                "job_policy_failed", "process.isolated",
+                audit_resource.c_str(), "isolation", code);
+        }
+        return code;
+    }
+
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = stdin_setup.child;
+    startup.StartupInfo.hStdOutput = stdout_setup.child;
+    startup.StartupInfo.hStdError = stderr_setup.child;
+    startup.lpAttributeList = attributes;
+
+    PROCESS_INFORMATION info{};
+    const wchar_t* working_dir =
+        command->has_working_dir ? command->working_dir.c_str() : nullptr;
+    const BOOL created = CreateProcessW(
+        nullptr, mutable_command.data(), nullptr, nullptr, TRUE,
+        CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |
+            CREATE_SUSPENDED,
+        environment_block.data(), working_dir, &startup.StartupInfo, &info);
+    const DWORD create_error = created ? ERROR_SUCCESS : GetLastError();
+    DeleteProcThreadAttributeList(attributes);
+    attributes_initialized = false;
+
+    if (stdin_setup.child_owned) {
+        close_handle(stdin_setup.child);
+        stdin_setup.child_owned = false;
+    }
+    if (stdout_setup.child_owned) {
+        close_handle(stdout_setup.child);
+        stdout_setup.child_owned = false;
+    }
+    if (stderr_setup.child_owned) {
+        close_handle(stderr_setup.child);
+        stderr_setup.child_owned = false;
+    }
+
+    if (!created) {
+        close_handle(job);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        const int32_t code = status_from(create_error);
+        if (isolated) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_launch_failed", "failure",
+                "create_process_failed", "process.isolated",
+                audit_resource.c_str(), "isolation", code);
+        }
+        return code;
+    }
+
+    if (!AssignProcessToJobObject(job, info.hProcess)) {
+        const DWORD assign_error = GetLastError();
+        TerminateProcess(info.hProcess, 1);
+        WaitForSingleObject(info.hProcess, INFINITE);
+        CloseHandle(info.hProcess);
+        CloseHandle(info.hThread);
+        close_handle(job);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        const int32_t code = status_from(assign_error);
+        if (isolated) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_launch_failed", "failure",
+                "job_assign_failed", "process.isolated",
+                audit_resource.c_str(), "isolation", code);
+        }
+        return code;
+    }
+    if (ResumeThread(info.hThread) == static_cast<DWORD>(-1)) {
+        const DWORD resume_error = GetLastError();
+        TerminateJobObject(job, 1);
+        WaitForSingleObject(info.hProcess, INFINITE);
+        CloseHandle(info.hProcess);
+        CloseHandle(info.hThread);
+        close_handle(job);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        const int32_t code = status_from(resume_error);
+        if (isolated) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_launch_failed", "failure",
+                "resume_failed", "process.isolated", audit_resource.c_str(),
+                "isolation", code);
+        }
+        return code;
+    }
+
+    Process* process = new (std::nothrow) Process();
+    if (process == nullptr) {
+        TerminateJobObject(job, 1);
+        WaitForSingleObject(info.hProcess, INFINITE);
+        CloseHandle(info.hProcess);
+        CloseHandle(info.hThread);
+        close_handle(job);
+        cleanup_stream(stdin_setup);
+        cleanup_stream(stdout_setup);
+        cleanup_stream(stderr_setup);
+        if (isolated) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_launch_failed", "failure",
+                "out_of_memory", "process.isolated", audit_resource.c_str(),
+                "isolation", ERROR_NOT_ENOUGH_MEMORY);
+        }
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+    process->root_process_id = GetProcessId(info.hProcess);
+    CloseHandle(info.hThread);
+    process->process_handle = info.hProcess;
+    process->job_handle = job;
+    process->stdin_handle = stdin_setup.parent;
+    process->stdout_handle = stdout_setup.parent;
+    process->stderr_handle = stderr_setup.parent;
+    stdin_setup.parent = nullptr;
+    stdout_setup.parent = nullptr;
+    stderr_setup.parent = nullptr;
+    process->stdout_streaming = command->stdio[1] == 3;
+    process->stderr_streaming = command->stdio[2] == 3;
+    process->stdout_spool.handle = stdout_setup.spool;
+    process->stderr_spool.handle = stderr_setup.spool;
+    stdout_setup.spool = nullptr;
+    stderr_setup.spool = nullptr;
+    process->isolated = isolated;
+    if (isolated) {
+        process->output_limit_bytes = policy->max_output_bytes;
+        process->wall_timeout_ms = policy->wall_timeout_ms;
+        process->max_memory_bytes = policy->memory_bytes;
+        process->max_cpu_time_ms = policy->cpu_time_ms;
+        process->max_processes = policy->max_processes;
+        process->env_mode = policy->env_mode;
+        process->network_mode = policy->network_mode;
+        process->has_fs_roots = !policy->roots.empty();
+        process->audit_resource = audit_resource;
+    }
+
+    if (process->stdin_handle != nullptr) {
+        process->stdin_stop_event =
+            CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        process->stdin_io_event =
+            CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (process->stdin_stop_event == nullptr ||
+            process->stdin_io_event == nullptr) {
+            const DWORD event_error = GetLastError();
+            nrq_process_close(process);
+            nrq_process_free(process);
+            if (isolated) {
+                (void)nirq::isolation::emit_event(
+                    "runtime.isolation_launch_failed", "failure",
+                    "stdio_event_failed", "process.isolated",
+                    audit_resource.c_str(), "isolation",
+                    status_from(event_error));
+            }
+            return status_from(event_error);
+        }
+    }
+
+    try {
+        if (process->stdout_handle != nullptr) {
+            process->stdout_thread = std::thread(
+                reader_loop, process->stdout_handle, process, false);
+            process->stdout_thread_started = true;
+        }
+        if (process->stderr_handle != nullptr) {
+            process->stderr_thread = std::thread(
+                reader_loop, process->stderr_handle, process, true);
+            process->stderr_thread_started = true;
+        }
+    } catch (...) {
+        nrq_process_close(process);
+        nrq_process_free(process);
+        if (isolated) {
+            (void)nirq::isolation::emit_event(
+                "runtime.isolation_launch_failed", "failure",
+                "reader_thread_failed", "process.isolated",
+                audit_resource.c_str(), "isolation", ERROR_NOT_ENOUGH_MEMORY);
+        }
+        return ERROR_NOT_ENOUGH_MEMORY;
+    }
+
+    if (isolated && policy->wall_timeout_ms > 0) {
+        process->watchdog_stop_event =
+            CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        if (process->watchdog_stop_event == nullptr) {
+            const DWORD event_error = GetLastError();
+            nrq_process_close(process);
+            nrq_process_free(process);
+            if (isolated) {
+                (void)nirq::isolation::emit_event(
+                    "runtime.isolation_launch_failed", "failure",
+                    "watchdog_event_failed", "process.isolated",
+                    audit_resource.c_str(), "isolation",
+                    status_from(event_error));
+            }
+            return status_from(event_error);
+        }
+        try {
+            process->watchdog_thread = std::thread(
+                watchdog_loop, process->watchdog_stop_event,
+                process->job_handle, process->process_handle, process,
+                policy->wall_timeout_ms);
+            process->watchdog_thread_started = true;
+        } catch (...) {
+            nrq_process_close(process);
+            nrq_process_free(process);
+            if (isolated) {
+                (void)nirq::isolation::emit_event(
+                    "runtime.isolation_launch_failed", "failure",
+                    "watchdog_thread_failed", "process.isolated",
+                    audit_resource.c_str(), "isolation",
+                    ERROR_NOT_ENOUGH_MEMORY);
+            }
+            return ERROR_NOT_ENOUGH_MEMORY;
+        }
+    }
+
+    if (isolated) {
+        const int32_t emit_status = nirq::isolation::emit_event(
+            "runtime.isolation_launch", "success", "launched",
+            "process.isolated", audit_resource.c_str(), "isolation",
+            static_cast<int64_t>(process->root_process_id));
+        if (nirq::isolation::audit_blocks(emit_status)) {
+            nrq_process_close(process);
+            nrq_process_free(process);
+            return -NRQ_ISO_ERR_AUDIT;
+        }
+    }
+
+    *out_process = process;
+    return 0;
 }
 
 }  // namespace
@@ -854,254 +1539,15 @@ void nrq_process_command_free(void* handle) {
 }
 
 int32_t nrq_process_spawn(void* handle, void** out_process) {
-    if (out_process == nullptr) return ERROR_INVALID_PARAMETER;
-    *out_process = nullptr;
     if (handle == nullptr) return ERROR_INVALID_PARAMETER;
-    const auto* command = static_cast<const Command*>(handle);
+    return spawn_command(static_cast<const Command*>(handle), nullptr, out_process);
+}
 
-    std::wstring command_line;
-    std::vector<wchar_t> environment_block;
-    std::vector<wchar_t> mutable_command;
-    std::vector<HANDLE> inherit_list;
-    std::vector<BYTE> attribute_buffer;
-    SIZE_T attribute_size = 0;
-    bool attributes_initialized = false;
-
-    try {
-        command_line = quote_windows_arg(command->program);
-        for (const std::wstring& arg : command->args) {
-            command_line.push_back(L' ');
-            command_line += quote_windows_arg(arg);
-        }
-        const int32_t env_status =
-            build_environment_block(*command, environment_block);
-        if (env_status != 0) return env_status;
-
-        inherit_list.reserve(3);
-        mutable_command.assign(command_line.begin(), command_line.end());
-        mutable_command.push_back(L'\0');
-
-        InitializeProcThreadAttributeList(nullptr, 1, 0, &attribute_size);
-        if (attribute_size == 0) return ERROR_GEN_FAILURE;
-        attribute_buffer.resize(attribute_size);
-    } catch (...) {
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-
-    auto* attributes = reinterpret_cast<PPROC_THREAD_ATTRIBUTE_LIST>(
-        attribute_buffer.data());
-    if (!InitializeProcThreadAttributeList(attributes, 1, 0,
-                                           &attribute_size)) {
-        return status_from(GetLastError());
-    }
-    attributes_initialized = true;
-
-    auto fail_before_spawn = [&](DWORD error, StreamHandle& in,
-                                 StreamHandle& out, StreamHandle& err) {
-        if (attributes_initialized) DeleteProcThreadAttributeList(attributes);
-        cleanup_stream(in);
-        cleanup_stream(out);
-        cleanup_stream(err);
-        return status_from(error);
-    };
-
-    DWORD stream_error = ERROR_SUCCESS;
-    StreamHandle stdin_setup, stdout_setup, stderr_setup;
-    stdin_setup = setup_stream(command->stdio[0], true, 0, nullptr,
-                               stream_error);
-    if (stream_error != ERROR_SUCCESS) {
-        return fail_before_spawn(stream_error, stdin_setup, stdout_setup,
-                                 stderr_setup);
-    }
-    stdout_setup = setup_stream(command->stdio[1], false, 1,
-                                &command->output_file[1], stream_error);
-    if (stream_error != ERROR_SUCCESS) {
-        return fail_before_spawn(stream_error, stdin_setup, stdout_setup,
-                                 stderr_setup);
-    }
-    stderr_setup = setup_stream(command->stdio[2], false, 2,
-                                &command->output_file[2], stream_error);
-    if (stream_error != ERROR_SUCCESS) {
-        return fail_before_spawn(stream_error, stdin_setup, stdout_setup,
-                                 stderr_setup);
-    }
-
-    inherit_list.push_back(stdin_setup.child);
-    if (stdout_setup.child != stdin_setup.child) {
-        inherit_list.push_back(stdout_setup.child);
-    }
-    if (stderr_setup.child != stdin_setup.child &&
-        stderr_setup.child != stdout_setup.child) {
-        inherit_list.push_back(stderr_setup.child);
-    }
-
-    if (!UpdateProcThreadAttribute(attributes, 0,
-                                   PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                   inherit_list.data(),
-                                   inherit_list.size() * sizeof(HANDLE),
-                                   nullptr, nullptr)) {
-        const DWORD error = GetLastError();
-        if (attributes_initialized) DeleteProcThreadAttributeList(attributes);
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return status_from(error);
-    }
-
-    // One Job Object per child. KILL_ON_JOB_CLOSE guarantees descendants are
-    // cleaned up when the Process releases the job, and lets terminate_tree
-    // kill the whole tree. The child is created suspended so it cannot spawn
-    // anything before it is assigned to the job.
-    HANDLE job = CreateJobObjectW(nullptr, nullptr);
-    DWORD job_error = ERROR_SUCCESS;
-    if (job == nullptr) {
-        job_error = GetLastError();
-    } else {
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION job_limits{};
-        job_limits.BasicLimitInformation.LimitFlags =
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation,
-                                     &job_limits, sizeof(job_limits))) {
-            job_error = GetLastError();
-            CloseHandle(job);
-            job = nullptr;
-        }
-    }
-    if (job == nullptr) {
-        DeleteProcThreadAttributeList(attributes);
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return status_from(job_error);
-    }
-
-    STARTUPINFOEXW startup{};
-    startup.StartupInfo.cb = sizeof(STARTUPINFOEXW);
-    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-    startup.StartupInfo.hStdInput = stdin_setup.child;
-    startup.StartupInfo.hStdOutput = stdout_setup.child;
-    startup.StartupInfo.hStdError = stderr_setup.child;
-    startup.lpAttributeList = attributes;
-
-    PROCESS_INFORMATION info{};
-    const wchar_t* working_dir =
-        command->has_working_dir ? command->working_dir.c_str() : nullptr;
-    const BOOL created = CreateProcessW(
-        nullptr, mutable_command.data(), nullptr, nullptr, TRUE,
-        CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |
-            CREATE_SUSPENDED,
-        environment_block.data(), working_dir, &startup.StartupInfo, &info);
-    const DWORD create_error = created ? ERROR_SUCCESS : GetLastError();
-    DeleteProcThreadAttributeList(attributes);
-    attributes_initialized = false;
-
-    if (stdin_setup.child_owned) {
-        close_handle(stdin_setup.child);
-        stdin_setup.child_owned = false;
-    }
-    if (stdout_setup.child_owned) {
-        close_handle(stdout_setup.child);
-        stdout_setup.child_owned = false;
-    }
-    if (stderr_setup.child_owned) {
-        close_handle(stderr_setup.child);
-        stderr_setup.child_owned = false;
-    }
-
-    if (!created) {
-        close_handle(job);
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return status_from(create_error);
-    }
-
-    if (!AssignProcessToJobObject(job, info.hProcess)) {
-        const DWORD assign_error = GetLastError();
-        TerminateProcess(info.hProcess, 1);
-        WaitForSingleObject(info.hProcess, INFINITE);
-        CloseHandle(info.hProcess);
-        CloseHandle(info.hThread);
-        close_handle(job);
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return status_from(assign_error);
-    }
-    if (ResumeThread(info.hThread) == static_cast<DWORD>(-1)) {
-        const DWORD resume_error = GetLastError();
-        TerminateJobObject(job, 1);
-        WaitForSingleObject(info.hProcess, INFINITE);
-        CloseHandle(info.hProcess);
-        CloseHandle(info.hThread);
-        close_handle(job);
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return status_from(resume_error);
-    }
-
-    Process* process = new (std::nothrow) Process();
-    if (process == nullptr) {
-        TerminateJobObject(job, 1);
-        WaitForSingleObject(info.hProcess, INFINITE);
-        CloseHandle(info.hProcess);
-        CloseHandle(info.hThread);
-        close_handle(job);
-        cleanup_stream(stdin_setup);
-        cleanup_stream(stdout_setup);
-        cleanup_stream(stderr_setup);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-    CloseHandle(info.hThread);
-    process->process_handle = info.hProcess;
-    process->job_handle = job;
-    process->stdin_handle = stdin_setup.parent;
-    process->stdout_handle = stdout_setup.parent;
-    process->stderr_handle = stderr_setup.parent;
-    stdin_setup.parent = nullptr;
-    stdout_setup.parent = nullptr;
-    stderr_setup.parent = nullptr;
-    process->stdout_streaming = command->stdio[1] == 3;
-    process->stderr_streaming = command->stdio[2] == 3;
-    process->stdout_spool.handle = stdout_setup.spool;
-    process->stderr_spool.handle = stderr_setup.spool;
-    stdout_setup.spool = nullptr;
-    stderr_setup.spool = nullptr;
-
-    if (process->stdin_handle != nullptr) {
-        process->stdin_stop_event =
-            CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        process->stdin_io_event =
-            CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (process->stdin_stop_event == nullptr ||
-            process->stdin_io_event == nullptr) {
-            const DWORD event_error = GetLastError();
-            nrq_process_close(process);
-            nrq_process_free(process);
-            return status_from(event_error);
-        }
-    }
-
-    try {
-        if (process->stdout_handle != nullptr) {
-            process->stdout_thread = std::thread(
-                reader_loop, process->stdout_handle, process, false);
-            process->stdout_thread_started = true;
-        }
-        if (process->stderr_handle != nullptr) {
-            process->stderr_thread = std::thread(
-                reader_loop, process->stderr_handle, process, true);
-            process->stderr_thread_started = true;
-        }
-    } catch (...) {
-        nrq_process_close(process);
-        nrq_process_free(process);
-        return ERROR_NOT_ENOUGH_MEMORY;
-    }
-
-    *out_process = process;
-    return 0;
+int32_t nrq_process_spawn_isolated(void* handle, void* policy, void** out_process) {
+    if (handle == nullptr || policy == nullptr) return -NRQ_ISO_ERR_INVALID;
+    return spawn_command(static_cast<const Command*>(handle),
+                         static_cast<const nirq::isolation::Policy*>(policy),
+                         out_process);
 }
 
 int32_t nrq_process_wait_timeout(void* handle, int64_t timeout_ms,
@@ -1200,6 +1646,12 @@ int32_t nrq_process_terminate(void* handle, int32_t* out_requested) {
         }
         return status_from(error);
     }
+    if (process->isolated &&
+        process->termination_reason.load(std::memory_order_acquire) ==
+            NRQ_ISO_REASON_NONE) {
+        process->termination_reason.store(NRQ_ISO_REASON_TERMINATED,
+                                          std::memory_order_release);
+    }
     if (out_requested != nullptr) *out_requested = 1;
     return 0;
 }
@@ -1227,6 +1679,12 @@ int32_t nrq_process_terminate_tree(void* handle, int32_t* out_requested) {
     }
     if (!TerminateJobObject(process->job_handle, 1)) {
         return status_from(GetLastError());
+    }
+    if (process->isolated &&
+        process->termination_reason.load(std::memory_order_acquire) ==
+            NRQ_ISO_REASON_NONE) {
+        process->termination_reason.store(NRQ_ISO_REASON_TERMINATED,
+                                          std::memory_order_release);
     }
     if (out_requested != nullptr) *out_requested = 1;
     return 0;
@@ -1551,6 +2009,12 @@ int32_t nrq_process_close(void* handle) {
         // direct child) because the job has KILL_ON_JOB_CLOSE, or explicitly
         // here before waiting. This also releases any descendant that keeps a
         // capture pipe open.
+        if (process->isolated &&
+            process->termination_reason.load(std::memory_order_acquire) ==
+                NRQ_ISO_REASON_NONE) {
+            process->termination_reason.store(NRQ_ISO_REASON_TERMINATED,
+                                              std::memory_order_release);
+        }
         if (process->job_handle != nullptr) {
             TerminateJobObject(process->job_handle, 1);
         } else if (process->process_handle != nullptr) {
@@ -1564,6 +2028,13 @@ void nrq_process_free(void* handle) {
     if (handle == nullptr) return;
     auto* process = static_cast<Process*>(handle);
     nrq_process_close(process);
+    if (process->watchdog_thread_started) {
+        if (process->watchdog_stop_event != nullptr) {
+            SetEvent(process->watchdog_stop_event);
+        }
+        process->watchdog_thread.join();
+        process->watchdog_thread_started = false;
+    }
     if (process->job_handle != nullptr) {
         TerminateJobObject(process->job_handle, 1);
         close_handle(process->job_handle);
@@ -1572,8 +2043,15 @@ void nrq_process_free(void* handle) {
     close_handle(process->stdin_handle);
     close_handle(process->stdin_stop_event);
     close_handle(process->stdin_io_event);
+    close_handle(process->watchdog_stop_event);
     close_handle(process->stdout_spool.handle);
     close_handle(process->stderr_spool.handle);
+    if (process->isolated) {
+        (void)nirq::isolation::emit_event(
+            "runtime.isolation_cleanup", "success", "released",
+            "process.isolated", process->audit_resource.c_str(), "isolation",
+            process->exit_code);
+    }
     delete process;
 }
 
@@ -1606,6 +2084,63 @@ int32_t nrq_process_current_executable(void** out_path) {
     return 0;
 }
 
+int32_t nrq_isolation_process_info(void* handle,
+                                           NrqIsolationBoundaryInfo* out_info) {
+    if (handle == nullptr || out_info == nullptr) return -NRQ_ISO_ERR_INVALID;
+    auto* process = static_cast<Process*>(handle);
+    if (!process->isolated) return -NRQ_ISO_ERR_INVALID;
+    int32_t running = 0;
+    int64_t exit_code = 0;
+    int32_t abnormal = 0;
+    const int32_t status =
+        nrq_process_status(handle, &running, &exit_code, &abnormal);
+    if (status != 0) return status;
+    std::memset(out_info, 0, sizeof(*out_info));
+    out_info->struct_size = sizeof(NrqIsolationBoundaryInfo);
+    std::lock_guard<std::mutex> lock(process->state_mutex);
+    out_info->root_process_id = process->root_process_id;
+    out_info->exit_code = exit_code;
+    out_info->running = running;
+    out_info->max_processes = process->max_processes;
+    out_info->max_memory_bytes = process->max_memory_bytes;
+    out_info->max_cpu_time_ms = process->max_cpu_time_ms;
+    out_info->wall_timeout_ms = process->wall_timeout_ms;
+    out_info->max_output_bytes = process->output_limit_bytes;
+    int32_t reason = process->termination_reason.load();
+    if (running == 0 && reason == NRQ_ISO_REASON_NONE) {
+        reason = process->wall_timed_out.load()
+                     ? NRQ_ISO_REASON_WALL_TIMEOUT
+                     : NRQ_ISO_REASON_EXITED;
+    }
+    out_info->termination_reason = reason;
+    uint32_t flags = NRQ_ISO_INFO_ISOLATED | NRQ_ISO_INFO_HARD_LIMITS;
+    if (process->env_mode == NRQ_ISO_ENV_CLEAR) {
+        flags |= NRQ_ISO_INFO_ENV_CLEARED;
+    }
+    if (process->network_mode == NRQ_ISO_NETWORK_DENY) {
+        flags |= NRQ_ISO_INFO_NETWORK_DENIED;
+    }
+    if (process->has_fs_roots) flags |= NRQ_ISO_INFO_FS_ROOTS;
+    const bool truncated = process->stdout_truncated.load() ||
+                           process->stderr_truncated.load();
+    if (truncated) {
+        flags |= NRQ_ISO_INFO_OUTPUT_TRUNCATED;
+        out_info->output_truncated = 1;
+        if (reason == NRQ_ISO_REASON_OUTPUT_TRUNCATED ||
+            (running == 0 && reason == NRQ_ISO_REASON_EXITED)) {
+            out_info->termination_reason = NRQ_ISO_REASON_OUTPUT_TRUNCATED;
+        }
+    }
+    if (reason == NRQ_ISO_REASON_WALL_TIMEOUT) {
+        flags |= NRQ_ISO_INFO_WALL_TIMED_OUT;
+    }
+    if (reason == NRQ_ISO_REASON_CAPABILITY_REVOKED) {
+        flags |= NRQ_ISO_INFO_REVOKED;
+    }
+    out_info->flags = flags;
+    return 0;
+}
+
 int32_t nrq_process_error_message(int32_t code, void** out_str) {
     if (out_str == nullptr) return ERROR_INVALID_PARAMETER;
     *out_str = nullptr;
@@ -1616,6 +2151,34 @@ int32_t nrq_process_error_message(int32_t code, void** out_str) {
 }
 
 }  // extern "C"
+
+namespace nirq::isolation {
+
+bool terminate_for_revocation(void* handle, int32_t* out_requested) {
+    if (out_requested != nullptr) *out_requested = 0;
+    if (handle == nullptr) return false;
+    auto* process = static_cast<Process*>(handle);
+    std::lock_guard<std::mutex> lock(process->state_mutex);
+    if (process->exited || process->process_handle == nullptr) return false;
+    if (process->termination_reason.load(std::memory_order_acquire) ==
+        NRQ_ISO_REASON_NONE) {
+        process->termination_reason.store(NRQ_ISO_REASON_CAPABILITY_REVOKED,
+                                          std::memory_order_release);
+    }
+    bool terminated = false;
+    if (process->job_handle != nullptr) {
+        terminated = TerminateJobObject(process->job_handle, 125) != 0;
+    } else {
+        terminated = TerminateProcess(process->process_handle, 125) != 0;
+    }
+    if (terminated && out_requested != nullptr) *out_requested = 1;
+    (void)emit_event("runtime.isolation_capability_revoked", "denied",
+                     "revoked", "process.isolated",
+                     process->audit_resource.c_str(), "isolation", 125);
+    return terminated;
+}
+
+}  // namespace nirq::isolation
 
 #if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
 extern "C" void nrq_debug_process_set_fail_spool(int32_t mode) {

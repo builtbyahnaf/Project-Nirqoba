@@ -46,4 +46,8 @@ int32_t emit_event(const char* event, const char* outcome, const char* reason,
 // protected operation must fail closed.
 bool audit_blocks(int32_t emit_status);
 
+// Platform hook: marks an isolated process as revoked and terminates its
+// process tree. Returns true when termination was requested.
+bool terminate_for_revocation(void* process, int32_t* out_requested);
+
 }  // namespace nirq::isolation
