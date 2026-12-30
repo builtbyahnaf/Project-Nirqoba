@@ -1,0 +1,121 @@
+// S6 lockfile and project tree digest unit tests (1.262-beta).
+#include "test_harness.h"
+
+#include <atomic>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+#include "nirqoba/SupplyChain/Canonical.h"
+#include "nirqoba/SupplyChain/Digest.h"
+#include "nirqoba/SupplyChain/Lockfile.h"
+
+using namespace nirq::supplychain;
+
+namespace {
+
+std::filesystem::path unique_lock_dir() {
+  static std::atomic<int> counter{0};
+  const auto dir = std::filesystem::temp_directory_path() /
+                   ("nrq_s6_lock_" + std::to_string(counter.fetch_add(1)) + "_" +
+                    std::to_string(std::rand()));
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir / "src", ec);
+  std::filesystem::create_directories(dir / "lib", ec);
+  return dir;
+}
+
+void write_text(const std::filesystem::path& path, const std::string& text) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out << text;
+}
+
+}  // namespace
+
+TEST(SupplyChainLockfile, TreeDigestChangesWithManifestSourceOrLibrary) {
+  const auto dir = unique_lock_dir();
+  std::string error;
+  std::string digest;
+  // Missing manifest fails closed.
+  ASSERT_FALSE(compute_tree_digest(dir, digest, error));
+  write_text(dir / "Nirqoba.toml", "[package]\nname = \"app\"\n");
+  write_text(dir / "src" / "main.nrqba", "fn main() {}\n");
+  write_text(dir / "lib" / "mod.nrqba", "module app;\n");
+  ASSERT_TRUE(compute_tree_digest(dir, digest, error));
+  ASSERT_TRUE(is_sha256_hex(digest));
+  std::string digest_again;
+  ASSERT_TRUE(compute_tree_digest(dir, digest_again, error));
+  ASSERT_EQ(digest, digest_again);
+
+  write_text(dir / "src" / "main.nrqba", "fn main() { 1 }\n");
+  std::string changed;
+  ASSERT_TRUE(compute_tree_digest(dir, changed, error));
+  ASSERT_NE(digest, changed);
+  write_text(dir / "src" / "main.nrqba", "fn main() {}\n");
+  ASSERT_TRUE(compute_tree_digest(dir, changed, error));
+  ASSERT_EQ(digest, changed);
+
+  write_text(dir / "Nirqoba.toml", "[package]\nname = \"app2\"\n");
+  ASSERT_TRUE(compute_tree_digest(dir, changed, error));
+  ASSERT_NE(digest, changed);
+  write_text(dir / "Nirqoba.toml", "[package]\nname = \"app\"\n");
+  write_text(dir / "lib" / "mod.nrqba", "module app2;\n");
+  ASSERT_TRUE(compute_tree_digest(dir, changed, error));
+  ASSERT_NE(digest, changed);
+
+  // A new file anywhere under src/ changes the tree digest.
+  write_text(dir / "lib" / "mod.nrqba", "module app;\n");
+  ASSERT_TRUE(compute_tree_digest(dir, digest, error));
+  write_text(dir / "src" / "extra.nrqba", "module extra;\n");
+  ASSERT_TRUE(compute_tree_digest(dir, changed, error));
+  ASSERT_NE(digest, changed);
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST(SupplyChainLockfile, CanonicalRoundTripAndMismatchDetection) {
+  Lockfile lock;
+  lock.root_name = "app";
+  lock.root_version = "0.1.0";
+  lock.root_tree_sha256 = std::string(64, 'a');
+  lock.dependencies.push_back({"utils", "0.2.0", std::string(64, 'b')});
+  lock.dependencies.push_back({"codec", "1.0.0", std::string(64, 'c')});
+  std::string text;
+  std::string error;
+  ASSERT_TRUE(lock.to_text(text, error));
+  // Entries are serialized sorted by name for determinism.
+  ASSERT_TRUE(text.find("dependency=codec|") <
+              text.find("dependency=utils|"));
+
+  Lockfile parsed;
+  ASSERT_TRUE(Lockfile::parse(text, parsed, error));
+  ASSERT_EQ(parsed.dependencies.size(), std::size_t{2});
+  ASSERT_TRUE(lockfiles_match(lock, parsed, error));
+
+  Lockfile missing = lock;
+  missing.dependencies.pop_back();
+  ASSERT_FALSE(lockfiles_match(lock, missing, error));
+  Lockfile extra = lock;
+  extra.dependencies.push_back({"other", "1.0.0", std::string(64, 'd')});
+  ASSERT_FALSE(lockfiles_match(lock, extra, error));
+  Lockfile version_changed = lock;
+  version_changed.dependencies[0].version = "9.9.9";
+  ASSERT_FALSE(lockfiles_match(lock, version_changed, error));
+  Lockfile tree_changed = parsed;
+  tree_changed.dependencies[0].tree_sha256 = std::string(64, 'e');
+  ASSERT_FALSE(lockfiles_match(lock, tree_changed, error));
+  Lockfile root_changed = lock;
+  root_changed.root_tree_sha256 = std::string(64, 'f');
+  ASSERT_FALSE(lockfiles_match(lock, root_changed, error));
+
+  // Tampering with the lockfile footer is rejected by parse.
+  std::string tampered = text;
+  tampered[tampered.find("root_version=")] = 'X';
+  Lockfile bad;
+  ASSERT_FALSE(Lockfile::parse(tampered, bad, error));
+  // Duplicate dependency names are rejected on serialization.
+  Lockfile duplicate = lock;
+  duplicate.dependencies.push_back({"utils", "0.3.0", std::string(64, '1')});
+  ASSERT_FALSE(duplicate.to_text(text, error));
+}

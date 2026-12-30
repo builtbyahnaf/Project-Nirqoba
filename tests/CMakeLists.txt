@@ -122,6 +122,11 @@ add_executable(nirqoba_unit_tests
   unit/input_terminal_test.cpp
   unit/input_window_test.cpp
   unit/input_edge_test.cpp
+  unit/supply_chain_canonical_test.cpp
+  unit/supply_chain_evidence_test.cpp
+  unit/supply_chain_signature_test.cpp
+  unit/supply_chain_lockfile_test.cpp
+  unit/supply_chain_rollback_test.cpp
 )
 
 if(WIN32)
@@ -161,6 +166,7 @@ target_link_libraries(nirqoba_unit_tests
     nirqoba_compiler_lib
     nirqoba_dep_trust_kernel
     nirqoba_proof_kernel
+    nirqoba_supply_chain_kernel
     nirqoba_tv_kernel
     nirqoba_tv_generator
     # The unit tests audit observation as well as behaviour, so they link the
