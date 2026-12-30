@@ -1122,6 +1122,46 @@ TEST(AuditRuntimeTest, ReadOnlyLogFailsConfigureAndRecoversAfterRestore) {
 }
 #endif
 
+TEST(AuditRuntimeTest, ShutdownRejectsStatefulOperationsUntilReconfigured) {
+  AuditDir dir("shutdown_operations");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.before.close"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+
+  const NrqAuditStatus closed = status();
+  ASSERT_TRUE((closed.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  ASSERT_TRUE((closed.flags & NRQ_AUDIT_STATUS_CLOSED) != 0);
+  ASSERT_TRUE((closed.flags & NRQ_AUDIT_STATUS_ANCHORED) != 0);
+  ASSERT_EQ(emit("app.closed"), NRQ_AUDIT_ERR_CLOSED);
+  const NrqAuditVerification verification = verify();
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+  ASSERT_TRUE((verification.flags & NRQ_AUDIT_VERIFY_ANCHORED) != 0);
+
+  const auto next_key = key_bytes(202);
+  NrqAuditCheckpointInfo info{};
+  ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  ASSERT_EQ(nrq_audit_export_checkpoint(dir.path("closed.json").c_str()),
+            NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  ASSERT_EQ(nrq_audit_checkpoint_info(&info), NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  ASSERT_EQ(nrq_audit_rotate_key(next_key.data(), next_key.size()),
+            NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  ASSERT_EQ(nrq_audit_rotate_anchor_key(next_key.data(), next_key.size()),
+            NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  ASSERT_EQ(nrq_audit_rotate_log(), NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  ASSERT_FALSE(std::filesystem::exists(dir.path("closed.json")));
+
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  const NrqAuditStatus reopened = status();
+  ASSERT_TRUE((reopened.flags & NRQ_AUDIT_STATUS_CONFIGURED) != 0);
+  ASSERT_TRUE((reopened.flags & NRQ_AUDIT_STATUS_CLOSED) == 0);
+  ASSERT_EQ(emit("app.reopened"), NRQ_AUDIT_OK);
+  ASSERT_EQ(verify().status, NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
 TEST(AuditRuntimeTest, ReconfigureValidationPreservesActiveSink) {
   AuditDir dir("reconfigure_validation");
   ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
