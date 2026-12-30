@@ -96,6 +96,21 @@ constexpr CatalogEntry kCatalog[] = {
     {"runtime", "runtime", "runtime.isolation_cleanup"},
     {"runtime", "runtime", "runtime.isolation_verification_failure"},
     {"runtime", "runtime", "runtime.isolation_capability_revoked"},
+    {"runtime", "runtime", "runtime.ipc_listen"},
+    {"runtime", "runtime", "runtime.ipc_connect_attempt"},
+    {"runtime", "runtime", "runtime.ipc_auth_success"},
+    {"runtime", "runtime", "runtime.ipc_auth_failed"},
+    {"runtime", "runtime", "runtime.ipc_session_established"},
+    {"runtime", "runtime", "runtime.ipc_integrity_failure"},
+    {"runtime", "runtime", "runtime.ipc_replay_rejected"},
+    {"runtime", "runtime", "runtime.ipc_message_rejected"},
+    {"runtime", "runtime", "runtime.ipc_key_rotated"},
+    {"runtime", "runtime", "runtime.ipc_delegation_granted"},
+    {"runtime", "runtime", "runtime.ipc_delegation_denied"},
+    {"runtime", "runtime", "runtime.ipc_delegation_used"},
+    {"runtime", "runtime", "runtime.ipc_session_revoked"},
+    {"runtime", "runtime", "runtime.ipc_session_closed"},
+    {"runtime", "runtime", "runtime.ipc_session_expired"},
 };
 
 constexpr const char* kOutcomes[] = {
