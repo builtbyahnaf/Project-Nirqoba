@@ -1496,3 +1496,826 @@ int32_t delegated_request(Session* s, FrameType type,
 }
 
 }  // namespace
+
+// ---------------------------------------------------------------------------
+// Public ABI
+// ---------------------------------------------------------------------------
+
+extern "C" {
+
+int32_t nrq_ipc_available(void) { return 1; }
+
+uint32_t nrq_ipc_guarantees(void) {
+  return NRQ_IPC_GUARANTEE_LOCAL_ONLY | NRQ_IPC_GUARANTEE_ENDPOINT_ACL |
+         NRQ_IPC_GUARANTEE_PEER_CREDENTIALS |
+         NRQ_IPC_GUARANTEE_HANDSHAKE_AUTH |
+         NRQ_IPC_GUARANTEE_MESSAGE_INTEGRITY |
+         NRQ_IPC_GUARANTEE_REPLAY_PROTECTION |
+         NRQ_IPC_GUARANTEE_KEY_ROTATION |
+         NRQ_IPC_GUARANTEE_CAPABILITY_DELEGATION |
+         NRQ_IPC_GUARANTEE_ISOLATED_CHILD;
+}
+
+int32_t nrq_ipc_trust_create(const uint8_t channel_key[32], uint32_t flags,
+                             uint64_t expected_peer_pid,
+                             const char* expected_user_id,
+                             const char* expected_image_hash,
+                             void** out_trust) {
+  if (out_trust == nullptr) return -NRQ_IPC_ERR_INVALID;
+  *out_trust = nullptr;
+  if (channel_key == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if ((flags & ~NRQ_IPC_TRUST_SAME_USER) != 0)
+    return -NRQ_IPC_ERR_INVALID;
+  if (!valid_identity_pin(expected_user_id, 127))
+    return -NRQ_IPC_ERR_INVALID;
+  if (!valid_image_hash_pin(expected_image_hash))
+    return -NRQ_IPC_ERR_INVALID;
+  auto* trust = new (std::nothrow) TrustPolicy();
+  if (trust == nullptr) return -NRQ_IPC_ERR_STORAGE;
+  try {
+    std::memcpy(trust->key, channel_key, NRQ_IPC_CHANNEL_KEY_BYTES);
+    trust->flags = flags;
+    trust->expected_peer_pid = expected_peer_pid;
+    if (expected_user_id != nullptr) trust->expected_user_id = expected_user_id;
+    if (expected_image_hash != nullptr)
+      trust->expected_image_hash = expected_image_hash;
+  } catch (...) {
+    trust->magic = 0;
+    delete trust;
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  *out_trust = trust;
+  return 0;
+}
+
+void nrq_ipc_trust_free(void* handle) {
+  auto* trust = trust_from_handle(handle);
+  if (trust == nullptr) return;
+  trust->magic = 0;
+  delete trust;
+}
+
+int32_t nrq_ipc_server_create(const char* endpoint_name, const void* trust,
+                              uint32_t max_sessions,
+                              uint64_t session_timeout_ms,
+                              uint32_t max_payload_bytes, void** out_server) {
+  if (out_server == nullptr) return -NRQ_IPC_ERR_INVALID;
+  *out_server = nullptr;
+  std::string endpoint;
+  if (!valid_endpoint_name(endpoint_name, endpoint))
+    return -NRQ_IPC_ERR_INVALID;
+  TrustPolicy* policy = trust_from_handle(trust);
+  if (policy == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (max_sessions == 0) max_sessions = NRQ_IPC_DEFAULT_MAX_SESSIONS;
+  if (max_sessions > NRQ_IPC_MAX_SESSIONS_LIMIT)
+    return -NRQ_IPC_ERR_INVALID;
+  if (session_timeout_ms == 0)
+    session_timeout_ms = NRQ_IPC_DEFAULT_SESSION_TIMEOUT_MS;
+  if (session_timeout_ms > NRQ_IPC_MAX_SESSION_TIMEOUT_MS)
+    return -NRQ_IPC_ERR_INVALID;
+  if (max_payload_bytes == 0)
+    max_payload_bytes = NRQ_IPC_DEFAULT_MAX_PAYLOAD_BYTES;
+  if (max_payload_bytes > NRQ_IPC_MAX_PAYLOAD_BYTES)
+    return -NRQ_IPC_ERR_INVALID;
+
+  auto core = std::make_shared<ServerCore>();
+  uint64_t label = next_label();
+  std::string authority = "ipc-server-" + std::to_string(label);
+  try {
+    core->endpoint = endpoint;
+    std::memcpy(core->trust.key, policy->key, NRQ_IPC_CHANNEL_KEY_BYTES);
+    core->trust.flags = policy->flags;
+    core->trust.expected_peer_pid = policy->expected_peer_pid;
+    core->trust.expected_user_id = policy->expected_user_id;
+    core->trust.expected_image_hash = policy->expected_image_hash;
+    core->max_sessions = max_sessions;
+    core->timeout_ms = session_timeout_ms;
+    core->max_payload = max_payload_bytes;
+  } catch (...) {
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  void* listener = nullptr;
+  int32_t rc = transport::listen_endpoint(endpoint, max_sessions, &listener);
+  if (rc != 0) {
+    int32_t emit = emit_ipc_event("runtime.ipc_listen", "failure",
+                                  "listen_failed", "ipc.listen", endpoint,
+                                  authority);
+    if (audit_blocks(emit)) return -NRQ_IPC_ERR_AUDIT;
+    return rc;
+  }
+  core->listener = listener;
+  int32_t emit = emit_ipc_event("runtime.ipc_listen", "success",
+                                "endpoint_listening", "ipc.listen", endpoint,
+                                authority);
+  if (audit_blocks(emit)) {
+    transport::close_listener(listener);
+    transport::free_listener(listener);
+    core->listener = nullptr;
+    return -NRQ_IPC_ERR_AUDIT;
+  }
+  auto* handle = new (std::nothrow) ServerHandle();
+  if (handle == nullptr) {
+    transport::close_listener(listener);
+    transport::free_listener(listener);
+    core->listener = nullptr;
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  handle->core = std::move(core);
+  *out_server = handle;
+  return 0;
+}
+
+int32_t nrq_ipc_server_accept(void* server_handle, int64_t timeout_ms,
+                              void** out_session) {
+  if (out_session == nullptr) return -NRQ_IPC_ERR_INVALID;
+  *out_session = nullptr;
+  ServerHandle* server = server_from_handle(server_handle);
+  if (server == nullptr || server->core == nullptr)
+    return -NRQ_IPC_ERR_INVALID;
+  std::shared_ptr<ServerCore> core = server->core;
+  void* listener = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(core->mutex);
+    if (core->closed) return -NRQ_IPC_ERR_CLOSED;
+    listener = core->listener;
+  }
+  if (listener == nullptr) return -NRQ_IPC_ERR_CLOSED;
+  void* conn = nullptr;
+  int32_t rc = transport::accept_connection(listener, timeout_ms, &conn);
+  if (rc != 0) return rc;
+
+  bool reserved = false;
+  bool limit_hit = false;
+  {
+    std::lock_guard<std::mutex> lock(core->mutex);
+    if (core->closed) {
+      // Listener was closed concurrently; reject this connection.
+    } else if (core->reserved >= core->max_sessions) {
+      limit_hit = true;
+    } else {
+      ++core->reserved;
+      reserved = true;
+    }
+  }
+  uint64_t label = next_label();
+  std::string session_auth = session_label(label);
+  if (!reserved) {
+    if (limit_hit) {
+      int32_t emit = emit_ipc_event("runtime.ipc_connect_attempt", "denied",
+                                    "session_limit", "ipc.connect",
+                                    core->endpoint, session_auth);
+      transport::free_connection(conn);
+      return audit_blocks(emit) ? -NRQ_IPC_ERR_AUDIT : -NRQ_IPC_ERR_LIMIT;
+    }
+    transport::free_connection(conn);
+    return -NRQ_IPC_ERR_CLOSED;
+  }
+  auto release_local = [&]() {
+    if (reserved) {
+      bool held = true;
+      release_reservation(core.get(), held);
+      reserved = false;
+    }
+  };
+  int32_t emit = emit_ipc_event("runtime.ipc_connect_attempt", "transition",
+                                "transport_connected", "ipc.connect",
+                                core->endpoint, session_auth);
+  if (audit_blocks(emit)) {
+    release_local();
+    transport::free_connection(conn);
+    return -NRQ_IPC_ERR_AUDIT;
+  }
+  transport::PeerIdentity peer;
+  transport::PeerIdentity self;
+  rc = transport::peer_identity(conn, true, peer);
+  if (rc != 0) {
+    (void)emit_ipc_event("runtime.ipc_auth_failed", "denied",
+                         "identity_unavailable", "ipc.authenticate",
+                         core->endpoint, session_auth);
+    release_local();
+    transport::free_connection(conn);
+    return rc;
+  }
+  rc = transport::self_identity(self);
+  if (rc != 0) {
+    (void)emit_ipc_event("runtime.ipc_auth_failed", "denied",
+                         "identity_unavailable", "ipc.authenticate",
+                         core->endpoint, session_auth);
+    release_local();
+    transport::free_connection(conn);
+    return rc;
+  }
+  if (!policy_matches(core->trust, self, peer)) {
+    int32_t deny_emit = emit_ipc_event(
+        "runtime.ipc_auth_failed", "denied", "policy_mismatch",
+        "ipc.authenticate", core->endpoint, session_auth);
+    release_local();
+    transport::free_connection(conn);
+    return audit_blocks(deny_emit) ? -NRQ_IPC_ERR_AUDIT
+                                   : -NRQ_IPC_ERR_POLICY;
+  }
+  HandshakeResult hr;
+  rc = perform_handshake(conn, true, core->trust, core->endpoint,
+                         core->timeout_ms, core->max_payload, peer, self,
+                         label, -1, hr);
+  if (rc != 0) {
+    release_local();
+    transport::free_connection(conn);
+    return rc;
+  }
+  Session* session = create_session(conn, true, core, reserved, core->endpoint,
+                                    peer, label, hr);
+  if (session == nullptr) {
+    destroy_key(hr.c2s_key);
+    destroy_key(hr.s2c_key);
+    release_local();
+    transport::free_connection(conn);
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  int32_t established = session_established_audit(session);
+  if (established != 0) {
+    terminate_session(session, TermKind::Failure, -NRQ_IPC_ERR_AUDIT,
+                      "runtime.ipc_session_closed", "audit_failure", false);
+    discard_session_creation(session);
+    return -NRQ_IPC_ERR_AUDIT;
+  }
+  *out_session = session;
+  return 0;
+}
+
+int32_t nrq_ipc_server_close(void* server_handle) {
+  ServerHandle* server = server_from_handle(server_handle);
+  if (server == nullptr || server->core == nullptr)
+    return -NRQ_IPC_ERR_INVALID;
+  std::shared_ptr<ServerCore> core = server->core;
+  void* listener = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(core->mutex);
+    if (!core->closed) {
+      core->closed = true;
+      listener = core->listener;
+    }
+  }
+  if (listener != nullptr) transport::close_listener(listener);
+  return 0;
+}
+
+void nrq_ipc_server_free(void* server_handle) {
+  ServerHandle* server = server_from_handle(server_handle);
+  if (server == nullptr) return;
+  (void)nrq_ipc_server_close(server);
+  server->magic = 0;
+  delete server;
+}
+
+int32_t nrq_ipc_connect(const char* endpoint_name, const void* trust,
+                        int64_t timeout_ms, void** out_session) {
+  if (out_session == nullptr) return -NRQ_IPC_ERR_INVALID;
+  *out_session = nullptr;
+  std::string endpoint;
+  if (!valid_endpoint_name(endpoint_name, endpoint))
+    return -NRQ_IPC_ERR_INVALID;
+  TrustPolicy* policy = trust_from_handle(trust);
+  if (policy == nullptr) return -NRQ_IPC_ERR_INVALID;
+  uint64_t label = next_label();
+  std::string session_auth = session_label(label);
+  Clock::time_point connect_deadline = Clock::now();
+  if (timeout_ms > 0)
+    connect_deadline += std::chrono::milliseconds(timeout_ms);
+  void* conn = nullptr;
+  int32_t rc = transport::connect_endpoint(endpoint, timeout_ms, &conn);
+  if (rc != 0) {
+    int32_t emit = emit_ipc_event("runtime.ipc_connect_attempt", "failure",
+                                  rc == -NRQ_IPC_ERR_TIMEOUT
+                                      ? "connect_timeout"
+                                      : "transport_failed",
+                                  "ipc.connect", endpoint, session_auth);
+    if (audit_blocks(emit)) return -NRQ_IPC_ERR_AUDIT;
+    return rc;
+  }
+  int32_t emit = emit_ipc_event("runtime.ipc_connect_attempt", "transition",
+                                "transport_connected", "ipc.connect",
+                                endpoint, session_auth);
+  if (audit_blocks(emit)) {
+    transport::free_connection(conn);
+    return -NRQ_IPC_ERR_AUDIT;
+  }
+  transport::PeerIdentity peer;
+  transport::PeerIdentity self;
+  rc = transport::peer_identity(conn, false, peer);
+  if (rc == 0) rc = transport::self_identity(self);
+  if (rc != 0) {
+    (void)emit_ipc_event("runtime.ipc_auth_failed", "denied",
+                         "identity_unavailable", "ipc.authenticate",
+                         endpoint, session_auth);
+    transport::free_connection(conn);
+    return rc;
+  }
+  if (!policy_matches(*policy, self, peer)) {
+    int32_t deny_emit = emit_ipc_event(
+        "runtime.ipc_auth_failed", "denied", "policy_mismatch",
+        "ipc.authenticate", endpoint, session_auth);
+    transport::free_connection(conn);
+    return audit_blocks(deny_emit) ? -NRQ_IPC_ERR_AUDIT
+                                   : -NRQ_IPC_ERR_POLICY;
+  }
+  int64_t budget = -1;
+  if (timeout_ms >= 0) {
+    budget = remaining_deadline_ms(connect_deadline);
+    if (timeout_ms == 0) budget = 0;
+  }
+  HandshakeResult hr;
+  rc = perform_handshake(conn, false, *policy, endpoint, 0, 0, peer, self,
+                         label, budget, hr);
+  if (rc != 0) {
+    transport::free_connection(conn);
+    return rc;
+  }
+  Session* session = create_session(conn, false, nullptr, false, endpoint,
+                                    peer, label, hr);
+  if (session == nullptr) {
+    destroy_key(hr.c2s_key);
+    destroy_key(hr.s2c_key);
+    transport::free_connection(conn);
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  int32_t established = session_established_audit(session);
+  if (established != 0) {
+    terminate_session(session, TermKind::Failure, -NRQ_IPC_ERR_AUDIT,
+                      "runtime.ipc_session_closed", "audit_failure", false);
+    discard_session_creation(session);
+    return -NRQ_IPC_ERR_AUDIT;
+  }
+  *out_session = session;
+  return 0;
+}
+
+int32_t nrq_ipc_session_send(void* session_handle, const uint8_t* data,
+                             size_t len, int64_t timeout_ms) {
+  Session* s = session_from_handle(session_handle);
+  if (s == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (len != 0 && data == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (len > NRQ_IPC_MAX_PAYLOAD_BYTES) return -NRQ_IPC_ERR_OVERSIZED;
+  expire_if_due(s);
+  int32_t te = terminal_error(s);
+  if (te != 0) return te;
+  if (len > s->max_payload) return -NRQ_IPC_ERR_OVERSIZED;
+  std::lock_guard<std::mutex> lock(s->send_mutex);
+  if (s->terminated) return terminal_error(s);
+  int64_t eff = 0;
+  int32_t rc = bounded_timeout(s, timeout_ms, eff);
+  if (rc != 0) return rc;
+  return send_frame_locked(s, FrameType::Data, data, len, eff, true);
+}
+
+int32_t nrq_ipc_session_receive(void* session_handle, uint8_t** out_data,
+                                size_t* out_len, int64_t timeout_ms) {
+  if (out_data == nullptr || out_len == nullptr)
+    return -NRQ_IPC_ERR_INVALID;
+  *out_data = nullptr;
+  *out_len = 0;
+  Session* s = session_from_handle(session_handle);
+  if (s == nullptr) return -NRQ_IPC_ERR_INVALID;
+  expire_if_due(s);
+  int32_t te = terminal_error(s);
+  if (te != 0) return te;
+  std::lock_guard<std::mutex> lock(s->recv_mutex);
+  const bool finite = timeout_ms >= 0;
+  Clock::time_point deadline = Clock::now();
+  if (timeout_ms > 0)
+    deadline += std::chrono::milliseconds(timeout_ms);
+  bool first_attempt = true;
+  for (;;) {
+    if (s->terminated) return terminal_error(s);
+    int64_t wait_ms = -1;
+    if (finite) {
+      if (timeout_ms == 0) {
+        if (!first_attempt) return -NRQ_IPC_ERR_TIMEOUT;
+        wait_ms = 0;
+      } else {
+        wait_ms = remaining_deadline_ms(deadline);
+        if (wait_ms <= 0) return -NRQ_IPC_ERR_TIMEOUT;
+      }
+    }
+    first_attempt = false;
+    Frame frame;
+    int32_t rc = read_verified_frame_locked(s, wait_ms, frame);
+    if (rc != 0) return rc;
+    switch (frame.header.type) {
+      case FrameType::Data: {
+        uint8_t* buffer = static_cast<uint8_t*>(
+            std::malloc(frame.payload.empty() ? 1 : frame.payload.size()));
+        if (buffer == nullptr) return -NRQ_IPC_ERR_STORAGE;
+        if (!frame.payload.empty())
+          std::memcpy(buffer, frame.payload.data(), frame.payload.size());
+        *out_data = buffer;
+        *out_len = frame.payload.size();
+        return 0;
+      }
+      case FrameType::Close:
+        terminate_session(s, TermKind::PeerClosed, -NRQ_IPC_ERR_CLOSED,
+                          "runtime.ipc_session_closed", "peer_closed", true);
+        return -NRQ_IPC_ERR_CLOSED;
+      case FrameType::RekeyInit: {
+        if (!s->is_server) {
+          fail_rejected_frame(s, "client_received_rekey_init",
+                              -NRQ_IPC_ERR_PROTOCOL,
+                              "runtime.ipc_message_rejected");
+          return -NRQ_IPC_ERR_PROTOCOL;
+        }
+        rc = handle_server_rekey_locked(s, frame);
+        if (rc != 0) return rc;
+        continue;
+      }
+      case FrameType::DelegRead:
+      case FrameType::DelegWrite: {
+        if (!s->is_server) {
+          fail_rejected_frame(s, "client_received_delegation",
+                              -NRQ_IPC_ERR_PROTOCOL,
+                              "runtime.ipc_message_rejected");
+          return -NRQ_IPC_ERR_PROTOCOL;
+        }
+        rc = handle_deleg_frame_locked(s, frame);
+        if (rc != 0) return rc;
+        continue;
+      }
+      default:
+        fail_rejected_frame(s, "unexpected_frame_type",
+                            -NRQ_IPC_ERR_PROTOCOL,
+                            "runtime.ipc_message_rejected");
+        return -NRQ_IPC_ERR_PROTOCOL;
+    }
+  }
+}
+
+int32_t nrq_ipc_session_rotate_keys(void* session_handle, int64_t timeout_ms) {
+  Session* s = session_from_handle(session_handle);
+  if (s == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (s->is_server) return -NRQ_IPC_ERR_UNSUPPORTED;
+  expire_if_due(s);
+  int32_t te = terminal_error(s);
+  if (te != 0) return te;
+  std::lock_guard<std::mutex> recv_lock(s->recv_mutex);
+  std::lock_guard<std::mutex> send_lock(s->send_mutex);
+  if (s->terminated) return terminal_error(s);
+  int64_t eff = 0;
+  int32_t rc = bounded_timeout(s, timeout_ms, eff);
+  if (rc != 0) return rc;
+  uint16_t current = s->epoch.load(std::memory_order_relaxed);
+  if (current == 0xffff) return -NRQ_IPC_ERR_LIMIT;
+  uint16_t next = static_cast<uint16_t>(current + 1);
+  uint8_t client_nonce[16];
+  if (nrq_crypto_random_bytes(client_nonce, sizeof(client_nonce)) !=
+      NRQ_CRYPTO_OK)
+    return -NRQ_IPC_ERR_CRYPTO;
+  std::vector<uint8_t> init;
+  encode_rekey_nonce(FrameType::RekeyInit, client_nonce, init);
+  rc = send_frame_locked(s, FrameType::RekeyInit, init.data(), init.size(),
+                         eff, true);
+  if (rc != 0) return rc;
+  const bool finite = timeout_ms >= 0;
+  Clock::time_point deadline = Clock::now();
+  if (timeout_ms > 0)
+    deadline += std::chrono::milliseconds(timeout_ms);
+  int64_t wait_ms = -1;
+  if (finite) {
+    if (timeout_ms == 0) {
+      wait_ms = 0;
+    } else {
+      wait_ms = remaining_deadline_ms(deadline);
+      if (wait_ms <= 0) {
+        terminate_session(s, TermKind::Failure, -NRQ_IPC_ERR_TIMEOUT,
+                          "runtime.ipc_session_closed", "rekey_timeout",
+                          true);
+        return -NRQ_IPC_ERR_TIMEOUT;
+      }
+    }
+  }
+  Frame ack;
+  // Note: read_verified_frame_locked may terminate on error; it never locks
+  // send_mutex, so holding send_lock here keeps other sends out.
+  rc = read_verified_frame_locked(s, wait_ms, ack);
+  if (rc != 0) {
+    if (rc == -NRQ_IPC_ERR_TIMEOUT) {
+      terminate_session(s, TermKind::Failure, -NRQ_IPC_ERR_TIMEOUT,
+                        "runtime.ipc_session_closed", "rekey_timeout", true);
+    }
+    return rc;
+  }
+  if (ack.header.type != FrameType::RekeyAck) {
+    fail_rejected_frame(s, "unexpected_rekey_response",
+                        -NRQ_IPC_ERR_PROTOCOL,
+                        "runtime.ipc_message_rejected");
+    return -NRQ_IPC_ERR_PROTOCOL;
+  }
+  uint8_t server_nonce[16];
+  rc = decode_rekey_nonce(ack.payload, server_nonce);
+  if (rc != 0) {
+    fail_rejected_frame(s, "malformed_rekey_ack", rc,
+                        "runtime.ipc_message_rejected");
+    return rc;
+  }
+  void* new_c2s = nullptr;
+  void* new_s2c = nullptr;
+  rc = derive_rekey_keys(s, client_nonce, server_nonce, next, &new_c2s,
+                         &new_s2c);
+  if (rc != 0) {
+    terminate_session(s, TermKind::Failure, rc,
+                      "runtime.ipc_session_closed", "rekey_derive_failed",
+                      true);
+    return rc;
+  }
+  void* old_c2s = nullptr;
+  void* old_s2c = nullptr;
+  {
+    std::lock_guard<std::mutex> state_lock(s->state_mutex);
+    old_c2s = s->c2s_key;
+    old_s2c = s->s2c_key;
+    s->c2s_key = new_c2s;
+    s->s2c_key = new_s2c;
+    s->epoch.store(next, std::memory_order_relaxed);
+    s->recv_guard.expected_epoch = next;
+  }
+  destroy_key(old_c2s);
+  destroy_key(old_s2c);
+  (void)emit_ipc_event("runtime.ipc_key_rotated", "success", "rekey_complete",
+                       "ipc.rekey", s->endpoint, session_label(s->label),
+                       static_cast<int64_t>(next));
+  return 0;
+}
+
+int32_t nrq_ipc_session_revoke(void* session_handle) {
+  Session* s = session_from_handle(session_handle);
+  if (s == nullptr) return -NRQ_IPC_ERR_INVALID;
+  int32_t audit_status = 0;
+  terminate_session(s, TermKind::Revoked, -NRQ_IPC_ERR_REVOKED,
+                    "runtime.ipc_session_revoked", "caller_revoke", true,
+                    &audit_status);
+  return audit_blocks(audit_status) ? -NRQ_IPC_ERR_AUDIT : 0;
+}
+
+int32_t nrq_ipc_session_close(void* session_handle) {
+  Session* s = session_from_handle(session_handle);
+  if (s == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (!s->terminated) {
+    (void)send_close_frame(s);
+  }
+  int32_t audit_status = 0;
+  terminate_session(s, TermKind::LocalClose, -NRQ_IPC_ERR_CLOSED,
+                    "runtime.ipc_session_closed", "local_close", true,
+                    &audit_status);
+  return audit_blocks(audit_status) ? -NRQ_IPC_ERR_AUDIT : 0;
+}
+
+void nrq_ipc_session_free(void* session_handle) {
+  Session* s = session_from_handle(session_handle);
+  if (s == nullptr) return;
+  if (!s->terminated) {
+    terminate_session(s, TermKind::LocalClose, -NRQ_IPC_ERR_CLOSED,
+                      "runtime.ipc_session_closed", "session_freed", true);
+  }
+  release_delegations(s);
+  void* conn = nullptr;
+  void* c2s = nullptr;
+  void* s2c = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(s->state_mutex);
+    conn = s->conn;
+    s->conn = nullptr;
+    c2s = s->c2s_key;
+    s2c = s->s2c_key;
+    s->c2s_key = nullptr;
+    s->s2c_key = nullptr;
+  }
+  if (conn != nullptr) {
+    transport::close_connection(conn);
+    transport::free_connection(conn);
+  }
+  destroy_key(c2s);
+  destroy_key(s2c);
+  s->magic = 0;
+  delete s;
+}
+
+int32_t nrq_ipc_session_status(const void* session_handle, uint32_t* out_flags,
+                               uint64_t* out_send_seq, uint64_t* out_recv_seq,
+                               uint32_t* out_epoch, int32_t* out_last_error) {
+  if (session_handle == nullptr) return -NRQ_IPC_ERR_INVALID;
+  Session* s = const_cast<Session*>(
+      static_cast<const Session*>(session_handle));
+  if (s->magic != kSessionMagic) return -NRQ_IPC_ERR_INVALID;
+  expire_if_due(s);
+  uint32_t flags = 0;
+  int32_t last = 0;
+  {
+    std::lock_guard<std::mutex> lock(s->state_mutex);
+    if (!s->terminated) flags |= NRQ_IPC_STATUS_ESTABLISHED;
+    if (s->closed) flags |= NRQ_IPC_STATUS_CLOSED;
+    if (s->revoked) flags |= NRQ_IPC_STATUS_REVOKED;
+    if (s->expired) flags |= NRQ_IPC_STATUS_EXPIRED;
+    if (s->peer_closed) flags |= NRQ_IPC_STATUS_PEER_CLOSED;
+    if (s->is_server) flags |= NRQ_IPC_STATUS_SERVER;
+    if (s->failed) flags |= NRQ_IPC_STATUS_FAILED;
+    last = s->last_error;
+  }
+  if (out_flags != nullptr) *out_flags = flags;
+  if (out_send_seq != nullptr)
+    *out_send_seq = s->send_seq.load(std::memory_order_relaxed);
+  if (out_recv_seq != nullptr)
+    *out_recv_seq = s->recv_seq.load(std::memory_order_relaxed);
+  if (out_epoch != nullptr)
+    *out_epoch = s->epoch.load(std::memory_order_relaxed);
+  if (out_last_error != nullptr) *out_last_error = last;
+  return 0;
+}
+
+int32_t nrq_ipc_session_peer_identity(const void* session_handle,
+                                      uint64_t* out_pid, char* out_user_id,
+                                      size_t user_capacity,
+                                      char* out_image_hash,
+                                      size_t image_capacity) {
+  if (session_handle == nullptr) return -NRQ_IPC_ERR_INVALID;
+  const auto* s = static_cast<const Session*>(session_handle);
+  if (s->magic != kSessionMagic) return -NRQ_IPC_ERR_INVALID;
+  if (out_pid != nullptr) *out_pid = s->peer.pid;
+  auto copy_text = [](const std::string& text, char* out, size_t capacity) {
+    if (out == nullptr || capacity == 0) return;
+    const size_t n = std::min(text.size(), capacity - 1);
+    if (n != 0) std::memcpy(out, text.data(), n);
+    out[n] = '\0';
+  };
+  copy_text(s->peer.user_id, out_user_id, user_capacity);
+  copy_text(s->peer.image_hash, out_image_hash, image_capacity);
+  return 0;
+}
+
+int32_t nrq_ipc_session_id(const void* session_handle,
+                           uint8_t out_session_id[NRQ_IPC_SESSION_ID_BYTES]) {
+  if (session_handle == nullptr || out_session_id == nullptr)
+    return -NRQ_IPC_ERR_INVALID;
+  const auto* s = static_cast<const Session*>(session_handle);
+  if (s->magic != kSessionMagic) return -NRQ_IPC_ERR_INVALID;
+  std::memcpy(out_session_id, s->session_id, NRQ_IPC_SESSION_ID_BYTES);
+  return 0;
+}
+
+int32_t nrq_ipc_session_delegate(void* session_handle, void* parent_capability,
+                                 const char* operation, const char* resource,
+                                 int64_t ttl_ms, uint64_t* out_delegation_id) {
+  if (out_delegation_id == nullptr) return -NRQ_IPC_ERR_INVALID;
+  *out_delegation_id = 0;
+  Session* s = session_from_handle(session_handle);
+  if (s == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (!s->is_server) return -NRQ_IPC_ERR_UNSUPPORTED;
+  if (parent_capability == nullptr || operation == nullptr ||
+      resource == nullptr || resource[0] == '\0')
+    return -NRQ_IPC_ERR_INVALID;
+  expire_if_due(s);
+  int32_t te = terminal_error(s);
+  if (te != 0) return te;
+  const bool valid_op = std::strcmp(operation, "fs.read_text") == 0 ||
+                        std::strcmp(operation, "fs.write_text") == 0;
+  if (!valid_op) {
+    const char* reason = "wrong_operation";
+    int32_t emit = emit_ipc_event("runtime.ipc_delegation_denied", "denied",
+                                  reason, "ipc.delegate", operation,
+                                  session_label(s->label));
+    if (audit_blocks(emit)) return -NRQ_IPC_ERR_AUDIT;
+    return -NRQ_CAP_ERR_WRONG_OPERATION;
+  }
+  void* child = nullptr;
+  int32_t rc = nrq_cap_attenuate(parent_capability, operation, resource,
+                                 ttl_ms, &child);
+  if (rc != 0 || child == nullptr) {
+    int32_t emit = emit_ipc_event("runtime.ipc_delegation_denied", "denied",
+                                  cap_failure_reason(rc), "ipc.delegate",
+                                  resource, session_label(s->label));
+    if (audit_blocks(emit)) return -NRQ_IPC_ERR_AUDIT;
+    return rc != 0 ? rc : -NRQ_CAP_ERR_INVALID;
+  }
+  uint64_t id = 0;
+  std::string label = delegation_label(s->label);
+  bool inserted = false;
+  bool limit_hit = false;
+  {
+    std::lock_guard<std::mutex> lock(s->delegate_mutex);
+    int32_t session_state = terminal_error(s);
+    if (session_state != 0) {
+      (void)nrq_cap_release(child);
+      return session_state;
+    }
+    if (s->delegations.size() >= NRQ_IPC_MAX_DELEGATIONS_PER_SESSION) {
+      limit_hit = true;
+    } else {
+      for (int attempt = 0; attempt < 8; ++attempt) {
+        uint8_t raw[8];
+        if (nrq_crypto_random_bytes(raw, sizeof(raw)) != NRQ_CRYPTO_OK)
+          break;
+        uint64_t candidate = 0;
+        for (int i = 0; i < 8; ++i)
+          candidate = (candidate << 8) | raw[i];
+        if (candidate == 0 || s->delegations.find(candidate) != s->delegations.end())
+          continue;
+        id = candidate;
+        break;
+      }
+      if (id != 0) {
+        try {
+          s->delegations.emplace(
+              id, Delegation{child, std::string(operation), label});
+          inserted = true;
+        } catch (...) {
+          inserted = false;
+        }
+      }
+    }
+  }
+  if (!inserted) {
+    (void)nrq_cap_release(child);
+    const char* reason = limit_hit ? "delegation_limit" : "delegation_id_failed";
+    int32_t emit = emit_ipc_event("runtime.ipc_delegation_denied", "denied",
+                                  reason, "ipc.delegate", resource,
+                                  session_label(s->label));
+    if (audit_blocks(emit)) return -NRQ_IPC_ERR_AUDIT;
+    return limit_hit ? -NRQ_IPC_ERR_LIMIT : -NRQ_IPC_ERR_CRYPTO;
+  }
+  int32_t emit = emit_ipc_event("runtime.ipc_delegation_granted", "success",
+                                "attenuated_child_bound", "ipc.delegate",
+                                resource, label, ttl_ms);
+  if (audit_blocks(emit)) {
+    remove_delegation(s, id);
+    return -NRQ_IPC_ERR_AUDIT;
+  }
+  *out_delegation_id = id;
+  return 0;
+}
+
+int32_t nrq_ipc_session_delegation_status(void* session_handle,
+                                          uint64_t delegation_id) {
+  Session* s = session_from_handle(session_handle);
+  if (s == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (delegation_id == 0) return -NRQ_IPC_ERR_INVALID;
+  expire_if_due(s);
+  int32_t te = terminal_error(s);
+  if (te != 0) return te;
+  void* child = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(s->delegate_mutex);
+    auto it = s->delegations.find(delegation_id);
+    if (it == s->delegations.end()) return -NRQ_IPC_ERR_DELEGATION;
+    child = it->second.child;
+  }
+  int32_t status = nrq_cap_status(child);
+  if (status != 0) {
+    remove_delegation(s, delegation_id);
+    return status;
+  }
+  return 0;
+}
+
+int32_t nrq_ipc_session_delegated_read(void* session_handle,
+                                       uint64_t delegation_id,
+                                       const char* path, uint8_t** out_data,
+                                       size_t* out_len, int64_t timeout_ms) {
+  if (out_data == nullptr || out_len == nullptr) return -NRQ_IPC_ERR_INVALID;
+  *out_data = nullptr;
+  *out_len = 0;
+  Session* s = session_from_handle(session_handle);
+  if (s == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (path == nullptr) return -NRQ_IPC_ERR_INVALID;
+  const size_t path_len = std::strlen(path);
+  if (path_len == 0 || path_len > kMaxPathBytes)
+    return -NRQ_IPC_ERR_INVALID;
+  std::vector<uint8_t> request;
+  int32_t rc = encode_deleg_read(delegation_id, std::string(path, path_len),
+                                 request);
+  if (rc != 0) return rc;
+  return delegated_request(s, FrameType::DelegRead, request, delegation_id,
+                           true, out_data, out_len, timeout_ms);
+}
+
+int32_t nrq_ipc_session_delegated_write(void* session_handle,
+                                        uint64_t delegation_id,
+                                        const char* path, const uint8_t* data,
+                                        size_t len, int64_t timeout_ms) {
+  Session* s = session_from_handle(session_handle);
+  if (s == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (path == nullptr) return -NRQ_IPC_ERR_INVALID;
+  const size_t path_len = std::strlen(path);
+  if (path_len == 0 || path_len > kMaxPathBytes)
+    return -NRQ_IPC_ERR_INVALID;
+  if (len != 0 && data == nullptr) return -NRQ_IPC_ERR_INVALID;
+  const size_t max_payload = s->max_payload;
+  std::vector<uint8_t> request;
+  int32_t rc = encode_deleg_write(delegation_id, std::string(path, path_len),
+                                  data, len, max_payload, request);
+  if (rc != 0) return rc;
+  uint8_t* unused = nullptr;
+  size_t unused_len = 0;
+  return delegated_request(s, FrameType::DelegWrite, request, delegation_id,
+                           false, &unused, &unused_len, timeout_ms);
+}
+
+void nrq_ipc_free(void* pointer) { std::free(pointer); }
+
+}  // extern "C"
