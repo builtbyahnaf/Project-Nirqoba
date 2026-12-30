@@ -408,10 +408,17 @@ bool validate_event(const Event& event, std::string* reason) {
   };
   if (event.version != kSchemaVersion) return fail("unsupported_version");
   if (!safe_text(event.id.c_str(), 64, false)) return fail("invalid_id");
-  if ((event.id.size() != 33) || (event.id[16] != '-')) return fail("invalid_id");
+  if ((event.id.size() != 33) || (event.id[16] != '-') ||
+      !is_hex_string(event.id.substr(0, 16), 8) ||
+      !is_hex_string(event.id.substr(17, 16), 8)) {
+    return fail("invalid_id");
+  }
   if (event.seq == 0) return fail("invalid_seq");
   if (event.clock != kClockSource) return fail("invalid_clock");
-  if (!safe_text(event.log_id.c_str(), 32, false)) return fail("invalid_log_id");
+  if (!safe_text(event.log_id.c_str(), 32, false) ||
+      !is_hex_string(event.log_id, 8)) {
+    return fail("invalid_log_id");
+  }
   if (!equals(event.origin.c_str(), "runtime") &&
       !equals(event.origin.c_str(), "application")) {
     return fail("invalid_origin");
@@ -429,6 +436,13 @@ bool validate_event(const Event& event, std::string* reason) {
   if (!safe_text(event.reason.c_str(), kMaxFieldText, false)) return fail("invalid_reason");
   if (!safe_text(event.operation.c_str(), kMaxFieldText, true)) return fail("invalid_operation");
   if (!safe_text(event.resource.c_str(), kMaxFieldText, true)) return fail("invalid_resource");
+  if (!event.resource.empty()) {
+    if (event.resource.size() != 71 ||
+        event.resource.compare(0, 7, "sha256:") != 0 ||
+        !is_hex_string(event.resource.substr(7), 32)) {
+      return fail("invalid_resource");
+    }
+  }
   if (!safe_text(event.authority.c_str(), 64, true)) return fail("invalid_authority");
   if (!safe_text(event.correlation.c_str(), 64, true)) return fail("invalid_correlation");
   if (event.origin == "application") {
@@ -437,6 +451,8 @@ bool validate_event(const Event& event, std::string* reason) {
     }
     if (!is_app_event(event.event.c_str())) return fail("invalid_event");
     if (event.authority.size() != 0) return fail("invalid_authority");
+  } else if (event.component == "application") {
+    return fail("invalid_origin");
   }
   if (!catalog_allows(event.component.c_str(), event.category.c_str(),
                       event.event.c_str())) {
@@ -553,7 +569,10 @@ ParseResult parse_record(const std::string& line) {
   result.record.integrity = integrity;
   if (!is_hex_string(integrity.prev, 32) || !is_hex_string(integrity.mac, 32) ||
       integrity.scheme != kIntegrityScheme ||
-      !safe_text(integrity.key_id.c_str(), kKeyIdBytes, false)) {
+      !safe_text(integrity.key_id.c_str(), kKeyIdBytes, false) ||
+      integrity.key_id.size() != 19 ||
+      integrity.key_id.compare(0, 3, "rk-") != 0 ||
+      !is_hex_string(integrity.key_id.substr(3), 8)) {
     result.status = ParseStatus::InvalidField;
     return result;
   }
