@@ -1,0 +1,13 @@
+{
+  "benchmark": "isolation_runtime_s7",
+  "platform": "windows-x86_64",
+  "timestamp": "2026-12-31",
+  "iterations": {"ordinary_null": 120, "isolated_default_null": 120, "isolated_limits_null": 120, "isolated_default_capture": 80, "policy_create_validate": 2000},
+  "cases": {
+  "ordinary_null": {"min_ms": 20.9362, "p50_ms": 25.3604, "p95_ms": 27.8086, "p99_ms": 29.9083, "max_ms": 31.6236, "mean_ms": 25.2665},
+  "isolated_default_null": {"min_ms": 23.0914, "p50_ms": 30.3429, "p95_ms": 34.8367, "p99_ms": 40.9442, "max_ms": 43.5156, "mean_ms": 30.6100},
+  "isolated_limits_null": {"min_ms": 23.5939, "p50_ms": 28.6531, "p95_ms": 31.6980, "p99_ms": 41.2985, "max_ms": 45.8836, "mean_ms": 28.9875},
+  "isolated_default_capture": {"min_ms": 21.3608, "p50_ms": 29.8751, "p95_ms": 42.9094, "p99_ms": 52.5764, "max_ms": 52.5764, "mean_ms": 30.9543},
+    "policy_create_validate_mean_ms": 0.000032
+  }
+}
