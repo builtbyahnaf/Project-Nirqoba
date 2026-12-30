@@ -1581,6 +1581,67 @@ int32_t nrq_audit_emit_application(const char* event, const char* outcome,
   return append_pending_locked(st, pending, false, true, true);
 }
 
+int32_t nrq_audit_emit_compiler_event(const char* event, const char* outcome,
+                                      const char* reason,
+                                      const char* operation,
+                                      const char* resource,
+                                      const char* correlation,
+                                      int64_t detail) {
+  using namespace nirq::audit;
+  if (!safe_text(event, kMaxFieldText, false) ||
+      std::strncmp(event, "compiler.", 9) != 0 ||
+      !safe_text(outcome, 32, false) || !valid_outcome(outcome) ||
+      !safe_text(reason, kMaxFieldText, false) ||
+      !safe_text(operation, kMaxFieldText, true) ||
+      !safe_text(resource, kMaxFieldText, true) ||
+      !safe_text(correlation, 64, true)) {
+    return NRQ_AUDIT_ERR_INVALID;
+  }
+  PendingEvent pending;
+  pending.origin = "compiler";
+  pending.component = "compiler";
+  pending.category = "compiler";
+  pending.event = event;
+  pending.outcome = outcome;
+  pending.reason = reason;
+  pending.operation = operation != nullptr ? operation : "";
+  pending.raw_resource = resource != nullptr ? resource : "";
+  pending.correlation = correlation != nullptr ? correlation : "";
+  pending.detail = detail;
+  AuditState& st = state();
+  std::lock_guard<std::mutex> lock(st.mutex);
+  if (!st.auto_checked) ensure_auto_config_locked(st);
+  if (!st.configured) {
+    if (st.closed) {
+      ++st.dropped_mandatory;
+      return NRQ_AUDIT_ERR_CLOSED;
+    }
+    st.unconfigured_events = true;
+    ++st.dropped_mandatory;
+    return NRQ_AUDIT_ERR_NOT_CONFIGURED;
+  }
+  Event probe;
+  probe.version = kSchemaVersion;
+  probe.id = "0000000000000000-0000000000000001";
+  probe.seq = 1;
+  probe.clock = kClockSource;
+  probe.log_id = st.log_id.empty() ? "0000000000000000" : st.log_id;
+  probe.origin = pending.origin;
+  probe.component = pending.component;
+  probe.category = pending.category;
+  probe.event = pending.event;
+  probe.outcome = pending.outcome;
+  probe.reason = pending.reason;
+  probe.operation = pending.operation;
+  probe.resource = "";
+  probe.authority = "";
+  probe.correlation = pending.correlation;
+  probe.detail = pending.detail;
+  std::string why;
+  if (!validate_event(probe, &why)) return NRQ_AUDIT_ERR_INVALID;
+  return append_pending_locked(st, pending, true, true, true);
+}
+
 int32_t nrq_audit_register_key(const uint8_t* key, size_t key_len) {
   using namespace nirq::audit;
   if (key == nullptr || key_len < kKeyMinBytes || key_len > kKeyMaxBytes) {

@@ -159,6 +159,20 @@ int32_t nrq_audit_emit_application(const char* event, const char* outcome,
                                    const char* resource,
                                    const char* correlation);
 
+// Emits a compiler security-decision event (S6). The origin, component and
+// category are fixed to "compiler"; `event` must be an exact catalog
+// `compiler.*` entry. `resource` is hashed with SHA-256 before serialization
+// and the raw value is never stored. Returns NRQ_AUDIT_OK only when a
+// configured sink accepted the record; configured delivery failures return
+// their error, an unconfigured sink returns NRQ_AUDIT_ERR_NOT_CONFIGURED, and
+// a closed sink returns NRQ_AUDIT_ERR_CLOSED. Invalid arguments return
+// NRQ_AUDIT_ERR_INVALID without mutating the log or chain.
+int32_t nrq_audit_emit_compiler_event(const char* event, const char* outcome,
+                                      const char* reason,
+                                      const char* operation,
+                                      const char* resource,
+                                      const char* correlation, int64_t detail);
+
 // Adds a historical record HMAC key to the verification key ring. Returns OK
 // when the key is valid; the key identifier is derived from SHA-256(key).
 int32_t nrq_audit_register_key(const uint8_t* key, size_t key_len);
