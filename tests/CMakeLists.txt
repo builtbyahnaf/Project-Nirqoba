@@ -234,6 +234,40 @@ if(WIN32)
   )
   set_tests_properties(nirqoba_capability_runtime_test PROPERTIES TIMEOUT 120)
 
+  # S8 secure IPC runtime tests, isolated child helper and required-audit
+  # fail-closed scenario. Windows x64 qualified; Linux mirror is source-only.
+  add_executable(nirqoba_ipc_isolated_peer
+    unit/ipc_isolated_peer_helper.cpp
+  )
+  set_property(TARGET nirqoba_ipc_isolated_peer PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_ipc_isolated_peer PROPERTY CXX_STANDARD_REQUIRED ON)
+  nirqoba_set_target_warnings(nirqoba_ipc_isolated_peer)
+  target_link_libraries(nirqoba_ipc_isolated_peer PRIVATE nirqoba_runtime_debug)
+
+  add_executable(nirqoba_ipc_runtime_test
+    support/unit_test_main.cpp
+    unit/ipc_runtime_test.cpp
+  )
+  set_property(TARGET nirqoba_ipc_runtime_test PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_ipc_runtime_test PROPERTY CXX_STANDARD_REQUIRED ON)
+  nirqoba_set_target_warnings(nirqoba_ipc_runtime_test)
+  target_include_directories(nirqoba_ipc_runtime_test
+    PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/support"
+      "${CMAKE_SOURCE_DIR}/runtime/src"
+  )
+  if(MSVC)
+    target_link_options(nirqoba_ipc_runtime_test PRIVATE "/STACK:33554432")
+  endif()
+  target_link_libraries(nirqoba_ipc_runtime_test PRIVATE nirqoba_runtime_debug)
+  add_dependencies(nirqoba_ipc_runtime_test nirqoba_ipc_isolated_peer)
+  add_test(
+    NAME nirqoba_ipc_runtime_test
+    COMMAND nirqoba_ipc_runtime_test
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+  )
+  set_tests_properties(nirqoba_ipc_runtime_test PROPERTIES TIMEOUT 240)
+
 endif()
 
 if(WIN32)
