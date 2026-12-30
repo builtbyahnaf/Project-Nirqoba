@@ -60,6 +60,20 @@ isolation event delivery failure makes the isolated operation fail closed with
 `-NRQ_ISO_ERR_AUDIT`. Isolation audit records never include environment
 variable values or secrets.
 
+The S8 secure IPC events are emitted through the same trusted runtime path when
+an audit sink is configured: `runtime.ipc_listen`, `runtime.ipc_connect_attempt`,
+`runtime.ipc_auth_success`, `runtime.ipc_auth_failed`,
+`runtime.ipc_session_established`, `runtime.ipc_integrity_failure`,
+`runtime.ipc_replay_rejected`, `runtime.ipc_message_rejected`,
+`runtime.ipc_key_rotated`, `runtime.ipc_delegation_granted`,
+`runtime.ipc_delegation_denied`, `runtime.ipc_delegation_used`,
+`runtime.ipc_session_revoked`, `runtime.ipc_session_closed` and
+`runtime.ipc_session_expired`. All fifteen `runtime.ipc_*` catalog names have
+an emitter in `1.276-beta`. Resources are hashed by the trusted path, and IPC
+records never include channel keys, session keys, nonces, credentials or
+payload contents. In required audit mode a required IPC event delivery failure
+fails the operation closed with `-NRQ_IPC_ERR_AUDIT`.
+
 In particular, the compiler emits the S6 supply-chain `compiler.*` events
 through `nrq_audit_emit_compiler_event` when an audit sink is configured. That
 API fixes the origin, component and category to `compiler`, accepts only exact
