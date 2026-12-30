@@ -544,7 +544,36 @@ int32_t nrq_tls_connect(const char* host, uint16_t port, int32_t timeout_ms,
     if (out_detail) *out_detail = take_openssl_error(1);
     return NRQ_NET_ERR_TLS_HANDSHAKE;
   }
+#ifdef TLS1_3_VERSION
+  // Protocol policy: TLS 1.2 through TLS 1.3 only. Do not enable future draft
+  // versions implicitly through provider defaults.
+  if (SSL_CTX_set_max_proto_version(context.get(), TLS1_3_VERSION) != 1) {
+    if (out_detail) *out_detail = take_openssl_error(1);
+    return NRQ_NET_ERR_TLS_HANDSHAKE;
+  }
+#endif
+  // Cipher policy: OpenSSL security level 2 (at least 112-bit security),
+  // strong TLS 1.2 suites only, and the three standard TLS 1.3 AEAD suites.
+  SSL_CTX_set_security_level(context.get(), 2);
+  if (SSL_CTX_set_cipher_list(
+          context.get(),
+          "HIGH:!aNULL:!eNULL:!EXPORT:!LOW:!MEDIUM:!3DES:!RC4:!DES:!MD5:!PSK:!SRP") != 1) {
+    if (out_detail) *out_detail = take_openssl_error(1);
+    return NRQ_NET_ERR_TLS_HANDSHAKE;
+  }
+#if OPENSSL_VERSION_NUMBER >= 0x10101000L
+  if (SSL_CTX_set_ciphersuites(
+          context.get(),
+          "TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:"
+          "TLS_AES_128_GCM_SHA256") != 1) {
+    if (out_detail) *out_detail = take_openssl_error(1);
+    return NRQ_NET_ERR_TLS_HANDSHAKE;
+  }
+#endif
   SSL_CTX_set_options(context.get(), SSL_OP_NO_COMPRESSION);
+#ifdef SSL_OP_NO_RENEGOTIATION
+  SSL_CTX_set_options(context.get(), SSL_OP_NO_RENEGOTIATION);
+#endif
   SSL_CTX_set_verify(context.get(), SSL_VERIFY_PEER, nullptr);
   // Nonblocking writes can resume after a short poll for up to a whole
   // deadline; allow partial successes and retries from a different buffer.
