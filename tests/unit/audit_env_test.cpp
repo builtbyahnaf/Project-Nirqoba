@@ -108,6 +108,38 @@ int scenario_read_old() {
   return 0;
 }
 
+int scenario_rotation() {
+  REQUIRE(nrq_audit_available() == 1);
+  for (int i = 0; i < 6; ++i) {
+    const std::string event = "app.rotate." + std::to_string(i);
+    REQUIRE(nrq_audit_emit_application(event.c_str(), "info", "ok",
+                                       "app.rotate", "", "crot") ==
+            NRQ_AUDIT_OK);
+  }
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_CONFIGURED) != 0);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_REQUIRED) == 0);
+  REQUIRE(status.rotation_count >= 2u);
+  NrqAuditVerification verification{};
+  REQUIRE(nrq_audit_verify(&verification) == NRQ_AUDIT_OK);
+  REQUIRE(verification.status == NRQ_AUDIT_OK);
+  REQUIRE(verification.records >= 9u);
+  nrq_audit_shutdown();
+  return 0;
+}
+
+int scenario_invalid_retention() {
+  REQUIRE(nrq_audit_emit_application("app.retention", "info", "ok",
+                                     "app.retention", "", "c") ==
+          NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  REQUIRE(status.last_error == NRQ_AUDIT_ERR_INVALID);
+  return 0;
+}
+
 void set_env(const char* name, const char* value) {
   _putenv_s(name, value == nullptr ? "" : value);
 }
@@ -268,6 +300,53 @@ int run_parent(const std::string& exe) {
     return 1;
   }
 
+  // 6. Rotation and bounded archive retention from environment settings.
+  clear_audit_env();
+  const std::string rotated_log =
+      (std::filesystem::path(dir) / "rotated.log").string();
+  set_env("NIRQOBA_AUDIT_PATH", rotated_log.c_str());
+  set_env("NIRQOBA_AUDIT_KEY", kOldKeyHex);
+  set_env("NIRQOBA_AUDIT_MAX_RECORDS", "3");
+  set_env("NIRQOBA_AUDIT_MAX_ARCHIVES", "2");
+  set_env("NIRQOBA_AUDIT_SYNC", "0");
+  rc = run_child(exe, "rotation");
+  if (rc != 0) return finish("rotation", rc);
+  if (!std::filesystem::exists(rotated_log) ||
+      !std::filesystem::exists(rotated_log + ".1") ||
+      !std::filesystem::exists(rotated_log + ".2") ||
+      std::filesystem::exists(rotated_log + ".3")) {
+    clean();
+    return 1;
+  }
+  log = read_text(rotated_log);
+  const std::string combined = log + read_text(rotated_log + ".1") +
+                               read_text(rotated_log + ".2");
+  // Retention is bounded by NIRQOBA_AUDIT_MAX_ARCHIVES: rotation on shutdown
+  // drops the oldest archive (containing app.rotate.0), while the newer
+  // segments remain readable and carry no raw key material.
+  if (log.find("audit.rotation") == std::string::npos ||
+      combined.find("app.rotate.2") == std::string::npos ||
+      combined.find("app.rotate.5") == std::string::npos ||
+      combined.find("app.rotate.0") != std::string::npos ||
+      combined.find(kOldKeyHex) != std::string::npos) {
+    clean();
+    return 1;
+  }
+
+  // 7. Archive retention without a record limit fails closed.
+  clear_audit_env();
+  const std::string retention_log =
+      (std::filesystem::path(dir) / "invalid_retention.log").string();
+  set_env("NIRQOBA_AUDIT_PATH", retention_log.c_str());
+  set_env("NIRQOBA_AUDIT_KEY", kOldKeyHex);
+  set_env("NIRQOBA_AUDIT_MAX_ARCHIVES", "2");
+  rc = run_child(exe, "invalid_retention");
+  if (rc != 0) return finish("invalid_retention", rc);
+  if (std::filesystem::exists(retention_log)) {
+    clean();
+    return 1;
+  }
+
   clean();
   return 0;
 }
@@ -279,6 +358,8 @@ int run_scenario(const std::string& scenario) {
   if (scenario == "invalid_old_key") return scenario_invalid_old_key();
   if (scenario == "write_old") return scenario_write_old();
   if (scenario == "read_old") return scenario_read_old();
+  if (scenario == "rotation") return scenario_rotation();
+  if (scenario == "invalid_retention") return scenario_invalid_retention();
   return 3;
 }
 
