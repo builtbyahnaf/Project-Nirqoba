@@ -1,0 +1,88 @@
+import crypto;
+import list;
+import random;
+import result;
+
+bool function is_invalid(result.Result<list.List<uint8>, crypto.CryptoError> value) {
+    switch (value) {
+        case Result.Ok(list.List<uint8> bytes): { return false; }
+        case Result.Err(crypto.CryptoError error): {
+            let string_owned name = crypto.error_name(error);
+            return name == "invalid_argument";
+        }
+    }
+    return false;
+}
+
+int function main() {
+    var bool ok = true;
+
+    // Non-cryptographic Rng behaviour is preserved: same seed => same stream.
+    var random.Rng first = random.Rng.from_seed(42 as uint64);
+    var random.Rng second = random.Rng.from_seed(42 as uint64);
+    if (first.next_u64() != second.next_u64()) { ok = false; }
+    if (first.next_u64() != second.next_u64()) { ok = false; }
+    var random.Rng entropy = random.Rng.from_entropy();
+    let uint64 ignored = entropy.next_u64();
+    if (random.fnv1a_64("nirqoba") != random.fnv1a_64("nirqoba")) { ok = false; }
+
+    // CSPRNG wrappers: explicit lengths, uniqueness, zero length and errors.
+    let result.Result<list.List<uint8>, crypto.CryptoError> first_draw =
+        random.secure_bytes(32);
+    let result.Result<list.List<uint8>, crypto.CryptoError> second_draw =
+        random.secure_bytes(32);
+    switch (first_draw) {
+        case Result.Ok(list.List<uint8> a): {
+            switch (second_draw) {
+                case Result.Ok(list.List<uint8> b): {
+                    if (a.len != 32 || b.len != 32) { ok = false; }
+                    if (crypto.constant_time_equal(&a, &b)) { ok = false; }
+                }
+                case Result.Err(crypto.CryptoError error): { ok = false; }
+            }
+        }
+        case Result.Err(crypto.CryptoError error): { ok = false; }
+    }
+    let result.Result<list.List<uint8>, crypto.CryptoError> zero =
+        random.secure_bytes(0);
+    switch (zero) {
+        case Result.Ok(list.List<uint8> empty): { if (empty.len != 0) { ok = false; } }
+        case Result.Err(crypto.CryptoError error): { ok = false; }
+    }
+    let result.Result<list.List<uint8>, crypto.CryptoError> bad_negative =
+        random.secure_bytes(-1);
+    if (!is_invalid(bad_negative)) { ok = false; }
+    let result.Result<list.List<uint8>, crypto.CryptoError> bad_huge =
+        random.secure_bytes(1048577);
+    if (!is_invalid(bad_huge)) { ok = false; }
+    let result.Result<list.List<uint8>, crypto.CryptoError> nonce =
+        random.secure_nonce(12);
+    switch (nonce) {
+        case Result.Ok(list.List<uint8> bytes): { if (bytes.len != 12) { ok = false; } }
+        case Result.Err(crypto.CryptoError error): { ok = false; }
+    }
+    let result.Result<list.List<uint8>, crypto.CryptoError> bad_nonce =
+        random.secure_nonce(7);
+    if (!is_invalid(bad_nonce)) { ok = false; }
+
+    let result.Result<uint64, crypto.CryptoError> word_one = random.secure_u64();
+    let result.Result<uint64, crypto.CryptoError> word_two = random.secure_u64();
+    switch (word_one) {
+        case Result.Ok(uint64 a): {
+            switch (word_two) {
+                case Result.Ok(uint64 b): {
+                    if (a == b) { ok = false; }
+                }
+                case Result.Err(crypto.CryptoError error): { ok = false; }
+            }
+        }
+        case Result.Err(crypto.CryptoError error): { ok = false; }
+    }
+
+    if (ok) {
+        print("random_secure_ok");
+        return 0;
+    }
+    print("random_secure_failed");
+    return 1;
+}
