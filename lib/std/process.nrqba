@@ -4,6 +4,7 @@ import list;
 import result;
 import string;
 import capability;
+import isolation;
 
 // Process execution backed by the Windows runtime.
 //
@@ -81,6 +82,11 @@ extern "C" __cdecl int32 function nrq_process_command_set_output_file(
 );
 extern "C" __cdecl void function nrq_process_command_free(ptr void command);
 extern "C" __cdecl int32 function nrq_process_spawn(ptr void command, ptr ptr void out_process);
+extern "C" __cdecl int32 function nrq_process_spawn_isolated(
+    ptr void command,
+    ptr void policy,
+    ptr ptr void out_process
+);
 extern "C" __cdecl int32 function nrq_process_wait(ptr void process);
 extern "C" __cdecl int32 function nrq_process_wait_timeout(
     ptr void process,
@@ -154,6 +160,14 @@ extern "C" __cdecl void function nrq_process_free_bytes(ptr void data);
 extern "C" __cdecl int32 function nrq_cap_process_run(
     ptr void handle,
     ptr byte program,
+    ptr int32 out_exit_code,
+    ptr ptr void out_stdout,
+    ptr ptr void out_stderr
+);
+extern "C" __cdecl int32 function nrq_cap_process_run_isolated(
+    ptr void handle,
+    ptr byte program,
+    ptr void policy,
     ptr int32 out_exit_code,
     ptr ptr void out_stdout,
     ptr ptr void out_stderr
@@ -417,6 +431,27 @@ public class Command {
         return result.ok(Process { handle: raw, released: false });
     }
 
+    // Launches the configured executable with an opt-in isolation policy. The
+    // policy is copied at spawn time; the returned Process uses the ordinary
+    // lifecycle and exposes boundary information through boundary_info().
+    // Policy/launch isolation failures are returned as negative
+    // NRQ_ISO_ERR_* or positive platform status values without leaving a child
+    // running. Ordinary spawn() is unaffected and never applies isolation.
+    public result.Result<Process, int> function spawn_isolated(
+        borrow ptr isolation.Policy policy
+    ) {
+        @Nullable var ptr void raw = nullptr;
+        let int32 status = nrq_process_spawn_isolated(
+            self.handle,
+            policy.runtime_handle(),
+            &raw
+        );
+        if (status != (0 as int32) || raw == nullptr) {
+            return result.err(status as int);
+        }
+        return result.ok(Process { handle: raw, released: false });
+    }
+
     // Runs the command to completion with stdin set to the null device and
     // stdout/stderr captured on separate pipes, then returns the exit code and
     // both output streams. This is the safe default for build/tool invocations:
@@ -490,6 +525,54 @@ public result.Result<Output, SpawnError> function run_runtime(
     let int32 status = nrq_cap_process_run(
         runtime_handle(authority),
         program,
+        &exit_code,
+        &raw_stdout,
+        &raw_stderr
+    );
+    if (status < (0 as int32)) {
+        return result.err(SpawnError.IoError(status as int));
+    }
+    if (status != (0 as int32)) {
+        return result.err(classify_spawn_error(status as int));
+    }
+    if (raw_stdout == nullptr || raw_stderr == nullptr) {
+        if (raw_stdout != nullptr) {
+            nrq_process_free_bytes(raw_stdout);
+        }
+        if (raw_stderr != nullptr) {
+            nrq_process_free_bytes(raw_stderr);
+        }
+        return result.err(SpawnError.IoError(-4));
+    }
+    let string_owned captured_out = "" + nrq_process_cstr_view(raw_stdout);
+    let string_owned captured_err = "" + nrq_process_cstr_view(raw_stderr);
+    nrq_process_free_bytes(raw_stdout);
+    nrq_process_free_bytes(raw_stderr);
+    return result.ok(Output {
+        exit_code: exit_code as int,
+        stdout: captured_out,
+        stderr: captured_err
+    });
+}
+
+
+// Runtime-mediated isolated execution of a bare program. The authority must be
+// bound to operation `process.run.isolated` (capability `process.exec`) for
+// the exact program string. Revocation, release or expiry during the run
+// terminates the isolated tree and returns IoError with the negative authority
+// code. Policy and isolation failures are returned as IoError codes.
+public result.Result<Output, SpawnError> function run_isolated_runtime(
+    capability.RuntimeCapability authority,
+    borrow ptr isolation.Policy policy,
+    string program
+) {
+    var int32 exit_code = 0 as int32;
+    @Nullable var ptr void raw_stdout = nullptr;
+    @Nullable var ptr void raw_stderr = nullptr;
+    let int32 status = nrq_cap_process_run_isolated(
+        runtime_handle(authority),
+        program,
+        policy.runtime_handle(),
         &exit_code,
         &raw_stdout,
         &raw_stderr
@@ -840,6 +923,13 @@ public class Process {
         bool nonblocking
     ) {
         return self.read_stream_bytes(stream_stderr(), max_bytes, nonblocking);
+    }
+
+    // Boundary/accounting snapshot for a process created with
+    // spawn_isolated(). Ordinary processes return Err with a negative
+    // NRQ_ISO_ERR_INVALID code.
+    public result.Result<isolation.IsolationBoundaryInfo, int> function boundary_info() {
+        return isolation.boundary_info(self.handle);
     }
 
     // Captured stdout bytes as an owned copy. Returns `Ok` with an empty list
