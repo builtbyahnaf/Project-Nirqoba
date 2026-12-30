@@ -241,3 +241,27 @@ if(WIN32)
   )
   set_tests_properties(nirqoba_audit_env_test PROPERTIES TIMEOUT 120)
 endif()
+
+# End-to-end supply-chain CLI scenarios against the real compiler binary (S6).
+# Scenarios run offline in a scratch directory under the system temp folder.
+if(WIN32)
+  add_executable(nirqoba_supply_chain_cli_test
+    unit/supply_chain_cli_test.cpp
+  )
+  set_property(TARGET nirqoba_supply_chain_cli_test PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_supply_chain_cli_test PROPERTY CXX_STANDARD_REQUIRED ON)
+  nirqoba_set_target_warnings(nirqoba_supply_chain_cli_test)
+  target_link_libraries(nirqoba_supply_chain_cli_test
+    PRIVATE
+      nirqoba_supply_chain_kernel
+      nirqoba_dep_trust_kernel
+      nirqoba_runtime_debug
+  )
+  add_dependencies(nirqoba_supply_chain_cli_test nirqoba)
+  add_test(
+    NAME nirqoba_supply_chain_cli_test
+    COMMAND nirqoba_supply_chain_cli_test
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+  )
+  set_tests_properties(nirqoba_supply_chain_cli_test PROPERTIES TIMEOUT 300)
+endif()
