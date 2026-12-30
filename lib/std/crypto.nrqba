@@ -1,0 +1,557 @@
+module crypto;
+
+import list;
+import result;
+
+// Provider-backed cryptographic primitives and authenticated encryption.
+//
+// The runtime selects one reviewed provider at compile time: Windows CNG
+// (BCrypt) on Windows and OpenSSL on Linux. There is no fallback provider and
+// no hand-written cipher, hash or signature algorithm in this module. Whenever
+// a provider or algorithm is unavailable the API returns an explicit error.
+//
+// The ordinary `random.Rng` class and `hash` module remain non-secret and
+// non-authenticated utilities. Security-sensitive values must use this module
+// (or `random.secure_bytes`), and secret payloads should be classified and
+// stored with the `secret` module. `CryptoError` never includes key material.
+
+extern "C" __cdecl int32 function nrq_crypto_provider_info(
+    ptr int32 out_provider,
+    ptr ptr byte out_name,
+    ptr ptr byte out_version,
+    ptr uint32 out_capabilities
+);
+extern "C" __cdecl int32 function nrq_crypto_random_bytes(
+    ptr byte out_data,
+    int64 length
+);
+extern "C" __cdecl int32 function nrq_crypto_hmac_sha256(
+    ptr byte key,
+    int64 key_len,
+    ptr byte data,
+    int64 data_len,
+    ptr byte out_digest
+);
+extern "C" __cdecl int32 function nrq_crypto_hmac_sha512(
+    ptr byte key,
+    int64 key_len,
+    ptr byte data,
+    int64 data_len,
+    ptr byte out_digest
+);
+extern "C" __cdecl int32 function nrq_crypto_hkdf_sha256(
+    ptr byte salt,
+    int64 salt_len,
+    ptr byte ikm,
+    int64 ikm_len,
+    ptr byte info,
+    int64 info_len,
+    ptr byte out_key,
+    int64 out_len
+);
+extern "C" __cdecl int32 function nrq_crypto_aead_aes256_gcm_seal(
+    ptr byte key,
+    ptr byte nonce,
+    ptr byte aad,
+    int64 aad_len,
+    ptr byte plain,
+    int64 plain_len,
+    ptr byte cipher,
+    int64 cipher_cap,
+    ptr byte tag
+);
+extern "C" __cdecl int32 function nrq_crypto_aead_aes256_gcm_open(
+    ptr byte key,
+    ptr byte nonce,
+    ptr byte aad,
+    int64 aad_len,
+    ptr byte cipher,
+    int64 cipher_len,
+    ptr byte tag,
+    ptr byte plain,
+    int64 plain_cap,
+    ptr int64 out_plain_len
+);
+extern "C" __cdecl int32 function nrq_crypto_constant_time_equal(
+    ptr byte left,
+    int64 left_len,
+    ptr byte right,
+    int64 right_len
+);
+extern "C" __cdecl int32 function nrq_crypto_verify_certificate(
+    ptr byte chain_pem,
+    int64 chain_len,
+    ptr byte roots_pem,
+    int64 roots_len,
+    ptr byte hostname
+);
+extern "C" __cdecl int32 function nrq_crypto_verify_rsa_pss_sha256(
+    ptr byte spki_der,
+    int64 spki_len,
+    ptr byte data,
+    int64 data_len,
+    ptr byte signature,
+    int64 signature_len
+);
+
+public enum CryptoError {
+    InvalidArgument,
+    Unsupported,
+    ProviderFailure,
+    EntropyFailure,
+    AuthenticationFailed,
+    BufferTooSmall,
+    KeyStateError,
+    KeyExpired,
+    KeyRevoked,
+    KeyDestroyed,
+    NotExportable,
+    VerificationFailed,
+    ConfigurationError
+}
+
+CryptoError function error_from_status(int status) {
+    if (status == 1) { return CryptoError.InvalidArgument; }
+    if (status == 2) { return CryptoError.Unsupported; }
+    if (status == 3) { return CryptoError.ProviderFailure; }
+    if (status == 4) { return CryptoError.EntropyFailure; }
+    if (status == 5) { return CryptoError.AuthenticationFailed; }
+    if (status == 6) { return CryptoError.BufferTooSmall; }
+    if (status == 7) { return CryptoError.KeyStateError; }
+    if (status == 8) { return CryptoError.KeyExpired; }
+    if (status == 9) { return CryptoError.KeyRevoked; }
+    if (status == 10) { return CryptoError.KeyDestroyed; }
+    if (status == 11) { return CryptoError.NotExportable; }
+    if (status == 12) { return CryptoError.VerificationFailed; }
+    if (status == 13) { return CryptoError.ConfigurationError; }
+    return CryptoError.ProviderFailure;
+}
+
+public string_owned function error_name(CryptoError error) {
+    return match error {
+        CryptoError.InvalidArgument => "" + "invalid_argument",
+        CryptoError.Unsupported => "" + "unsupported",
+        CryptoError.ProviderFailure => "" + "provider_failure",
+        CryptoError.EntropyFailure => "" + "entropy_failure",
+        CryptoError.AuthenticationFailed => "" + "authentication_failed",
+        CryptoError.BufferTooSmall => "" + "buffer_too_small",
+        CryptoError.KeyStateError => "" + "key_state_error",
+        CryptoError.KeyExpired => "" + "key_expired",
+        CryptoError.KeyRevoked => "" + "key_revoked",
+        CryptoError.KeyDestroyed => "" + "key_destroyed",
+        CryptoError.NotExportable => "" + "not_exportable",
+        CryptoError.VerificationFailed => "" + "verification_failed",
+        CryptoError.ConfigurationError => "" + "configuration_error"
+    };
+}
+
+ptr byte function list_data_ptr(borrow ptr list.List<uint8> data) {
+    if (data == nullptr || (*data).len <= 0) {
+        return nullptr;
+    }
+    return &(*data).items[0];
+}
+
+list.List<uint8> function empty_bytes() {
+    var list.List<uint8> out = list.list_new<uint8>(0);
+    out.len = 0;
+    return out;
+}
+
+// Provider identity: 1 = Windows CNG, 2 = OpenSSL. Returns 0 after failure.
+public int function provider_id() {
+    var int32 provider = 0 as int32;
+    var uint32 caps = 0 as uint32;
+    let int32 status = nrq_crypto_provider_info(
+        &provider,
+        nullptr,
+        nullptr,
+        &caps
+    );
+    if (status != 0) {
+        return -1;
+    }
+    return provider as int;
+}
+
+public string_owned function provider_name() {
+    let int id = provider_id();
+    if (id == 1) { return "" + "windows-cng"; }
+    if (id == 2) { return "" + "openssl"; }
+    return "" + "none";
+}
+
+public int function provider_capabilities() {
+    var int32 provider = 0 as int32;
+    var uint32 caps = 0 as uint32;
+    let int32 status = nrq_crypto_provider_info(
+        &provider,
+        nullptr,
+        nullptr,
+        &caps
+    );
+    if (status != 0) {
+        return 0;
+    }
+    return caps as int;
+}
+
+public bool function has_random() {
+    return (provider_capabilities() & 1) != 0;
+}
+
+public bool function has_sha256() {
+    return (provider_capabilities() & 2) != 0;
+}
+
+public bool function has_sha512() {
+    return (provider_capabilities() & 4) != 0;
+}
+
+public bool function has_hmac_sha256() {
+    return (provider_capabilities() & 8) != 0;
+}
+
+public bool function has_hmac_sha512() {
+    return (provider_capabilities() & 16) != 0;
+}
+
+public bool function has_hkdf_sha256() {
+    return (provider_capabilities() & 32) != 0;
+}
+
+public bool function has_aead_aes256_gcm() {
+    return (provider_capabilities() & 64) != 0;
+}
+
+public bool function has_constant_time_equal() {
+    return (provider_capabilities() & 128) != 0;
+}
+
+public bool function has_key_lifecycle() {
+    return (provider_capabilities() & 256) != 0;
+}
+
+public bool function has_certificate_verification() {
+    return (provider_capabilities() & 512) != 0;
+}
+
+public bool function has_rsa_pss_sha256_verification() {
+    return (provider_capabilities() & 1024) != 0;
+}
+
+// ---------------------------------------------------------------------------
+// Cryptographically secure randomness.
+// ---------------------------------------------------------------------------
+
+// Returns `length` bytes from the OS/provider CSPRNG. Zero length is valid and
+// returns an empty list. Failure of the entropy source is an explicit error;
+// there is no clock, counter, cycle or PRNG fallback. The maximum single
+// request is 1 MiB.
+public result.Result<list.List<uint8>, CryptoError> function random_bytes(int length) {
+    if (length < 0 || length > 1048576) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    if (length == 0) {
+        return result.ok(empty_bytes());
+    }
+    var list.List<uint8> out = list.list_new<uint8>(length);
+    if (out.cap < length || out.items == nullptr) {
+        return result.err(CryptoError.ConfigurationError);
+    }
+    let int32 status = nrq_crypto_random_bytes(
+        &out.items[0],
+        length as int64
+    );
+    if (status != 0) {
+        return result.err(error_from_status(status as int));
+    }
+    out.len = length;
+    return result.ok(out);
+}
+
+// Secure nonce/IV bytes. Length must be between 8 and 64 bytes inclusive.
+public result.Result<list.List<uint8>, CryptoError> function random_nonce(int length) {
+    if (length < 8 || length > 64) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    return random_bytes(length);
+}
+
+// A fresh 12-byte nonce suitable for `aead_aes256_gcm_seal`.
+public result.Result<list.List<uint8>, CryptoError> function new_aead_nonce() {
+    return random_nonce(12);
+}
+
+// A CSPRNG-backed unsigned 64-bit value. Not suitable as a seed for a custom
+// cryptographic construction; use the provider primitives directly instead.
+public result.Result<uint64, CryptoError> function random_u64() {
+    let result.Result<list.List<uint8>, CryptoError> drawn = random_bytes(8);
+    switch (drawn) {
+        case Result.Ok(list.List<uint8> bytes): {
+            var uint64 value = 0 as uint64;
+            var int i = 0;
+            while (i < 8) {
+                value = value | (((bytes.items[i] as uint64) & 255) << ((i * 8) as uint64));
+                i = i + 1;
+            }
+            return result.ok(value);
+        }
+        case Result.Err(CryptoError error): {
+            return result.err(error);
+        }
+    }
+    return result.err(CryptoError.ProviderFailure);
+}
+
+// ---------------------------------------------------------------------------
+// One-shot HMAC, HKDF and AES-256-GCM.
+// ---------------------------------------------------------------------------
+
+public result.Result<list.List<uint8>, CryptoError> function hmac_sha256(
+    borrow ptr list.List<uint8> key,
+    borrow ptr list.List<uint8> data
+) {
+    if (key == nullptr || data == nullptr) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    var list.List<uint8> out = list.list_new<uint8>(32);
+    if (out.cap < 32 || out.items == nullptr) {
+        return result.err(CryptoError.ConfigurationError);
+    }
+    let int32 status = nrq_crypto_hmac_sha256(
+        list_data_ptr(key),
+        (*key).len as int64,
+        list_data_ptr(data),
+        (*data).len as int64,
+        &out.items[0]
+    );
+    if (status != 0) {
+        return result.err(error_from_status(status as int));
+    }
+    out.len = 32;
+    return result.ok(out);
+}
+
+public result.Result<list.List<uint8>, CryptoError> function hmac_sha512(
+    borrow ptr list.List<uint8> key,
+    borrow ptr list.List<uint8> data
+) {
+    if (key == nullptr || data == nullptr) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    var list.List<uint8> out = list.list_new<uint8>(64);
+    if (out.cap < 64 || out.items == nullptr) {
+        return result.err(CryptoError.ConfigurationError);
+    }
+    let int32 status = nrq_crypto_hmac_sha512(
+        list_data_ptr(key),
+        (*key).len as int64,
+        list_data_ptr(data),
+        (*data).len as int64,
+        &out.items[0]
+    );
+    if (status != 0) {
+        return result.err(error_from_status(status as int));
+    }
+    out.len = 64;
+    return result.ok(out);
+}
+
+public result.Result<list.List<uint8>, CryptoError> function hkdf_sha256(
+    borrow ptr list.List<uint8> salt,
+    borrow ptr list.List<uint8> ikm,
+    borrow ptr list.List<uint8> info,
+    int output_length
+) {
+    if (salt == nullptr || ikm == nullptr || info == nullptr ||
+        output_length < 1 || output_length > 8160) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    var list.List<uint8> out = list.list_new<uint8>(output_length);
+    if (out.cap < output_length || out.items == nullptr) {
+        return result.err(CryptoError.ConfigurationError);
+    }
+    let int32 status = nrq_crypto_hkdf_sha256(
+        list_data_ptr(salt),
+        (*salt).len as int64,
+        list_data_ptr(ikm),
+        (*ikm).len as int64,
+        list_data_ptr(info),
+        (*info).len as int64,
+        &out.items[0],
+        output_length as int64
+    );
+    if (status != 0) {
+        return result.err(error_from_status(status as int));
+    }
+    out.len = output_length;
+    return result.ok(out);
+}
+
+public struct Sealed {
+    public list.List<uint8> ciphertext;
+    public list.List<uint8> tag;
+}
+
+public result.Result<Sealed, CryptoError> function aead_aes256_gcm_seal(
+    borrow ptr list.List<uint8> key,
+    borrow ptr list.List<uint8> nonce,
+    borrow ptr list.List<uint8> aad,
+    borrow ptr list.List<uint8> plaintext
+) {
+    if (key == nullptr || nonce == nullptr || aad == nullptr ||
+        plaintext == nullptr) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    if ((*key).len != 32 || (*nonce).len != 12) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    let int plain_len = (*plaintext).len;
+    if (plain_len < 0) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    var list.List<uint8> cipher = list.list_new<uint8>(plain_len);
+    var list.List<uint8> tag = list.list_new<uint8>(16);
+    if (tag.cap < 16 || tag.items == nullptr) {
+        return result.err(CryptoError.ConfigurationError);
+    }
+    if (plain_len > 0 && (cipher.cap < plain_len || cipher.items == nullptr)) {
+        return result.err(CryptoError.ConfigurationError);
+    }
+    let int32 status = nrq_crypto_aead_aes256_gcm_seal(
+        &(*key).items[0],
+        &(*nonce).items[0],
+        list_data_ptr(aad),
+        (*aad).len as int64,
+        list_data_ptr(plaintext),
+        plain_len as int64,
+        plain_len > 0 ? &cipher.items[0] : nullptr,
+        plain_len as int64,
+        &tag.items[0]
+    );
+    if (status != 0) {
+        return result.err(error_from_status(status as int));
+    }
+    cipher.len = plain_len;
+    tag.len = 16;
+    return result.ok(Sealed { ciphertext: cipher, tag: tag });
+}
+
+public result.Result<list.List<uint8>, CryptoError> function aead_aes256_gcm_open(
+    borrow ptr list.List<uint8> key,
+    borrow ptr list.List<uint8> nonce,
+    borrow ptr list.List<uint8> aad,
+    borrow ptr list.List<uint8> ciphertext,
+    borrow ptr list.List<uint8> tag
+) {
+    if (key == nullptr || nonce == nullptr || aad == nullptr ||
+        ciphertext == nullptr || tag == nullptr) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    if ((*key).len != 32 || (*nonce).len != 12 || (*tag).len != 16) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    let int cipher_len = (*ciphertext).len;
+    if (cipher_len < 0) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    var list.List<uint8> plain = list.list_new<uint8>(cipher_len);
+    if (cipher_len > 0 && (plain.cap < cipher_len || plain.items == nullptr)) {
+        return result.err(CryptoError.ConfigurationError);
+    }
+    var int64 out_len = 0 as int64;
+    let int32 status = nrq_crypto_aead_aes256_gcm_open(
+        &(*key).items[0],
+        &(*nonce).items[0],
+        list_data_ptr(aad),
+        (*aad).len as int64,
+        list_data_ptr(ciphertext),
+        cipher_len as int64,
+        &(*tag).items[0],
+        cipher_len > 0 ? &plain.items[0] : nullptr,
+        cipher_len as int64,
+        &out_len
+    );
+    if (status != 0) {
+        return result.err(error_from_status(status as int));
+    }
+    if (out_len < 0 || out_len > (cipher_len as int64)) {
+        return result.err(CryptoError.ProviderFailure);
+    }
+    plain.len = out_len as int;
+    return result.ok(plain);
+}
+
+// Constant-time equality for equal-length byte lists. Different lengths return
+// false. The result value is ordinary; callers must not branch on secret data
+// derived from it in contexts that require constant-time execution.
+public bool function constant_time_equal(
+    borrow ptr list.List<uint8> left,
+    borrow ptr list.List<uint8> right
+) {
+    if (left == nullptr || right == nullptr) {
+        return false;
+    }
+    let int32 equal = nrq_crypto_constant_time_equal(
+        list_data_ptr(left),
+        (*left).len as int64,
+        list_data_ptr(right),
+        (*right).len as int64
+    );
+    return equal == (1 as int32);
+}
+
+// ---------------------------------------------------------------------------
+// Verification facilities.
+// ---------------------------------------------------------------------------
+
+public result.Result<bool, CryptoError> function verify_certificate(
+    string chain_pem,
+    string roots_pem,
+    string hostname
+) {
+    if (chain_pem.length == 0 || roots_pem.length == 0 || hostname.length == 0) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    let int32 status = nrq_crypto_verify_certificate(
+        chain_pem,
+        chain_pem.length as int64,
+        roots_pem,
+        roots_pem.length as int64,
+        hostname
+    );
+    if (status == 0) {
+        return result.ok(true);
+    }
+    if (status == 12) {
+        return result.err(CryptoError.VerificationFailed);
+    }
+    return result.err(error_from_status(status as int));
+}
+
+public result.Result<bool, CryptoError> function verify_rsa_pss_sha256(
+    borrow ptr list.List<uint8> spki_der,
+    borrow ptr list.List<uint8> data,
+    borrow ptr list.List<uint8> signature
+) {
+    if (spki_der == nullptr || data == nullptr || signature == nullptr ||
+        (*spki_der).len == 0 || (*signature).len == 0) {
+        return result.err(CryptoError.InvalidArgument);
+    }
+    let int32 status = nrq_crypto_verify_rsa_pss_sha256(
+        list_data_ptr(spki_der),
+        (*spki_der).len as int64,
+        list_data_ptr(data),
+        (*data).len as int64,
+        list_data_ptr(signature),
+        (*signature).len as int64
+    );
+    if (status == 0) {
+        return result.ok(true);
+    }
+    if (status == 12) {
+        return result.err(CryptoError.VerificationFailed);
+    }
+    return result.err(error_from_status(status as int));
+}
