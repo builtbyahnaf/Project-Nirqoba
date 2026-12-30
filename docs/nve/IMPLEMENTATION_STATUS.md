@@ -13,12 +13,12 @@ on the existing HMMM/CDMM ownership model and secure-allocation family.
 Historical milestone text and tables below are retained as historical evidence
 and are not rewritten.
 
-Latest milestone in this document: **1.242-beta — S3 Secret Ownership,
-Lifecycle and Secure Memory Completion** (see the S3 section at the end).
-Prior NVE milestone sections remain as recorded: 1.212-beta Phase 9,
-1.221-beta Phase 11, 1.226-beta Phase 12, 1.231-beta S0/S1 and
-1.234-beta S2. The historical 1.202-beta summary below is retained as
-milestone context.
+Latest milestone in this document: **1.268-beta — S7 Execution Isolation and
+Process Boundary Security** (see the S7 section at the end). Prior NVE
+milestone sections remain as recorded: 1.212-beta Phase 9, 1.221-beta
+Phase 11, 1.226-beta Phase 12, 1.231-beta S0/S1, 1.234-beta S2, 1.242-beta S3,
+1.247-beta S4, 1.254-beta S5 and 1.262-beta S6. The historical 1.202-beta
+summary below is retained as milestone context.
 
 Historical milestone: **NVE Milestone 1.202-beta** (Phases 0-7, Phase 8.1, the 1.193-beta
 compiler-only opt-in policy, security advisory catalog and fixed runtime
@@ -1901,3 +1901,109 @@ verification or runtime enforcement paths:
   `docs/nve/SUPPLY_CHAIN_DESIGN.md`, `docs/compiler/supply-chain-cli.md`,
   `docs/compiler/toolchain-integrity.md`,
   `docs/compiler/installer-integrity.md` and `reports/nve-1.262-beta.md`.
+
+
+## S7: Execution isolation and process boundary security (`1.268-beta`)
+
+- **Scope and opt-in model:** S7 adds an explicitly opt-in execution-isolation
+  boundary for child process trees. Ordinary `nrq_process_*` launches and
+  `process.Command.spawn` / `run` are unchanged and incur no isolation work.
+  A policy applies only through `nrq_process_spawn_isolated` or the stdlib
+  `spawn_isolated` / `run_isolated` wrappers. The policy is copied at spawn
+  time; mutating or freeing it does not change a running boundary.
+- **Policy model and ABI (`runtime/include/nirqoba/runtime/isolation.h`,
+  `runtime/src/isolation_common.cpp`):** opaque policy with secure defaults
+  (environment cleared, max processes `1`, 16 MiB per-stream output cap,
+  network allowed, no wall/memory/CPU limit, no launch roots). Controls cover
+  environment mode, network mode, wall timeout, memory limit, CPU limit,
+  process limit, per-stream output cap and filesystem launch roots. Invalid
+  shapes return negative `-NRQ_ISO_ERR_*` values. `nrq_isolation_guarantees`
+  reports the controls enforced by the current build; `nrq_isolation_available`
+  reports implementation presence. `nrq_isolation_process_info` returns
+  boundary/accounting state for isolated handles and `-NRQ_ISO_ERR_INVALID` for
+  ordinary handles.
+- **Fail-closed network deny:** `NRQ_ISO_NETWORK_DENY` is not claimed on
+  Windows x64 or the Linux mirror because no qualified OS network-deny primitive
+  is implemented. Policy validation and spawn reject it with
+  `-NRQ_ISO_ERR_UNSUPPORTED` before launch instead of silently weakening the
+  boundary. S2 network capability mediation remains a separate layer.
+- **Filesystem launch roots:** roots are lexical absolute paths (relative roots
+  resolved against the parent working directory) with read/write bits. They
+  reject empty/overlong paths, NUL bytes and `..` traversal, validate prefix
+  boundaries and reject symlink/reparse-point components on Windows. They
+  constrain launch inputs (executable, working directory, output redirection)
+  only and are explicitly not an OS filesystem jail.
+- **Windows x64 enforcement (`runtime/src/process_windows.cpp`):** each
+  isolated child is created suspended with an explicit handle inheritance list
+  (stdio handles only; unrelated inheritable parent handles excluded), assigned
+  to a per-child Job Object with `KILL_ON_JOB_CLOSE`, process-limit,
+  process/job memory and user-time limits and UI restrictions, then resumed. A
+  parent-side watchdog enforces wall-clock timeout; per-stream output caps
+  bound captured output; CPU-limit job termination (`STATUS_QUOTA_EXCEEDED`,
+  `0xC0000044`) is classified only when a CPU limit was requested. Failed
+  launches leave no child running.
+- **Linux source mirror (`runtime/src/process_linux.cpp`):** mirrors policy
+  validation and enforcement shape using `setsid`, `PR_SET_PDEATHSIG`,
+  `PR_SET_NO_NEW_PRIVS`, `setrlimit` (address space, CPU, file size, process
+  count), process-group kill, wall/output watchdogs, launch-root checks, audit
+  events and boundary info. It is **not compiled, run or qualified** on the
+  Windows validation host; no namespace, seccomp or cgroup isolation is
+  implemented. Linux isolation is unqualified until tested on Linux.
+- **Runtime capability integration (`runtime/src/capability_runtime.cpp`,
+  `runtime/include/nirqoba/runtime/capability.h`):** new operation
+  `process.run.isolated` mapped to capability `process.exec`.
+  `nrq_cap_process_run_isolated` binds the exact program, copies the isolation
+  policy, launches through the isolated path and polls the live authority lease
+  while the child runs. Revoke, release or expiry during a run terminates the
+  isolated tree, emits `runtime.isolation_capability_revoked` and returns the
+  negative authority status. No capability handle is inherited by the child.
+- **Stdlib (`lib/std/isolation.nrqba`, `lib/std/process.nrqba`):**
+  `isolation.Policy`, `IsolationBoundaryInfo`, environment/network/filesystem
+  constants, guarantee bits, termination reasons and boundary-flag helpers with
+  `info_has`; `process.Command.spawn_isolated` / `run_isolated`, free
+  `process.run_isolated` and capability-mediated `process.run_isolated_runtime`;
+  `Process.boundary_info`.
+- **Audit integration (`runtime/src/audit_schema.cpp`,
+  `runtime/src/isolation_internal.h`):** eight `runtime.isolation_*` catalog
+  names. Emitted through the trusted runtime audit path on Windows and the
+  Linux source mirror: `isolation_policy_denied`, `isolation_launch`
+  (transition and success), `isolation_launch_failed`,
+  `isolation_limit_exceeded`, `isolation_capability_revoked` and
+  `isolation_cleanup`. Reserved catalog-only: `isolation_terminated` and
+  `isolation_verification_failure`. In required audit mode, required event
+  delivery failure before/after launch fails closed with
+  `-NRQ_ISO_ERR_AUDIT`. Environment values and secrets are never logged.
+- **FFI/native boundary:** FFI and native code remain trusted in-process code;
+  the NVE verifier does not contain untrusted native code. Process isolation is
+  the boundary that contains code running in the child, not a sandbox for the
+  parent process.
+- **Benchmark (`benchmarks/isolation_runtime/`):** Windows x64
+  `RelWithDebInfo` null-child spawn+wait recorded in
+  `benchmarks/isolation_runtime/results-1.268-beta.json`: ordinary launch mean
+  ~25.27 ms, isolated default mean ~30.61 ms, isolated with limits mean
+  ~28.99 ms, isolated captured-stdio mean ~30.95 ms; policy create+validate+
+  free ~0.000032 ms. Repeat runs showed the isolated delta varying between
+  roughly 2.5 ms and 5.3 ms on the test host; process startup dominates.
+- **Validation (`1.268-beta`, Windows x64 `RelWithDebInfo`):**
+  `IsolationTest.*` **15/15**; `CapabilityRuntimeTest.ProcessRunIsolated*`
+  **5/5** (capture/binding, fail-closed invalid/unsupported, revoke, expiry and
+  release termination); audit isolation tests **3/3** (redaction, required-mode
+  fail-closed, limit/cleanup evidence). Coverage includes default validation and
+  fail-closed network deny, environment clearing/inheritance, output cap and
+  per-stream independence, wall timeout, process limit, CPU limit
+  classification, memory limit, launch roots (including reparse-point
+  rejection), boundary info and policy copy, handle-inheritance exclusion,
+  failed-launch cleanup and ordinary-path preservation. The Linux mirror was
+  not built or run.
+- **Limits and non-claims:** Windows x86_64 `RelWithDebInfo` is the only
+  qualified platform for S7; Linux enforcement is source-mirrored and
+  unqualified. Isolation is not a sandbox against hostile parent native/FFI
+  code, not an OS filesystem jail, not network deny, and not namespace/
+  seccomp/cgroup isolation. Wall timeout and output caps are runtime-enforced
+  and depend on the parent staying alive and scheduled. CPU-limit termination
+  latency is OS-dependent (observed several seconds for a 200 ms limit on
+  Windows). Capability mediation covers the single mediated isolated launch;
+  descendants are governed by the isolation policy only. See
+  `docs/nve/EXECUTION_ISOLATION_DESIGN.md`,
+  `docs/runtime/execution-isolation.md`, `docs/stdlib/isolation.md` and
+  `reports/nve-1.268-beta.md`.
