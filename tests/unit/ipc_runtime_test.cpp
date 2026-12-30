@@ -1853,3 +1853,150 @@ TEST(ipc_runtime, delegation_read_write_revocation_expiry_and_session_binding) {
   DeleteFileA(write_path.c_str());
 }
 
+TEST(ipc_runtime, isolated_child_roundtrip_and_abrupt_termination_cleanup) {
+  const std::string helper = helper_executable_path();
+  const std::string endpoint = unique_endpoint("isolated");
+  void* trust = make_trust(main_key().data());
+  void* server = nullptr;
+  ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 30000, 1024,
+                                  &server),
+            0);
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_isolation_policy_create(&policy), 0);
+  ASSERT_EQ(nrq_isolation_policy_set_limits(policy, 15000, 0, 0, 1, 1 << 20),
+            0);
+  const std::string stdin_payload = key_hex(main_key().data()) + "\n" +
+                                    endpoint + "\n";
+
+  // Normal isolated child roundtrip.
+  {
+    void* command = nullptr;
+    ASSERT_EQ(nrq_process_command_create(helper.c_str(), &command), 0);
+    ASSERT_EQ(nrq_process_command_set_stdio(command, 0, 1), 0);
+    ASSERT_EQ(nrq_process_command_set_stdio(command, 1, 1), 0);
+    ASSERT_EQ(nrq_process_command_set_stdio(command, 2, 1), 0);
+    void* process = nullptr;
+    ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process), 0);
+    nrq_process_command_free(command);
+    ASSERT_EQ(nrq_process_write_stdin(process, stdin_payload.data(),
+                                      static_cast<int64_t>(stdin_payload.size())),
+              0);
+    ASSERT_EQ(nrq_process_close_stdin(process), 0);
+    void* session = nullptr;
+    ASSERT_EQ(nrq_ipc_server_accept(server, 8000, &session), 0);
+    ASSERT_EQ(receive_string(session, 5000), "hello-from-isolated");
+    send_bytes(session, "parent-ack");
+    int32_t timed_out = 0;
+    ASSERT_EQ(nrq_process_wait_timeout(process, 8000, &timed_out), 0);
+    ASSERT_EQ(timed_out, 0);
+    int32_t running = 0;
+    int64_t exit_value = -1;
+    int32_t abnormal = 0;
+    ASSERT_EQ(nrq_process_status(process, &running, &exit_value, &abnormal), 0);
+    ASSERT_EQ(running, 0);
+    ASSERT_EQ(exit_value, int64_t{0});
+    void* stdout_text = nullptr;
+    ASSERT_EQ(nrq_process_stdout_text(process, &stdout_text), 0);
+    ASSERT_NE(stdout_text, nullptr);
+    ASSERT_EQ(std::string(static_cast<const char*>(stdout_text)), "OK");
+    nrq_process_free_bytes(stdout_text);
+    nrq_process_free(process);
+    ASSERT_EQ(nrq_ipc_session_close(session), 0);
+    nrq_ipc_session_free(session);
+  }
+  // Abrupt child termination must close the parent session without hanging.
+  {
+    void* command = nullptr;
+    ASSERT_EQ(nrq_process_command_create(helper.c_str(), &command), 0);
+    ASSERT_EQ(nrq_process_command_set_stdio(command, 0, 1), 0);
+    ASSERT_EQ(nrq_process_command_set_stdio(command, 1, 1), 0);
+    ASSERT_EQ(nrq_process_command_set_stdio(command, 2, 1), 0);
+    void* process = nullptr;
+    ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process), 0);
+    nrq_process_command_free(command);
+    ASSERT_EQ(nrq_process_write_stdin(process, stdin_payload.data(),
+                                      static_cast<int64_t>(stdin_payload.size())),
+              0);
+    ASSERT_EQ(nrq_process_close_stdin(process), 0);
+    void* session = nullptr;
+    ASSERT_EQ(nrq_ipc_server_accept(server, 8000, &session), 0);
+    ASSERT_EQ(receive_string(session, 5000), "hello-from-isolated");
+    int32_t requested = 0;
+    ASSERT_EQ(nrq_process_terminate_tree(process, &requested), 0);
+    ASSERT_NE(requested, 0);
+    (void)nrq_process_wait(process);
+    nrq_process_free(process);
+    uint8_t* data = nullptr;
+    size_t len = 0;
+    const auto start = std::chrono::steady_clock::now();
+    ASSERT_EQ(nrq_ipc_session_receive(session, &data, &len, 3000),
+              -NRQ_IPC_ERR_CLOSED);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    ASSERT_TRUE(elapsed < std::chrono::milliseconds(2500));
+    uint32_t flags = 0;
+    ASSERT_EQ(nrq_ipc_session_status(session, &flags, nullptr, nullptr,
+                                     nullptr, nullptr),
+              0);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_CLOSED, 0u);
+    nrq_ipc_session_free(session);
+  }
+  nrq_isolation_policy_free(policy);
+  nrq_ipc_server_free(server);
+  nrq_ipc_trust_free(trust);
+
+  // After server free the endpoint no longer accepts connections.
+  void* ct = make_trust(main_key().data());
+  void* session = nullptr;
+  const int32_t rc = nrq_ipc_connect(endpoint.c_str(), ct, 120, &session);
+  ASSERT_TRUE(rc != 0);
+  ASSERT_EQ(session, nullptr);
+  nrq_ipc_trust_free(ct);
+}
+
+TEST(ipc_runtime, zz_audit_events_present_and_secrets_redacted) {
+  std::ifstream input(g_audit_path, std::ios::binary);
+  ASSERT_TRUE(input.good());
+  std::ostringstream buffer;
+  buffer << input.rdbuf();
+  const std::string log = buffer.str();
+  ASSERT_TRUE(log.size() > 100);
+
+  const char* required_events[] = {
+      "\"event\":\"runtime.ipc_listen\"",
+      "\"event\":\"runtime.ipc_connect_attempt\"",
+      "\"event\":\"runtime.ipc_auth_success\"",
+      "\"event\":\"runtime.ipc_auth_failed\"",
+      "\"event\":\"runtime.ipc_session_established\"",
+      "\"event\":\"runtime.ipc_integrity_failure\"",
+      "\"event\":\"runtime.ipc_replay_rejected\"",
+      "\"event\":\"runtime.ipc_message_rejected\"",
+      "\"event\":\"runtime.ipc_key_rotated\"",
+      "\"event\":\"runtime.ipc_delegation_granted\"",
+      "\"event\":\"runtime.ipc_delegation_used\"",
+      "\"event\":\"runtime.ipc_delegation_denied\"",
+      "\"event\":\"runtime.ipc_session_revoked\"",
+      "\"event\":\"runtime.ipc_session_closed\"",
+      "\"event\":\"runtime.ipc_session_expired\"",
+  };
+  for (const char* event : required_events) {
+    ASSERT_TRUE(log.find(event) != std::string::npos);
+  }
+  // Channel key bytes, audit key, payload markers and file contents must never
+  // appear in audit records; resources are hashed.
+  ASSERT_TRUE(log.find(key_hex(main_key().data())) == std::string::npos);
+  ASSERT_TRUE(log.find(kAuditKeyHex) == std::string::npos);
+  ASSERT_TRUE(log.find(kSecretPayloadMarker) == std::string::npos);
+  ASSERT_TRUE(log.find(kFileSecretMarker) == std::string::npos);
+  ASSERT_TRUE(log.find("secret-payload-to-tamper") == std::string::npos);
+  ASSERT_TRUE(log.find("written-through-delegation") == std::string::npos);
+  // Important semantic reasons are recorded.
+  ASSERT_TRUE(log.find("policy_mismatch") != std::string::npos);
+  ASSERT_TRUE(log.find("identity_mismatch") != std::string::npos);
+  ASSERT_TRUE(log.find("client_proof_invalid") != std::string::npos);
+  ASSERT_TRUE(log.find("duplicate_or_old_sequence") != std::string::npos);
+  ASSERT_TRUE(log.find("out_of_order_sequence") != std::string::npos);
+  ASSERT_TRUE(log.find("stale_key_epoch") != std::string::npos);
+  ASSERT_TRUE(log.find("revoked") != std::string::npos);
+  ASSERT_TRUE(log.find("expired") != std::string::npos);
+  ASSERT_TRUE(log.find("unknown_delegation") != std::string::npos);
+}
