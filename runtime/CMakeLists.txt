@@ -51,6 +51,10 @@ if(WIN32)
     src/capability_runtime.cpp
     src/crypto_runtime.cpp
     src/crypto_windows.cpp
+    src/audit_runtime.cpp
+    src/audit_schema.cpp
+    src/audit_storage.h
+    src/audit_storage_windows.cpp
     src/runtime_version.cpp
     src/runtime_config.h
     src/win32_utf.h
@@ -117,6 +121,10 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/capability_runtime.cpp
     src/crypto_runtime.cpp
     src/crypto_linux.cpp
+    src/audit_runtime.cpp
+    src/audit_schema.cpp
+    src/audit_storage.h
+    src/audit_storage_linux.cpp
     src/time_linux.cpp
     src/unicode.cpp
     src/unicode_tables.inc
