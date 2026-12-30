@@ -111,6 +111,22 @@ constexpr CatalogEntry kCatalog[] = {
     {"runtime", "runtime", "runtime.ipc_session_revoked"},
     {"runtime", "runtime", "runtime.ipc_session_closed"},
     {"runtime", "runtime", "runtime.ipc_session_expired"},
+    {"runtime", "runtime", "runtime.resilience_task_cancelled"},
+    {"runtime", "runtime", "runtime.resilience_task_timed_out"},
+    {"runtime", "runtime", "runtime.resilience_deadline_set"},
+    {"runtime", "runtime", "runtime.resilience_scope_cancelled"},
+    {"runtime", "runtime", "runtime.resilience_supervisor_restart"},
+    {"runtime", "runtime", "runtime.resilience_supervisor_gave_up"},
+    {"runtime", "runtime", "runtime.resilience_supervisor_cancelled"},
+    {"runtime", "runtime", "runtime.resilience_supervisor_shutdown"},
+    {"runtime", "runtime", "runtime.resilience_admission_rejected"},
+    {"runtime", "runtime", "runtime.resilience_degraded"},
+    {"runtime", "runtime", "runtime.resilience_recovering"},
+    {"runtime", "runtime", "runtime.resilience_recovered"},
+    {"runtime", "runtime", "runtime.resilience_queue_rejected"},
+    {"runtime", "runtime", "runtime.resilience_authority_rejected"},
+    {"runtime", "runtime", "runtime.resilience_corruption_detected"},
+    {"runtime", "runtime", "runtime.resilience_cleanup"},
 };
 
 constexpr const char* kOutcomes[] = {

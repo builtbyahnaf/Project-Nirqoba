@@ -13,6 +13,7 @@
 #include "nirqoba/runtime/fatal.h"
 #include "nirqoba/runtime/resilience.h"
 #include "nirqoba/runtime/time_ops.h"
+#include "resilience_internal.h"
 
 #include "runtime_shutdown.h"
 #include "scheduler_internal.h"
@@ -1313,6 +1314,12 @@ void timer_reactor_loop() {
             target->deadline_expired = true;
           }
           set_task_cancel_reason(target, NRQ_CANCEL_REASON_DEADLINE);
+          const std::string task_label =
+              nirq::resilience::task_label(target->task_id.load(
+                  std::memory_order_relaxed));
+          (void)nirq::resilience::emit_event(
+              "runtime.resilience_task_timed_out", "detected", "deadline",
+              "task.deadline", task_label.c_str(), 0);
           nrq_task_internal_cancel_reasoned(static_cast<void*>(target),
                                             NRQ_CANCEL_REASON_DEADLINE);
           release_task(target);
