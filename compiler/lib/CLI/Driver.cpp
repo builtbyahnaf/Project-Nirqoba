@@ -1852,7 +1852,7 @@ static bool prepare_build_evidence(
       return false;
     }
     const string product = options.rollback_product.empty()
-                               ? "nirqoba-compiler"
+                               ? "nirqoba"
                                : options.rollback_product;
     const string version = options.rollback_version.empty()
                                ? string(NIRQOBA_VERSION_LABEL)
