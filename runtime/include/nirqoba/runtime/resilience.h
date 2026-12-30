@@ -252,8 +252,8 @@ int32_t nrq_deadline_narrow_ms(const NrqDeadline* parent, int64_t timeout_ms,
 // Computes the earlier of two deadlines (no deadline is treated as infinity).
 int32_t nrq_deadline_narrow(const NrqDeadline* parent,
                             const NrqDeadline* limit, NrqDeadline* out);
-// Remaining milliseconds: -1 when there is no deadline, 0 when expired, or the
-// ceiling remaining milliseconds. Returns negative -ERR_INVALID for bad input.
+// Remaining milliseconds: -1 when there is no deadline, -2 for invalid input
+// (bad pointer/fields), 0 when expired, or the ceiling remaining milliseconds.
 int64_t nrq_deadline_remaining_ms(const NrqDeadline* deadline);
 // 1 when a present deadline is at or past `now`, 0 when it has not elapsed or
 // no deadline is present, negative on invalid input.

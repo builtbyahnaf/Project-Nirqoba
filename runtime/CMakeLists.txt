@@ -79,6 +79,7 @@ if(WIN32)
     src/thread.cpp
     src/atomic.cpp
     src/scheduler.cpp
+    src/resilience_deadline.cpp
     src/channel.cpp
     src/async_sync.cpp
     src/future.cpp
@@ -162,6 +163,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/readonly.cpp
     src/ffi.cpp
     src/scheduler.cpp
+    src/resilience_deadline.cpp
     src/channel.cpp
     src/async_sync.cpp
     src/future.cpp
