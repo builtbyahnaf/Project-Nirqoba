@@ -21,6 +21,19 @@
 
 namespace {
 
+std::filesystem::path unique_temp_dir(const char* tag) {
+  static int counter = 0;
+  const std::string name =
+      std::string("nrq_iso_") + tag + "_" + std::to_string(++counter) + "_" +
+      std::to_string(std::rand());
+  std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / name;
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+  std::filesystem::create_directories(dir, ec);
+  return dir;
+}
+
 int32_t create_policy(void** out_policy) {
   return nrq_isolation_policy_create(out_policy);
 }
@@ -363,6 +376,128 @@ TEST(IsolationTest, CpuTimeLimitTerminatesBusyChild) {
   nrq_process_free(process);
   nrq_process_command_free(command);
   nrq_isolation_policy_free(policy);
+#endif
+}
+
+
+TEST(IsolationTest, MemoryLimitAppliesToChildJob) {
+#if defined(_WIN32)
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  const uint64_t limit = 1024ull * 1024ull;
+  ASSERT_EQ(nrq_isolation_policy_set_limits(policy, 0, limit, 0, 1, 4096),
+            int32_t{0});
+  void* command = create_shell("exit 0");
+  set_captured_stdio(command);
+  void* process = nullptr;
+  const int32_t spawn_status =
+      nrq_process_spawn_isolated(command, policy, &process);
+  if (spawn_status == 0) {
+    ASSERT_NE(process, nullptr);
+    int32_t timed_out = 1;
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start <
+           std::chrono::seconds(4)) {
+      ASSERT_EQ(nrq_process_wait_timeout(process, 25, &timed_out),
+                int32_t{0});
+      if (timed_out == 0) break;
+    }
+    if (timed_out != 0) {
+      int32_t requested = 0;
+      nrq_process_terminate_tree(process, &requested);
+      nrq_process_wait(process);
+    }
+    ASSERT_EQ(timed_out, int32_t{0});
+    int32_t running = 1;
+    int64_t exit_code = 0;
+    int32_t abnormal = 0;
+    ASSERT_EQ(nrq_process_status(process, &running, &exit_code, &abnormal),
+              int32_t{0});
+    ASSERT_EQ(running, int32_t{0});
+    ASSERT_NE(exit_code, int64_t{0});
+    const NrqIsolationBoundaryInfo info = query_info(process);
+    ASSERT_EQ(info.max_memory_bytes, limit);
+    nrq_process_free(process);
+  } else {
+    ASSERT_EQ(process, static_cast<void*>(nullptr));
+  }
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+#endif
+}
+
+
+TEST(IsolationTest, LaunchRootsConstrainProgramWorkingDirectoryAndOutput) {
+#if defined(_WIN32)
+  const std::filesystem::path root = unique_temp_dir("roots");
+  const std::filesystem::path output_dir = root / "outputs";
+  std::error_code ec;
+  std::filesystem::create_directories(output_dir, ec);
+  const std::filesystem::path shell = shell_path();
+  const std::filesystem::path shell_dir = shell.parent_path();
+
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, root.string().c_str(), NRQ_ISO_FS_READ),
+            int32_t{0});
+  void* command = create_shell("exit 0");
+  set_captured_stdio(command);
+  void* process = nullptr;
+  ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process),
+            -NRQ_ISO_ERR_DENIED);
+  ASSERT_EQ(process, static_cast<void*>(nullptr));
+  nrq_process_command_free(command);
+  ASSERT_EQ(nrq_isolation_policy_clear_fs_roots(policy), int32_t{0});
+
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, shell_dir.string().c_str(), NRQ_ISO_FS_READ),
+            int32_t{0});
+  command = create_shell("exit 0");
+  set_captured_stdio(command);
+  ASSERT_EQ(nrq_process_command_set_working_directory(
+                command, root.string().c_str()),
+            int32_t{0});
+  ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process),
+            -NRQ_ISO_ERR_DENIED);
+  ASSERT_EQ(process, static_cast<void*>(nullptr));
+  nrq_process_command_free(command);
+  ASSERT_EQ(nrq_isolation_policy_clear_fs_roots(policy), int32_t{0});
+
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, shell_dir.string().c_str(), NRQ_ISO_FS_READ),
+            int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, output_dir.string().c_str(), NRQ_ISO_FS_WRITE),
+            int32_t{0});
+  const std::filesystem::path outside = root / "outside.txt";
+  command = create_shell("echo RAN");
+  ASSERT_EQ(nrq_process_command_set_output_file(
+                command, 1, outside.string().c_str()),
+            int32_t{0});
+  ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process),
+            -NRQ_ISO_ERR_DENIED);
+  ASSERT_EQ(process, static_cast<void*>(nullptr));
+  ASSERT_FALSE(std::filesystem::exists(outside));
+  nrq_process_command_free(command);
+
+  const std::filesystem::path inside = output_dir / "inside.txt";
+  command = create_shell("echo RAN");
+  ASSERT_EQ(nrq_process_command_set_output_file(
+                command, 1, inside.string().c_str()),
+            int32_t{0});
+  process = spawn_isolated_or_fail(command, policy);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  const NrqIsolationBoundaryInfo info = query_info(process);
+  ASSERT_NE(info.flags & NRQ_ISO_INFO_FS_ROOTS, 0u);
+  std::ifstream in(inside, std::ios::binary);
+  std::string text((std::istreambuf_iterator<char>(in)),
+                   std::istreambuf_iterator<char>());
+  ASSERT_TRUE(text.find("RAN") != std::string::npos);
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+  std::filesystem::remove_all(root, ec);
 #endif
 }
 
