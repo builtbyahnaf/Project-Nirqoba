@@ -127,6 +127,7 @@ add_executable(nirqoba_unit_tests
   unit/supply_chain_signature_test.cpp
   unit/supply_chain_lockfile_test.cpp
   unit/supply_chain_rollback_test.cpp
+  unit/supply_chain_dependency_test.cpp
 )
 
 if(WIN32)
