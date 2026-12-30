@@ -64,6 +64,7 @@ if(WIN32)
     src/fs.cpp
     src/glob_windows.cpp
     src/process_windows.cpp
+    src/isolation_common.cpp
     src/time.cpp
     src/unicode.cpp
     src/unicode_tables.inc
@@ -136,6 +137,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/file_linux.cpp
     src/glob_linux.cpp
     src/process_linux.cpp
+    src/isolation_common.cpp
     src/dns_deadline.h
     src/dns_deadline.cpp
     src/net_linux.cpp
