@@ -27,7 +27,9 @@
 #include <vector>
 
 #include "audit_internal.h"
+#include "isolation_internal.h"
 #include "nirqoba/runtime/audit.h"
+#include "nirqoba/runtime/isolation.h"
 #include "nirqoba/runtime/env.h"
 #include "nirqoba/runtime/net.h"
 #include "nirqoba/runtime/nve.h"
@@ -82,6 +84,7 @@ constexpr OperationSpec kOperations[] = {
     {"net.tcp_connect", "net.connect", OperationKind::Plain},
     {"tls.connect", "net.connect", OperationKind::Plain},
     {"process.run", "process.exec", OperationKind::Plain},
+    {"process.run.isolated", "process.exec", OperationKind::Plain},
     {"audit.configure", "audit.admin", OperationKind::AuditConfigure},
     {"audit.read", "audit.read", OperationKind::AuditRead},
     {"audit.status", "audit.read", OperationKind::AuditStatus},
@@ -980,6 +983,110 @@ int32_t nrq_cap_process_run(void* handle, const char* program,
     return failed(code);
   }
   if (out_exit_code != nullptr) out_exit_code[0] = static_cast<int32_t>(exit_value);
+  if (out_stdout != nullptr) {
+    *out_stdout = stdout_buffer;
+  } else if (stdout_buffer != nullptr) {
+    nrq_process_free_bytes(stdout_buffer);
+  }
+  if (out_stderr != nullptr) {
+    *out_stderr = stderr_buffer;
+  } else if (stderr_buffer != nullptr) {
+    nrq_process_free_bytes(stderr_buffer);
+  }
+  return kOk;
+}
+
+
+// Polls the authority lease from the caller's thread without emitting
+// per-poll audit events. A revoke from another thread is therefore observed
+// promptly even while the child is running. Expiry is monotonic.
+int32_t live_authority_status(const Lease& lease) {
+  if (!lease.active || !lease.grant || !lease.root) return kInvalid;
+  std::lock_guard<std::mutex> lock(lease.root->mutex);
+  return status_locked(*lease.grant);
+}
+
+// Isolated execution authority covers the full runtime-owned boundary of the
+// single root process and its tree. Unlike the synchronous historical
+// nrq_cap_process_run, the activation stays live and is polled; revocation,
+// release or expiry terminates the isolated tree and the call fails with the
+// corresponding authority status. Captured output and status are still
+// released deterministically. No authority handle is inherited by the child.
+int32_t nrq_cap_process_run_isolated(void* handle, const char* program,
+                                     void* policy, int32_t* out_exit_code,
+                                     void** out_stdout, void** out_stderr) {
+  if (out_exit_code != nullptr) *out_exit_code = 0;
+  if (out_stdout != nullptr) *out_stdout = nullptr;
+  if (out_stderr != nullptr) *out_stderr = nullptr;
+  if (program == nullptr || policy == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status =
+      begin_operation(handle, "process.run.isolated", program, lease);
+  if (status != kOk) return status;
+  const auto failed = [&](int32_t failure_code) {
+    (void)emit_capability_event("capability.operation_failed", "failure",
+                                "backend_error", "process.run.isolated",
+                                program, authority_label(lease.grant),
+                                failure_code);
+    return failure_code;
+  };
+  void* command = nullptr;
+  int32_t code = nrq_process_command_create(program, &command);
+  if (code != 0) return failed(code);
+  nrq_process_command_set_stdio(command, 1, 1);  // capture stdout
+  nrq_process_command_set_stdio(command, 2, 1);  // capture stderr
+  void* process = nullptr;
+  code = nrq_process_spawn_isolated(command, policy, &process);
+  nrq_process_command_free(command);
+  if (code != 0) return failed(code);
+
+  int32_t authority = kOk;
+  for (;;) {
+    int32_t timed_out = 0;
+    code = nrq_process_wait_timeout(process, 10, &timed_out);
+    if (code != 0) break;
+    if (timed_out == 0) break;
+    authority = live_authority_status(lease);
+    if (authority != kOk) {
+      int32_t requested = 0;
+      (void)nirq::isolation::terminate_for_revocation(process, &requested);
+      (void)nrq_process_wait(process);
+      break;
+    }
+  }
+  if (code == 0 && authority == kOk) {
+    // A final check closes the race between normal exit and revocation.
+    authority = live_authority_status(lease);
+  }
+  if (code == 0 && authority != kOk) {
+    nrq_process_free(process);
+    return failed(authority);
+  }
+  if (code != 0) {
+    nrq_process_free(process);
+    return failed(code);
+  }
+  int32_t running = 0;
+  int64_t exit_value = 0;
+  int32_t abnormal = 0;
+  code = nrq_process_status(process, &running, &exit_value, &abnormal);
+  if (code != 0) {
+    nrq_process_free(process);
+    return failed(code);
+  }
+  void* stdout_buffer = nullptr;
+  void* stderr_buffer = nullptr;
+  code = nrq_process_stdout_text(process, &stdout_buffer);
+  if (code == 0) code = nrq_process_stderr_text(process, &stderr_buffer);
+  nrq_process_free(process);
+  if (code != 0) {
+    if (stdout_buffer != nullptr) nrq_process_free_bytes(stdout_buffer);
+    if (stderr_buffer != nullptr) nrq_process_free_bytes(stderr_buffer);
+    return failed(code);
+  }
+  if (out_exit_code != nullptr) {
+    out_exit_code[0] = static_cast<int32_t>(exit_value);
+  }
   if (out_stdout != nullptr) {
     *out_stdout = stdout_buffer;
   } else if (stdout_buffer != nullptr) {

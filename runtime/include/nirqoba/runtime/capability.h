@@ -111,6 +111,16 @@ int32_t nrq_cap_tls_connect(void* handle, const char* host, uint16_t port,
 int32_t nrq_cap_process_run(void* handle, const char* program,
                             int32_t* out_exit_code, void** out_stdout,
                             void** out_stderr);
+// Capability-mediated isolated process execution. The handle must be bound to
+// operation "process.run.isolated" (capability "process.exec") for the exact
+// program string. The policy is copied into the spawned process. While the
+// child runs, the runtime polls the authority lease and terminates the whole
+// isolated process tree if the grant is revoked, released or expires. Returns
+// 0 with captured output on normal exit, a negative NRQ_CAP_ERR_* authority
+// code, or a negative NRQ_ISO_ERR_* / positive process runtime status.
+int32_t nrq_cap_process_run_isolated(void* handle, const char* program,
+                                     void* policy, int32_t* out_exit_code,
+                                     void** out_stdout, void** out_stderr);
 
 // Capability-mediated S5 audit administration and reading. These calls require
 // an authority handle bound to the exact operation/resource below; raw
