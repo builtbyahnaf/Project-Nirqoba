@@ -1600,3 +1600,256 @@ TEST(ipc_runtime, expiry_revocation_and_abrupt_disconnect) {
   }
 }
 
+TEST(ipc_runtime, capability_mediated_listen_and_connect) {
+  const std::string endpoint = unique_endpoint("cap");
+  void* listen_cap = nullptr;
+  ASSERT_EQ(nrq_cap_bind("ipc.listen", endpoint.c_str(), -1, &listen_cap), 0);
+  void* wrong_listen = nullptr;
+  ASSERT_EQ(nrq_cap_bind("ipc.listen", "nirqoba-some-other-endpoint", -1,
+                         &wrong_listen),
+            0);
+  void* trust = make_trust(main_key().data());
+  void* server = nullptr;
+  ASSERT_EQ(nrq_cap_ipc_server_create(wrong_listen, endpoint.c_str(), trust, 1,
+                                      5000, 1024, &server),
+            -NRQ_CAP_ERR_WRONG_RESOURCE);
+  ASSERT_EQ(server, nullptr);
+  ASSERT_EQ(nrq_cap_ipc_server_create(listen_cap, endpoint.c_str(), trust, 2,
+                                      5000, 1024, &server),
+            0);
+  ASSERT_NE(server, nullptr);
+
+  void* connect_cap = nullptr;
+  ASSERT_EQ(nrq_cap_bind("ipc.connect", endpoint.c_str(), -1, &connect_cap), 0);
+  void* wrong_connect = nullptr;
+  ASSERT_EQ(nrq_cap_bind("ipc.connect", "nirqoba-other-endpoint", -1,
+                         &wrong_connect),
+            0);
+  void* client_session = nullptr;
+  ASSERT_EQ(nrq_cap_ipc_connect(wrong_connect, endpoint.c_str(), trust, 3000,
+                                &client_session),
+            -NRQ_CAP_ERR_WRONG_RESOURCE);
+  ASSERT_EQ(client_session, nullptr);
+
+  int32_t connect_rc = 999;
+  std::thread t([&] {
+    connect_rc = nrq_cap_ipc_connect(connect_cap, endpoint.c_str(), trust,
+                                     5000, &client_session);
+  });
+  void* server_session = nullptr;
+  const int32_t accept_rc =
+      nrq_ipc_server_accept(server, 5000, &server_session);
+  t.join();
+  ASSERT_EQ(accept_rc, 0);
+  ASSERT_EQ(connect_rc, 0);
+  send_bytes(client_session, "mediated");
+  ASSERT_EQ(receive_string(server_session), "mediated");
+  nrq_ipc_session_close(client_session);
+  nrq_ipc_session_free(client_session);
+  nrq_ipc_session_free(server_session);
+  nrq_ipc_server_free(server);
+  nrq_ipc_trust_free(trust);
+  ASSERT_EQ(nrq_cap_release(listen_cap), 0);
+  ASSERT_EQ(nrq_cap_release(wrong_listen), 0);
+  ASSERT_EQ(nrq_cap_release(connect_cap), 0);
+  ASSERT_EQ(nrq_cap_release(wrong_connect), 0);
+}
+
+TEST(ipc_runtime, delegation_read_write_revocation_expiry_and_session_binding) {
+  const std::string read_path = temp_file_path("read");
+  const std::string write_path = temp_file_path("write");
+  const std::string read_content =
+      std::string("delegated-read-content-") + kFileSecretMarker;
+  write_text_file(read_path, read_content);
+  write_text_file(write_path, "initial-write-content");
+
+  const std::string endpoint = unique_endpoint("deleg");
+  Pair pair;
+  login_pair(endpoint, pair);
+
+  // Delegation read grant and use.
+  void* read_cap = nullptr;
+  ASSERT_EQ(nrq_cap_bind("fs.read_text", read_path.c_str(), -1, &read_cap), 0);
+  uint64_t read_id = 0;
+  ASSERT_EQ(nrq_ipc_session_delegate(pair.server_session, read_cap,
+                                     "fs.read_text", read_path.c_str(), 5000,
+                                     &read_id),
+            0);
+  ASSERT_NE(read_id, 0);
+  ASSERT_EQ(nrq_ipc_session_delegation_status(pair.server_session, read_id), 0);
+  uint8_t idbuf[8];
+  for (int i = 0; i < 8; ++i)
+    idbuf[7 - i] = static_cast<uint8_t>((read_id >> (8 * i)) & 0xff);
+  ASSERT_EQ(nrq_ipc_session_send(pair.server_session, idbuf, 8, 5000), 0);
+  uint8_t* recv = nullptr;
+  size_t recv_len = 0;
+  ASSERT_EQ(nrq_ipc_session_receive(pair.client_session, &recv, &recv_len, 5000),
+            0);
+  ASSERT_EQ(recv_len, size_t{8});
+  uint64_t received_id = 0;
+  for (int i = 0; i < 8; ++i)
+    received_id = (received_id << 8) | recv[i];
+  nrq_ipc_free(recv);
+  ASSERT_EQ(received_id, read_id);
+
+  uint8_t* out_data = nullptr;
+  size_t out_len = 0;
+  int rc = run_delegation_client_op(pair.server_session, pair.client_session,
+                                    [&] {
+                                      return nrq_ipc_session_delegated_read(
+                                          pair.client_session, received_id,
+                                          read_path.c_str(), &out_data,
+                                          &out_len, 5000);
+                                    });
+  ASSERT_EQ(rc, 0);
+  ASSERT_EQ(std::string(reinterpret_cast<char*>(out_data), out_len),
+            read_content);
+  nrq_ipc_free(out_data);
+  out_data = nullptr;
+
+  // Wrong path is rejected by the S2 child authority.
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_read(pair.client_session, received_id,
+                                          write_path.c_str(), &out_data,
+                                          &out_len, 5000);
+  });
+  ASSERT_EQ(rc, -NRQ_CAP_ERR_WRONG_RESOURCE);
+  // Unsupported operation name is rejected before attenuation.
+  uint64_t unused_id = 0;
+  ASSERT_EQ(nrq_ipc_session_delegate(pair.server_session, read_cap,
+                                     "fs.delete", read_path.c_str(), 5000,
+                                     &unused_id),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  // Client cannot grant delegations (server is the authority owner).
+  ASSERT_EQ(nrq_ipc_session_delegate(pair.client_session, read_cap,
+                                     "fs.read_text", read_path.c_str(), 5000,
+                                     &unused_id),
+            -NRQ_IPC_ERR_UNSUPPORTED);
+  // A second session has no authority for this identifier.
+  Pair pair_b;
+  login_pair(unique_endpoint("delegB"), pair_b);
+  uint8_t* b_data = nullptr;
+  size_t b_len = 0;
+  rc = run_delegation_client_op(pair_b.server_session, pair_b.client_session,
+                                [&] {
+                                  return nrq_ipc_session_delegated_read(
+                                      pair_b.client_session, received_id,
+                                      read_path.c_str(), &b_data, &b_len,
+                                      5000);
+                                });
+  ASSERT_EQ(rc, -NRQ_IPC_ERR_DELEGATION);
+  close_pair(pair_b);
+
+  // Parent revocation propagates to the session-bound child capability.
+  ASSERT_EQ(nrq_cap_revoke(read_cap), 0);
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_read(pair.client_session, received_id,
+                                          read_path.c_str(), &out_data,
+                                          &out_len, 5000);
+  });
+  ASSERT_EQ(rc, -NRQ_CAP_ERR_REVOKED);
+  ASSERT_EQ(nrq_ipc_session_delegation_status(pair.server_session, read_id),
+            -NRQ_IPC_ERR_DELEGATION);
+
+  // Delegation write grant and use, plus operation mismatch rejection.
+  void* write_cap = nullptr;
+  ASSERT_EQ(nrq_cap_bind("fs.write_text", write_path.c_str(), -1, &write_cap),
+            0);
+  uint64_t write_id = 0;
+  ASSERT_EQ(nrq_ipc_session_delegate(pair.server_session, write_cap,
+                                     "fs.write_text", write_path.c_str(), 5000,
+                                     &write_id),
+            0);
+  ASSERT_NE(write_id, 0);
+  write_text_file(write_path, "initial-write-content");
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_write(
+        pair.client_session, write_id, write_path.c_str(),
+        reinterpret_cast<const uint8_t*>("written-through-delegation"),
+        std::strlen("written-through-delegation"), 5000);
+  });
+  ASSERT_EQ(rc, 0);
+  ASSERT_EQ(read_text_file(write_path),
+            std::string("written-through-delegation"));
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_write(
+        pair.client_session, write_id, read_path.c_str(),
+        reinterpret_cast<const uint8_t*>("x"), 1, 5000);
+  });
+  ASSERT_EQ(rc, -NRQ_CAP_ERR_WRONG_RESOURCE);
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_read(pair.client_session, write_id,
+                                          write_path.c_str(), &out_data,
+                                          &out_len, 5000);
+  });
+  ASSERT_EQ(rc, -NRQ_CAP_ERR_WRONG_OPERATION);
+  const uint8_t with_nul[] = {'a', 0, 'b'};
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_write(pair.client_session, write_id,
+                                           write_path.c_str(), with_nul,
+                                           sizeof(with_nul), 5000);
+  });
+  ASSERT_TRUE(rc < 0);
+  ASSERT_EQ(read_text_file(write_path),
+            std::string("written-through-delegation"));
+
+  // Attenuation cannot extend the parent lease and child expiry propagates.
+  void* short_parent = nullptr;
+  ASSERT_EQ(nrq_cap_bind("fs.read_text", read_path.c_str(), 4000,
+                         &short_parent),
+            0);
+  uint64_t extend_id = 0;
+  ASSERT_EQ(nrq_ipc_session_delegate(pair.server_session, short_parent,
+                                     "fs.read_text", read_path.c_str(), 60000,
+                                     &extend_id),
+            -NRQ_CAP_ERR_INVALID);
+  uint64_t short_id = 0;
+  ASSERT_EQ(nrq_ipc_session_delegate(pair.server_session, read_cap,
+                                     "fs.write_text", read_path.c_str(), 80,
+                                     &short_id),
+            -NRQ_CAP_ERR_REVOKED);
+  void* read_parent = nullptr;
+  ASSERT_EQ(nrq_cap_bind("fs.read_text", read_path.c_str(), 60000,
+                         &read_parent),
+            0);
+  ASSERT_EQ(nrq_ipc_session_delegate(pair.server_session, read_parent,
+                                     "fs.read_text", read_path.c_str(), 80,
+                                     &short_id),
+            0);
+  ASSERT_NE(short_id, 0);
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_read(pair.client_session, short_id,
+                                          read_path.c_str(), &out_data,
+                                          &out_len, 5000);
+  });
+  ASSERT_EQ(rc, 0);
+  nrq_ipc_free(out_data);
+  out_data = nullptr;
+  std::this_thread::sleep_for(std::chrono::milliseconds(180));
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_read(pair.client_session, short_id,
+                                          read_path.c_str(), &out_data,
+                                          &out_len, 5000);
+  });
+  ASSERT_EQ(rc, -NRQ_CAP_ERR_EXPIRED);
+
+  // Unknown/forged identifiers and closed-session status behavior.
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_read(pair.client_session, 0xdeadbeefull,
+                                          read_path.c_str(), &out_data,
+                                          &out_len, 5000);
+  });
+  ASSERT_EQ(rc, -NRQ_IPC_ERR_DELEGATION);
+
+  ASSERT_EQ(nrq_cap_release(write_cap), 0);
+  ASSERT_EQ(nrq_cap_release(read_cap), 0);
+  ASSERT_EQ(nrq_cap_release(short_parent), 0);
+  ASSERT_EQ(nrq_cap_release(read_parent), 0);
+  nrq_ipc_session_close(pair.server_session);
+  ASSERT_EQ(nrq_ipc_session_delegation_status(pair.server_session, write_id),
+            -NRQ_IPC_ERR_CLOSED);
+  close_pair(pair);
+  DeleteFileA(read_path.c_str());
+  DeleteFileA(write_path.c_str());
+}
+
