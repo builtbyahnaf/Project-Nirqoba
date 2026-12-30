@@ -750,3 +750,461 @@ TEST(ipc_runtime, wrong_key_policy_mismatch_and_pinned_identity) {
   }
 }
 
+TEST(ipc_runtime, raw_peer_substitution_identity_and_bad_proof) {
+  const std::array<uint8_t, 32>& key = main_key();
+  // Forged identity payload with a valid channel-key MAC.
+  {
+    const std::string endpoint = unique_endpoint("rawid");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 1024,
+                                    &server),
+              0);
+    void* conn = nullptr;
+    ASSERT_EQ(transport::connect_endpoint(endpoint, 3000, &conn), 0);
+    int32_t accept_rc = 999;
+    std::thread t([&] {
+      void* s = nullptr;
+      accept_rc = nrq_ipc_server_accept(server, 3000, &s);
+    });
+    transport::PeerIdentity self;
+    ASSERT_EQ(transport::self_identity(self), 0);
+    HandshakeData hs;
+    hs.endpoint = endpoint;
+    hs.client = self;
+    hs.client.pid += 1;  // claimed identity differs from OS credentials
+    ASSERT_EQ(nrq_crypto_random_bytes(hs.client_nonce, 16), NRQ_CRYPTO_OK);
+    std::vector<uint8_t> payload;
+    ASSERT_EQ(encode_hello_payload(hs, payload), 0);
+    ASSERT_EQ(raw_send_hs(conn, key.data(), FrameType::Hello, payload), 0);
+    t.join();
+    ASSERT_EQ(accept_rc, -NRQ_IPC_ERR_AUTH);
+    transport::free_connection(conn);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+  // Correct identity, wrong endpoint name in HELLO.
+  {
+    const std::string endpoint = unique_endpoint("rawep");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 1024,
+                                    &server),
+              0);
+    void* conn = nullptr;
+    ASSERT_EQ(transport::connect_endpoint(endpoint, 3000, &conn), 0);
+    int32_t accept_rc = 999;
+    std::thread t([&] {
+      void* s = nullptr;
+      accept_rc = nrq_ipc_server_accept(server, 3000, &s);
+    });
+    transport::PeerIdentity self;
+    ASSERT_EQ(transport::self_identity(self), 0);
+    HandshakeData hs;
+    hs.endpoint = "nirqoba-other-endpoint";
+    hs.client = self;
+    ASSERT_EQ(nrq_crypto_random_bytes(hs.client_nonce, 16), NRQ_CRYPTO_OK);
+    std::vector<uint8_t> payload;
+    ASSERT_EQ(encode_hello_payload(hs, payload), 0);
+    ASSERT_EQ(raw_send_hs(conn, key.data(), FrameType::Hello, payload), 0);
+    t.join();
+    ASSERT_EQ(accept_rc, -NRQ_IPC_ERR_AUTH);
+    transport::free_connection(conn);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+  // Valid HELLO, received CHALLENGE, forged ClientAuth proof.
+  {
+    const std::string endpoint = unique_endpoint("rawproof");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 1024,
+                                    &server),
+              0);
+    void* conn = nullptr;
+    ASSERT_EQ(transport::connect_endpoint(endpoint, 3000, &conn), 0);
+    int32_t accept_rc = 999;
+    std::thread t([&] {
+      void* s = nullptr;
+      accept_rc = nrq_ipc_server_accept(server, 3000, &s);
+    });
+    transport::PeerIdentity self;
+    ASSERT_EQ(transport::self_identity(self), 0);
+    HandshakeData hs;
+    hs.endpoint = endpoint;
+    hs.client = self;
+    ASSERT_EQ(nrq_crypto_random_bytes(hs.client_nonce, 16), NRQ_CRYPTO_OK);
+    std::vector<uint8_t> payload;
+    ASSERT_EQ(encode_hello_payload(hs, payload), 0);
+    ASSERT_EQ(raw_send_hs(conn, key.data(), FrameType::Hello, payload), 0);
+    ASSERT_EQ(raw_recv_hs(conn, key.data(), FrameType::Challenge, payload), 0);
+    uint8_t proof[32];
+    std::memset(proof, 0x5a, sizeof(proof));
+    payload.clear();
+    ASSERT_EQ(encode_client_auth_payload(proof, payload), 0);
+    ASSERT_EQ(raw_send_hs(conn, key.data(), FrameType::ClientAuth, payload), 0);
+    t.join();
+    ASSERT_EQ(accept_rc, -NRQ_IPC_ERR_AUTH);
+    transport::free_connection(conn);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+  // Unsupported handshake protocol version fails closed.
+  {
+    const std::string endpoint = unique_endpoint("rawver");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 1024,
+                                    &server),
+              0);
+    void* conn = nullptr;
+    ASSERT_EQ(transport::connect_endpoint(endpoint, 3000, &conn), 0);
+    int32_t accept_rc = 999;
+    std::thread t([&] {
+      void* s = nullptr;
+      accept_rc = nrq_ipc_server_accept(server, 3000, &s);
+    });
+    uint8_t zeros[16] = {};
+    ASSERT_EQ(raw_send_raw_header(conn, 2, FrameType::Hello, 0, 0, 0, zeros, 0,
+                                  0),
+              0);
+    t.join();
+    ASSERT_EQ(accept_rc, -NRQ_IPC_ERR_UNSUPPORTED);
+    transport::free_connection(conn);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+}
+
+TEST(ipc_runtime, raw_peer_tamper_integrity_failure) {
+  const std::array<uint8_t, 32>& key = main_key();
+  const std::string endpoint = unique_endpoint("tamper");
+  void* trust = make_trust(key.data());
+  void* server = nullptr;
+  ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 256,
+                                  &server),
+              0);
+  RawOpen r = open_raw_session(server, endpoint, key.data());
+  ASSERT_EQ(r.connect_rc, 0);
+  ASSERT_EQ(r.handshake_rc, 0);
+  ASSERT_EQ(r.accept_rc, 0);
+  ASSERT_NE(r.server_session, nullptr);
+
+  const char* good = "valid-data";
+  ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s, FrameType::Data,
+                           reinterpret_cast<const uint8_t*>(good),
+                           std::strlen(good), 1, 1),
+            0);
+  uint8_t* data = nullptr;
+  size_t len = 0;
+  ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &data, &len, 3000), 0);
+  ASSERT_EQ(std::string(reinterpret_cast<char*>(data), len),
+            std::string(good));
+  nrq_ipc_free(data);
+
+  const char* tampered = "secret-payload-to-tamper";
+  ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s, FrameType::Data,
+                           reinterpret_cast<const uint8_t*>(tampered),
+                           std::strlen(tampered), 1, 2, 3),
+            0);
+  ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &data, &len, 3000),
+            -NRQ_IPC_ERR_INTEGRITY);
+  uint32_t flags = 0;
+  uint64_t recv_seq = 0;
+  uint32_t epoch = 0;
+  int32_t last_error = 0;
+  ASSERT_EQ(nrq_ipc_session_status(r.server_session, &flags, nullptr,
+                                   &recv_seq, &epoch, &last_error),
+            0);
+  ASSERT_NE(flags & NRQ_IPC_STATUS_FAILED, 0u);
+  ASSERT_NE(flags & NRQ_IPC_STATUS_CLOSED, 0u);
+  ASSERT_EQ(flags & NRQ_IPC_STATUS_ESTABLISHED, 0u);
+  ASSERT_EQ(last_error, -NRQ_IPC_ERR_INTEGRITY);
+  ASSERT_EQ(recv_seq, uint64_t{1});  // rejected frame never advanced sequence
+  ASSERT_EQ(nrq_ipc_session_send(r.server_session,
+                                 reinterpret_cast<const uint8_t*>("x"), 1, 1000),
+            -NRQ_IPC_ERR_INTEGRITY);
+  free_raw_session(r);
+  nrq_ipc_server_free(server);
+  nrq_ipc_trust_free(trust);
+}
+
+TEST(ipc_runtime, raw_peer_replay_duplicate_order_and_stale_epoch) {
+  const std::array<uint8_t, 32>& key = main_key();
+  // Duplicate sequence.
+  {
+    const std::string endpoint = unique_endpoint("replay");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 1024,
+                                    &server),
+              0);
+    RawOpen r = open_raw_session(server, endpoint, key.data());
+    ASSERT_EQ(r.handshake_rc, 0);
+    ASSERT_EQ(r.accept_rc, 0);
+    const char* msg = "once";
+    ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s, FrameType::Data,
+                             reinterpret_cast<const uint8_t*>(msg), 4, 1, 1),
+              0);
+    uint8_t* d = nullptr;
+    size_t l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &d, &l, 3000), 0);
+    nrq_ipc_free(d);
+    ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s, FrameType::Data,
+                             reinterpret_cast<const uint8_t*>(msg), 4, 1, 1),
+              0);
+    d = nullptr;
+    l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &d, &l, 3000),
+              -NRQ_IPC_ERR_REPLAY);
+    uint32_t flags = 0;
+    int32_t last = 0;
+    ASSERT_EQ(nrq_ipc_session_status(r.server_session, &flags, nullptr,
+                                     nullptr, nullptr, &last),
+              0);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_FAILED, 0u);
+    ASSERT_EQ(last, -NRQ_IPC_ERR_REPLAY);
+    free_raw_session(r);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+  // Forward gap / out-of-order.
+  {
+    const std::string endpoint = unique_endpoint("order");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 1024,
+                                    &server),
+              0);
+    RawOpen r = open_raw_session(server, endpoint, key.data());
+    ASSERT_EQ(r.handshake_rc, 0);
+    ASSERT_EQ(r.accept_rc, 0);
+    const char* msg = "skip";
+    ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s, FrameType::Data,
+                             reinterpret_cast<const uint8_t*>(msg), 4, 1, 2),
+              0);
+    uint8_t* d = nullptr;
+    size_t l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &d, &l, 3000),
+              -NRQ_IPC_ERR_ORDER);
+    uint32_t flags = 0;
+    int32_t last = 0;
+    ASSERT_EQ(nrq_ipc_session_status(r.server_session, &flags, nullptr,
+                                     nullptr, nullptr, &last),
+              0);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_FAILED, 0u);
+    ASSERT_EQ(last, -NRQ_IPC_ERR_ORDER);
+    free_raw_session(r);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+  // Stale epoch with a valid MAC under the current key is rejected as replay.
+  {
+    const std::string endpoint = unique_endpoint("epoch");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 1024,
+                                    &server),
+              0);
+    RawOpen r = open_raw_session(server, endpoint, key.data());
+    ASSERT_EQ(r.handshake_rc, 0);
+    ASSERT_EQ(r.accept_rc, 0);
+    const char* msg = "old-epoch";
+    ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s, FrameType::Data,
+                             reinterpret_cast<const uint8_t*>(msg), 9, 0, 1),
+              0);
+    uint8_t* d = nullptr;
+    size_t l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &d, &l, 3000),
+              -NRQ_IPC_ERR_REPLAY);
+    free_raw_session(r);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+}
+
+TEST(ipc_runtime, raw_peer_malformed_oversized_and_session_mismatch) {
+  const std::array<uint8_t, 32>& key = main_key();
+  struct Case {
+    const char* tag;
+    int mode;
+  };
+  const Case cases[] = {
+      {"ver", 0},        {"big", 1},       {"huge", 2},
+      {"flags", 3},      {"reserved", 4},   {"sid", 5},
+      {"handshake", 6},  {"seqmax", 7},
+  };
+  for (const Case& c : cases) {
+    const std::string endpoint = unique_endpoint(c.tag);
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 256,
+                                    &server),
+              0);
+    RawOpen r = open_raw_session(server, endpoint, key.data());
+    ASSERT_EQ(r.handshake_rc, 0);
+    ASSERT_EQ(r.accept_rc, 0);
+    int32_t expected = -NRQ_IPC_ERR_PROTOCOL;
+    if (c.mode == 0) {
+      ASSERT_EQ(raw_send_raw_header(r.peer.conn, 2, FrameType::Data, 0, 1, 1,
+                                    r.peer.sid, 0, 0),
+                0);
+      expected = -NRQ_IPC_ERR_UNSUPPORTED;
+    } else if (c.mode == 1) {
+      ASSERT_EQ(raw_send_raw_header(r.peer.conn, 1, FrameType::Data, 0, 1, 1,
+                                    r.peer.sid, 300, 0),
+                0);
+      expected = -NRQ_IPC_ERR_OVERSIZED;
+    } else if (c.mode == 2) {
+      ASSERT_EQ(raw_send_raw_header(r.peer.conn, 1, FrameType::Data, 0, 1, 1,
+                                    r.peer.sid, 65537, 0),
+                0);
+      expected = -NRQ_IPC_ERR_OVERSIZED;
+    } else if (c.mode == 3) {
+      ASSERT_EQ(raw_send_raw_header(r.peer.conn, 1, FrameType::Data, 1, 1, 1,
+                                    r.peer.sid, 0, 0),
+                0);
+      expected = -NRQ_IPC_ERR_PROTOCOL;
+    } else if (c.mode == 4) {
+      ASSERT_EQ(raw_send_raw_header(r.peer.conn, 1, FrameType::Data, 0, 1, 1,
+                                    r.peer.sid, 0, 1),
+                0);
+      expected = -NRQ_IPC_ERR_PROTOCOL;
+    } else if (c.mode == 5) {
+      uint8_t other_sid[16];
+      std::memcpy(other_sid, r.peer.sid, 16);
+      other_sid[0] ^= 0x80;
+      ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s,
+                               FrameType::Data, nullptr, 0, 1, 1, -1,
+                               other_sid),
+                0);
+      expected = -NRQ_IPC_ERR_PROTOCOL;
+    } else if (c.mode == 6) {
+      ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s,
+                               FrameType::Hello, nullptr, 0, 1, 1),
+                0);
+      expected = -NRQ_IPC_ERR_PROTOCOL;
+    } else if (c.mode == 7) {
+      const char* msg = "max";
+      ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s,
+                               FrameType::Data,
+                               reinterpret_cast<const uint8_t*>(msg), 3, 1,
+                               UINT64_MAX),
+                0);
+      expected = -NRQ_IPC_ERR_LIMIT;
+    }
+    uint8_t* d = nullptr;
+    size_t l = 0;
+    const int32_t rc = nrq_ipc_session_receive(r.server_session, &d, &l, 3000);
+    ASSERT_EQ(rc, expected);
+    nrq_ipc_free(d);
+    uint32_t flags = 0;
+    ASSERT_EQ(nrq_ipc_session_status(r.server_session, &flags, nullptr,
+                                     nullptr, nullptr, nullptr),
+              0);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_CLOSED, 0u);
+    ASSERT_EQ(flags & NRQ_IPC_STATUS_ESTABLISHED, 0u);
+    free_raw_session(r);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+}
+
+TEST(ipc_runtime, raw_peer_partial_writes_truncated_headers_and_payloads) {
+  const std::array<uint8_t, 32>& key = main_key();
+  // Partial header then close.
+  {
+    const std::string endpoint = unique_endpoint("parthead");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 256,
+                                    &server),
+              0);
+    RawOpen r = open_raw_session(server, endpoint, key.data());
+    ASSERT_EQ(r.handshake_rc, 0);
+    uint8_t partial[10] = {'N', 'R', 'Q', 'I', 0, 1, 0, 5, 0, 0};
+    ASSERT_EQ(transport::write_all(r.peer.conn, partial, sizeof(partial), 3000),
+              0);
+    transport::free_connection(r.peer.conn);
+    r.peer.conn = nullptr;
+    uint8_t* d = nullptr;
+    size_t l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &d, &l, 3000),
+              -NRQ_IPC_ERR_CLOSED);
+    uint32_t flags = 0;
+    ASSERT_EQ(nrq_ipc_session_status(r.server_session, &flags, nullptr,
+                                     nullptr, nullptr, nullptr),
+              0);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_FAILED, 0u);
+    free_raw_session(r);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+  // Partial header that sits idle until receive timeout -> session fails.
+  {
+    const std::string endpoint = unique_endpoint("parttimeout");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 256,
+                                    &server),
+              0);
+    RawOpen r = open_raw_session(server, endpoint, key.data());
+    ASSERT_EQ(r.handshake_rc, 0);
+    uint8_t partial[10] = {'N', 'R', 'Q', 'I', 0, 1, 0, 5, 0, 0};
+    ASSERT_EQ(transport::write_all(r.peer.conn, partial, sizeof(partial), 3000),
+              0);
+    uint8_t* d = nullptr;
+    size_t l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &d, &l, 120),
+              -NRQ_IPC_ERR_TIMEOUT);
+    uint32_t flags = 0;
+    ASSERT_EQ(nrq_ipc_session_status(r.server_session, &flags, nullptr,
+                                     nullptr, nullptr, nullptr),
+              0);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_FAILED, 0u);
+    free_raw_session(r);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+  // Header then truncated payload/mac.
+  {
+    const std::string endpoint = unique_endpoint("partpayload");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 256,
+                                    &server),
+              0);
+    RawOpen r = open_raw_session(server, endpoint, key.data());
+    ASSERT_EQ(r.handshake_rc, 0);
+    FrameHeader h;
+    h.type = FrameType::Data;
+    h.epoch = 1;
+    h.sequence = 1;
+    std::memcpy(h.session_id, r.peer.sid, 16);
+    h.payload_len = 10;
+    uint8_t bytes[kHeaderBytes];
+    encode_header(h, bytes);
+    std::vector<uint8_t> partial(bytes, bytes + kHeaderBytes);
+    partial.push_back('a');
+    partial.push_back('b');
+    partial.push_back('c');
+    ASSERT_EQ(transport::write_all(r.peer.conn, partial.data(), partial.size(),
+                                  3000),
+              0);
+    transport::free_connection(r.peer.conn);
+    r.peer.conn = nullptr;
+    uint8_t* d = nullptr;
+    size_t l = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &d, &l, 3000),
+              -NRQ_IPC_ERR_CLOSED);
+    uint32_t flags = 0;
+    ASSERT_EQ(nrq_ipc_session_status(r.server_session, &flags, nullptr,
+                                     nullptr, nullptr, nullptr),
+              0);
+    ASSERT_NE(flags & NRQ_IPC_STATUS_FAILED, 0u);
+    free_raw_session(r);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+}
+
