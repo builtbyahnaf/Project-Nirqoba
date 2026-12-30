@@ -1645,3 +1645,128 @@ verification or runtime enforcement paths:
   hardware-backed key guarantee beyond provider capabilities. No threat-related
   analysis document was created, copied, staged or committed in this repository
   during S4.
+
+## S5: Structured security auditing and tamper evidence (`1.254-beta`)
+
+- **Scope and reuse:** S5 adds structured security evidence for existing
+  runtime decisions without changing enforcement policy, diagnostics or
+  application behavior. It reuses the S4 provider for SHA-256, HMAC-SHA256 and
+  CSPRNG, S2 runtime-capability mediation, S3 secure-memory lifecycle handling
+  and the NVE runtime guard/rejection path. Auditing is evidence only: it never
+  grants, denies or alters an operation decision.
+- **Schema, canonical serialization and catalog
+  (`runtime/include/nirqoba/runtime/audit.h`, `runtime/src/audit_schema.*`,
+  `lib/std/audit.nrqba`):** configured sinks write versioned canonical JSON
+  Lines records with fixed field order, schema version `v:1`, unique
+  sequence-derived IDs, wall-clock and monotonic ordering fields, process
+  identity, origin/component/category/event, outcome, reason, operation,
+  SHA-256-hashed resource, authority, correlation and optional detail sentinels.
+  Strict parsing rejects malformed, non-canonical, reordered, duplicate-ID or
+  unsupported-version records. Application events are restricted to `app.*`
+  origin/component/category; runtime evidence is available only through the
+  internal trusted bridge, so application code cannot impersonate runtime
+  records.
+- **Actual event coverage:** runtime emitters exist for capability
+  bind/attenuate/revoke/release/authorization/operation_failed; secret secure
+  allocate/allocate-failure/duplicate/release/zero/copy_rejected; crypto key
+  generate/import/rotate/revoke/destroy/export-denied/aead-auth-failure/
+  certificate-verify-failure/signature-verify-failure/csprng-failure/
+  provider-failure; audit init/recovery/rotation/checkpoint/shutdown;
+  runtime.init; and NVE runtime guard/rejection/enforcement-error/resource-limit
+  paths. Catalog-only names without a current emitter include
+  `capability.operation_denied`, `secret.copy`, `secret.declassify`,
+  `secret.access_denied`, `crypto.policy_violation`, all `compiler.*`
+  entries, `audit.integrity_failure`, `audit.delivery_failure`,
+  `audit.rollback_detected`, `audit.truncation_detected`,
+  `runtime.shutdown`, `runtime.provider_failure` and
+  `runtime.permission_failure`. Compiler diagnostics are not audited in this
+  milestone; the catalog is not a claim of comprehensive instrumented coverage.
+- **Integrity, authenticity and independent checkpoints
+  (`runtime/src/audit_runtime.cpp`):** each record carries an HMAC-SHA256 tag
+  chained over the previous MAC using the active record key; key IDs are
+  derived from key material; key and anchor-key rotation retain historical
+  verification rings. Verification checks retained archives oldest-to-newest
+  followed by the active log, canonical parsing, schema version, chain/MAC
+  continuity, unique IDs, key availability and configured-anchor agreement.
+  Canonical `v:1` signed checkpoints bind log ID, sequence, chain head,
+  record-key ID, timestamp and anchor-key ID and are written through temporary
+  file + atomic replace + durability sync. `nrq_audit_export_checkpoint` and
+  offline verification support independently held checkpoints. With an anchor
+  outside an attacker's control, rollback, truncation, deletion gaps and whole
+  log replacement are detectable; without an outside anchor, an attacker who
+  controls the host, log, anchor and all keys can rewrite them together. No
+  anchor yields an explicit unanchored verification result, not a rollback or
+  replacement guarantee.
+- **Storage, durability, recovery, retention and backpressure
+  (`runtime/src/audit_storage_windows.cpp`,
+  `runtime/src/audit_storage_linux.cpp` source mirror):** durable append uses
+  an exclusive writer lock, one canonical line per record and a flush before
+  reporting persistence success (`SYNC_DURABLE`); `SYNC_NONE` leaves records
+  in the OS cache. Configuration validates an existing chain, truncates only an
+  incomplete torn tail, emits `audit.recovery` and continues the sequence;
+  corrupt interior records, MAC/chain mismatches, duplicate IDs and key failures
+  are rejected explicitly. Record limits without archives apply counted
+  backpressure; archive retention rotates to `<log>.1`, shifts older archives
+  and deletes excess archives, making missing history detectable during
+  verification as an explicit gap. Storage, permission, lock, checkpoint-write
+  and backpressure failures are surfaced through return codes/status; shutdown
+  is best-effort and reports failures via degraded status.
+- **Required mode and failure behavior:** mandatory trusted events that cannot
+  be delivered increment `dropped_mandatory`; in `required_mode` failed
+  delivery fails the calling mediated operation with `NRQ_CAP_ERR_AUDIT`
+  (`-11`) and marks the sink degraded. Capability revocation/release remain
+  fail-safe before audit delivery. Optional application events fail explicitly
+  when unconfigured, closed or backpressured and never change unrelated
+  operations.
+- **Confidentiality and redaction:** records never contain secret contents, raw
+  key material, plaintext or sensitive payloads; keys are copied into runtime
+  memory and never logged or printed; application/runtime resources are stored
+  only as SHA-256 digests; string fields accept safe printable ASCII without
+  whitespace, quotes, backslashes or control characters. Environment
+  auto-configuration fails closed on malformed values, missing keys or invalid
+  retention combinations without creating a log. `audit.forget_keys()`
+  best-effort zeroizes active, historical and pending runtime key copies;
+  caller/OS/external copies are outside the guarantee.
+- **Capability-mediated API and platform integration:** `audit.configure`
+  requires `audit.admin` bound to exact `log_path`; `audit.read` requires
+  `audit.read` bound to exact `log_path`; `audit.status` requires
+  `audit.read` bound to resource `"status"`. Missing, revoked, expired,
+  released or mismatched authorities fail closed and produce capability
+  authorization/denial or operation-failed evidence into the active sink
+  without recursive audit logging for audit operations themselves. The stdlib
+  surface is `lib/std/audit.nrqba`; the runtime surface is the C ABI in
+  `runtime/include/nirqoba/runtime/audit.h`.
+- **Validation (`1.254-beta`, Windows x64 `RelWithDebInfo`):**
+  `scripts/build.ps1 -Configuration RelWithDebInfo -Target nirqoba` succeeded
+  and the rebuilt compiler reports `Nirqoba version 1.254-beta`.
+  `Audit` unit filter **61/61** (schema, canonical serialization, storage,
+  component instrumentation and runtime adversarial/concurrency/recovery/
+  checkpoint/configuration cases), dedicated `nirqoba_audit_env_test`
+  **passed**, full `nirqoba_capability_runtime_test` **21/21** (including six
+  audit/required-mode cases), and focused integration filter `nve_audit_`
+  **4/4**. Adjacent regressions passed: `CryptoRuntimeTest` **21/21**,
+  `AllocatorTest` **74/74**, and integration filter
+  `nve_secret_|nve_capability_runtime|nve_crypto` **114/114**. All checks were
+  run after rebuilding the affected binaries against the current runtime.
+- **Performance and storage measurements:** reproducible Windows x64 benchmark
+  `benchmarks/audit_s5/benchmark.cpp` and recorded
+  `results-1.254-beta.json` report nearest-rank p50/p95/p99 batch latency
+  samples: unconfigured trusted emit ~665 ns/event; `SYNC_NONE` generation
+  ~9.5 µs/event (~105k events/s, p95 27.0 ms per 2,000 events); durable
+  persistence ~533 µs/event (~1.88k events/s, 10 batches); verification
+  ~72.9 ms for 5,001 records (~68.6k records/s, p95 77.8 ms); storage growth
+  ~608 bytes/record; 4-thread emit ~113k events/s (p95 19.6 ms per 2,000
+  events); checkpoint median ~0.99 ms (p95 1.63 ms); export+verify median
+  ~5.12 ms (p95 5.78 ms). Numbers are single-host observations, not portable
+  guarantees.
+- **Limits and non-claims:** Windows x86_64 `RelWithDebInfo` is the only
+  qualified target; Linux storage/runtime sources are mirrored but unqualified
+  in this milestone; Debug is unsupported by design. Local HMAC chains and
+  local anchors do not prevent complete log replacement or tampering by an
+  attacker who controls every trust anchor, key and checkpoint. Timestamps are
+  not protected against clock manipulation; durability depends on device,
+  filesystem and OS flush semantics; key zeroization is best-effort. Coverage
+  is limited to the emitters listed above, not all uninstrumented runtime,
+  compiler or platform components. No threat-related analysis document was
+  created, copied, staged or committed in this repository during S5; see
+  `docs/stdlib/audit.md` and `reports/nve-1.254-beta.md`.
