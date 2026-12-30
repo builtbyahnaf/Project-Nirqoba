@@ -122,6 +122,22 @@ int32_t nrq_cap_process_run_isolated(void* handle, const char* program,
                                      void* policy, int32_t* out_exit_code,
                                      void** out_stdout, void** out_stderr);
 
+// Capability-mediated S8 local IPC endpoint creation and connection. The
+// authority handle must be bound to "ipc.listen" (capability "ipc.listen") or
+// "ipc.connect" (capability "ipc.connect") for the exact endpoint name. The
+// underlying nrq_ipc_* runtime API applies authentication, framing, replay,
+// audit and delegation enforcement; these wrappers add the S2 authority gate
+// before any endpoint or connection is created. Returns 0, a negative
+// NRQ_CAP_ERR_* code, or a negative NRQ_IPC_ERR_* code.
+int32_t nrq_cap_ipc_server_create(void* handle, const char* endpoint_name,
+                                  const void* trust, uint32_t max_sessions,
+                                  uint64_t session_timeout_ms,
+                                  uint32_t max_payload_bytes,
+                                  void** out_server);
+int32_t nrq_cap_ipc_connect(void* handle, const char* endpoint_name,
+                            const void* trust, int64_t timeout_ms,
+                            void** out_session);
+
 // Capability-mediated S5 audit administration and reading. These calls require
 // an authority handle bound to the exact operation/resource below; raw
 // nrq_audit_* ABI symbols are reserved for the queue standard library in
