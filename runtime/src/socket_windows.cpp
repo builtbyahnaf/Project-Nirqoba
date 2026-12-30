@@ -764,6 +764,12 @@ int32_t tls_handshake(const std::shared_ptr<TlsResource>& resource,
                       const Deadline& deadline,
                       std::vector<uint8_t>& extra_encrypted,
                       int32_t* detail) {
+  // Protocol and cipher policy: only TLS 1.2 or TLS 1.3 may be negotiated
+  // (TLS 1.0/1.1 and SSLv2/SSLv3 are disabled), and SCH_USE_STRONG_CRYPTO asks
+  // Schannel to exclude its weak cipher suites (export/NULL/DES/RC4-class
+  // suites, legacy MACs and weak groups) from the handshake. The platform
+  // provider selects the remaining suites; Nirqoba does not enable a custom
+  // cipher list or weaken the system policy.
   TLS_PARAMETERS params{};
   params.grbitDisabledProtocols = SP_PROT_TLS1_0_CLIENT |
                                   SP_PROT_TLS1_1_CLIENT |
@@ -787,7 +793,8 @@ int32_t tls_handshake(const std::shared_ptr<TlsResource>& resource,
   const DWORD request_flags =
       ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_CONFIDENTIALITY | ISC_REQ_STREAM |
       ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT |
-      ISC_REQ_EXTENDED_ERROR | ISC_REQ_MANUAL_CRED_VALIDATION;
+      ISC_REQ_EXTENDED_ERROR | ISC_REQ_MANUAL_CRED_VALIDATION |
+      SCH_USE_STRONG_CRYPTO;
   bool first_call = true;
   std::vector<uint8_t> input;
   while (true) {
@@ -1005,7 +1012,8 @@ int32_t tls_read_locked(const std::shared_ptr<TlsResource>& resource,
       const DWORD post_flags =
           ISC_REQ_ALLOCATE_MEMORY | ISC_REQ_CONFIDENTIALITY |
           ISC_REQ_STREAM | ISC_REQ_SEQUENCE_DETECT | ISC_REQ_REPLAY_DETECT |
-          ISC_REQ_EXTENDED_ERROR | ISC_REQ_MANUAL_CRED_VALIDATION;
+          ISC_REQ_EXTENDED_ERROR | ISC_REQ_MANUAL_CRED_VALIDATION |
+          SCH_USE_STRONG_CRYPTO;
       const SECURITY_STATUS post_status = InitializeSecurityContextW(
           &resource->credential, &resource->context,
           const_cast<SEC_WCHAR*>(resource->host_wide.c_str()), post_flags,
