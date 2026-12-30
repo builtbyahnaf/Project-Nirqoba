@@ -484,7 +484,45 @@ counts.
   closure was not confirmed in this milestone; capturing thread closures are
   rejected outright.
 
-## 11. References
+## 11. Phase S4 cryptographic key material integration (`1.247-beta`)
+
+S4 adds provider-backed cryptographic primitives, CSPRNG output and key
+handles without replacing the S3 ownership model. Secret provenance and secure
+storage connect to cryptography at three explicit boundaries:
+
+- **Secret sources:** `crypto.random_bytes`, `crypto.random_nonce`,
+  `crypto.new_aead_nonce`, `crypto.random_u64`, `random.secure_bytes`,
+  `random.secure_nonce`, `random.secure_u64`, `crypto.Key.generate`,
+  `crypto.Key.from_bytes`, `crypto.Key.derive_hkdf` and `crypto.Key.rotate`
+  produce secret-classified values. Unwrapping a CSPRNG result or key handle
+  retains `Origin::Secret`; provider metadata queries and error enums are
+  ordinary public values.
+- **Transforms:** one-shot HMAC/HKDF/AEAD, constant-time equality,
+  certificate/signature verification and key-bound export, fingerprint, HMAC,
+  HKDF and AEAD methods preserve secret origin through receiver and argument
+  flows. They are never declassification sanitizers; disclosure to a sink
+  reports `NRQ4110` in advisory mode and fails with `NRQ3060` under
+  `--nve-policy=enforce`. `secret.declassify` remains the only explicit
+  reviewed disclosure boundary, and `secret.require_public` still rejects
+  secret-classified values even in advisory mode.
+- **Secure storage bridge:** `lib/std/secret.nrqba` adds
+  `secret.copy_bytes(borrow mut secure uint8*, capacity, borrow ptr list.List<uint8>)`
+  to copy ordinary byte lists (for example `key.export_bytes()` or CSPRNG
+  output) into a caller-owned S3 secure allocation. The copy rejects sources
+  larger than the declared capacity with `false` and does not modify the
+  source list. Callers own zeroing and releasing the secure buffer; the
+  ordinary source list must be cleared separately and remains outside the
+  secure-allocation erasure claim.
+
+Provider-backed key handles remain inside the runtime/provider key registry.
+Key destroy waits for in-flight operations and best-effort zeroes runtime
+copies; this does not change the S3 non-claims about registers, stack spills,
+caller copies or external/provider-internal copies. The added bridge is
+qualified on Windows x64 only, with Linux source mirroring continuing to be
+unqualified. No threat-related document was created, copied, staged or
+committed in this repository.
+
+## 12. References
 
 - NVE roadmap: `project_context/NVE_ROADMAP_REVISED.md`
 - Semantics: `docs/nve/SEMANTICS.md`
