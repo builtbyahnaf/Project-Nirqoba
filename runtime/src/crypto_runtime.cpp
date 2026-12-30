@@ -24,9 +24,18 @@
 #include <unordered_map>
 #include <vector>
 
+#include "audit_internal.h"
 #include "crypto_provider.h"
 
 namespace {
+
+int32_t audit_crypto_event(const char* event, const char* outcome,
+                           const char* reason, const char* operation,
+                           int64_t detail = 0) {
+  return nirq::audit::emit_trusted(
+      nirq::audit::Component::Crypto, event, outcome, reason, operation,
+      nullptr, nullptr, nullptr, detail);
+}
 
 using Clock = std::chrono::steady_clock;
 
@@ -303,6 +312,9 @@ int32_t nrq_crypto_provider_info(int32_t* out_provider, const char** out_name,
   const nirq::crypto::ProviderInfo& info = nirq::crypto::provider_info();
   if (info.id == NRQ_CRYPTO_PROVIDER_NONE ||
       info.capabilities == 0) {
+    (void)audit_crypto_event("crypto.provider_failure", "failure",
+                             "provider_unavailable", "crypto.provider_info",
+                             NRQ_CRYPTO_ERR_PROVIDER);
     return NRQ_CRYPTO_ERR_PROVIDER;
   }
   if (out_provider != nullptr) *out_provider = info.id;
@@ -323,7 +335,13 @@ int32_t nrq_crypto_hash_sha512(const uint8_t* data, size_t len,
 }
 
 int32_t nrq_crypto_random_bytes(uint8_t* out, size_t len) {
-  return nirq::crypto::random_bytes(out, len);
+  const int32_t status = nirq::crypto::random_bytes(out, len);
+  if (status != NRQ_CRYPTO_OK) {
+    (void)audit_crypto_event("crypto.csprng_failure", "failure",
+                             "entropy_unavailable", "crypto.random_bytes",
+                             status);
+  }
+  return status;
 }
 
 int32_t nrq_crypto_hmac_sha256(const uint8_t* key, size_t key_len,
@@ -392,15 +410,30 @@ int32_t nrq_crypto_key_generate(int32_t algorithm, uint32_t flags,
     return NRQ_CRYPTO_ERR_CONFIG;
   }
   int32_t status = generate_raw_key(algorithm, record->raw);
-  if (status != NRQ_CRYPTO_OK) return status;
+  if (status != NRQ_CRYPTO_OK) {
+    (void)audit_crypto_event("crypto.key_generate", "failure",
+                             "entropy_or_provider_failure",
+                             "crypto.key_generate", status);
+    return status;
+  }
   record->algorithm = algorithm;
   record->flags = flags;
   status = populate_expiry(*record, ttl_ms);
   if (status != NRQ_CRYPTO_OK) {
     secure_clear(record->raw.data(), record->raw.size());
+    (void)audit_crypto_event("crypto.key_generate", "failure",
+                             "invalid_lifetime", "crypto.key_generate",
+                             status);
     return status;
   }
-  return insert_key_record(std::move(record), out_key);
+  status = insert_key_record(std::move(record), out_key);
+  (void)audit_crypto_event(
+      "crypto.key_generate", status == NRQ_CRYPTO_OK ? "success" : "failure",
+      status == NRQ_CRYPTO_OK ? "generated" : "registry_failure",
+      "crypto.key_generate",
+      static_cast<int64_t>(static_cast<uint32_t>(algorithm)) * 1000 +
+          status);
+  return status;
 }
 
 int32_t nrq_crypto_key_import(int32_t algorithm, uint32_t flags, int64_t ttl_ms,
@@ -432,9 +465,19 @@ int32_t nrq_crypto_key_import(int32_t algorithm, uint32_t flags, int64_t ttl_ms,
   status = populate_expiry(*record, ttl_ms);
   if (status != NRQ_CRYPTO_OK) {
     secure_clear(record->raw.data(), record->raw.size());
+    (void)audit_crypto_event("crypto.key_import", "failure",
+                             "invalid_lifetime", "crypto.key_import",
+                             status);
     return status;
   }
-  return insert_key_record(std::move(record), out_key);
+  status = insert_key_record(std::move(record), out_key);
+  (void)audit_crypto_event(
+      "crypto.key_import", status == NRQ_CRYPTO_OK ? "success" : "failure",
+      status == NRQ_CRYPTO_OK ? "imported" : "registry_failure",
+      "crypto.key_import",
+      static_cast<int64_t>(static_cast<uint32_t>(algorithm)) * 1000 +
+          status);
+  return status;
 }
 
 int32_t nrq_crypto_key_derive_hkdf(const void* parent, const uint8_t* salt,
@@ -512,6 +555,9 @@ int32_t nrq_crypto_key_export(const void* key, uint8_t* out, size_t capacity,
   if (status != NRQ_CRYPTO_OK) return status;
   const KeyRecord* record = lease.record();
   if ((record->flags & NRQ_CRYPTO_KEY_FLAG_EXPORTABLE) == 0) {
+    (void)audit_crypto_event("crypto.key_export_denied", "denied",
+                             "not_exportable", "crypto.key_export",
+                             NRQ_CRYPTO_ERR_NOT_EXPORTABLE);
     return NRQ_CRYPTO_ERR_NOT_EXPORTABLE;
   }
   *out_len = record->raw.size();
@@ -559,18 +605,31 @@ int32_t nrq_crypto_key_rotate(const void* key, uint32_t flags, int64_t ttl_ms,
     }
   }
   lease.release();
-  return insert_key_record(std::move(record), out_new_key);
+  status = insert_key_record(std::move(record), out_new_key);
+  (void)audit_crypto_event(
+      "crypto.key_rotate", status == NRQ_CRYPTO_OK ? "success" : "failure",
+      status == NRQ_CRYPTO_OK ? "rotated" : "registry_failure",
+      "crypto.key_rotate", status);
+  return status;
 }
 
 int32_t nrq_crypto_key_revoke(void* key) {
   std::shared_ptr<KeyRecord> record = lookup_key(key);
   if (!record) return NRQ_CRYPTO_ERR_INVALID;
-  std::lock_guard<std::mutex> lock(record->mutex);
-  if (record->state == KeyState::Destroyed) {
-    return NRQ_CRYPTO_ERR_KEY_DESTROYED;
+  int32_t status = NRQ_CRYPTO_OK;
+  {
+    std::lock_guard<std::mutex> lock(record->mutex);
+    if (record->state == KeyState::Destroyed) {
+      status = NRQ_CRYPTO_ERR_KEY_DESTROYED;
+    } else {
+      record->state = KeyState::Revoked;
+    }
   }
-  record->state = KeyState::Revoked;
-  return NRQ_CRYPTO_OK;
+  (void)audit_crypto_event(
+      "crypto.key_revoke", status == NRQ_CRYPTO_OK ? "success" : "failure",
+      status == NRQ_CRYPTO_OK ? "revoked" : "destroyed",
+      "crypto.key_revoke", status);
+  return status;
 }
 
 int32_t nrq_crypto_key_destroy(void* key) {
@@ -586,6 +645,8 @@ int32_t nrq_crypto_key_destroy(void* key) {
     record->raw.clear();
     record->raw.shrink_to_fit();
   }
+  (void)audit_crypto_event("crypto.key_destroy", "success", "destroyed",
+                           "crypto.key_destroy");
   return NRQ_CRYPTO_OK;
 }
 
@@ -662,16 +723,28 @@ int32_t nrq_crypto_key_aead_open(const void* key, const uint8_t nonce[12],
   if (record->algorithm != NRQ_CRYPTO_KEY_AES256_GCM) {
     return NRQ_CRYPTO_ERR_INVALID;
   }
-  return nirq::crypto::aead_aes256_gcm_open(
+  const int32_t open_status = nirq::crypto::aead_aes256_gcm_open(
       record->raw.data(), nonce, aad, aad_len, cipher, cipher_len, tag, plain,
       plain_cap, out_plain_len);
+  if (open_status == NRQ_CRYPTO_ERR_AUTH) {
+    (void)audit_crypto_event("crypto.aead_auth_failure", "failure",
+                             "authentication_failed",
+                             "crypto.key_aead_open", open_status);
+  }
+  return open_status;
 }
 
 int32_t nrq_crypto_verify_certificate(const char* chain_pem, size_t chain_len,
                                       const char* roots_pem, size_t roots_len,
                                       const char* hostname) {
-  return nirq::crypto::verify_certificate(chain_pem, chain_len, roots_pem,
-                                           roots_len, hostname);
+  const int32_t status = nirq::crypto::verify_certificate(
+      chain_pem, chain_len, roots_pem, roots_len, hostname);
+  if (status != NRQ_CRYPTO_OK) {
+    (void)audit_crypto_event("crypto.certificate_verify_failure", "failure",
+                             "verification_failed",
+                             "crypto.verify_certificate", status);
+  }
+  return status;
 }
 
 int32_t nrq_crypto_verify_rsa_pss_sha256(const uint8_t* spki_der,
@@ -679,9 +752,14 @@ int32_t nrq_crypto_verify_rsa_pss_sha256(const uint8_t* spki_der,
                                          size_t data_len,
                                          const uint8_t* signature,
                                          size_t signature_len) {
-  return nirq::crypto::verify_rsa_pss_sha256(spki_der, spki_len, data,
-                                              data_len, signature,
-                                              signature_len);
+  const int32_t status = nirq::crypto::verify_rsa_pss_sha256(
+      spki_der, spki_len, data, data_len, signature, signature_len);
+  if (status != NRQ_CRYPTO_OK) {
+    (void)audit_crypto_event("crypto.signature_verify_failure", "failure",
+                             "verification_failed",
+                             "crypto.verify_rsa_pss_sha256", status);
+  }
+  return status;
 }
 
 }  // extern "C"
