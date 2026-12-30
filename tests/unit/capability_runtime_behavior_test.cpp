@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include "nirqoba/runtime/audit.h"
 #include "nirqoba/runtime/capability.h"
 #include "nirqoba/runtime/env.h"
 #include "nirqoba/runtime/fs_ops.h"
@@ -35,7 +36,8 @@ namespace {
 struct CapabilityEnvironmentSetup {
   CapabilityEnvironmentSetup() {
     _putenv_s("NIRQOBA_NVE_CAPABILITIES",
-              "fs.read,fs.write,env.read,env.write,net.connect,process.exec");
+              "fs.read,fs.write,env.read,env.write,net.connect,process.exec,"
+              "audit.admin,audit.read");
   }
 };
 
@@ -720,4 +722,133 @@ TEST(CapabilityRuntimeTest, ConcurrentRevokePropagatesToAttenuatedChildren) {
   release_if_handle(children[2]);
   release_if_handle(parent);
   nrq_env_remove(name.c_str());
+}
+
+TEST(CapabilityRuntimeTest, AuditMediationEmitsAndReadsThroughAuthority) {
+  TempDir tmp;
+  const std::string log = tmp.file(L"audit.log");
+  const std::string anchor = tmp.file(L"anchor.json");
+  const std::string key =
+      "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+  const std::string anchor_key =
+      "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
+
+  void* configure = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.configure", log.c_str(), -1, &configure),
+            int32_t{0});
+  ASSERT_TRUE(configure != nullptr);
+  ASSERT_EQ(nrq_cap_audit_configure(
+                configure, log.c_str(), key.c_str(), anchor.c_str(),
+                anchor_key.c_str(), 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{0});
+
+  const std::string name = unique_suffix("NRQ_CAP_AUDIT_ENV");
+  nrq_env_set(name.c_str(), "value");
+  void* env_handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("env.var", name.c_str(), -1, &env_handle),
+            int32_t{0});
+  void* value = nullptr;
+  ASSERT_EQ(nrq_cap_env_read(env_handle, name.c_str(), &value), int32_t{0});
+  if (value != nullptr) nrq_fs_free_bytes(value);
+  // Wrong operation on the same handle records an authorization denial.
+  ASSERT_EQ(nrq_cap_env_exists(env_handle, name.c_str()),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+
+  void* reader = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.read", log.c_str(), -1, &reader), int32_t{0});
+  void* raw = nullptr;
+  size_t length = 0;
+  ASSERT_EQ(nrq_cap_audit_read(reader, log.c_str(), &raw, &length),
+            int32_t{0});
+  ASSERT_TRUE(raw != nullptr);
+  const std::string contents(static_cast<const char*>(raw), length);
+  nrq_fs_free_bytes(raw);
+  ASSERT_TRUE(contents.find("audit.init") != std::string::npos);
+  ASSERT_TRUE(contents.find("capability.bind") != std::string::npos);
+  ASSERT_TRUE(contents.find("capability.authorization") != std::string::npos);
+  ASSERT_TRUE(contents.find("capability_denied") != std::string::npos ||
+              contents.find("wrong_operation") != std::string::npos);
+  ASSERT_TRUE(contents.find("-NRQ") == std::string::npos);
+
+  void* status_handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.status", "status", -1, &status_handle),
+            int32_t{0});
+  uint32_t flags = 0;
+  uint64_t records = 0;
+  uint64_t dropped_mandatory = 0;
+  uint64_t dropped_optional = 0;
+  int32_t last_error = 0;
+  uint64_t anchor_seq = 0;
+  uint32_t rotation_count = 0;
+  ASSERT_EQ(nrq_cap_audit_status(status_handle, &flags, &records,
+                                 &dropped_mandatory, &dropped_optional,
+                                 &last_error, &anchor_seq, &rotation_count),
+            int32_t{0});
+  ASSERT_TRUE((flags & NRQ_AUDIT_STATUS_CONFIGURED) != 0);
+  ASSERT_TRUE(records >= 4u);
+
+  // Another path is outside the grant's exact resource binding.
+  void* wrong_reader = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.read", anchor.c_str(), -1, &wrong_reader),
+            int32_t{0});
+  raw = nullptr;
+  ASSERT_EQ(nrq_cap_audit_read(wrong_reader, log.c_str(), &raw, &length),
+            -NRQ_CAP_ERR_WRONG_RESOURCE);
+
+  release_if_handle(wrong_reader);
+  release_if_handle(status_handle);
+  release_if_handle(reader);
+  release_if_handle(env_handle);
+  release_if_handle(configure);
+  nrq_env_remove(name.c_str());
+  nrq_audit_shutdown();
+  nrq_audit_forget_keys();
+}
+
+TEST(CapabilityRuntimeTest, RequiredAuditFailureBlocksProtectedOperations) {
+  TempDir tmp;
+  const std::string log = tmp.file(L"required.log");
+  const std::string key =
+      "102132435465768798a9bacbdcedfe0f102132435465768798a9bacbdcedfe0f";
+  void* configure = nullptr;
+  ASSERT_EQ(nrq_cap_bind("audit.configure", log.c_str(), -1, &configure),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), key.c_str(),
+                                    nullptr, nullptr, 0, 0,
+                                    NRQ_AUDIT_SYNC_DURABLE, 1),
+            int32_t{0});
+  const std::string name = unique_suffix("NRQ_CAP_AUDIT_REQ");
+  nrq_env_set(name.c_str(), "value");
+  void* env_handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("env.exists", name.c_str(), -1, &env_handle),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_env_exists(env_handle, name.c_str()), int32_t{1});
+
+  // Closing the sink in required mode makes subsequent mandatory delivery fail
+  // explicitly; protected operations must not silently proceed.
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_cap_env_exists(env_handle, name.c_str()),
+            -NRQ_CAP_ERR_AUDIT);
+  void* denied = nullptr;
+  ASSERT_EQ(nrq_cap_bind("env.exists", name.c_str(), -1, &denied),
+            -NRQ_CAP_ERR_AUDIT);
+  ASSERT_TRUE(denied == nullptr);
+
+  // Restore a non-required sink directly so later tests in this process see
+  // clean global audit state; normal language code cannot do this directly.
+  const uint8_t key_bytes[32] = {
+      0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
+      0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f,
+      0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
+      0x98, 0xa9, 0xba, 0xcb, 0xdc, 0xed, 0xfe, 0x0f};
+  ASSERT_EQ(nrq_audit_configure(log.c_str(), key_bytes, sizeof(key_bytes),
+                                nullptr, 0, nullptr, 0, 0,
+                                NRQ_AUDIT_SYNC_DURABLE, 0),
+            NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_cap_env_exists(env_handle, name.c_str()), int32_t{1});
+  release_if_handle(env_handle);
+  release_if_handle(configure);
+  nrq_env_remove(name.c_str());
+  nrq_audit_shutdown();
+  nrq_audit_forget_keys();
 }
