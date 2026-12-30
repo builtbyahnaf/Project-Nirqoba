@@ -1070,5 +1070,429 @@ int32_t send_close_frame(Session* s) {
   return send_frame_locked(s, FrameType::Close, nullptr, 0, eff, false);
 }
 
+// ---------------------------------------------------------------------------
+// Session key rotation
+// ---------------------------------------------------------------------------
+
+int32_t derive_rekey_keys(Session* s, const uint8_t client_nonce[16],
+                          const uint8_t server_nonce[16], uint16_t new_epoch,
+                          void** out_c2s, void** out_s2c) {
+  *out_c2s = nullptr;
+  *out_s2c = nullptr;
+  void* old_c2s = nullptr;
+  void* old_s2c = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(s->state_mutex);
+    if (s->terminated) return terminal_error_locked(s);
+    old_c2s = s->c2s_key;
+    old_s2c = s->s2c_key;
+  }
+  if (old_c2s == nullptr || old_s2c == nullptr) return -NRQ_IPC_ERR_CLOSED;
+  uint8_t salt[NRQ_IPC_NONCE_BYTES * 2];
+  std::memcpy(salt, client_nonce, NRQ_IPC_NONCE_BYTES);
+  std::memcpy(salt + NRQ_IPC_NONCE_BYTES, server_nonce, NRQ_IPC_NONCE_BYTES);
+  auto make_info = [&](const char* domain, std::vector<uint8_t>& info) {
+    const size_t dlen = std::strlen(domain);
+    info.resize(dlen + NRQ_IPC_SESSION_ID_BYTES + 2);
+    std::memcpy(info.data(), domain, dlen);
+    std::memcpy(info.data() + dlen, s->session_id,
+                NRQ_IPC_SESSION_ID_BYTES);
+    info[dlen + NRQ_IPC_SESSION_ID_BYTES] =
+        static_cast<uint8_t>((new_epoch >> 8) & 0xff);
+    info[dlen + NRQ_IPC_SESSION_ID_BYTES + 1] =
+        static_cast<uint8_t>(new_epoch & 0xff);
+  };
+  std::vector<uint8_t> info_c2s;
+  std::vector<uint8_t> info_s2c;
+  try {
+    make_info(kRekeyC2sDomain, info_c2s);
+    make_info(kRekeyS2cDomain, info_s2c);
+  } catch (...) {
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  void* new_c2s = nullptr;
+  void* new_s2c = nullptr;
+  int32_t rc = nrq_crypto_key_derive_hkdf(
+      old_c2s, salt, sizeof(salt), info_c2s.data(), info_c2s.size(),
+      NRQ_CRYPTO_KEY_HMAC_SHA256, NRQ_CRYPTO_KEY_FLAG_NONE, -1, &new_c2s);
+  if (rc != NRQ_CRYPTO_OK || new_c2s == nullptr) {
+    destroy_key(new_c2s);
+    return -NRQ_IPC_ERR_CRYPTO;
+  }
+  rc = nrq_crypto_key_derive_hkdf(
+      old_s2c, salt, sizeof(salt), info_s2c.data(), info_s2c.size(),
+      NRQ_CRYPTO_KEY_HMAC_SHA256, NRQ_CRYPTO_KEY_FLAG_NONE, -1, &new_s2c);
+  if (rc != NRQ_CRYPTO_OK || new_s2c == nullptr) {
+    destroy_key(new_c2s);
+    destroy_key(new_s2c);
+    return -NRQ_IPC_ERR_CRYPTO;
+  }
+  *out_c2s = new_c2s;
+  *out_s2c = new_s2c;
+  return 0;
+}
+
+int32_t encode_rekey_nonce(FrameType type, const uint8_t nonce[16],
+                           std::vector<uint8_t>& out) {
+  (void)type;
+  Writer w;
+  w.u16(kProtocolVersion);
+  w.bytes(nonce, 16);
+  out = w.data();
+  return 0;
+}
+int32_t decode_rekey_nonce(const std::vector<uint8_t>& payload,
+                           uint8_t nonce[16]) {
+  if (payload.size() != 18) return -NRQ_IPC_ERR_PROTOCOL;
+  Reader r(payload.data(), payload.size());
+  uint16_t version = 0;
+  if (!r.u16(version) || version != kProtocolVersion ||
+      !r.bytes(nonce, 16) || !r.remaining())
+    return -NRQ_IPC_ERR_PROTOCOL;
+  return 0;
+}
+
+int32_t handle_server_rekey_locked(Session* s, const Frame& f) {
+  // recv_mutex held.
+  uint8_t client_nonce[16];
+  int32_t rc = decode_rekey_nonce(f.payload, client_nonce);
+  if (rc != 0) {
+    fail_rejected_frame(s, "malformed_rekey", rc,
+                        "runtime.ipc_message_rejected");
+    return rc;
+  }
+  uint16_t current = s->epoch.load(std::memory_order_relaxed);
+  if (current == 0xffff) {
+    fail_rejected_frame(s, "rekey_epoch_limit", -NRQ_IPC_ERR_LIMIT,
+                        "runtime.ipc_message_rejected");
+    return -NRQ_IPC_ERR_LIMIT;
+  }
+  uint16_t next = static_cast<uint16_t>(current + 1);
+  uint8_t server_nonce[16];
+  if (nrq_crypto_random_bytes(server_nonce, sizeof(server_nonce)) !=
+      NRQ_CRYPTO_OK) {
+    terminate_session(s, TermKind::Failure, -NRQ_IPC_ERR_CRYPTO,
+                      "runtime.ipc_session_closed", "rekey_entropy_failure",
+                      true);
+    return -NRQ_IPC_ERR_CRYPTO;
+  }
+  void* new_c2s = nullptr;
+  void* new_s2c = nullptr;
+  rc = derive_rekey_keys(s, client_nonce, server_nonce, next, &new_c2s,
+                         &new_s2c);
+  if (rc != 0) {
+    terminate_session(s, TermKind::Failure, rc,
+                      "runtime.ipc_session_closed", "rekey_derive_failed",
+                      true);
+    return rc;
+  }
+  std::vector<uint8_t> ack;
+  if (encode_rekey_nonce(FrameType::RekeyAck, server_nonce, ack) != 0) {
+    destroy_key(new_c2s);
+    destroy_key(new_s2c);
+    return -NRQ_IPC_ERR_STORAGE;
+  }
+  int64_t eff = 0;
+  rc = bounded_timeout(s, 5000, eff);
+  if (rc != 0) {
+    destroy_key(new_c2s);
+    destroy_key(new_s2c);
+    return rc;
+  }
+  void* old_c2s = nullptr;
+  void* old_s2c = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(s->send_mutex);
+    if (s->terminated) {
+      destroy_key(new_c2s);
+      destroy_key(new_s2c);
+      return terminal_error(s);
+    }
+    rc = send_frame_locked(s, FrameType::RekeyAck, ack.data(), ack.size(),
+                           eff, true);
+    if (rc == 0) {
+      std::lock_guard<std::mutex> state_lock(s->state_mutex);
+      old_c2s = s->c2s_key;
+      old_s2c = s->s2c_key;
+      s->c2s_key = new_c2s;
+      s->s2c_key = new_s2c;
+      s->epoch.store(next, std::memory_order_relaxed);
+      s->recv_guard.expected_epoch = next;
+    }
+  }
+  if (rc != 0) {
+    destroy_key(new_c2s);
+    destroy_key(new_s2c);
+    return rc;
+  }
+  destroy_key(old_c2s);
+  destroy_key(old_s2c);
+  (void)emit_ipc_event("runtime.ipc_key_rotated", "success", "rekey_complete",
+                       "ipc.rekey", s->endpoint, session_label(s->label),
+                       static_cast<int64_t>(next));
+  return 0;
+}
+
+// ---------------------------------------------------------------------------
+// Delegation
+// ---------------------------------------------------------------------------
+
+const char* cap_failure_reason(int32_t status) {
+  switch (status) {
+    case -NRQ_CAP_ERR_DENIED:
+      return "capability_denied";
+    case -NRQ_CAP_ERR_REVOKED:
+      return "revoked";
+    case -NRQ_CAP_ERR_EXPIRED:
+      return "expired";
+    case -NRQ_CAP_ERR_INVALID:
+      return "invalid_capability";
+    case -NRQ_CAP_ERR_UNSUPPORTED:
+      return "unsupported";
+    case -NRQ_CAP_ERR_WRONG_OPERATION:
+      return "wrong_operation";
+    case -NRQ_CAP_ERR_WRONG_RESOURCE:
+      return "wrong_resource";
+    case -NRQ_CAP_ERR_RELEASED:
+      return "released";
+    case -NRQ_CAP_ERR_AUDIT:
+      return "audit_failure";
+    default:
+      return "operation_failed";
+  }
+}
+
+void remove_delegation(Session* s, uint64_t id) {
+  void* child = nullptr;
+  {
+    std::lock_guard<std::mutex> lock(s->delegate_mutex);
+    auto it = s->delegations.find(id);
+    if (it != s->delegations.end()) {
+      child = it->second.child;
+      it->second.child = nullptr;
+      s->delegations.erase(it);
+    }
+  }
+  if (child != nullptr) (void)nrq_cap_release(child);
+}
+
+int32_t handle_deleg_frame_locked(Session* s, const Frame& f) {
+  uint64_t delegation_id = 0;
+  std::string path;
+  std::vector<uint8_t> write_body;
+  const bool is_read = f.header.type == FrameType::DelegRead;
+  int32_t rc = is_read
+                   ? decode_deleg_read(f.payload.data(), f.payload.size(),
+                                       delegation_id, path)
+                   : decode_deleg_write(f.payload.data(), f.payload.size(),
+                                        delegation_id, path, write_body);
+  if (rc != 0) {
+    fail_rejected_frame(s, "malformed_delegation_request", rc,
+                        "runtime.ipc_message_rejected");
+    return rc;
+  }
+  void* child = nullptr;
+  std::string op;
+  std::string label = session_label(s->label);
+  bool found = false;
+  {
+    std::lock_guard<std::mutex> lock(s->delegate_mutex);
+    auto it = s->delegations.find(delegation_id);
+    if (it != s->delegations.end()) {
+      found = true;
+      child = it->second.child;
+      op = it->second.operation;
+      label = it->second.label;
+    }
+  }
+  int32_t result_status = 0;
+  std::vector<uint8_t> result_body;
+  const char* deny_reason = nullptr;
+  bool child_inactive = false;
+  if (!found) {
+    result_status = -NRQ_IPC_ERR_DELEGATION;
+    deny_reason = "unknown_delegation";
+  } else if ((is_read && op != "fs.read_text") ||
+             (!is_read && op != "fs.write_text")) {
+    result_status = -NRQ_CAP_ERR_WRONG_OPERATION;
+    deny_reason = "wrong_operation";
+  } else {
+    int32_t child_status = nrq_cap_status(child);
+    if (child_status != 0) {
+      result_status = child_status;
+      deny_reason = cap_failure_reason(child_status);
+      child_inactive = true;
+    } else if (is_read) {
+      void* text = nullptr;
+      int32_t cap_rc = nrq_cap_fs_read_text(child, path.c_str(), &text);
+      if (cap_rc != 0) {
+        result_status = cap_rc;
+        deny_reason = cap_failure_reason(cap_rc);
+        child_inactive = (cap_rc == -NRQ_CAP_ERR_REVOKED ||
+                          cap_rc == -NRQ_CAP_ERR_EXPIRED ||
+                          cap_rc == -NRQ_CAP_ERR_RELEASED);
+      } else {
+        const size_t text_len =
+            text != nullptr ? std::strlen(static_cast<const char*>(text)) : 0;
+        const size_t limit =
+            s->max_payload > 18 ? s->max_payload - 18 : 0;
+        if (text_len > limit) {
+          result_status = -NRQ_IPC_ERR_OVERSIZED;
+          deny_reason = "result_oversized";
+        } else if (text_len != 0) {
+          try {
+            result_body.assign(static_cast<const uint8_t*>(text),
+                               static_cast<const uint8_t*>(text) + text_len);
+          } catch (...) {
+            result_status = -NRQ_IPC_ERR_STORAGE;
+            deny_reason = "allocation_failed";
+          }
+        }
+        if (text != nullptr) nrq_fs_free_bytes(text);
+      }
+    } else {
+      if (!write_body.empty() &&
+          std::memchr(write_body.data(), 0, write_body.size()) != nullptr) {
+        result_status = -NRQ_IPC_ERR_INVALID;
+        deny_reason = "invalid_text";
+      } else {
+        std::string text(write_body.empty()
+                             ? std::string()
+                             : std::string(
+                                   reinterpret_cast<const char*>(
+                                       write_body.data()),
+                                   write_body.size()));
+        int32_t cap_rc =
+            nrq_cap_fs_write_text(child, path.c_str(), text.c_str());
+        if (cap_rc != 0) {
+          result_status = cap_rc;
+          deny_reason = cap_failure_reason(cap_rc);
+          child_inactive = (cap_rc == -NRQ_CAP_ERR_REVOKED ||
+                            cap_rc == -NRQ_CAP_ERR_EXPIRED ||
+                            cap_rc == -NRQ_CAP_ERR_RELEASED);
+        }
+      }
+    }
+  }
+  if (child_inactive) remove_delegation(s, delegation_id);
+  if (result_status == 0) {
+    int32_t emit = emit_ipc_event("runtime.ipc_delegation_used", "success",
+                                  "operation_completed", "ipc.delegate.use",
+                                  path, label);
+    if (audit_blocks(emit)) {
+      result_status = -NRQ_IPC_ERR_AUDIT;
+      result_body.clear();
+    }
+  } else {
+    int32_t emit = emit_ipc_event(
+        "runtime.ipc_delegation_denied", "denied",
+        deny_reason != nullptr ? deny_reason : "operation_failed",
+        "ipc.delegate.use", path, label);
+    if (audit_blocks(emit)) result_status = -NRQ_IPC_ERR_AUDIT;
+  }
+  if (18 + result_body.size() > s->max_payload) {
+    result_status = -NRQ_IPC_ERR_OVERSIZED;
+    result_body.clear();
+  }
+  std::vector<uint8_t> response;
+  rc = encode_deleg_result(delegation_id, result_status,
+                           result_body.empty() ? nullptr : result_body.data(),
+                           result_body.size(), response);
+  if (rc != 0) {
+    result_status = -NRQ_IPC_ERR_OVERSIZED;
+    response.clear();
+    rc = encode_deleg_result(delegation_id, result_status, nullptr, 0,
+                             response);
+    if (rc != 0) return rc;
+  }
+  int64_t eff = 0;
+  rc = bounded_timeout(s, 5000, eff);
+  if (rc != 0) return rc;
+  std::lock_guard<std::mutex> lock(s->send_mutex);
+  if (s->terminated) return terminal_error(s);
+  return send_frame_locked(s, FrameType::DelegResult, response.data(),
+                           response.size(), eff, true);
+}
+
+int32_t delegated_request(Session* s, FrameType type,
+                          const std::vector<uint8_t>& request,
+                          uint64_t delegation_id, bool want_body,
+                          uint8_t** out_data, size_t* out_len,
+                          int64_t timeout_ms) {
+  if (s->is_server) return -NRQ_IPC_ERR_UNSUPPORTED;
+  expire_if_due(s);
+  int32_t te = terminal_error(s);
+  if (te != 0) return te;
+  std::lock_guard<std::mutex> recv_lock(s->recv_mutex);
+  const bool finite = timeout_ms >= 0;
+  Clock::time_point deadline = Clock::now();
+  if (timeout_ms > 0)
+    deadline += std::chrono::milliseconds(timeout_ms);
+  int64_t eff = 0;
+  int32_t rc = bounded_timeout(s, timeout_ms, eff);
+  if (rc != 0) return rc;
+  {
+    std::lock_guard<std::mutex> send_lock(s->send_mutex);
+    if (s->terminated) return terminal_error(s);
+    rc = send_frame_locked(s, type, request.data(), request.size(), eff, true);
+    if (rc != 0) return rc;
+  }
+  int64_t wait_ms = -1;
+  if (finite) {
+    if (timeout_ms == 0) {
+      wait_ms = 0;
+    } else {
+      wait_ms = remaining_deadline_ms(deadline);
+      if (wait_ms <= 0) {
+        terminate_session(s, TermKind::Failure, -NRQ_IPC_ERR_TIMEOUT,
+                          "runtime.ipc_session_closed", "delegated_timeout",
+                          true);
+        return -NRQ_IPC_ERR_TIMEOUT;
+      }
+    }
+  }
+  Frame response;
+  rc = read_verified_frame_locked(s, wait_ms, response);
+  if (rc != 0) {
+    if (rc == -NRQ_IPC_ERR_TIMEOUT) {
+      terminate_session(s, TermKind::Failure, -NRQ_IPC_ERR_TIMEOUT,
+                        "runtime.ipc_session_closed", "delegated_timeout",
+                        true);
+    }
+    return rc;
+  }
+  if (response.header.type == FrameType::Close) {
+    terminate_session(s, TermKind::PeerClosed, -NRQ_IPC_ERR_CLOSED,
+                      "runtime.ipc_session_closed", "peer_closed", true);
+    return -NRQ_IPC_ERR_CLOSED;
+  }
+  if (response.header.type != FrameType::DelegResult) {
+    fail_rejected_frame(s, "unexpected_delegation_response",
+                        -NRQ_IPC_ERR_PROTOCOL,
+                        "runtime.ipc_message_rejected");
+    return -NRQ_IPC_ERR_PROTOCOL;
+  }
+  uint64_t response_id = 0;
+  int32_t result_status = 0;
+  std::vector<uint8_t> body;
+  rc = decode_deleg_result(response.payload.data(), response.payload.size(),
+                           response_id, result_status, body);
+  if (rc != 0 || response_id != delegation_id) {
+    fail_rejected_frame(s, "malformed_delegation_response",
+                        -NRQ_IPC_ERR_PROTOCOL,
+                        "runtime.ipc_message_rejected");
+    return -NRQ_IPC_ERR_PROTOCOL;
+  }
+  if (result_status != 0) return result_status;
+  if (want_body) {
+    uint8_t* buffer = static_cast<uint8_t*>(
+        std::malloc(body.empty() ? 1 : body.size()));
+    if (buffer == nullptr) return -NRQ_IPC_ERR_STORAGE;
+    if (!body.empty()) std::memcpy(buffer, body.data(), body.size());
+    *out_data = buffer;
+    *out_len = body.size();
+  }
+  return 0;
+}
 
 }  // namespace
