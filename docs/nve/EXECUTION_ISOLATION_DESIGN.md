@@ -180,3 +180,33 @@ Output truncation sets `output_truncated` when either stream was cut.
 - Auditing is evidence, not a policy engine. In non-required mode an audit
   failure does not by itself grant or deny the operation beyond the documented
   fail-closed required-mode path.
+
+## 8. S8 secure IPC integration
+
+S8 adds an opt-in local authenticated IPC layer documented in
+`docs/nve/IPC_ARCHITECTURE.md`. Isolation and IPC are independent boundaries:
+S7 constrains the launched process tree, while S8 authenticates a local peer
+and protects message integrity. IPC authentication does not turn an
+unrestricted process into a sandbox, and S7 isolation does not authenticate
+peers by itself.
+
+- An isolated child reaches a parent or another local endpoint only through an
+  explicit `Trust` and, where policy requires it, an S2 authority for
+  `ipc.connect` (endpoint API). No capability or IPC handle is inherited
+  implicitly; S7 handle-list restrictions stay in force.
+- The parent serves IPC sessions in its own process; no background IPC service
+  is added to the isolated child boundary.
+- When the parent terminates, the operating system closes its pipe/socket
+  handles. The isolated child observes closure and fails closed. The parent's
+  listening endpoint is released with the process, and session cleanup
+  releases keys, delegations and wrapper handles.
+- Server session and payload limits (`max_sessions`, session timeout and 64
+  delegations per session) bound IPC resources per endpoint. S8 channels are
+  local-only and do not weaken S7 network policy.
+- S8 audit emits fifteen `runtime.ipc_*` events when configured; required-mode
+  failure fails closed with `-NRQ_IPC_ERR_AUDIT`. The S7 isolation events and
+  their required-mode behavior are unchanged.
+
+Windows x64 `RelWithDebInfo` is the only qualified platform for S8; the Linux
+IPC transport is a source-only mirror and unqualified. See
+`reports/nve-1.276-beta.md` and `docs/nve/IPC_ARCHITECTURE.md`.
