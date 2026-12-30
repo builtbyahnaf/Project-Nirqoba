@@ -356,9 +356,14 @@ int32_t verify_rsa_pss_impl(const uint8_t* spki_der, std::size_t spki_len,
               modulus_be.data(), modulus_be.size());
   LocalFree(csp_blob);
 
+  AlgorithmHandle rsa_alg;
+  if (!nt_ok(BCryptOpenAlgorithmProvider(&rsa_alg.handle, BCRYPT_RSA_ALGORITHM,
+                                         nullptr, 0))) {
+    return NRQ_CRYPTO_ERR_UNSUPPORTED;
+  }
   KeyHandle key;
   if (!nt_ok(BCryptImportKeyPair(
-          BCRYPT_RSA_ALGORITHM, nullptr, BCRYPT_RSAPUBLIC_BLOB, &key.handle,
+          rsa_alg.handle, nullptr, BCRYPT_RSAPUBLIC_BLOB, &key.handle,
           bcrypt_blob.data(), static_cast<ULONG>(bcrypt_blob.size()), 0))) {
     return NRQ_CRYPTO_ERR_INVALID;
   }
