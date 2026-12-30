@@ -315,9 +315,8 @@ DiagnosticRenderOptions render_options_for(const PipelineOptions& options) {
 // Writes the dependency list for every module file the resolver read. Paths are
 // made absolute and lexically normalized (no symlink resolution, so the output
 // does not depend on filesystem identity) and sorted for deterministic output.
-bool write_dep_info(const PipelineOptions& options,
-                    const vector<unique_ptr<ModuleUnit>>& units,
-                    DiagnosticEngine& diagnostics) {
+vector<string> collect_module_paths(
+    const vector<unique_ptr<ModuleUnit>>& units) {
   vector<string> paths;
   paths.reserve(units.size());
   for (const auto& unit : units) {
@@ -331,6 +330,13 @@ bool write_dep_info(const PipelineOptions& options,
   }
   sort(paths.begin(), paths.end());
   paths.erase(unique(paths.begin(), paths.end()), paths.end());
+  return paths;
+}
+
+bool write_dep_info(const PipelineOptions& options,
+                    const vector<unique_ptr<ModuleUnit>>& units,
+                    DiagnosticEngine& diagnostics) {
+  const vector<string> paths = collect_module_paths(units);
 
   ofstream out(options.dep_info_path, ios::binary | ios::trunc);
   if (!out.is_open() || !out.good()) {
@@ -500,6 +506,13 @@ int run_pipeline(const PipelineOptions& options,
     }
     target_platform.cfg_symbols.insert(symbol);
   }
+  if (options.capture != nullptr) {
+    options.capture->target_triple = target_config.triple;
+    options.capture->capabilities.assign(target_platform.capabilities.begin(),
+                                         target_platform.capabilities.end());
+    options.capture->cfg_symbols.assign(target_platform.cfg_symbols.begin(),
+                                        target_platform.cfg_symbols.end());
+  }
   if (!target_platform.link_supported && options.emit == EmitKind::Exe) {
     diagnostics.error(
         diag::kCrossTargetLinkUnsupported, SourceLocation{},
@@ -635,6 +648,10 @@ int run_pipeline(const PipelineOptions& options,
   for (const ModuleMapping& mapping : options.module_mappings)
     resolver.add_module_mapping(mapping.name, mapping.path);
   vector<unique_ptr<ModuleUnit>> units = resolver.resolve(root_paths);
+
+  if (options.capture != nullptr) {
+    options.capture->source_files = collect_module_paths(units);
+  }
 
   vector<const SourceFile*> sources;
   sources.reserve(units.size());
@@ -948,12 +965,17 @@ int run_pipeline(const PipelineOptions& options,
   if (!emit_object_file(*llvm_module, obj_file, *target_machine, diagnostics)) {
     return fail_with(diagnostics, sources, options);
   }
+  if (options.capture != nullptr) options.capture->object_path = obj_file;
 
   // Step 9: link against the Nirqoba runtime.
   LinkerEnvironment linker_env = load_linker_environment(options.toolchain_json, diagnostics);
   if (!linker_env.is_valid) {
     render_diagnostics(diagnostics, sources, render_options_for(options));
     return 4;  // Exit code 4: environment/toolchain error
+  }
+  if (options.capture != nullptr) {
+    options.capture->linker_path = linker_env.linker_path;
+    options.capture->linker_lib_dirs = linker_env.lib_dirs;
   }
 
   const string runtime_lib_name =
@@ -966,6 +988,9 @@ int run_pipeline(const PipelineOptions& options,
             runtime_library_target(options.runtime_configuration) +
             " target first");
     return fail_with(diagnostics, sources, options);
+  }
+  if (options.capture != nullptr) {
+    options.capture->runtime_library = runtime_lib;
   }
 
 #ifdef _WIN32

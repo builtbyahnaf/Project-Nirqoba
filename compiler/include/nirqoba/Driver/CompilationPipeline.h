@@ -40,6 +40,25 @@ struct ModuleMapping {
   std::string path;
 };
 
+// Filled by run_pipeline when PipelineOptions::capture is set, so the driver
+// records provenance from the actual resolved inputs instead of guessing a
+// second time what the pipeline read and invoked.
+struct PipelineBuildCapture {
+  // Normalized, absolute, sorted and unique source paths the resolver read.
+  std::vector<std::string> source_files;
+  // Resolved target triple and the effective compile-time capability/cfg sets.
+  std::string target_triple;
+  std::vector<std::string> capabilities;
+  std::vector<std::string> cfg_symbols;
+  // Object written for the link step (Exe output), empty otherwise.
+  std::string object_path;
+  // Resolved linker executable and its library directories.
+  std::string linker_path;
+  std::vector<std::string> linker_lib_dirs;
+  // Runtime archive linked into the executable.
+  std::string runtime_library;
+};
+
 struct PipelineOptions {
   // Root source files named on the command line. Additional modules are found
   // through `import` declarations rather than being listed here.
@@ -108,6 +127,9 @@ struct PipelineOptions {
   // lowering emits, which ABI symbol the module requires and which library the
   // link names, so the three cannot disagree.
   RuntimeConfiguration runtime_configuration = RuntimeConfiguration::Production;
+  // Optional build-input capture for supply-chain provenance. When null the
+  // pipeline behaves exactly as before.
+  PipelineBuildCapture* capture = nullptr;
 };
 
 // Runs the compilation pipeline as directed by `options`. Returns 0 on
