@@ -42,6 +42,33 @@ constexpr int kMaxArchiveScan = 4096;
 
 std::string zeros64() { return std::string(64, '0'); }
 
+// Best-effort zeroization for transient and retired key material. The
+// compiler may not optimize away volatile stores; a process fence orders them
+// before the storage is released. This is not a claim about copies made
+// outside the runtime (for example caller-side key buffers or crash dumps).
+void secure_zero(void* pointer, std::size_t bytes) {
+  if (pointer == nullptr || bytes == 0) return;
+  volatile uint8_t* out = static_cast<volatile uint8_t*>(pointer);
+  for (std::size_t i = 0; i < bytes; ++i) out[i] = 0;
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+void secure_zero_bytes(std::vector<uint8_t>& bytes) {
+  if (!bytes.empty()) secure_zero(bytes.data(), bytes.size());
+  bytes.clear();
+}
+
+void secure_zero_string(std::string& text) {
+  if (!text.empty()) secure_zero(text.data(), text.size());
+  text.clear();
+}
+
+void secure_zero_key_map(
+    std::unordered_map<std::string, std::vector<uint8_t>>& keys) {
+  for (auto& entry : keys) secure_zero_bytes(entry.second);
+  keys.clear();
+}
+
 std::string hex_encode(const uint8_t* data, std::size_t len) {
   static const char* digits = "0123456789abcdef";
   std::string out;
@@ -337,6 +364,10 @@ int32_t append_pending_locked(AuditState& st, const PendingEvent& pending,
       record_failure_locked(st, NRQ_AUDIT_ERR_BACKPRESSURE, trusted);
       return NRQ_AUDIT_ERR_BACKPRESSURE;
     }
+  }
+  if (st.active_record_key.empty() || st.active_record_key_id.empty()) {
+    record_failure_locked(st, NRQ_AUDIT_ERR_KEY, trusted);
+    return NRQ_AUDIT_ERR_KEY;
   }
   Event event;
   const int32_t build_status = build_event_locked(st, pending, event);
@@ -1030,7 +1061,18 @@ int32_t configure_locked(AuditState& st, const char* log_path,
   if (!copy_key(record_key, record_len, record_key_copy)) {
     return NRQ_AUDIT_ERR_INVALID;
   }
+  struct TransientKeyWipe {
+    std::vector<uint8_t>& record;
+    std::vector<uint8_t>& anchor;
+    bool released = false;
+    ~TransientKeyWipe() {
+      if (released) return;
+      secure_zero_bytes(record);
+      secure_zero_bytes(anchor);
+    }
+  };
   std::vector<uint8_t> anchor_key_copy;
+  TransientKeyWipe transient_wipe{record_key_copy, anchor_key_copy};
   const bool has_anchor = anchor_path != nullptr && anchor_path[0] != '\0';
   if (has_anchor) {
     if (!copy_key(anchor_key, anchor_len, anchor_key_copy)) {
@@ -1075,6 +1117,7 @@ int32_t configure_locked(AuditState& st, const char* log_path,
   st.anchor_keys = std::move(previous_anchor_keys);
   if (has_anchor) {
     st.active_anchor_key = anchor_key_copy;
+    secure_zero_bytes(anchor_key_copy);
     st.active_anchor_key_id = anchor_key_id(st.active_anchor_key.data(),
                                             st.active_anchor_key.size());
     if (st.active_anchor_key_id.empty()) return NRQ_AUDIT_ERR_KEY;
@@ -1082,6 +1125,9 @@ int32_t configure_locked(AuditState& st, const char* log_path,
       st.anchor_keys[st.active_anchor_key_id] = st.active_anchor_key;
     }
   }
+  transient_wipe.released = true;
+  secure_zero_bytes(record_key_copy);
+  secure_zero_bytes(anchor_key_copy);
   st.writer = nullptr;
   st.seq = 0;
   st.last_mac = zeros64();
@@ -1420,6 +1466,7 @@ int32_t emit_audit_lifecycle(const char* event, const char* outcome,
 
 void shutdown() {
   (void)nrq_audit_shutdown();
+  (void)nrq_audit_forget_keys();
 }
 
 bool delivery_required_failure(int32_t emit_status) {
@@ -1723,6 +1770,22 @@ int32_t nrq_audit_rotate_log(void) {
   std::lock_guard<std::mutex> lock(st.mutex);
   if (!st.configured) return NRQ_AUDIT_ERR_NOT_CONFIGURED;
   return rotate_locked(st, true, true);
+}
+
+int32_t nrq_audit_forget_keys(void) {
+  using namespace nirq::audit;
+  AuditState& st = state();
+  std::lock_guard<std::mutex> lock(st.mutex);
+  secure_zero_bytes(st.active_record_key);
+  secure_zero_bytes(st.active_anchor_key);
+  secure_zero_string(st.active_record_key_id);
+  secure_zero_string(st.active_anchor_key_id);
+  secure_zero_string(st.last_key_id);
+  secure_zero_key_map(st.record_keys);
+  secure_zero_key_map(st.anchor_keys);
+  secure_zero_key_map(st.pending_record_keys);
+  secure_zero_key_map(st.pending_anchor_keys);
+  return kNoError;
 }
 
 int32_t nrq_audit_status_scalars(uint32_t* flags, uint64_t* records,

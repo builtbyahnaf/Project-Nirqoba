@@ -205,6 +205,14 @@ int32_t nrq_audit_checkpoint_info(NrqAuditCheckpointInfo* out);
 // New records continue the same global sequence and MAC chain.
 int32_t nrq_audit_rotate_log(void);
 
+// Best-effort zeroizes and discards every record and anchor key held by the
+// audit runtime (active keys, historical verification rings and pending keys).
+// Configuration and the output path remain, but later emits fail with
+// NRQ_AUDIT_ERR_KEY and verification reports unknown_key until keys are
+// re-registered or the sink is reconfigured. Intended for deterministic
+// process teardown; it does not erase copies held by callers or the OS.
+int32_t nrq_audit_forget_keys(void);
+
 // Scalar status summary for language bindings that do not mirror C structs.
 // All out pointers are optional. Returns NRQ_AUDIT_OK or NRQ_AUDIT_ERR_INVALID.
 int32_t nrq_audit_status_scalars(uint32_t* flags, uint64_t* records,
