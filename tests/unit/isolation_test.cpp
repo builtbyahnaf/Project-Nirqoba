@@ -292,6 +292,45 @@ TEST(IsolationTest, WallTimeoutTerminatesIsolatedTree) {
 #endif
 }
 
+
+TEST(IsolationTest, ProcessLimitPreventsChildSpawn) {
+#if defined(_WIN32)
+  const char* script =
+      "cmd /d /c exit 0 && echo CHILD_OK || echo CHILD_FAIL";
+
+  void* limited = nullptr;
+  ASSERT_EQ(create_policy(&limited), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_set_limits(limited, 0, 0, 0, 1, 4096),
+            int32_t{0});
+  void* command = create_shell(script);
+  set_captured_stdio(command);
+  void* process = spawn_isolated_or_fail(command, limited);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  const std::string limited_out = read_process_text(process, false);
+  ASSERT_TRUE(limited_out.find("CHILD_FAIL") != std::string::npos);
+  ASSERT_TRUE(limited_out.find("CHILD_OK") == std::string::npos);
+  const NrqIsolationBoundaryInfo limited_info = query_info(process);
+  ASSERT_EQ(limited_info.max_processes, static_cast<uint32_t>(1));
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(limited);
+
+  void* allowed = nullptr;
+  ASSERT_EQ(create_policy(&allowed), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_set_limits(allowed, 0, 0, 0, 3, 4096),
+            int32_t{0});
+  command = create_shell(script);
+  set_captured_stdio(command);
+  process = spawn_isolated_or_fail(command, allowed);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  const std::string allowed_out = read_process_text(process, false);
+  ASSERT_TRUE(allowed_out.find("CHILD_OK") != std::string::npos);
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(allowed);
+#endif
+}
+
 TEST(IsolationTest, NetworkDenyFailsClosedBeforeLaunch) {
 #if defined(_WIN32)
   void* policy = nullptr;
