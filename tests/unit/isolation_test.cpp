@@ -610,6 +610,50 @@ TEST(IsolationTest, PolicyIsCopiedAtSpawnAndTreeTerminationIsReported) {
 #endif
 }
 
+
+TEST(IsolationTest, IsolatedChildDoesNotInheritUnrelatedParentHandles) {
+#if defined(_WIN32)
+  const std::filesystem::path root = unique_temp_dir("handles");
+  const std::filesystem::path secret = root / "parent_handle.txt";
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(SECURITY_ATTRIBUTES);
+  sa.bInheritHandle = TRUE;
+  HANDLE file = CreateFileW(
+      secret.wstring().c_str(), GENERIC_READ | GENERIC_WRITE, 0, &sa,
+      CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  ASSERT_NE(file, INVALID_HANDLE_VALUE);
+
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  void* command = create_shell("for /L %i in (1,0,2) do @rem");
+  set_captured_stdio(command);
+  void* process = spawn_isolated_or_fail(command, policy);
+  ASSERT_EQ(CloseHandle(file), TRUE);
+
+  int32_t running = 0;
+  int64_t exit_code = 0;
+  int32_t abnormal = 0;
+  ASSERT_EQ(nrq_process_status(process, &running, &exit_code, &abnormal),
+            int32_t{0});
+  ASSERT_EQ(running, int32_t{1});
+
+  // The parent handle was explicitly inheritable and opened without sharing.
+  // If the isolated child inherited it, deletion would fail with a sharing
+  // violation while the child is still alive.
+  ASSERT_EQ(DeleteFileW(secret.wstring().c_str()), TRUE);
+
+  int32_t requested = 0;
+  ASSERT_EQ(nrq_process_terminate_tree(process, &requested), int32_t{0});
+  ASSERT_EQ(requested, int32_t{1});
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+#endif
+}
+
 TEST(IsolationTest, NetworkDenyFailsClosedBeforeLaunch) {
 #if defined(_WIN32)
   void* policy = nullptr;
