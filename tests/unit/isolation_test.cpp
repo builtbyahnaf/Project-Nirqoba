@@ -691,6 +691,57 @@ TEST(IsolationTest, OutputCapAppliesIndependentlyPerStream) {
 #endif
 }
 
+
+TEST(IsolationTest, FailedIsolatedLaunchLeavesNoChildAndPreservesPolicy) {
+#if defined(_WIN32)
+  const std::filesystem::path root = unique_temp_dir("failed");
+  const std::filesystem::path missing = root / "does_not_exist.exe";
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_set_limits(policy, 1000, 0, 0, 1, 1024),
+            int32_t{0});
+  void* command = nullptr;
+  ASSERT_EQ(create_command(missing.string().c_str(), &command), int32_t{0});
+  set_captured_stdio(command);
+  void* process = reinterpret_cast<void*>(1);
+  const int32_t status =
+      nrq_process_spawn_isolated(command, policy, &process);
+  ASSERT_TRUE(status > int32_t{0});
+  ASSERT_EQ(process, static_cast<void*>(nullptr));
+  ASSERT_EQ(nrq_isolation_policy_validate(policy), int32_t{0});
+  nrq_process_command_free(command);
+
+  // The same policy still launches valid commands with the same limits.
+  command = create_shell("exit 0");
+  set_captured_stdio(command);
+  process = spawn_isolated_or_fail(command, policy);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  const NrqIsolationBoundaryInfo info = query_info(process);
+  ASSERT_EQ(info.wall_timeout_ms, static_cast<uint64_t>(1000));
+  ASSERT_EQ(info.max_output_bytes, static_cast<uint64_t>(1024));
+  ASSERT_EQ(info.termination_reason, NRQ_ISO_REASON_EXITED);
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+
+  // A failed isolated spawn does not disturb ordinary process launch.
+  command = create_shell("echo ORDINARY");
+  set_captured_stdio(command);
+  process = nullptr;
+  ASSERT_EQ(nrq_process_spawn(command, &process), int32_t{0});
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  ASSERT_TRUE(read_process_text(process, false).find("ORDINARY") !=
+              std::string::npos);
+  NrqIsolationBoundaryInfo ordinary{};
+  ASSERT_EQ(nrq_isolation_process_info(process, &ordinary),
+            -NRQ_ISO_ERR_INVALID);
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+  std::error_code ec;
+  std::filesystem::remove_all(root, ec);
+#endif
+}
+
 TEST(IsolationTest, NetworkDenyFailsClosedBeforeLaunch) {
 #if defined(_WIN32)
   void* policy = nullptr;
