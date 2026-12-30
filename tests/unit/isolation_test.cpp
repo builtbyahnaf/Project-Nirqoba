@@ -501,6 +501,63 @@ TEST(IsolationTest, LaunchRootsConstrainProgramWorkingDirectoryAndOutput) {
 #endif
 }
 
+
+TEST(IsolationTest, LaunchRootsRejectReparsePointComponents) {
+#if defined(_WIN32)
+  const std::filesystem::path root = unique_temp_dir("reparse");
+  const std::filesystem::path real_dir = root / "real";
+  const std::filesystem::path link_dir = root / "link";
+  std::error_code ec;
+  std::filesystem::create_directories(real_dir, ec);
+  ASSERT_FALSE(static_cast<bool>(ec));
+  const std::filesystem::path child = real_dir / "child.exe";
+  std::filesystem::copy_file(std::filesystem::path(utf8_to_wide(shell_path())),
+                             child,
+                             std::filesystem::copy_options::overwrite_existing,
+                             ec);
+  ASSERT_FALSE(static_cast<bool>(ec));
+  const std::string junction_cmd =
+      "cmd /d /c mklink /J \"" + link_dir.string() + "\" \"" +
+      real_dir.string() + "\" >nul";
+  ASSERT_EQ(std::system(junction_cmd.c_str()), 0);
+
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, link_dir.string().c_str(), NRQ_ISO_FS_READ),
+            int32_t{0});
+  void* command = nullptr;
+  ASSERT_EQ(create_command((link_dir / "child.exe").string().c_str(), &command),
+            int32_t{0});
+  add_arg(command, "/d");
+  add_arg(command, "/c");
+  add_arg(command, "exit 0");
+  set_captured_stdio(command);
+  void* process = nullptr;
+  ASSERT_EQ(nrq_process_spawn_isolated(command, policy, &process),
+            -NRQ_ISO_ERR_DENIED);
+  ASSERT_EQ(process, static_cast<void*>(nullptr));
+  nrq_process_command_free(command);
+
+  ASSERT_EQ(nrq_isolation_policy_clear_fs_roots(policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, real_dir.string().c_str(), NRQ_ISO_FS_READ),
+            int32_t{0});
+  command = nullptr;
+  ASSERT_EQ(create_command(child.string().c_str(), &command), int32_t{0});
+  add_arg(command, "/d");
+  add_arg(command, "/c");
+  add_arg(command, "exit 0");
+  set_captured_stdio(command);
+  process = spawn_isolated_or_fail(command, policy);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(policy);
+  std::filesystem::remove_all(root, ec);
+#endif
+}
+
 TEST(IsolationTest, NetworkDenyFailsClosedBeforeLaunch) {
 #if defined(_WIN32)
   void* policy = nullptr;
