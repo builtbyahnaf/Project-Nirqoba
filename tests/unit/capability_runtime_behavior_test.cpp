@@ -569,6 +569,28 @@ TEST(CapabilityRuntimeTest,
   nrq_isolation_policy_free(policy);
 }
 
+
+TEST(CapabilityRuntimeTest,
+     ProcessRunIsolatedWrongResourceFailsBeforeLaunch) {
+  const std::string bound = "C:\\Windows\\System32\\whoami.exe";
+  const std::string requested = "C:\\Windows\\System32\\cmd.exe";
+  void* policy = create_default_isolation_policy();
+  void* handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run.isolated", bound.c_str(), -1, &handle),
+            int32_t{0});
+  int32_t exit_code = 7;
+  void* out = reinterpret_cast<void*>(1);
+  void* err = reinterpret_cast<void*>(1);
+  ASSERT_EQ(nrq_cap_process_run_isolated(handle, requested.c_str(), policy,
+                                         &exit_code, &out, &err),
+            -NRQ_CAP_ERR_WRONG_RESOURCE);
+  ASSERT_EQ(exit_code, int32_t{0});
+  ASSERT_EQ(out, nullptr);
+  ASSERT_EQ(err, nullptr);
+  release_if_handle(handle);
+  nrq_isolation_policy_free(policy);
+}
+
 TEST(CapabilityRuntimeTest,
      ProcessRunIsolatedRevocationTerminatesRunningChild) {
   const std::string program = sleeper_program();
