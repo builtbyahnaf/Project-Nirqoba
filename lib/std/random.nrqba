@@ -1,12 +1,24 @@
 module random;
 
+import crypto;
 import list;
+import result;
 
 // Fast, local-state Xoshiro256** PRNG (seeded via SplitMix64) and deterministic
 // 64-bit non-cryptographic hashing (SplitMix64, FNV-1a 64-bit).
 //
-// Zero external C library dependencies; `from_entropy()` mixes OS wall-clock,
-// monotonic QPC, and CPU cycle timestamps from the base runtime.
+// This module is NOT a cryptographic random source. Xoshiro256** is fast and
+// reproducible for simulations, sampling, media and test fixtures; it is not
+// designed to resist prediction, state recovery or entropy compromise.
+// `from_entropy()` mixes wall-clock, monotonic QPC and CPU cycle timestamps
+// from the base runtime, which is also NOT a secure entropy source.
+//
+// Never generate keys, nonces, IVs, salts, tokens or other security-sensitive
+// values with `Rng`, `splitmix64`, `fnv1a_64`, or any timestamp-derived seed.
+// Use `secure_bytes`, `secure_nonce`, `secure_u64` or the provider-backed
+// functions in the `crypto` module instead. Those APIs call the OS/provider
+// CSPRNG and fail explicitly when it is unavailable; they never fall back to
+// this PRNG, clocks, counters or cycles.
 
 extern "C" __cdecl int64 function nrq_time_now_ms();
 extern "C" __cdecl int64 function nrq_time_now_us();
@@ -78,7 +90,10 @@ public class Rng {
         return Rng { s0: a, s1: b, s2: c, s3: d };
     }
 
-    // Creates a PRNG seeded from OS wall-clock, monotonic QPC, and CPU cycle entropy.
+    // Creates a NON-CRYPTOGRAPHIC PRNG seeded from wall-clock, monotonic QPC and
+    // CPU cycle timestamps. The seed is predictable and must never protect
+    // keys, tokens, nonces or other security-sensitive values. Use
+    // `secure_bytes` (or `crypto.random_bytes`) for cryptographic randomness.
     public static function from_entropy() -> Rng {
         let uint64 t_ms = nrq_time_now_ms() as uint64;
         let uint64 t_ns = nrq_time_now_ns() as uint64;
@@ -191,7 +206,32 @@ public class Rng {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Cryptographically secure randomness.
+//
+// These functions forward to the runtime's compile-time CSPRNG provider
+// (Windows CNG BCryptGenRandom or Linux OpenSSL RAND_bytes). They never use
+// `Rng` state, clocks, counters or cycle estimates, and they do not silently
+// fall back if the provider fails: the error is returned to the caller.
+// ---------------------------------------------------------------------------
+
+// Fills and returns `length` CSPRNG bytes. Length must be 0..1048576.
+public result.Result<list.List<uint8>, crypto.CryptoError> function secure_bytes(int length) {
+    return crypto.random_bytes(length);
+}
+
+// Returns `length` CSPRNG nonce/IV bytes. Length must be 8..64.
+public result.Result<list.List<uint8>, crypto.CryptoError> function secure_nonce(int length) {
+    return crypto.random_nonce(length);
+}
+
+// Returns one CSPRNG-backed unsigned 64-bit word.
+public result.Result<uint64, crypto.CryptoError> function secure_u64() {
+    return crypto.random_u64();
+}
+
 // Generic in-place Fisher-Yates shuffle over any `List<T>`.
+// This uses the non-cryptographic `Rng` state and is not a secure shuffle.
 public void function shuffle<T>(
     borrow mut ptr Rng rng,
     borrow mut ptr list.List<T> items
