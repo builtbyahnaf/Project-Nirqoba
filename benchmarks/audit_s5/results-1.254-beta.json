@@ -1,0 +1,12 @@
+{
+  "milestone": "1.254-beta",
+  "platform": "Windows x64 RelWithDebInfo",
+  "unconfigured_trusted_emit": {"events": 100000, "median_ms": 66.306, "ns_per_event": 663.1, "failures": 500000, "dropped_mandatory": 500000},
+  "generation_sync_none": {"events": 2000, "median_ms": 18.608, "ns_per_event": 9304.1, "events_per_second": 107478.9},
+  "persistence_sync_durable": {"events": 200, "median_ms": 108.313, "ns_per_event": 541566.0, "events_per_second": 1846.5},
+  "verification": {"records": 5001, "median_ms": 99.235, "ns_per_record": 19843.0, "records_per_second": 50395.5},
+  "storage_growth": {"records_emitted": 1000, "chain_records": 1001, "bytes_total": 3474515, "bytes_before_records": 619, "bytes_per_record": 609.9},
+  "concurrency": {"threads": 4, "events": 2000, "median_ms": 30.481, "events_per_second": 65615.3},
+  "checkpoint": {"samples": 10, "median_ms": 0.940},
+  "export_and_verify_checkpoint": {"samples": 10, "median_ms": 6.823}
+}
