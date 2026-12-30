@@ -607,6 +607,35 @@ TEST(CapabilityRuntimeTest, ProcessRunIsolatedExpiryTerminatesRunningChild) {
   nrq_isolation_policy_free(policy);
 }
 
+
+TEST(CapabilityRuntimeTest, ProcessRunIsolatedReleaseTerminatesRunningChild) {
+  const std::string program = sleeper_program();
+  ASSERT_FALSE(program.empty());
+  void* policy = create_default_isolation_policy();
+  void* handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run.isolated", program.c_str(), -1, &handle),
+            int32_t{0});
+  int32_t exit_code = 0;
+  void* out = nullptr;
+  void* err = nullptr;
+  int32_t result = 0;
+  const auto start = std::chrono::steady_clock::now();
+  std::thread runner([&] {
+    result = nrq_cap_process_run_isolated(handle, program.c_str(), policy,
+                                          &exit_code, &out, &err);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  ASSERT_EQ(nrq_cap_release(handle), int32_t{0});
+  runner.join();
+  const auto elapsed = std::chrono::steady_clock::now() - start;
+  ASSERT_EQ(result, -NRQ_CAP_ERR_RELEASED);
+  ASSERT_TRUE(elapsed < std::chrono::seconds(8));
+  ASSERT_EQ(out, nullptr);
+  ASSERT_EQ(err, nullptr);
+  handle = nullptr;
+  nrq_isolation_policy_free(policy);
+}
+
 TEST(CapabilityRuntimeTest, RepositoryLeaseExpiryIsEnforced) {
   const std::string name = unique_suffix("NRQ_CAP_TTL");
   nrq_env_set(name.c_str(), "value");
