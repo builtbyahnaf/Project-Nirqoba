@@ -12,6 +12,30 @@ recorded below is made under that authority.
 
 ---
 
+## Version 1.247-beta
+
+### Summary of Changes (since `1.242-beta`)
+
+Release label `1.242-beta` -> `1.247-beta`. This milestone completes **NVE Phase S4: Cryptography and Secure Communication**. The cryptography runtime adds one compile-time-selected provider behind `runtime/include/nirqoba/runtime/crypto.h`: Windows CNG/BCrypt with Crypt32 for certificate and RSA public-key handling (`windows-cng`, qualified) and an OpenSSL source mirror (`openssl`, unqualified). Capability discovery, explicit error semantics and fail-closed provider selection have no runtime fallback or silent downgrade. The standard library adds provider-backed CSPRNG APIs (`random_bytes`, `random_nonce`, `new_aead_nonce`, `random_u64`), explicit separation from the non-cryptographic Xoshiro256** `random.Rng`, one-shot HMAC-SHA256/512, RFC 5869 HKDF-SHA256 (1..8160 bytes), AES-256-GCM with 12-byte nonce and 16-byte tag, constant-time equality, certificate-chain/hostname verification, RSA-PSS/SHA-256 verification (salt 32, RSA >= 2048 bits) and a provider-backed `crypto.Key` lifecycle (generate/import/export/non-exportable/HKDF derive/TTL expiry/rotate/revoke/destroy/status/fingerprint/key-bound HMAC+AEAD/Drop). S3 secure memory is bridged with `secret.copy_bytes`, and NVE treats CSPRNG output and key creation as secret sources while preserving secret origin through crypto transforms (`NRQ4110`/`NRQ3060`). The existing TLS client is preserved with a TLS 1.2..TLS 1.3 policy, strong-suite selection, mandatory chain and hostname verification, downgrade and invalid-certificate rejection, policy metadata and runtime capability mediation (`tls.connect` -> `net.connect`, `nrq_cap_tls_connect`, `TlsStream.connect_runtime`, `TlsError.AuthorityDenied`). `CryptoRuntimeTest` is 21/21; new integration fixtures cover KATs, boundaries, key lifecycle, secure-memory bridge, certificate/signature failures, NVE secret flow, TLS policy and runtime-mediated TLS. Optimized `-O2` and `-O2 --ipo=aggressive` IR and machine object relocations retain key destruction and secure allocate/zero/release call order. Benchmarks and results are in `benchmarks/crypto/` and qualification details are in `reports/nve-1.247-beta.md`. Windows x86_64 `RelWithDebInfo` is qualified; Linux OpenSSL source is mirrored but unqualified; Debug remains unsupported by design. Numeric version remains `0.431.0`. No threat-related document was created, copied, staged or committed in this repository.
+
+### Changes in the release
+
+- **Runtime (`runtime/include/nirqoba/runtime/crypto.h`, `runtime/src/crypto_runtime.cpp`, `runtime/src/crypto_windows.cpp`, `runtime/src/crypto_linux.cpp`, `runtime/src/capability_runtime.cpp`, `runtime/src/socket_windows.cpp`, `runtime/src/tls_openssl.cpp`):** provider interface, capability discovery, SHA-256/512, CSPRNG, HMAC, HKDF, AES-256-GCM, constant-time equality, opaque key register with TTL/exportability/non-exportable keys/rotation/revocation/destruction/in-flight waiting, certificate and RSA-PSS verification, TLS policy metadata, Schannel strong-crypto policy and OpenSSL minimum/maximum protocol, cipher and renegotiation policy, plus runtime-mediated TLS connect authority.
+- **Standard library (`lib/std/crypto.nrqba`, `lib/std/random.nrqba`, `lib/std/secret.nrqba`, `lib/std/tls.nrqba`, `lib/std/http.nrqba`):** new `crypto` APIs and `Key` class, documented CSPRNG wrappers separate from ordinary PRNGs, `secret.copy_bytes` secure-memory bridge, TLS policy query functions, `TlsStream.connect_runtime` and `TlsError.AuthorityDenied` mapped through `http`.
+- **Compiler/NVE (`compiler/lib/NVE/Provenance.cpp`):** runtime operation `tls.connect` mapped to `net.connect` with runtime-mediated call catalog entry, plus crypto secret sources and transforms so CSPRNG output, key handles and key-derived values remain secret-classified until an explicit `secret.declassify` boundary.
+- **Tests (`tests/unit/crypto_runtime_test.cpp`, `tests/integration/{positive,negative}/...`):** official vectors and edge cases, certificate/signature negative fixtures, key lifecycle/concurrency tests, bounds/malformed-input cases, secret-flow advisory/enforce fixtures, TLS policy and runtime-mediated TLS authority/verification fixtures.
+- **Benchmarks and reports (`benchmarks/crypto/...`, `reports/nve-1.247-beta.md`):** reproducible crypto/TLS benchmark and IR/machine retention checker with recorded Windows x64 results.
+- **Documentation and version (`docs/stdlib/{crypto,tls}.md`, `docs/nve/{IMPLEMENTATION_STATUS,SECRET_HANDLING_DESIGN,RUNTIME_CAPABILITY_API,CAPABILITY_SECURITY_DESIGN,VERIFICATION_MATRIX}.md`, `docs/releases/VERSION_LOG_v2.md`, `CMakeLists.txt`):** S4 user and design documentation, implementation status, verification matrix rows, release label `1.247-beta`.
+
+### Limits and non-claims
+
+- Implementation is qualified on Windows x86_64 (`RelWithDebInfo`) only; Linux OpenSSL source mirrors the provider/TLS policy but is not compiled/qualified in this milestone; Debug is unsupported by design.
+- Zeroization is best-effort and cannot erase copies in registers, stack spills, compiler temporaries, caller lists, provider-internal copies, external backups or hardware. Non-exportable keys remain inside the provider boundary for runtime use; no hardware-backed key guarantee is claimed beyond provider capabilities.
+- No constant-time execution guarantee for surrounding Nirqoba code, no password-hashing API, no application-level secure-channel protocol beyond existing TLS, no automatic memory encryption, and no separate CRL/OCSP revocation configuration guarantee. A valid signature proves integrity and key possession, not that signed content is safe.
+- Benchmark numbers are single-host measurements for the milestone, not portable performance guarantees.
+
+---
+
 ## Version 1.242-beta
 
 ### Summary of Changes (since `1.234-beta`)
