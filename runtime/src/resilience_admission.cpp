@@ -88,11 +88,17 @@ int32_t nrq_admission_acquire(void* raw_admission, int64_t timeout_ms,
   if (raw_admission == nullptr || timeout_ms < 0) {
     return -NRQ_RESILIENCE_ERR_INVALID;
   }
+  auto* admission = static_cast<Admission*>(raw_admission);
   if (token_cancelled(cancel_token)) {
+    {
+      std::lock_guard<std::mutex> lock(admission->mutex);
+      if (admission->closing) return -NRQ_RESILIENCE_ERR_STATE;
+      ++admission->rejected_cancelled;
+      admission->last_error = -NRQ_RESILIENCE_ERR_CANCELLED;
+    }
     return emit_rejection("cancelled", "denied",
                           -NRQ_RESILIENCE_ERR_CANCELLED);
   }
-  auto* admission = static_cast<Admission*>(raw_admission);
   const Clock::time_point deadline = bounded_deadline(timeout_ms);
   std::unique_lock<std::mutex> lock(admission->mutex);
   if (admission->closing) return -NRQ_RESILIENCE_ERR_STATE;
