@@ -8,6 +8,18 @@ contracted design, verification boundaries, runtime contracts and explicit
 limits; qualification evidence, measured results and final status belong in the
 corresponding release report (`reports/nve-1.207-beta.md`).
 
+> **S9 update (`1.279-beta`):** This document is retained as the historical
+> Phase 8.4 design record for `1.207-beta` and is not rewritten. The `tmr<T>`
+> wrapper in `lib/std/resource.nrqba` has since been extended by NVE Phase S9:
+> the original status codes `0..6` remain stable, and S9 adds status `7`
+> (cancelled), status `8` (failed), explicit `state`, `category`,
+> `cancel_reason` and `error_code` fields, and constructors/predicates for
+> active, completed, failed, cancelled and timed-out results. The authoritative
+> S9 stdlib semantics are in `docs/stdlib/resilience.md`; the runtime ABI,
+> supervision, admission, queue, recovery and authority contracts are in
+> `docs/runtime/resilience.md`. Statements below about the original Phase 8.4
+> `tmr<T>` shape describe the `1.207-beta` baseline, not the current S9 ABI.
+
 ## 1. Scope and design principles
 
 Phase 8.4 adds an opt-in static and optional-runtime resource-guarantees model
