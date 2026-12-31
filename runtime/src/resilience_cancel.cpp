@@ -151,6 +151,7 @@ void* nrq_cancel_scope_create(void* parent_raw) {
     scope->parent = parent;
     parent->children.push_back(scope);
     retain_scope(scope);  // parent's child-list reference
+    retain_scope(parent);  // child's parent back-reference
     parent_requested = parent->requested;
   }
   if (parent_requested) {
@@ -312,12 +313,21 @@ int32_t nrq_cancel_scope_destroy(void* raw_scope) {
       }
     }
     if (removed) release_scope(scope);  // parent child-list reference
+    // This scope owns one parent reference until it detaches. The parent may
+    // be concurrently destroying, in which case it cleared scope->parent and
+    // already consumed that reference.
+    release_scope(parent);
   }
   for (CancelScope* child : children) {
+    bool release_parent_ref = false;
     {
       std::lock_guard<std::mutex> lock(child->mutex);
-      if (child->parent == scope) child->parent = nullptr;
+      if (child->parent == scope) {
+        child->parent = nullptr;
+        release_parent_ref = true;
+      }
     }
+    if (release_parent_ref) release_scope(scope);
     release_scope(child);  // parent child-list reference
   }
   if (token != nullptr) nrq_cancel_token_destroy(token);
