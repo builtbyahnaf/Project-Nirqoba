@@ -42,7 +42,7 @@ runtime source.
 | `secret` | `secret.secure_allocate`, `secret.secure_allocate_failure`, `secret.secure_duplicate`, `secret.secure_release`, `secret.secure_zero`, `secret.copy_rejected` | `secret.copy`, `secret.declassify`, `secret.access_denied` |
 | `crypto` | `crypto.key_generate`, `crypto.key_import`, `crypto.key_rotate`, `crypto.key_revoke`, `crypto.key_destroy`, `crypto.key_export_denied`, `crypto.aead_auth_failure`, `crypto.certificate_verify_failure`, `crypto.signature_verify_failure`, `crypto.csprng_failure`, `crypto.provider_failure` | `crypto.policy_violation` |
 | `compiler` | `compiler.provenance_recorded`, `compiler.attestation_verified`, `compiler.signature_verified`, `compiler.signature_verification_failure`, `compiler.lockfile_verified`, `compiler.lockfile_mismatch`, `compiler.rollback_rejected`, `compiler.artifact_verified`, `compiler.artifact_verification_failure`, `compiler.dependency_pin_failure`, `compiler.toolchain_identity_recorded` (emitted by the compiler via `nrq_audit_emit_compiler_event`, origin `compiler`) | `compiler.verification_failure`, `compiler.security_policy_violation`, `compiler.ffi_trust_failure`, `compiler.dependency_trust_failure` |
-| `runtime` | `audit.init`, `audit.recovery`, `audit.rotation`, `audit.checkpoint`, `audit.shutdown`, `runtime.init`, `runtime.nve_guard_rejected`, `runtime.nve_rejection`, `runtime.nve_enforcement_error`, `runtime.nve_resource_limit`, `runtime.isolation_policy_denied`, `runtime.isolation_launch`, `runtime.isolation_launch_failed`, `runtime.isolation_limit_exceeded`, `runtime.isolation_capability_revoked`, `runtime.isolation_cleanup`, `runtime.ipc_listen`, `runtime.ipc_connect_attempt`, `runtime.ipc_auth_success`, `runtime.ipc_auth_failed`, `runtime.ipc_session_established`, `runtime.ipc_integrity_failure`, `runtime.ipc_replay_rejected`, `runtime.ipc_message_rejected`, `runtime.ipc_key_rotated`, `runtime.ipc_delegation_granted`, `runtime.ipc_delegation_denied`, `runtime.ipc_delegation_used`, `runtime.ipc_session_revoked`, `runtime.ipc_session_closed`, `runtime.ipc_session_expired` (IPC events emitted since `1.276-beta`) | `audit.integrity_failure`, `audit.delivery_failure`, `audit.rollback_detected`, `audit.truncation_detected`, `runtime.shutdown`, `runtime.provider_failure`, `runtime.permission_failure`, `runtime.isolation_terminated`, `runtime.isolation_verification_failure` |
+| `runtime` | `audit.init`, `audit.recovery`, `audit.rotation`, `audit.checkpoint`, `audit.shutdown`, `runtime.init`, `runtime.nve_guard_rejected`, `runtime.nve_rejection`, `runtime.nve_enforcement_error`, `runtime.nve_resource_limit`, `runtime.isolation_policy_denied`, `runtime.isolation_launch`, `runtime.isolation_launch_failed`, `runtime.isolation_limit_exceeded`, `runtime.isolation_capability_revoked`, `runtime.isolation_cleanup`, `runtime.ipc_listen`, `runtime.ipc_connect_attempt`, `runtime.ipc_auth_success`, `runtime.ipc_auth_failed`, `runtime.ipc_session_established`, `runtime.ipc_integrity_failure`, `runtime.ipc_replay_rejected`, `runtime.ipc_message_rejected`, `runtime.ipc_key_rotated`, `runtime.ipc_delegation_granted`, `runtime.ipc_delegation_denied`, `runtime.ipc_delegation_used`, `runtime.ipc_session_revoked`, `runtime.ipc_session_closed`, `runtime.ipc_session_expired` (IPC events emitted since `1.276-beta`), `runtime.resilience_task_cancelled`, `runtime.resilience_task_timed_out`, `runtime.resilience_deadline_set`, `runtime.resilience_scope_cancelled`, `runtime.resilience_supervisor_restart`, `runtime.resilience_supervisor_gave_up`, `runtime.resilience_supervisor_cancelled`, `runtime.resilience_supervisor_shutdown`, `runtime.resilience_admission_rejected`, `runtime.resilience_degraded`, `runtime.resilience_recovering`, `runtime.resilience_recovered`, `runtime.resilience_queue_rejected`, `runtime.resilience_authority_rejected` (resilience events emitted since `1.279-beta`) | `audit.integrity_failure`, `audit.delivery_failure`, `audit.rollback_detected`, `audit.truncation_detected`, `runtime.shutdown`, `runtime.provider_failure`, `runtime.permission_failure`, `runtime.isolation_terminated`, `runtime.isolation_verification_failure`, `runtime.resilience_corruption_detected`, `runtime.resilience_cleanup` |
 | `application` | events named `app.*` only | none beyond the `app.*` rule |
 
 The S7 execution-isolation events are emitted by the runtime process boundary
@@ -73,6 +73,29 @@ an emitter in `1.276-beta`. Resources are hashed by the trusted path, and IPC
 records never include channel keys, session keys, nonces, credentials or
 payload contents. In required audit mode a required IPC event delivery failure
 fails the operation closed with `-NRQ_IPC_ERR_AUDIT`.
+
+The S9 resilience events are emitted through the same trusted runtime path when
+an audit sink is configured: `runtime.resilience_task_cancelled`,
+`runtime.resilience_task_timed_out`, `runtime.resilience_deadline_set`,
+`runtime.resilience_scope_cancelled`, `runtime.resilience_supervisor_restart`,
+`runtime.resilience_supervisor_gave_up`,
+`runtime.resilience_supervisor_cancelled`,
+`runtime.resilience_supervisor_shutdown`,
+`runtime.resilience_admission_rejected`, `runtime.resilience_degraded`,
+`runtime.resilience_recovering`, `runtime.resilience_recovered`,
+`runtime.resilience_queue_rejected` and
+`runtime.resilience_authority_rejected`. Fourteen of the sixteen
+`runtime.resilience_*` catalog names have an emitter in `1.279-beta`;
+`runtime.resilience_corruption_detected` and `runtime.resilience_cleanup` are
+reserved catalog-only names without a current emitter (S9 has no durable
+resilience state corruption detector or separate cleanup subsystem). Resources
+are opaque labels or domain names hashed by S5, and records never include task
+payloads, queue item values, capability/key/session handles, secrets or raw
+application data. Required-mode delivery failure blocks documented protected
+rejections, admission transitions and supervisor restarts with
+`-NRQ_RESILIENCE_ERR_AUDIT`; cleanup and cancellation on shutdown still proceed
+best-effort. Successful authority checks and normal successful acquire/release
+paths emit no resilience audit event.
 
 In particular, the compiler emits the S6 supply-chain `compiler.*` events
 through `nrq_audit_emit_compiler_event` when an audit sink is configured. That
