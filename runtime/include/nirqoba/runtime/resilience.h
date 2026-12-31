@@ -425,7 +425,10 @@ int32_t nrq_resilience_recovery_plan(int32_t execution_state,
 // Checks current runtime authority for a security domain. Returns 0 only when
 // the authority is currently active: S2 capability status, S4 key status, S8
 // session status/expiry, or healthy configured/required audit. Returns
-// -REVOKED, -EXPIRED, -STATE, -UNAVAILABLE, -UNSUPPORTED or -INVALID.
+// -REVOKED, -EXPIRED, -STATE, -UNAVAILABLE, -UNSUPPORTED, -INVALID, or -AUDIT
+// when required audit delivery fails while recording a denial. Successful
+// checks emit no audit event; denials emit runtime.resilience_authority_rejected
+// with only the domain name (hashed by audit) and mapped code.
 // S3 secret ownership and S7 isolation boundaries are compile-time/process
 // constructs with no runtime authority handle: those domains return
 // -UNSUPPORTED and recovery must reacquire them explicitly.
