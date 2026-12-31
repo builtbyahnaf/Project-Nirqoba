@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "cancel_internal.h"
 #include "nirqoba/runtime/cancel.h"
 #include "resilience_internal.h"
 #include "scheduler_internal.h"
@@ -260,6 +261,13 @@ int32_t nrq_cancel_scope_destroy(void* raw_scope) {
   {
     std::lock_guard<std::mutex> lock(scope->mutex);
     if (scope->closing) return 0;
+    // The public token destroy is fatal for an active waiter; the scope ABI
+    // reports that condition as -STATE and leaves the scope usable so callers
+    // can stop waits, cancel, and retry destruction.
+    if (scope->token != nullptr &&
+        nrq_cancel_token_internal_waiter_count(scope->token) > 0) {
+      return -NRQ_RESILIENCE_ERR_STATE;
+    }
     scope->closing = true;
     parent = scope->parent;
     scope->parent = nullptr;

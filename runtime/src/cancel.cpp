@@ -4,6 +4,7 @@
 #include "nirqoba/runtime/cancel.h"
 #include "nirqoba/runtime/fatal.h"
 
+#include "cancel_internal.h"
 #include "cancel_signal.h"
 #include "runtime_shutdown.h"
 
@@ -452,6 +453,14 @@ void nrq_cancel_token_destroy(void* handle) {
 
 int64_t nrq_cancel_token_live_count(void) {
   return live_tokens.load(std::memory_order_relaxed);
+}
+
+int64_t nrq_cancel_token_internal_waiter_count(void* handle) {
+  if (handle == nullptr) return 0;
+  auto resource =
+      find_token(handle, "cancel internal waiter probe received an invalid token");
+  std::lock_guard<std::mutex> lock(resource->state);
+  return resource->waiters;
 }
 
 #if defined(NRQ_RUNTIME_DEBUG_ENABLED) && NRQ_RUNTIME_DEBUG_ENABLED
