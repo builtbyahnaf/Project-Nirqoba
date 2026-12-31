@@ -73,6 +73,7 @@ int32_t nrq_resilience_queue_push(void* raw_queue, uint64_t item,
   std::unique_lock<std::mutex> lock(queue->mutex);
   if (queue->closing) return -NRQ_RESILIENCE_ERR_STATE;
   if (token_cancelled(cancel_token)) {
+    ++queue->rejected;
     return -NRQ_RESILIENCE_ERR_CANCELLED;
   }
   if (queue->items.size() >= queue->capacity) {
@@ -85,6 +86,7 @@ int32_t nrq_resilience_queue_push(void* raw_queue, uint64_t item,
       }
       if (token_cancelled(cancel_token)) {
         --queue->waiters;
+        ++queue->rejected;
         queue->cv.notify_all();
         return -NRQ_RESILIENCE_ERR_CANCELLED;
       }
