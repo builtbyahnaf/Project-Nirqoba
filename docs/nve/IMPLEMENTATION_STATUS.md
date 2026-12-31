@@ -1,4 +1,4 @@
-# NVE Implementation Status (through `1.276-beta`)
+# NVE Implementation Status (through `1.279-beta`)
 
 **Reconciliation note (`1.242-beta`, S3):** Earlier revisions of this
 heading stopped at `1.212-beta` while later Phase 10-12 sections were appended
@@ -13,12 +13,12 @@ on the existing HMMM/CDMM ownership model and secure-allocation family.
 Historical milestone text and tables below are retained as historical evidence
 and are not rewritten.
 
-Latest milestone in this document: **1.276-beta — S8 Secure IPC and
-Inter-Process Trust** (see the S8 section at the end). Prior NVE milestone
+Latest milestone in this document: **1.279-beta — S9 Runtime Resilience
+and Fault Tolerance** (see the S9 section at the end). Prior NVE milestone
 sections remain as recorded: 1.212-beta Phase 9, 1.221-beta Phase 11,
 1.226-beta Phase 12, 1.231-beta S0/S1, 1.234-beta S2, 1.242-beta S3, 1.247-beta
-S4, 1.254-beta S5, 1.262-beta S6 and 1.268-beta S7. The historical 1.202-beta
-summary below is retained as milestone context.
+S4, 1.254-beta S5, 1.262-beta S6, 1.268-beta S7 and 1.276-beta S8. The historical
+1.202-beta summary below is retained as milestone context.
 
 Historical milestone: **NVE Milestone 1.202-beta** (Phases 0-7, Phase 8.1, the 1.193-beta
 compiler-only opt-in policy, security advisory catalog and fixed runtime
@@ -58,7 +58,7 @@ sink coverage closure) -> `1.185-beta` (Phase 7 runtime enforcement engine)
 | 8.2 | Secret handling: `lib/std/secret.nrqba` (`classify<T>`, `declassify<T>`, `require_public<T>`, `redact`), `Origin::Secret`, `Context::SecretDisclosure`, deep aggregate/container/alias propagation, reviewed disclosure boundaries, `NRQ4110` advisory (`NRQ3060` under enforce), policy-independent `NRQ3062` guarantee, and qualification of existing `memory.secure_allocate`/`secure_zero`/`secure_release` lifecycle and optimized zeroization survival | Implemented and documented in `docs/nve/SECRET_HANDLING_DESIGN.md`, `docs/nve/SEMANTICS.md` section 15 and `reports/nve-1.197-beta.md`; 32 `nve_secret_*` fixtures (27 positive, 5 negative) pass. Compile-time only: no keyword, runtime metadata/guard, encryption or universal erasure; Linux deferred |
 | 8.3 | Capability security: opt-in `@capability` module ceilings, `@requires` function/method requirements, reviewed operation catalog, compile-time `Capability` tokens (`acquire`/`use`/`attenuate`/`revoke`) with delegation, attenuation, revocation and propagation through parameters/returns/aggregates/containers/closures/generics/cross-module calls, conservative FFI/indirect calls, `NRQ4111` advisory / `NRQ3063` enforce | Implemented and documented in `docs/nve/CAPABILITY_SECURITY_DESIGN.md`, `docs/nve/SEMANTICS.md` section 16 and `reports/nve-1.202-beta.md`; 6 `NveCapability` unit tests and 37 `nve_capability_*` fixtures (11 positive, 26 negative) pass. Compile-time only: no keyword, runtime metadata/guard, sandbox or universal security claim; Linux deferred |
 | S3 | Secret ownership, lifecycle and secure memory completion: explicit `secret.acquire`/`zero`/`release`/`duplicate` wrappers, `owned secure`/`borrow [mut] secure` resource domains, `NRQ3075`/`NRQ3076` lifecycle/boundary diagnostics, validated Windows/Linux-mirrored secure allocation/zero/release runtime checks, optimized/LTO zeroization retention | Implemented on Windows x86_64 only and documented in `docs/nve/SECRET_HANDLING_DESIGN.md` section 10, `docs/nve/SEMANTICS.md` and `reports/nve-1.242-beta.md`; 85 `nve_secret_*` fixtures (45 positive, 40 negative), focused filter 124/124, `AllocatorTest` 74/74 and `SymbolTableTest` 4/4 pass. Includes S3 gap-review fixes for full-count-only provenance clear, recursive secure-source facts, pointee-only reset/invalidate, validated `memory.secure_duplicate`/`secret.duplicate`, and descendant-aware released secure-field aggregate checks. No parallel ownership or allocator system; no universal erasure, encryption, constant-time execution or runtime taint tracking; Linux runtime source mirrored but unqualified |
-| 8.4+ | Resources/`budget`/`deadline`/`tmr<T>`, full resource lifetime accounting, proof certificates | Not implemented; deliberately absent; exact prerequisites and integration points documented in `docs/nve/MEMORY_SAFETY_INTEGRATION.md` and `docs/nve/ARCHITECTURE.md` |
+| 8.4+ | Resources/`budget`/`deadline`/`tmr<T>`, full resource lifetime accounting, proof certificates | Original Phase 8.4 design (`1.207-beta`) is retained as historical. S9 (`1.279-beta`) adds runtime resilience, deadline/supervision/admission/queue/recovery/authority APIs and `tmr<T>` state/category/cancel/error extensions only; full resource lifetime accounting and proof certificates remain not implemented as documented in `docs/nve/MEMORY_SAFETY_INTEGRATION.md`, `docs/nve/ARCHITECTURE.md` and `docs/nve/RESOURCE_GUARANTEES_DESIGN.md` |
 
 ## What is implemented
 
@@ -2117,3 +2117,77 @@ verification or runtime enforcement paths:
   `docs/nve/IPC_SESSIONS.md`, `docs/nve/IPC_DELEGATION.md`,
   `docs/runtime/secure-ipc.md`, `docs/stdlib/ipc.md`,
   `benchmarks/ipc/README.md` and `reports/nve-1.276-beta.md`.
+
+## S9: Runtime resilience and fault tolerance (`1.279-beta`)
+
+S9 extends the existing scheduler task, cancel-token, timer and runtime
+authority layers instead of adding a parallel task or policy framework. The
+public C ABI is `runtime/include/nirqoba/runtime/resilience.h`; implementation
+is in `runtime/src/resilience_{deadline,cancel,task,supervisor,admission,queue,recovery}.cpp`
+with shared audit/label helpers in `runtime/src/resilience_internal.h` and
+scheduler-side task deadline/cancellation integration in `runtime/src/scheduler.cpp`.
+
+- **Deadlines and task lifecycle:** monotonic absolute deadlines with
+  `HAS`/no-deadline spelling, saturation at `INT64_MAX`, inheritance and
+  narrowing that never extends a parent bound; task identity, synchronized
+  status snapshots, sticky reasoned cancellation requests distinct from the
+  terminal state, completed-only result bits, deadline watcher arming with
+  rollback on arm failure, deadline classification (`TIMED_OUT` / `DEADLINE`)
+  and fail-closed inherited-deadline arming during nested spawn.
+- **Cancellation scopes:** root/child scopes over existing cancel tokens with
+  sticky first reason, parent-first propagation, bound live tasks (max 64 per
+  scope, idempotent duplicate bind), parent detach on destroy, and `-STATE`
+  refusal while propagation is active or a token waiter is blocked.
+- **Supervision:** validated policy bounds (children 1..256, restarts per child
+  <= 64, total <= 4096, backoff max <= 600000 ms), restart flags require
+  explicit `RESTART_IDEMPOTENT` and a non-null factory, containment cancels
+  siblings, bounded per-child/total restart budgets with exponential backoff,
+  registry temporary references for concurrent operations, abandoned
+  replacement cancellation, gathered shutdown cleanup, and required-audit
+  blocked restarts failing closed with `-AUDIT`. Restart counters are attempts,
+  not verified recovery, and replacement tasks never inherit authority/secrets.
+- **Admission and bounded queue:** explicit admission state machine
+  `NORMAL -> DEGRADED -> RECOVERING -> NORMAL` with bounded pending waits,
+  degradation waking waiters, rejection counters and required-audit
+  fail-closed transitions/rejections; bounded FIFO queue (`1..65536`) with
+  cancellation-aware bounded waits, push-only backpressure rejection counting,
+  balanced waiters and destroy refusal while waiters remain.
+- **Recovery and authority gates:** classification-only recovery plans (never
+  auto-retry started/partial/completed/unknown or security-sensitive work;
+  explicit cancellation never retried; race/transient retry requires fresh
+  task, backoff, audit and authority check for IPC) and live authority checks
+  for S2 capability status, S4 key status, S5 audit health, S8 IPC session
+  status, S3 secret ownership and S7 isolation boundaries. Denials map to
+  stable `NRQ_RESILIENCE_ERR_*` values, hash domain labels through S5 and never
+  log handles/secrets/payloads; required-audit failure while emitting a denial
+  converts the result to `-AUDIT`.
+- **Audit integration:** `runtime/src/audit_schema.cpp` adds 16
+  `runtime.resilience_*` names; 14 are emitted by runtime paths and 2
+  (`runtime.resilience_corruption_detected`, `runtime.resilience_cleanup`) are
+  reserved catalog-only names without fake emitters. Events use the trusted S5
+  runtime path, opaque resources and stable operation names.
+- **Stdlib and `tmr<T>`:** `lib/std/resilience.nrqba` wraps the ABI with
+  `CancelScope`, `Admission`, `Queue`, `Supervisor`, deadlines, task helpers,
+  recovery and authority helpers and Drop cleanup. `lib/std/resource.nrqba`
+  preserves historical `tmr<T>` statuses `0..6` and adds status `7` cancelled /
+  `8` failed, explicit `state`, `category`, `cancel_reason`, `error_code`, and
+  active/completed/failed/cancelled/timed-out constructors, predicates,
+  accessors and propagation. The checked-in `nve_resilience_tmr` fixture
+  exercises the stdlib and `tmr<T>` semantics.
+- **Validation (Windows x64 `RelWithDebInfo`):** focused suites
+  `ResilienceDeadlineTest` 7/7, `ResilienceTaskTest` 10/10,
+  `ResilienceCancelScopeTest` 9/9, `ResilienceSupervisorTest` 12/12,
+  `ResilienceAdmissionTest` 8/8, `ResilienceQueueTest` 6/6,
+  `ResilienceRecoveryTest` 8/8 and dedicated
+  `nirqoba_resilience_authority_test` 8/8; integration
+  `nve_resilience_tmr` 1/1. See `reports/nve-1.279-beta.md` for exact commands,
+  final regression runs and limits.
+- **Limits and non-claims:** Windows x86_64 `RelWithDebInfo` only is qualified;
+  Linux resilience sources are mirrored in the build list but uncompiled and
+  unqualified; Debug not qualified. Cancellation is cooperative, deadlines do
+  not preempt arbitrary code or FFI, there is no hard real-time or universal
+  termination/liveness claim, recovery plans are classification only and do
+  not prove recovery, restarted tasks must explicitly reacquire authority, and
+  S9 does not add update/deployment, authorization redesign, application-state
+  recovery, distributed orchestration or S7/S8 replacements.
+
