@@ -309,6 +309,38 @@ if(WIN32)
   set_tests_properties(nirqoba_audit_env_test PROPERTIES TIMEOUT 120)
 endif()
 
+# S9 resilience authority gate tests (capability, crypto key, IPC session,
+# audit, secret and isolation) against live S2/S4/S5/S8 runtime state. Kept in
+# a separate executable because this binary sets its own deployment capability
+# snapshot in a static initializer before main. Windows x64 qualified; the
+# runtime capability layer fails closed on Linux.
+if(WIN32)
+  add_executable(nirqoba_resilience_authority_test
+    support/unit_test_main.cpp
+    unit/resilience_authority_test.cpp
+  )
+  set_property(TARGET nirqoba_resilience_authority_test PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_resilience_authority_test PROPERTY CXX_STANDARD_REQUIRED ON)
+  nirqoba_set_target_warnings(nirqoba_resilience_authority_test)
+  target_include_directories(nirqoba_resilience_authority_test
+    PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/support"
+  )
+  if(MSVC)
+    target_link_options(nirqoba_resilience_authority_test PRIVATE "/STACK:33554432")
+  endif()
+  target_link_libraries(nirqoba_resilience_authority_test
+    PRIVATE
+      nirqoba_runtime_debug
+  )
+  add_test(
+    NAME nirqoba_resilience_authority_test
+    COMMAND nirqoba_resilience_authority_test
+    WORKING_DIRECTORY "${CMAKE_BINARY_DIR}"
+  )
+  set_tests_properties(nirqoba_resilience_authority_test PROPERTIES TIMEOUT 240)
+endif()
+
 # End-to-end supply-chain CLI scenarios against the real compiler binary (S6).
 # Scenarios run offline in a scratch directory under the system temp folder.
 if(WIN32)
