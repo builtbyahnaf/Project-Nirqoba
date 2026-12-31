@@ -242,7 +242,13 @@ SpawnRequest poll_locked(Supervisor* sup, bool allow_audit_events) {
             child.awaiting_restart = true;
             child.terminal_recorded = true;
             child.next_restart_ms = target;
-            if (delay > 0) {
+            if (delay == 0 && !any_restart_due) {
+              // No backoff is due immediately; schedule it in this poll so a
+              // single non-blocking poll makes observable progress.
+              spawn.requested = true;
+              spawn.child_id = child.child_id;
+              any_restart_due = true;
+            } else if (delay > 0) {
               ++waiting_restarts;
             }
           }
@@ -369,22 +375,33 @@ int32_t perform_restart(Supervisor* sup, uint64_t child_id) {
     return -NRQ_RESILIENCE_ERR_UNAVAILABLE;
   }
 
-  // The factory's initial handle reference is transferred to the supervisor.
-  std::lock_guard<std::mutex> lock(sup->mutex);
-  Child* child = find_child_locked(sup, child_id);
-  if (child == nullptr || sup->cancel_requested || sup->shutdown) {
+  // The factory's initial handle reference is transferred to the supervisor,
+  // unless cancellation/shutdown raced the factory call. In that case the
+  // replacement task must be cancelled before its handle is released so it
+  // cannot keep running unowned after the supervisor stopped.
+  bool abandoned = false;
+  {
+    std::lock_guard<std::mutex> lock(sup->mutex);
+    Child* child = find_child_locked(sup, child_id);
+    if (child == nullptr || sup->cancel_requested || sup->shutdown) {
+      if (child != nullptr) child->awaiting_restart = false;
+      abandoned = true;
+    } else {
+      child->handle = new_handle;
+      child->task_id = nrq_task_internal_id(new_handle);
+      child->awaiting_restart = false;
+      child->terminal_recorded = false;
+      child->suppress_restart = false;
+      ++child->restarts;
+      ++sup->total_restarts;
+      sup->outcome = NRQ_RESILIENCE_SUPERVISOR_OUTCOME_RUNNING;
+    }
+  }
+  if (abandoned) {
+    cancel_child_task(new_handle, NRQ_CANCEL_REASON_SUPERVISOR);
     nrq_task_internal_release(new_handle);
-    if (child != nullptr) child->awaiting_restart = false;
     return 0;
   }
-  child->handle = new_handle;
-  child->task_id = nrq_task_internal_id(new_handle);
-  child->awaiting_restart = false;
-  child->terminal_recorded = false;
-  child->suppress_restart = false;
-  ++child->restarts;
-  ++sup->total_restarts;
-  sup->outcome = NRQ_RESILIENCE_SUPERVISOR_OUTCOME_RUNNING;
   return 0;
 }
 
@@ -588,8 +605,10 @@ int32_t nrq_supervisor_cancel(void* raw_supervisor) {
   }
   auto* sup = static_cast<Supervisor*>(raw_supervisor);
   std::vector<void*> handles;
+  bool newly_cancelled = false;
   {
     std::lock_guard<std::mutex> lock(sup->mutex);
+    newly_cancelled = !sup->cancel_requested;
     sup->cancel_requested = true;
     sup->outcome = NRQ_RESILIENCE_SUPERVISOR_OUTCOME_CANCELLED;
     for (Child& child : sup->children) {
@@ -605,10 +624,12 @@ int32_t nrq_supervisor_cancel(void* raw_supervisor) {
     cancel_child_task(handle, NRQ_CANCEL_REASON_SUPERVISOR);
     nrq_task_internal_release(handle);
   }
-  const std::string label = nirq::resilience::supervisor_label(sup->id);
-  (void)nirq::resilience::emit_event(
-      "runtime.resilience_supervisor_cancelled", "transition",
-      "supervisor_cancel", "supervisor.cancel", label.c_str(), 0);
+  if (newly_cancelled) {
+    const std::string label = nirq::resilience::supervisor_label(sup->id);
+    (void)nirq::resilience::emit_event(
+        "runtime.resilience_supervisor_cancelled", "transition",
+        "supervisor_cancel", "supervisor.cancel", label.c_str(), 0);
+  }
   return 0;
 }
 
