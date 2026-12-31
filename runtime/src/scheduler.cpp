@@ -344,11 +344,11 @@ DeadlineWatch* take_task_deadline_watch(Task* task) {
   return watch;
 }
 
-void detach_task_deadline_watch(Task* target) {
-  if (!target) return;
-  std::lock_guard<std::mutex> deadline_lock(target->deadline_mutex);
-  DeadlineWatch* watch = take_task_deadline_watch(target);
-  if (!watch) return;
+// Detaches and releases one watch reference owned by the target task. The
+// timer's own watch reference is dropped with its task handle, and any reactor
+// reference was already consumed when the timer fired.
+void detach_deadline_watch(DeadlineWatch* watch) {
+  if (watch == nullptr) return;
   Task* timer = nullptr;
   {
     std::lock_guard<std::mutex> lock(watch->mutex);
@@ -367,24 +367,15 @@ void detach_task_deadline_watch(Task* target) {
   release_deadline_watch(watch);
 }
 
+void detach_task_deadline_watch(Task* target) {
+  if (!target) return;
+  std::lock_guard<std::mutex> deadline_lock(target->deadline_mutex);
+  detach_deadline_watch(take_task_deadline_watch(target));
+}
+
 // Same detach without taking target->deadline_mutex; callers already hold it.
 void detach_task_deadline_watch_under_deadline_lock(Task* target) {
-  DeadlineWatch* watch = take_task_deadline_watch(target);
-  if (!watch) return;
-  Task* timer = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(watch->mutex);
-    watch->target = nullptr;
-    timer = watch->timer;
-    watch->timer = nullptr;
-  }
-  if (timer != nullptr) {
-    DeadlineWatch* timer_watch = take_task_deadline_watch(timer);
-    if (timer_watch != nullptr) release_deadline_watch(timer_watch);
-    nrq_task_cancel(static_cast<void*>(timer));
-    nrq_task_release(static_cast<void*>(timer));
-  }
-  release_deadline_watch(watch);
+  detach_deadline_watch(take_task_deadline_watch(target));
 }
 
 // One scheduling queue with a lane per priority. A worker pops its own deque
@@ -1549,7 +1540,8 @@ void* spawn_timer_task(int64_t milliseconds, int64_t payload) {
 
 // Arms a deadline for a timed region. The wheel owns one reference to the
 // region, and the caller owns the suspended task handle the region disarms.
-void* spawn_timeout_timer(int64_t milliseconds, TimeoutState* state) {  const bool accepting = ensure_scheduler_initialized();
+void* spawn_timeout_timer(int64_t milliseconds, TimeoutState* state) {
+  const bool accepting = ensure_scheduler_initialized();
   if (milliseconds < 0) milliseconds = 0;
 
   Task* task = new Task();
@@ -1645,8 +1637,12 @@ Task* spawn_deadline_timer(int64_t milliseconds, DeadlineWatch* watch) {
     }
     release_deadline_watch(watch);
     finish_task(task, TaskState::Cancelled, 0, 0);
+    // Drop both the wheel reference and the handle reference the watch would
+    // have owned. No caller observes this timer, so return null rather than a
+    // pointer that the failure path has already released.
     release_task(task);
-    return task;
+    release_task(task);
+    return nullptr;
   }
   sched.timer_cv.notify_one();
   return task;
@@ -2014,6 +2010,11 @@ static void* spawn_task(const void* initial_frame, size_t frame_size,
         }
         DeadlineWatch* leftover = take_task_deadline_watch(task);
         if (leftover != nullptr) release_deadline_watch(leftover);
+        // The deadline could not be enforced (the scheduler is stopping), so
+        // the child must not enter a worker queue uncancelled and run past the
+        // inherited bound.
+        set_task_cancel_reason(task, NRQ_CANCEL_REASON_SHUTDOWN);
+        task->cancel_requested.store(true, std::memory_order_release);
       }
     }
   }
@@ -3096,6 +3097,7 @@ int32_t nrq_task_internal_narrow_deadline_ns(void* handle,
   bool changed = false;
   {
     std::lock_guard<std::mutex> deadline_lock(task->deadline_mutex);
+    int64_t previous_deadline = 0;
     {
       std::lock_guard<std::mutex> task_lock(task->mutex);
       if (task->is_terminal()) return -NRQ_RESILIENCE_ERR_STATE;
@@ -3106,10 +3108,10 @@ int32_t nrq_task_internal_narrow_deadline_ns(void* handle,
       if (task->deadline_ns > 0 && task->deadline_ns <= candidate) {
         return 0;  // Nested operations can never extend an inherited bound.
       }
+      previous_deadline = task->deadline_ns;
       task->deadline_ns = candidate;
       changed = true;
     }
-    detach_task_deadline_watch_under_deadline_lock(task);
     const int64_t now = nrq_monotonic_ns();
     int64_t deadline_value = 0;
     {
@@ -3123,8 +3125,10 @@ int32_t nrq_task_internal_narrow_deadline_ns(void* handle,
     if (!immediate) {
       DeadlineWatch* watch = new DeadlineWatch();
       watch->target = task;
+      DeadlineWatch* previous_watch = nullptr;
       {
         std::lock_guard<std::mutex> task_lock(task->mutex);
+        previous_watch = task->deadline_watch;
         task->deadline_watch = watch;
       }
       const uint64_t remaining = static_cast<uint64_t>(deadline_value - now);
@@ -3139,10 +3143,22 @@ int32_t nrq_task_internal_narrow_deadline_ns(void* handle,
         if (timer != nullptr) {
           nrq_task_release(static_cast<void*>(timer));
         }
-        DeadlineWatch* leftover = take_task_deadline_watch(task);
-        if (leftover != nullptr) release_deadline_watch(leftover);
+        // Arming failed because the scheduler stopped accepting timers. Roll
+        // the deadline back so the failed call does not leave an unenforced
+        // tighter bound, and keep the previous watch armed.
+        {
+          std::lock_guard<std::mutex> task_lock(task->mutex);
+          task->deadline_ns = previous_deadline;
+          task->deadline_watch = previous_watch;
+        }
+        release_deadline_watch(watch);
         return -NRQ_RESILIENCE_ERR_UNAVAILABLE;
       }
+      if (previous_watch != nullptr) detach_deadline_watch(previous_watch);
+    } else {
+      // An already-expired deadline supersedes any previously armed timer.
+      DeadlineWatch* previous_watch = take_task_deadline_watch(task);
+      if (previous_watch != nullptr) detach_deadline_watch(previous_watch);
     }
   }
   if (immediate) {
