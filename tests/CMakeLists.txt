@@ -97,6 +97,7 @@ add_executable(nirqoba_unit_tests
   unit/resilience_deadline_test.cpp
   unit/resilience_cancel_scope_test.cpp
   unit/resilience_task_test.cpp
+  unit/resilience_supervisor_test.cpp
   unit/cli_test.cpp
   unit/optimization_test.cpp
   unit/target_test.cpp
