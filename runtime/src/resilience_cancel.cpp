@@ -33,6 +33,7 @@ struct CancelScope {
   int32_t reason = NRQ_CANCEL_REASON_NONE;
   bool requested = false;
   bool closing = false;
+  int32_t active_requests = 0;
 };
 
 void retain_scope(CancelScope* scope) {
@@ -71,22 +72,27 @@ int32_t request_scope_tree(CancelScope* root, int32_t reason) {
 
     bool newly_requested = false;
     bool already_closing = false;
+    bool counted = false;
     void* token = nullptr;
     std::vector<CancelScope*> children;
     std::vector<void*> tasks;
     {
       std::lock_guard<std::mutex> lock(scope->mutex);
       already_closing = scope->closing;
-      if (!scope->requested && !already_closing) {
-        scope->requested = true;
-        scope->reason = item.reason;
-        newly_requested = true;
+      if (!already_closing) {
+        ++scope->active_requests;
+        counted = true;
+        if (!scope->requested) {
+          scope->requested = true;
+          scope->reason = item.reason;
+          newly_requested = true;
+        }
+        token = scope->token;
+        children = scope->children;
+        for (CancelScope* child : children) retain_scope(child);
+        tasks = scope->tasks;
+        for (void* task : tasks) nrq_task_internal_retain(task);
       }
-      token = scope->token;
-      children = scope->children;
-      for (CancelScope* child : children) retain_scope(child);
-      tasks = scope->tasks;
-      for (void* task : tasks) nrq_task_internal_retain(task);
     }
     if (item.is_root) {
       if (newly_requested) {
@@ -110,6 +116,10 @@ int32_t request_scope_tree(CancelScope* root, int32_t reason) {
     for (void* task : tasks) {
       (void)nrq_task_internal_cancel_reasoned(task, item.reason);
       nrq_task_internal_release(task);
+    }
+    if (counted) {
+      std::lock_guard<std::mutex> lock(scope->mutex);
+      --scope->active_requests;
     }
     release_scope(scope);
   }
@@ -219,6 +229,11 @@ int32_t nrq_cancel_scope_bind_task(void* raw_scope, void* task) {
         scope->tasks.push_back(task);
         requested = scope->requested;
         reason = scope->reason;
+        if (requested) {
+          // Hold an independent reference while cancelling after unlocking so
+          // a concurrent scope destroy cannot release the task underneath us.
+          nrq_task_internal_retain(task);
+        }
       }
     }
   }
@@ -226,6 +241,7 @@ int32_t nrq_cancel_scope_bind_task(void* raw_scope, void* task) {
   if (duplicate) return 0;
   if (requested) {
     (void)nrq_task_internal_cancel_reasoned(task, reason);
+    nrq_task_internal_release(task);
   }
   return 0;
 }
@@ -261,6 +277,12 @@ int32_t nrq_cancel_scope_destroy(void* raw_scope) {
   {
     std::lock_guard<std::mutex> lock(scope->mutex);
     if (scope->closing) return 0;
+    // Propagation operations hold a temporary scope reference through the
+    // active_requests count; destroying the token underneath a concurrent
+    // propagation would race the borrowed token handle.
+    if (scope->active_requests != 0) {
+      return -NRQ_RESILIENCE_ERR_STATE;
+    }
     // The public token destroy is fatal for an active waiter; the scope ABI
     // reports that condition as -STATE and leaves the scope usable so callers
     // can stop waits, cancel, and retry destruction.
