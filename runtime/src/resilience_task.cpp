@@ -36,6 +36,16 @@ int32_t narrow_task_deadline_ns(void* task, int64_t absolute_deadline_ns) {
   return nrq_task_internal_narrow_deadline_ns(task, absolute_deadline_ns);
 }
 
+int32_t clamp_error_code(int64_t error_code) {
+  if (error_code > std::numeric_limits<int32_t>::max()) {
+    return std::numeric_limits<int32_t>::max();
+  }
+  if (error_code < std::numeric_limits<int32_t>::min()) {
+    return std::numeric_limits<int32_t>::min();
+  }
+  return static_cast<int32_t>(error_code);
+}
+
 }  // namespace
 
 extern "C" {
@@ -58,7 +68,7 @@ int32_t nrq_resilience_task_status(const void* task,
   out->task_id = nrq_task_internal_id(task);
   out->flags = 0;
   out->cancel_reason = snapshot.cancel_reason;
-  out->error_code = snapshot.error_code;
+  out->error_code = clamp_error_code(snapshot.error_code);
   out->deadline_ns = snapshot.deadline_ns;
   out->remaining_ms = task_remaining_ms(snapshot.deadline_ns);
   out->transitions = snapshot.transitions;
@@ -143,7 +153,7 @@ int32_t nrq_resilience_task_narrow_deadline_ms(void* task,
   const int32_t rc = nrq_deadline_after_ms(timeout_ms, &deadline);
   if (rc != 0) return rc;
   const int32_t result = narrow_task_deadline_ns(task, deadline.deadline_ns);
-  if (result >= 0) {
+  if (result == 1) {
     const std::string label = nirq::resilience::task_label(
         nrq_task_internal_id(task));
     (void)nirq::resilience::emit_event(
@@ -166,7 +176,7 @@ int32_t nrq_resilience_task_set_deadline(void* task,
   }
   if (deadline->deadline_ns < 0) return -NRQ_RESILIENCE_ERR_INVALID;
   const int32_t result = narrow_task_deadline_ns(task, deadline->deadline_ns);
-  if (result >= 0) {
+  if (result == 1) {
     const std::string label = nirq::resilience::task_label(
         nrq_task_internal_id(task));
     (void)nirq::resilience::emit_event(
