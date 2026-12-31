@@ -378,29 +378,10 @@ int32_t perform_restart(Supervisor* sup, uint64_t child_id) {
     sup->last_error = -NRQ_RESILIENCE_ERR_UNAVAILABLE;
     return -NRQ_RESILIENCE_ERR_UNAVAILABLE;
   }
-  int32_t new_state = NRQ_RESILIENCE_TASK_ACTIVE;
-  int32_t new_category = NRQ_RESILIENCE_CATEGORY_NONE;
-  task_snapshot(new_handle, &new_state, &new_category);
-  if (new_state != NRQ_RESILIENCE_TASK_ACTIVE) {
-    // The factory's handle was already terminal (for example shutdown raced
-    // the restart). Do not retain a dead replacement as a live child.
-    uint64_t id = 0;
-    {
-      std::lock_guard<std::mutex> lock(sup->mutex);
-      Child* child = find_child_locked(sup, child_id);
-      if (child != nullptr) {
-        child->awaiting_restart = false;
-        id = child->child_id;
-      }
-    }
-    nrq_task_internal_release(new_handle);
-    std::lock_guard<std::mutex> lock(sup->mutex);
-    ++sup->restarts_refused;
-    sup->outcome = NRQ_RESILIENCE_SUPERVISOR_OUTCOME_GAVE_UP;
-    sup->last_error = -NRQ_RESILIENCE_ERR_UNAVAILABLE;
-    (void)id;
-    return -NRQ_RESILIENCE_ERR_UNAVAILABLE;
-  }
+  // The replacement may already be terminal if it failed or completed before
+  // this function resumed. Accept it as the child's current handle so the next
+  // supervisor poll observes that terminal state through the normal policy
+  // instead of misclassifying a fast replacement as a factory failure.
 
   // The factory's initial handle reference is transferred to the supervisor,
   // unless cancellation/shutdown raced the factory call. In that case the
@@ -580,11 +561,11 @@ int32_t nrq_supervisor_add_task(void* raw_supervisor, void* task) {
   if (sup->closing || sup->shutdown || sup->cancel_requested) {
     return -NRQ_RESILIENCE_ERR_STATE;
   }
-  if (sup->children.size() >= sup->policy.max_children) {
-    return -NRQ_RESILIENCE_ERR_LIMIT;
-  }
   for (const Child& child : sup->children) {
     if (child.handle == task) return -NRQ_RESILIENCE_ERR_STATE;
+  }
+  if (sup->children.size() >= sup->policy.max_children) {
+    return -NRQ_RESILIENCE_ERR_LIMIT;
   }
   nrq_task_internal_retain(task);
   Child child;
