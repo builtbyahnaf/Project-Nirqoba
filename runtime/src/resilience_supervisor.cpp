@@ -76,6 +76,7 @@ struct Child {
 };
 
 struct Supervisor {
+  std::atomic<int32_t> refs{1};
   uint64_t id = 0;
   NrqSupervisionPolicy policy{};
   nrq_supervisor_spawn_fn factory = nullptr;
@@ -96,12 +97,33 @@ struct Supervisor {
   bool closing = false;
 };
 
-bool valid_supervisor_handle(const void* raw) {
-  if (raw == nullptr) return false;
-  std::lock_guard<std::mutex> lock(g_supervisor_registry_mutex);
-  return std::find(g_live_supervisors.begin(), g_live_supervisors.end(), raw) !=
-         g_live_supervisors.end();
+void release_supervisor(Supervisor* sup) {
+  if (sup == nullptr) return;
+  if (sup->refs.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    delete sup;
+  }
 }
+
+Supervisor* acquire_supervisor(const void* raw) {
+  if (raw == nullptr) return nullptr;
+  std::lock_guard<std::mutex> lock(g_supervisor_registry_mutex);
+  if (std::find(g_live_supervisors.begin(), g_live_supervisors.end(), raw) ==
+      g_live_supervisors.end()) {
+    return nullptr;
+  }
+  auto* sup = static_cast<Supervisor*>(const_cast<void*>(raw));
+  sup->refs.fetch_add(1, std::memory_order_relaxed);
+  return sup;
+}
+
+struct SupervisorRef {
+  Supervisor* sup = nullptr;
+  explicit SupervisorRef(void* raw) : sup(acquire_supervisor(raw)) {}
+  ~SupervisorRef() { release_supervisor(sup); }
+  SupervisorRef(const SupervisorRef&) = delete;
+  SupervisorRef& operator=(const SupervisorRef&) = delete;
+  explicit operator bool() const { return sup != nullptr; }
+};
 
 bool policy_restart_configured(const NrqSupervisionPolicy& policy) {
   return (policy.flags & (NRQ_RESILIENCE_SUPERVISE_RESTART_ON_FAILURE |
@@ -136,7 +158,12 @@ void task_snapshot(void* handle, int32_t* out_state, int32_t* out_category) {
       break;
     case NRQ_TASK_STATUS_FAILED:
       *out_state = NRQ_RESILIENCE_TASK_FAILED;
-      *out_category = NRQ_RESILIENCE_CATEGORY_TASK;
+      if (snapshot.cancel_reason == NRQ_CANCEL_REASON_DEADLINE ||
+          snapshot.deadline_expired != 0 || snapshot.error_code == 124) {
+        *out_category = NRQ_RESILIENCE_CATEGORY_DEADLINE;
+      } else {
+        *out_category = NRQ_RESILIENCE_CATEGORY_TASK;
+      }
       break;
     case NRQ_TASK_STATUS_CANCELLED:
       if (snapshot.deadline_expired != 0 ||
@@ -454,7 +481,7 @@ int32_t supervise_until(Supervisor* sup, int64_t timeout_ms,
         }
       }
       const int32_t restart_rc = perform_restart(sup, spawn.child_id);
-      if (restart_rc == -NRQ_RESILIENCE_ERR_AUDIT) return restart_rc;
+      if (restart_rc != 0) return restart_rc;
     }
     (void)request_cancel;
 
@@ -537,10 +564,11 @@ int32_t nrq_supervisor_create(const NrqSupervisionPolicy* policy,
 }
 
 int32_t nrq_supervisor_add_task(void* raw_supervisor, void* task) {
-  if (!valid_supervisor_handle(raw_supervisor) || task == nullptr) {
+  SupervisorRef ref(raw_supervisor);
+  if (!ref || task == nullptr) {
     return -NRQ_RESILIENCE_ERR_INVALID;
   }
-  auto* sup = static_cast<Supervisor*>(raw_supervisor);
+  Supervisor* sup = ref.sup;
   NrqTaskInternalSnapshot snapshot{};
   if (nrq_task_internal_snapshot(task, &snapshot) != 0) {
     return -NRQ_RESILIENCE_ERR_INVALID;
@@ -569,18 +597,15 @@ int32_t nrq_supervisor_add_task(void* raw_supervisor, void* task) {
 }
 
 int32_t nrq_supervisor_wait(void* raw_supervisor, int64_t timeout_ms) {
-  if (!valid_supervisor_handle(raw_supervisor)) {
-    return -NRQ_RESILIENCE_ERR_INVALID;
-  }
-  return supervise_until(static_cast<Supervisor*>(raw_supervisor), timeout_ms,
-                         false, nullptr);
+  SupervisorRef ref(raw_supervisor);
+  if (!ref) return -NRQ_RESILIENCE_ERR_INVALID;
+  return supervise_until(ref.sup, timeout_ms, false, nullptr);
 }
 
 int32_t nrq_supervisor_poll(void* raw_supervisor) {
-  if (!valid_supervisor_handle(raw_supervisor)) {
-    return -NRQ_RESILIENCE_ERR_INVALID;
-  }
-  auto* sup = static_cast<Supervisor*>(raw_supervisor);
+  SupervisorRef ref(raw_supervisor);
+  if (!ref) return -NRQ_RESILIENCE_ERR_INVALID;
+  Supervisor* sup = ref.sup;
   SpawnRequest spawn;
   {
     std::lock_guard<std::mutex> lock(sup->mutex);
@@ -600,10 +625,9 @@ int32_t nrq_supervisor_poll(void* raw_supervisor) {
 }
 
 int32_t nrq_supervisor_cancel(void* raw_supervisor) {
-  if (!valid_supervisor_handle(raw_supervisor)) {
-    return -NRQ_RESILIENCE_ERR_INVALID;
-  }
-  auto* sup = static_cast<Supervisor*>(raw_supervisor);
+  SupervisorRef ref(raw_supervisor);
+  if (!ref) return -NRQ_RESILIENCE_ERR_INVALID;
+  Supervisor* sup = ref.sup;
   std::vector<void*> handles;
   bool newly_cancelled = false;
   {
@@ -634,23 +658,26 @@ int32_t nrq_supervisor_cancel(void* raw_supervisor) {
 }
 
 int32_t nrq_supervisor_shutdown(void* raw_supervisor, int64_t timeout_ms) {
-  if (!valid_supervisor_handle(raw_supervisor) || timeout_ms < 0) {
+  SupervisorRef ref(raw_supervisor);
+  if (!ref || timeout_ms < 0) {
     return -NRQ_RESILIENCE_ERR_INVALID;
   }
-  auto* sup = static_cast<Supervisor*>(raw_supervisor);
+  Supervisor* sup = ref.sup;
   std::vector<void*> handles;
   {
     std::lock_guard<std::mutex> lock(sup->mutex);
     sup->shutdown = true;
-    if (!sup->cancel_requested) {
-      sup->cancel_requested = true;
-      for (Child& child : sup->children) {
-        child.suppress_restart = true;
-        child.awaiting_restart = false;
-        if (child.handle != nullptr) {
-          nrq_task_internal_retain(child.handle);
-          handles.push_back(child.handle);
-        }
+    sup->cancel_requested = true;
+    sup->outcome = NRQ_RESILIENCE_SUPERVISOR_OUTCOME_CANCELLED;
+    // Gather every live child even when cancellation was requested earlier:
+    // shutdown is the final cleanup boundary and must not rely on a previous
+    // request having observed the same child set.
+    for (Child& child : sup->children) {
+      child.suppress_restart = true;
+      child.awaiting_restart = false;
+      if (child.handle != nullptr) {
+        nrq_task_internal_retain(child.handle);
+        handles.push_back(child.handle);
       }
     }
   }
@@ -677,11 +704,12 @@ int32_t nrq_supervisor_shutdown(void* raw_supervisor, int64_t timeout_ms) {
 
 int32_t nrq_supervisor_status(void* raw_supervisor,
                               NrqSupervisorStatus* out) {
-  if (!valid_supervisor_handle(raw_supervisor) || out == nullptr ||
+  SupervisorRef ref(raw_supervisor);
+  if (!ref || out == nullptr ||
       out->struct_size != sizeof(NrqSupervisorStatus)) {
     return -NRQ_RESILIENCE_ERR_INVALID;
   }
-  auto* sup = static_cast<Supervisor*>(raw_supervisor);
+  Supervisor* sup = ref.sup;
   std::lock_guard<std::mutex> lock(sup->mutex);
   out->outcome = sup->outcome;
   out->active_children = 0;
@@ -700,19 +728,18 @@ int32_t nrq_supervisor_status(void* raw_supervisor,
 
 int32_t nrq_supervisor_destroy(void* raw_supervisor) {
   if (raw_supervisor == nullptr) return 0;
-  if (!valid_supervisor_handle(raw_supervisor)) {
-    return -NRQ_RESILIENCE_ERR_INVALID;
-  }
-  auto* sup = static_cast<Supervisor*>(raw_supervisor);
+  SupervisorRef ref(raw_supervisor);
+  if (!ref) return -NRQ_RESILIENCE_ERR_INVALID;
+  Supervisor* sup = ref.sup;
   {
     std::lock_guard<std::mutex> lock(sup->mutex);
+    if (sup->closing) return 0;
     if (!sup->shutdown) return -NRQ_RESILIENCE_ERR_STATE;
     for (Child& child : sup->children) {
       if (child.handle != nullptr || child.awaiting_restart) {
         return -NRQ_RESILIENCE_ERR_STATE;
       }
     }
-    if (sup->closing) return 0;
     sup->closing = true;
   }
   {
@@ -722,7 +749,10 @@ int32_t nrq_supervisor_destroy(void* raw_supervisor) {
                     raw_supervisor),
         g_live_supervisors.end());
   }
-  delete sup;
+  // Drop the persistent caller handle reference owned by the registry; the
+  // SupervisorRef then drops the temporary operation reference. The object is
+  // deleted when every in-flight operation has dropped its reference.
+  release_supervisor(sup);
   return 0;
 }
 
