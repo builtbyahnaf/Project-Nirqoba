@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <new>
 #include <string>
 
 #include "audit_storage.h"
@@ -26,6 +27,18 @@ bool to_wide(const std::string& utf8, std::wstring& out) {
   if (utf8.empty()) return false;
   out = nirq::win32::utf8_path_to_wide(utf8.c_str());
   return !out.empty();
+}
+
+// Opens and validates one existing handle as a plain disk file so callers
+// cannot be redirected through a symbolic link, junction or device.
+bool handle_is_plain_file(HANDLE handle) {
+  BY_HANDLE_FILE_INFORMATION info{};
+  if (!GetFileInformationByHandle(handle, &info)) return false;
+  if ((info.dwFileAttributes &
+       (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+    return false;
+  }
+  return GetFileType(handle) == FILE_TYPE_DISK;
 }
 
 std::wstring temp_path_for(const std::wstring& target) {
@@ -43,14 +56,19 @@ int32_t open_append(const std::string& utf8_path, void** out_handle) {
   *out_handle = nullptr;
   std::wstring wide;
   if (!to_wide(utf8_path, wide)) return NRQ_AUDIT_ERR_INVALID;
-  HANDLE handle = CreateFileW(wide.c_str(), FILE_APPEND_DATA | SYNCHRONIZE,
-                              FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
-                              FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE handle = CreateFileW(
+      wide.c_str(), FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ, nullptr,
+      OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+      nullptr);
   if (handle == INVALID_HANDLE_VALUE) {
     const DWORD error = GetLastError();
     if (error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION) {
       return NRQ_AUDIT_ERR_LOCKED;
     }
+    return NRQ_AUDIT_ERR_STORAGE;
+  }
+  if (!handle_is_plain_file(handle)) {
+    CloseHandle(handle);
     return NRQ_AUDIT_ERR_STORAGE;
   }
   *out_handle = reinterpret_cast<void*>(handle);
@@ -96,15 +114,26 @@ int32_t read_file(const std::string& utf8_path, std::string& out) {
   HANDLE handle = CreateFileW(
       wide.c_str(), GENERIC_READ,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+      nullptr);
   if (handle == INVALID_HANDLE_VALUE) return NRQ_AUDIT_ERR_STORAGE;
+  if (!handle_is_plain_file(handle)) {
+    CloseHandle(handle);
+    return NRQ_AUDIT_ERR_STORAGE;
+  }
   LARGE_INTEGER size{};
   if (!GetFileSizeEx(handle, &size) || size.QuadPart < 0 ||
       size.QuadPart > 64 * 1024 * 1024) {
     CloseHandle(handle);
     return NRQ_AUDIT_ERR_STORAGE;
   }
-  out.resize(static_cast<std::size_t>(size.QuadPart));
+  try {
+    out.resize(static_cast<std::size_t>(size.QuadPart));
+  } catch (const std::bad_alloc&) {
+    CloseHandle(handle);
+    out.clear();
+    return NRQ_AUDIT_ERR_STORAGE;
+  }
   std::size_t total = 0;
   while (total < out.size()) {
     const std::size_t remaining = out.size() - total;
@@ -131,6 +160,12 @@ int32_t atomic_write_file(const std::string& utf8_path, const std::string& data,
                           bool durable) {
   std::wstring target;
   if (!to_wide(utf8_path, target)) return NRQ_AUDIT_ERR_INVALID;
+  const DWORD target_attributes = GetFileAttributesW(target.c_str());
+  if (target_attributes != INVALID_FILE_ATTRIBUTES &&
+      (target_attributes &
+       (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+    return NRQ_AUDIT_ERR_STORAGE;
+  }
   const std::wstring temp = temp_path_for(target);
   HANDLE handle = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr,
                               CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -183,10 +218,15 @@ int32_t file_exists(const std::string& utf8_path, bool& exists) {
 int32_t truncate_file(const std::string& utf8_path, uint64_t size) {
   std::wstring wide;
   if (!to_wide(utf8_path, wide)) return NRQ_AUDIT_ERR_INVALID;
-  HANDLE handle = CreateFileW(wide.c_str(), GENERIC_WRITE,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  HANDLE handle = CreateFileW(
+      wide.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+      nullptr);
   if (handle == INVALID_HANDLE_VALUE) return NRQ_AUDIT_ERR_STORAGE;
+  if (!handle_is_plain_file(handle)) {
+    CloseHandle(handle);
+    return NRQ_AUDIT_ERR_STORAGE;
+  }
   LARGE_INTEGER offset{};
   offset.QuadPart = static_cast<LONGLONG>(size);
   bool ok = SetFilePointerEx(handle, offset, nullptr, FILE_BEGIN) != 0 &&

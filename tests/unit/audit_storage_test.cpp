@@ -130,6 +130,53 @@ TEST(AuditStorageTest, AtomicWriteReplacesAndLeavesNoTemporaryFiles) {
   ASSERT_EQ(entries, std::size_t{1});
 }
 
+TEST(AuditStorageTest, SymlinkAndDirectoryTargetsRejected) {
+  using namespace nirq::audit;
+  StorageDir dir("reparse");
+  const std::string target = dir.file("target.log");
+  ASSERT_EQ(storage::atomic_write_file(target, "target-data", true),
+            NRQ_AUDIT_OK);
+  const std::string link = dir.file("link.log");
+  bool linked = false;
+#ifdef _WIN32
+  const std::string command = "cmd /d /s /c \"mklink \"" + link + "\" \"" +
+                              target + "\" >nul 2>&1\"";
+  linked = std::system(command.c_str()) == 0;
+#else
+  std::error_code link_ec;
+  std::filesystem::create_symlink(target, link, link_ec);
+  linked = !link_ec;
+#endif
+  if (linked) {
+    std::string contents;
+    ASSERT_EQ(storage::read_file(link, contents), NRQ_AUDIT_ERR_STORAGE);
+    ASSERT_TRUE(contents.empty());
+    void* handle = nullptr;
+    ASSERT_EQ(storage::open_append(link, &handle), NRQ_AUDIT_ERR_STORAGE);
+    ASSERT_TRUE(handle == nullptr);
+    ASSERT_EQ(storage::truncate_file(link, 0), NRQ_AUDIT_ERR_STORAGE);
+    ASSERT_EQ(storage::atomic_write_file(link, "redirected", true),
+              NRQ_AUDIT_ERR_STORAGE);
+    // Operations through the link never alter the original target.
+    ASSERT_EQ(storage::read_file(target, contents), NRQ_AUDIT_OK);
+    ASSERT_EQ(contents, std::string("target-data"));
+    std::error_code remove_ec;
+    std::filesystem::remove(link, remove_ec);
+  }
+
+  const std::string subdir = dir.file("subdir");
+  std::error_code ec;
+  std::filesystem::create_directories(subdir, ec);
+  void* handle = nullptr;
+  ASSERT_EQ(storage::open_append(subdir, &handle), NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_TRUE(handle == nullptr);
+  std::string contents;
+  ASSERT_EQ(storage::read_file(subdir, contents), NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_EQ(storage::truncate_file(subdir, 0), NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_EQ(storage::atomic_write_file(subdir, "x", true),
+            NRQ_AUDIT_ERR_STORAGE);
+}
+
 TEST(AuditStorageTest, ExistsTruncateRemoveAndRenameSemantics) {
   using namespace nirq::audit;
   StorageDir dir("lifecycle");
