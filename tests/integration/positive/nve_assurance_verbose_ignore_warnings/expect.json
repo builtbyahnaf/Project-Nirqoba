@@ -1,0 +1,15 @@
+{
+  "mode": "check",
+  "args": ["--verbose", "--ignore-warnings"],
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "nve-policy: mode=advisory source=default security_warnings=1 verified_functions=0 runtime_enforced=0",
+    "assurance: proven=0 rejected=0 runtime_enforced=0 assumed=0 external=0 advisory=0 unsupported=0 vacuous=0"
+  ],
+  "expect_stderr_not_contains": [
+    "warning[",
+    "Security warning:",
+    "NRQ4105",
+    "error["
+  ]
+}
