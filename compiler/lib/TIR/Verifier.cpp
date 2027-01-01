@@ -18,6 +18,7 @@ constexpr const char* kOwnership = "NRQ4006";
 constexpr const char* kBorrow = "NRQ4007";
 constexpr const char* kDestruction = "NRQ4008";
 constexpr const char* kVerification = "NRQ3053";
+constexpr const char* kVerificationInvariant = "NRQ3078";
 
 std::string_view transfer_name(tir::TransferKind kind) {
   switch (kind) {
@@ -1882,6 +1883,21 @@ bool verify_tir_module(const tir::Module& module, DiagnosticEngine& diagnostics)
                                 " has no contract identity or scope");
           ok = false;
         }
+      }
+      // Structural and classification invariants over the whole record.
+      // NRQ3053 remains the table/marker staging integrity diagnostic; a
+      // record that is structurally inconsistent on its own is reported here
+      // as NRQ3078 so the two failure classes stay distinct.
+      std::vector<nve::VerificationInvariantViolation> violations;
+      nve::validate_verification_record(*verification, violations);
+      for (const nve::VerificationInvariantViolation& violation : violations) {
+        diagnostics.error(
+            kVerificationInvariant, SourceLocation{},
+            "internal: NVE verification invariant violation in function '" +
+                function->name() + "' (" +
+                nve::invariant_field_name(violation.field) + "): " +
+                violation.message);
+        ok = false;
       }
     }
     std::unordered_map<int, int> verification_markers;
