@@ -27,14 +27,17 @@
 #include <cstring>
 #include <cwchar>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "isolation_internal.h"
+#include "platform_security_internal.h"
 #include "win32_utf.h"
 
 namespace {
@@ -150,7 +153,39 @@ struct Process {
     std::thread watchdog_thread;
     bool watchdog_thread_started = false;
     std::string audit_resource;
+
+    // S10 platform-security state. Defaults keep ordinary launches unchanged.
+    bool platform_managed = false;
+    bool platform_restricted = false;
+    uint32_t platform_features = 0;
 };
+
+// Live Process handles are owned through shared_ptr entries in this registry.
+// S10 entry points resolve a caller-supplied handle through the registry before
+// touching it, so stale or arbitrary pointers are rejected instead of
+// dereferenced while a concurrent free can still release the object safely.
+std::mutex& process_registry_mutex() {
+    static std::mutex* mutex = new std::mutex();
+    return *mutex;
+}
+
+std::unordered_map<void*, std::shared_ptr<Process>>& process_registry() {
+    static auto* map =
+        new std::unordered_map<void*, std::shared_ptr<Process>>();
+    return *map;
+}
+
+void register_process(const std::shared_ptr<Process>& owner) {
+    std::lock_guard<std::mutex> lock(process_registry_mutex());
+    process_registry()[owner.get()] = owner;
+}
+
+std::shared_ptr<Process> lookup_process(void* handle) {
+    if (handle == nullptr) return nullptr;
+    std::lock_guard<std::mutex> lock(process_registry_mutex());
+    auto it = process_registry().find(handle);
+    return it == process_registry().end() ? nullptr : it->second;
+}
 
 bool valid_env_name(const std::wstring& name) {
     if (name.empty()) return false;
@@ -1270,7 +1305,9 @@ int32_t spawn_command(const Command* input,
         return code;
     }
 
-    Process* process = new (std::nothrow) Process();
+    std::shared_ptr<Process> process_owner(
+        new (std::nothrow) Process());
+    Process* process = process_owner.get();
     if (process == nullptr) {
         TerminateJobObject(job, 1);
         WaitForSingleObject(info.hProcess, INFINITE);
@@ -1288,6 +1325,7 @@ int32_t spawn_command(const Command* input,
         }
         return ERROR_NOT_ENOUGH_MEMORY;
     }
+    register_process(process_owner);
     process->root_process_id = GetProcessId(info.hProcess);
     CloseHandle(info.hThread);
     process->process_handle = info.hProcess;
@@ -2033,6 +2071,14 @@ int32_t nrq_process_close(void* handle) {
 
 void nrq_process_free(void* handle) {
     if (handle == nullptr) return;
+    std::shared_ptr<Process> owner;
+    {
+        std::lock_guard<std::mutex> lock(process_registry_mutex());
+        auto it = process_registry().find(handle);
+        if (it == process_registry().end()) return;
+        owner = it->second;
+        process_registry().erase(it);
+    }
     auto* process = static_cast<Process*>(handle);
     nrq_process_close(process);
     if (process->watchdog_thread_started) {
@@ -2059,7 +2105,10 @@ void nrq_process_free(void* handle) {
             "process.isolated", process->audit_resource.c_str(), "isolation",
             process->exit_code);
     }
-    delete process;
+    // The shared_ptr owner releases the Process after all S10 lookups have
+    // dropped their references. Unknown or already-freed handles are ignored.
+    // Platform resource release itself is tracked through OS handle ownership;
+    // runtime.platform_cleanup remains a reserved catalog name.
 }
 
 int32_t nrq_process_current_executable(void** out_path) {
