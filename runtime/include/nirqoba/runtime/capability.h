@@ -89,6 +89,10 @@ int32_t nrq_cap_attenuate(void* parent_handle, const char* operation,
 // runtime APIs: fs/env strings use nrq_fs_free_bytes (they are plain malloc
 // buffers), process outputs use nrq_process_free_bytes, and net handles use the
 // existing nrq_net_tcp_close family. On failure outputs are left null.
+// nrq_cap_fs_read_text returns a NUL-terminated text buffer. A file that
+// contains an embedded NUL byte cannot be represented as a text string and is
+// rejected (on Windows with positive platform status ERROR_INVALID_DATA)
+// instead of being silently truncated.
 int32_t nrq_cap_fs_read_text(void* handle, const char* path, void** out_str);
 int32_t nrq_cap_fs_write_text(void* handle, const char* path,
                               const char* text);

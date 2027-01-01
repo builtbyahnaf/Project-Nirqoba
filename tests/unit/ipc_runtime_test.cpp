@@ -1707,6 +1707,36 @@ TEST(ipc_runtime, delegation_read_write_revocation_expiry_and_session_binding) {
   nrq_ipc_free(out_data);
   out_data = nullptr;
 
+  // A file with an embedded NUL cannot be returned as NUL-terminated text.
+  // The delegated read fails closed instead of truncating at the first NUL.
+  const std::string embedded_path = temp_file_path("embedded");
+  std::string embedded_content("delegated-prefix");
+  embedded_content.push_back('\0');
+  embedded_content += "hidden-suffix";
+  write_text_file(embedded_path, embedded_content);
+  void* embedded_cap = nullptr;
+  ASSERT_EQ(nrq_cap_bind("fs.read_text", embedded_path.c_str(), -1,
+                         &embedded_cap),
+            0);
+  uint64_t embedded_id = 0;
+  ASSERT_EQ(nrq_ipc_session_delegate(pair.server_session, embedded_cap,
+                                     "fs.read_text", embedded_path.c_str(),
+                                     5000, &embedded_id),
+            0);
+  out_data = nullptr;
+  out_len = 0;
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_read(pair.client_session, embedded_id,
+                                          embedded_path.c_str(), &out_data,
+                                          &out_len, 5000);
+  });
+  ASSERT_EQ(rc, static_cast<int32_t>(ERROR_INVALID_DATA));
+  ASSERT_TRUE(out_data == nullptr);
+  ASSERT_EQ(out_len, size_t{0});
+  ASSERT_EQ(nrq_ipc_session_delegation_status(pair.server_session,
+                                              embedded_id),
+            0);
+
   // Wrong path is rejected by the S2 child authority.
   rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
     return nrq_ipc_session_delegated_read(pair.client_session, received_id,
@@ -1843,6 +1873,7 @@ TEST(ipc_runtime, delegation_read_write_revocation_expiry_and_session_binding) {
 
   ASSERT_EQ(nrq_cap_release(write_cap), 0);
   ASSERT_EQ(nrq_cap_release(read_cap), 0);
+  ASSERT_EQ(nrq_cap_release(embedded_cap), 0);
   ASSERT_EQ(nrq_cap_release(short_parent), 0);
   ASSERT_EQ(nrq_cap_release(read_parent), 0);
   nrq_ipc_session_close(pair.server_session);
@@ -1851,6 +1882,7 @@ TEST(ipc_runtime, delegation_read_write_revocation_expiry_and_session_binding) {
   close_pair(pair);
   DeleteFileA(read_path.c_str());
   DeleteFileA(write_path.c_str());
+  DeleteFileA(embedded_path.c_str());
 }
 
 TEST(ipc_runtime, isolated_child_roundtrip_and_abrupt_termination_cleanup) {

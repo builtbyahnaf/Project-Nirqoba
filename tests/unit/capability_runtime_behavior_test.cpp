@@ -293,6 +293,38 @@ TEST(CapabilityRuntimeTest, FilesystemMediationRoundTripAndScope) {
   release_if_handle(overwrite);
 }
 
+TEST(CapabilityRuntimeTest, FilesystemTextReadRejectsEmbeddedNul) {
+  TempDir dir;
+  const std::string target = dir.file(L"embedded_nul.bin");
+  std::string payload("before");
+  payload.push_back('\0');
+  payload += "after";
+  write_external_file(target, payload);
+
+  void* read_handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("fs.read_text", target.c_str(), -1, &read_handle),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_status(read_handle), int32_t{0});
+  void* out = reinterpret_cast<void*>(static_cast<uintptr_t>(1));
+  ASSERT_EQ(nrq_cap_fs_read_text(read_handle, target.c_str(), &out),
+            int32_t{ERROR_INVALID_DATA});
+  ASSERT_TRUE(out == nullptr);
+  // The denied read does not revoke the still-valid grant.
+  ASSERT_EQ(nrq_cap_status(read_handle), int32_t{0});
+  ASSERT_EQ(nrq_cap_fs_read_text(read_handle, target.c_str(), &out),
+            int32_t{ERROR_INVALID_DATA});
+  release_if_handle(read_handle);
+
+  // Ordinary text and empty files remain readable through the same operation.
+  const std::string text = dir.file(L"plain.txt");
+  write_external_file(text, "plain-text");
+  void* plain_handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("fs.read_text", text.c_str(), -1, &plain_handle),
+            int32_t{0});
+  ASSERT_EQ(read_mediated_text(plain_handle, text), std::string("plain-text"));
+  release_if_handle(plain_handle);
+}
+
 TEST(CapabilityRuntimeTest, FilesystemReplacementIsDetectedAtUseTime) {
   TempDir dir;
   const std::string target = dir.file(L"replace.txt");

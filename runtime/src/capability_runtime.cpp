@@ -801,6 +801,13 @@ int32_t nrq_cap_fs_read_text(void* handle, const char* path, void** out_str) {
     data.insert(data.end(), chunk, chunk + read);
   }
   guard.close();
+  // fs.read_text returns a NUL-terminated text string. A file with an
+  // embedded NUL cannot be represented without silent truncation (for example
+  // across IPC delegated reads), so fail closed instead.
+  if (!data.empty() &&
+      std::memchr(data.data(), '\0', data.size()) != nullptr) {
+    return ERROR_INVALID_DATA;
+  }
   char* buffer = static_cast<char*>(std::malloc(data.size() + 1));
   if (buffer == nullptr) return ERROR_NOT_ENOUGH_MEMORY;
   if (!data.empty()) std::memcpy(buffer, data.data(), data.size());
