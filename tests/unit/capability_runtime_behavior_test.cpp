@@ -550,6 +550,68 @@ TEST(CapabilityRuntimeTest,
 }
 
 
+TEST(CapabilityRuntimeTest, ProcessRunSecureMediatesBindingAndPolicies) {
+  const std::string program = "C:\\Windows\\System32\\whoami.exe";
+  void* platform_policy = nullptr;
+  ASSERT_EQ(nrq_platform_policy_create(&platform_policy), int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_set_feature(
+                platform_policy, NRQ_PLATFORM_FEATURE_STRIP_SENSITIVE_ENV, 1),
+            int32_t{0});
+  void* isolation_policy = create_default_isolation_policy();
+  void* handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run.secure", program.c_str(), -1, &handle),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_status(handle), int32_t{0});
+
+  int32_t exit_code = -1;
+  void* stdout_buffer = nullptr;
+  void* stderr_buffer = nullptr;
+  ASSERT_EQ(nrq_cap_process_run_secure(handle, program.c_str(), platform_policy,
+                                       isolation_policy, &exit_code,
+                                       &stdout_buffer, &stderr_buffer),
+            int32_t{0});
+  ASSERT_TRUE(stdout_buffer != nullptr);
+  ASSERT_TRUE(stderr_buffer != nullptr);
+  ASSERT_FALSE(std::string(static_cast<const char*>(stdout_buffer)).empty());
+  ASSERT_EQ(exit_code, int32_t{0});
+  nrq_process_free_bytes(stdout_buffer);
+  nrq_process_free_bytes(stderr_buffer);
+
+  // The isolation policy is optional, but a wrong resource is always rejected.
+  int32_t wrong_code = 0;
+  void* wrong_out = nullptr;
+  void* wrong_err = nullptr;
+  ASSERT_EQ(nrq_cap_process_run_secure(
+                handle, "C:\\Windows\\System32\\hostname.exe",
+                platform_policy, isolation_policy, &wrong_code, &wrong_out,
+                &wrong_err),
+            -NRQ_CAP_ERR_WRONG_RESOURCE);
+  ASSERT_EQ(wrong_out, nullptr);
+  ASSERT_EQ(wrong_err, nullptr);
+
+  // Legacy and isolation-only authorities are distinct from process.run.secure.
+  void* legacy = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run", program.c_str(), -1, &legacy),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_process_run_secure(legacy, program.c_str(),
+                                       platform_policy, isolation_policy,
+                                       &wrong_code, &wrong_out, &wrong_err),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  void* isolated = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run.isolated", program.c_str(), -1,
+                         &isolated),
+            int32_t{0});
+  ASSERT_EQ(nrq_cap_process_run_secure(isolated, program.c_str(),
+                                       platform_policy, isolation_policy,
+                                       &wrong_code, &wrong_out, &wrong_err),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  release_if_handle(isolated);
+  release_if_handle(legacy);
+  release_if_handle(handle);
+  nrq_isolation_policy_free(isolation_policy);
+  nrq_platform_policy_free(platform_policy);
+}
+
 TEST(CapabilityRuntimeTest,
      ProcessRunIsolatedExpiredLeaseFailsBeforeLaunch) {
   const std::string program = "C:\\Windows\\System32\\whoami.exe";
