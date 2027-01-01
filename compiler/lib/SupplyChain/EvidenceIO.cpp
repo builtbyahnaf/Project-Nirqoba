@@ -1,11 +1,21 @@
 #include "nirqoba/SupplyChain/EvidenceIO.h"
 
+#include <atomic>
 #include <system_error>
 
 #include "nirqoba/SupplyChain/Digest.h"
 
 namespace nirq::supplychain {
 namespace {
+
+void wipe_secret_string(std::string& secret) {
+  if (!secret.empty()) {
+    volatile char* bytes = secret.data();
+    for (std::size_t i = 0; i < secret.size(); ++i) bytes[i] = 0;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+  }
+  secret.clear();
+}
 
 bool read_document(const std::filesystem::path& path, std::size_t max_bytes,
                    std::string& out, std::string& error, const char* label) {
@@ -79,11 +89,20 @@ bool load_hmac_key_document(const std::filesystem::path& path,
     return false;
   }
   if (bytes.size() < kMinHmacKeyBytes || bytes.size() > kMaxHmacKeyBytes) {
+    wipe_secret_string(bytes);
     error = "HMAC key file '" + path.string() +
             "' must contain 16..64 bytes";
     return false;
   }
-  out.assign(bytes.begin(), bytes.end());
+  try {
+    out.assign(bytes.begin(), bytes.end());
+  } catch (...) {
+    wipe_secret_string(bytes);
+    out.clear();
+    error = "HMAC key file '" + path.string() + "' could not be loaded";
+    return false;
+  }
+  wipe_secret_string(bytes);
   return true;
 }
 
