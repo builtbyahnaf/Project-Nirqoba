@@ -136,3 +136,33 @@ TEST(NveAssurance, ClassificationCoversEveryProofStateAndTrust) {
               GuaranteeClass::ExternalBoundary);
 }
 
+TEST(NveAssurance, ClassificationPrecedenceIsDeterministic) {
+  // Unreachable clauses hold vacuously even when their state or trust would
+  // otherwise classify them as rejected, external or assumed.
+  Obligation unreachable = make_obligation(1, ProofState::Contradicted);
+  unreachable.reachable = false;
+  unreachable.trust = TrustClassification::External;
+  ASSERT_TRUE(classify_obligation(unreachable) ==
+              GuaranteeClass::VacuouslyProven);
+
+  // External trust is reported before any compile-time rejection.
+  Obligation external = make_obligation(2, ProofState::Contradicted);
+  external.trust = TrustClassification::External;
+  ASSERT_TRUE(classify_obligation(external) ==
+              GuaranteeClass::ExternalBoundary);
+
+  // A contradicted assumed precondition is still a compile-time rejection.
+  Obligation contradicted_assumed =
+      make_obligation(3, ProofState::Contradicted);
+  contradicted_assumed.trust = TrustClassification::Assumed;
+  ASSERT_TRUE(classify_obligation(contradicted_assumed) ==
+              GuaranteeClass::CompileTimeRejected);
+
+  // An assumed runtime-enforced obligation is an assumption, not runtime
+  // enforcement.
+  Obligation assumed_runtime = make_obligation(4, ProofState::RuntimeEnforced);
+  assumed_runtime.trust = TrustClassification::Assumed;
+  ASSERT_TRUE(classify_obligation(assumed_runtime) ==
+              GuaranteeClass::AssumedPrecondition);
+}
+
