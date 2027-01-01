@@ -434,3 +434,58 @@ TEST(AuditComponentsTest, ResilienceTaskLifecycleEmitsNarrowedDeadlineAndCancel)
   nrq_task_release(task);
   nrq_scheduler_shutdown();
 }
+
+TEST(AuditComponentsTest, ResilienceAdmissionEmitsStateAndRejectionEvents) {
+  ComponentAuditSink sink("resilience_admission");
+  ASSERT_EQ(sink.configure(), NRQ_AUDIT_OK);
+  void* admission = nullptr;
+  ASSERT_EQ(nrq_admission_create(1, 0, &admission), int32_t{0});
+  ASSERT_EQ(nrq_admission_acquire(admission, 0, nullptr), int32_t{0});
+  // A granted acquire is a normal path and must not emit audit evidence.
+  ASSERT_TRUE(sink.read_log().find("runtime.resilience_") ==
+              std::string::npos);
+  ASSERT_EQ(nrq_admission_acquire(admission, 0, nullptr),
+            -NRQ_RESILIENCE_ERR_EXHAUSTED);
+  ASSERT_EQ(nrq_admission_set_state(admission,
+                                   NRQ_RESILIENCE_ADMISSION_DEGRADED),
+            int32_t{0});
+  ASSERT_EQ(nrq_admission_acquire(admission, 0, nullptr),
+            -NRQ_RESILIENCE_ERR_DEGRADED);
+  ASSERT_EQ(nrq_admission_set_state(admission,
+                                   NRQ_RESILIENCE_ADMISSION_RECOVERING),
+            int32_t{0});
+  ASSERT_EQ(nrq_admission_set_state(admission,
+                                   NRQ_RESILIENCE_ADMISSION_NORMAL),
+            int32_t{0});
+
+  const std::string log = sink.read_log();
+  ASSERT_TRUE(log.find("runtime.resilience_admission_rejected") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("runtime.resilience_degraded") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("runtime.resilience_recovering") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("runtime.resilience_recovered") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"reason\":\"exhausted\"") != std::string::npos);
+  ASSERT_TRUE(log.find("\"reason\":\"degraded\"") != std::string::npos);
+  ASSERT_TRUE(log.find("\"reason\":\"explicit_degradation\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"reason\":\"recovery_started\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"reason\":\"recovery_confirmed\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"operation\":\"admission.acquire\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"operation\":\"admission.state\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"component\":\"runtime\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"resource\":\"sha256:") != std::string::npos);
+  NrqAuditVerification verification{};
+  ASSERT_EQ(nrq_audit_verify(&verification), NRQ_AUDIT_OK);
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+
+  ASSERT_EQ(nrq_admission_release(admission), int32_t{0});
+  ASSERT_EQ(nrq_admission_destroy(admission), int32_t{0});
+}
