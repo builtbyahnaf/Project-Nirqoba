@@ -121,6 +121,20 @@ int32_t nrq_cap_process_run(void* handle, const char* program,
 int32_t nrq_cap_process_run_isolated(void* handle, const char* program,
                                      void* policy, int32_t* out_exit_code,
                                      void** out_stdout, void** out_stderr);
+// Capability-mediated S10 secure process execution. The handle must be bound to
+// operation "process.run.secure" (capability "process.exec") for the exact
+// program string and a non-null S10 platform policy. When isolation_policy is
+// non-null, S7 isolation is applied in the same launch (S7+S10 combined). The
+// authority lease is polled while the child runs and revocation, release or
+// expiry terminates the runtime-owned process tree. Returns 0 with captured
+// output, a negative NRQ_CAP_ERR_* authority code, a negative
+// NRQ_PLATFORM_ERR_* policy code, a negative NRQ_ISO_ERR_* code or a positive
+// process runtime status.
+int32_t nrq_cap_process_run_secure(void* handle, const char* program,
+                                   const void* platform_policy,
+                                   const void* isolation_policy,
+                                   int32_t* out_exit_code, void** out_stdout,
+                                   void** out_stderr);
 
 // Capability-mediated S8 local IPC endpoint creation and connection. The
 // authority handle must be bound to "ipc.listen" (capability "ipc.listen") or
