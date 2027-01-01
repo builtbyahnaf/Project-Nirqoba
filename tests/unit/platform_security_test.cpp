@@ -12,6 +12,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #if defined(_WIN32)
@@ -945,6 +946,69 @@ TEST(PlatformSecurityTest, EmitsPlatformAuditEventsWithoutSensitiveValues) {
   NrqAuditVerification verification{};
   ASSERT_EQ(nrq_audit_verify(&verification), NRQ_AUDIT_OK);
 
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+#endif
+}
+
+TEST(PlatformSecurityTest, ConcurrentFileOperationsCloseAndFreeStaySerialized) {
+#if defined(_WIN32)
+  const auto dir = unique_ps_dir("file_race");
+  const auto path = dir / "payload.bin";
+  {
+    std::ofstream out(path, std::ios::binary);
+    const std::string chunk(4096, 'x');
+    for (int i = 0; i < 64; ++i) out.write(chunk.data(), chunk.size());
+  }
+  const std::string path_utf8 = path.string();
+
+  for (int round = 0; round < 200; ++round) {
+    void* file = nullptr;
+    NrqPlatformFileIdentity identity{};
+    identity.struct_size = sizeof(identity);
+    ASSERT_EQ(nrq_platform_file_open_secure(
+                  path_utf8.c_str(),
+                  NRQ_PLATFORM_OPEN_REJECT_REPARSE |
+                      NRQ_PLATFORM_OPEN_REQUIRE_REGULAR,
+                  &file, &identity),
+              int32_t{0});
+    ASSERT_NE(file, nullptr);
+    std::atomic<bool> stop{false};
+    std::atomic<int> bad{0};
+    std::thread reader([&]() {
+      char buffer[8192];
+      while (!stop.load(std::memory_order_relaxed)) {
+        int64_t got = 0;
+        const int32_t rc =
+            nrq_platform_file_read(file, buffer, sizeof(buffer), &got);
+        if (rc != 0 && rc != -NRQ_PLATFORM_ERR_STALE &&
+            rc != -NRQ_PLATFORM_ERR_STATE) {
+          bad.fetch_add(1);
+        }
+        NrqPlatformFileIdentity id{};
+        id.struct_size = sizeof(id);
+        const int32_t irc = nrq_platform_file_identity(file, &id);
+        if (irc != 0 && irc != -NRQ_PLATFORM_ERR_STALE &&
+            irc != -NRQ_PLATFORM_ERR_STATE) {
+          bad.fetch_add(1);
+        }
+      }
+    });
+    void* duplicate = nullptr;
+    const int32_t dup_rc = nrq_platform_file_duplicate(file, 0, &duplicate);
+    int32_t dup_free_rc = 0;
+    if (dup_rc == 0) dup_free_rc = nrq_platform_file_free(duplicate);
+    const int32_t close_rc = nrq_platform_file_close(file);
+    const int32_t free_rc = nrq_platform_file_free(file);
+    stop.store(true, std::memory_order_relaxed);
+    reader.join();
+    ASSERT_TRUE(dup_rc == 0 || dup_rc == -NRQ_PLATFORM_ERR_STALE ||
+                dup_rc == -NRQ_PLATFORM_ERR_DENIED);
+    ASSERT_EQ(dup_free_rc, int32_t{0});
+    ASSERT_EQ(close_rc, int32_t{0});
+    ASSERT_EQ(free_rc, int32_t{0});
+    ASSERT_EQ(bad.load(), 0);
+  }
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 #endif

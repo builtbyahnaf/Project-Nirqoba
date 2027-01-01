@@ -32,6 +32,9 @@ using nirq::win32::utf8_to_wide;
 using nirq::win32::wide_to_utf8;
 
 struct FileHandle {
+  // Serializes per-handle operations so a concurrent close/free cannot close
+  // the native handle while another operation is still using it.
+  std::mutex mutex;
   HANDLE handle = INVALID_HANDLE_VALUE;
   bool closed = false;
 };
@@ -339,7 +342,15 @@ int32_t nrq_platform_file_open_verified(
 int32_t nrq_platform_file_identity(void* file,
                                    NrqPlatformFileIdentity* out_identity) {
   auto entry = lookup_file(file);
-  if (!entry || entry->closed) {
+  if (!entry) {
+    (void)nirq::platform_security::emit_event(
+        "runtime.platform_handle_denied", "denied", "stale_file",
+        "file.identity", "file-handle", "platform",
+        -NRQ_PLATFORM_ERR_STALE);
+    return -NRQ_PLATFORM_ERR_STALE;
+  }
+  std::lock_guard<std::mutex> lock(entry->mutex);
+  if (entry->closed) {
     (void)nirq::platform_security::emit_event(
         "runtime.platform_handle_denied", "denied", "stale_file",
         "file.identity", "file-handle", "platform",
@@ -372,7 +383,9 @@ int32_t nrq_platform_file_read(void* file, void* buffer, int64_t max_bytes,
     return -NRQ_PLATFORM_ERR_INVALID;
   }
   auto entry = lookup_file(file);
-  if (!entry || entry->closed) return -NRQ_PLATFORM_ERR_STALE;
+  if (!entry) return -NRQ_PLATFORM_ERR_STALE;
+  std::lock_guard<std::mutex> lock(entry->mutex);
+  if (entry->closed) return -NRQ_PLATFORM_ERR_STALE;
   int64_t total = 0;
   while (total < max_bytes) {
     const DWORD request = static_cast<DWORD>(
@@ -396,7 +409,9 @@ int32_t nrq_platform_file_write(void* file, const void* data, int64_t len) {
     return -NRQ_PLATFORM_ERR_INVALID;
   }
   auto entry = lookup_file(file);
-  if (!entry || entry->closed) return -NRQ_PLATFORM_ERR_STALE;
+  if (!entry) return -NRQ_PLATFORM_ERR_STALE;
+  std::lock_guard<std::mutex> lock(entry->mutex);
+  if (entry->closed) return -NRQ_PLATFORM_ERR_STALE;
   int64_t written_total = 0;
   while (written_total < len) {
     const DWORD request = static_cast<DWORD>(
@@ -419,12 +434,16 @@ int32_t nrq_platform_file_duplicate(void* file, int32_t inheritable,
   if (out_duplicate == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
   *out_duplicate = nullptr;
   auto entry = lookup_file(file);
-  if (!entry || entry->closed) return -NRQ_PLATFORM_ERR_STALE;
+  if (!entry) return -NRQ_PLATFORM_ERR_STALE;
   HANDLE duplicate = INVALID_HANDLE_VALUE;
-  if (!DuplicateHandle(GetCurrentProcess(), entry->handle, GetCurrentProcess(),
-                       &duplicate, 0, inheritable != 0,
-                       DUPLICATE_SAME_ACCESS)) {
-    return -NRQ_PLATFORM_ERR_DENIED;
+  {
+    std::lock_guard<std::mutex> lock(entry->mutex);
+    if (entry->closed) return -NRQ_PLATFORM_ERR_STALE;
+    if (!DuplicateHandle(GetCurrentProcess(), entry->handle,
+                         GetCurrentProcess(), &duplicate, 0, inheritable != 0,
+                         DUPLICATE_SAME_ACCESS)) {
+      return -NRQ_PLATFORM_ERR_DENIED;
+    }
   }
   void* key = nullptr;
   const int32_t status = register_file(duplicate, &key);
@@ -438,7 +457,9 @@ int32_t nrq_platform_file_is_inheritable(void* file,
   if (out_inheritable == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
   *out_inheritable = 0;
   auto entry = lookup_file(file);
-  if (!entry || entry->closed) return -NRQ_PLATFORM_ERR_STALE;
+  if (!entry) return -NRQ_PLATFORM_ERR_STALE;
+  std::lock_guard<std::mutex> lock(entry->mutex);
+  if (entry->closed) return -NRQ_PLATFORM_ERR_STALE;
   DWORD flags = 0;
   if (!GetHandleInformation(entry->handle, &flags)) {
     return -NRQ_PLATFORM_ERR_STATE;
@@ -456,7 +477,10 @@ int32_t nrq_platform_file_close(void* file) {
         -NRQ_PLATFORM_ERR_STALE);
     return -NRQ_PLATFORM_ERR_STALE;
   }
-  if (!entry->closed) close_native(*entry);
+  {
+    std::lock_guard<std::mutex> lock(entry->mutex);
+    if (!entry->closed) close_native(*entry);
+  }
   return 0;
 }
 
@@ -476,7 +500,10 @@ int32_t nrq_platform_file_free(void* file) {
     entry = it->second;
     file_registry().erase(it);
   }
-  if (entry && !entry->closed) close_native(*entry);
+  if (entry) {
+    std::lock_guard<std::mutex> lock(entry->mutex);
+    if (!entry->closed) close_native(*entry);
+  }
   return 0;
 }
 
