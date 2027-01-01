@@ -24,6 +24,7 @@ int main() {
 #include <vector>
 
 #include "nirqoba/SupplyChain/Attestation.h"
+#include "nirqoba/Version.h"
 #include "nirqoba/SupplyChain/BuildProvenance.h"
 #include "nirqoba/SupplyChain/EvidenceIO.h"
 #include "nirqoba/SupplyChain/Lockfile.h"
@@ -371,11 +372,12 @@ int run_parent(const fs::path& compiler) {
     REQUIRE_TRUE(
         nirq::supplychain::verify_rollback_state(key_bytes, state, error));
     REQUIRE_TRUE(state.product == "nirqoba");
-    REQUIRE_TRUE(state.version == "1.262-beta");
+    REQUIRE_TRUE(state.version == NIRQOBA_VERSION_LABEL);
     REQUIRE_TRUE(state.epoch == 1u);
     const std::string prov_text = read_text(proj / "app.prov");
-    REQUIRE_TRUE(prov_text.find("compiler_version=1.262-beta") !=
-                 std::string::npos);
+    const std::string expected_compiler =
+        std::string("compiler_version=") + NIRQOBA_VERSION_LABEL;
+    REQUIRE_TRUE(prov_text.find(expected_compiler) != std::string::npos);
     REQUIRE_TRUE(prov_text.find("reproducibility=not-verified") !=
                  std::string::npos);
     REQUIRE_TRUE(prov_text.find("source_worktree_state=not-checked") !=

@@ -350,6 +350,8 @@ if(WIN32)
   set_property(TARGET nirqoba_supply_chain_cli_test PROPERTY CXX_STANDARD 20)
   set_property(TARGET nirqoba_supply_chain_cli_test PROPERTY CXX_STANDARD_REQUIRED ON)
   nirqoba_set_target_warnings(nirqoba_supply_chain_cli_test)
+  target_include_directories(nirqoba_supply_chain_cli_test
+    PRIVATE "${CMAKE_BINARY_DIR}/include")
   target_link_libraries(nirqoba_supply_chain_cli_test
     PRIVATE
       nirqoba_supply_chain_kernel
