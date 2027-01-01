@@ -385,3 +385,21 @@ TEST(NveAssurance, StaticVerifierSummaryCountsRuntimeEnforced) {
   ASSERT_EQ(summary.total, 1u);
 }
 
+TEST(NveAssurance, NRQ3078KeepsHelpAndIsNeverSuppressedAsWarning) {
+  DiagnosticEngine diag;
+  diag.error_with_fix(diag::kVerificationInvariantViolation, SourceLocation{},
+                      "internal: NVE verification invariant violation",
+                      "an NVE verification record must satisfy its structural "
+                      "and classification invariants",
+                      "repair the record before lowering");
+  ASSERT_TRUE(diag.has_errors());
+  ASSERT_EQ(diag.warning_count(), 0u);
+  DiagnosticRenderOptions options;
+  options.suppress_warnings = true;
+  const std::string human =
+      format_diagnostic(diag.diagnostics().front(), nullptr, options);
+  ASSERT_TRUE(human.find("error[NRQ3078]") != std::string::npos);
+  ASSERT_TRUE(human.find("= help:") != std::string::npos);
+  ASSERT_TRUE(human.find("= suggestion:") != std::string::npos);
+}
+
