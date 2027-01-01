@@ -113,4 +113,13 @@ TEST(SupplyChainRollback, NumericVersionComparison) {
   ASSERT_FALSE(parse_version("", parts, error));
   ASSERT_FALSE(parse_version("1.2.3.4.5", parts, error));
   ASSERT_FALSE(parse_version("x.y", parts, error));
+  ASSERT_FALSE(parse_version("1.2-", parts, error));
+  ASSERT_FALSE(parse_version("1.2+", parts, error));
+  ASSERT_FALSE(parse_version("1.2-rc 1", parts, error));
+  ASSERT_FALSE(parse_version("1.2-rc/1", parts, error));
+  ASSERT_FALSE(parse_version("1.2-\x01", parts, error));
+  ASSERT_FALSE(parse_version(std::string("1.2-") + std::string(65, 'a'),
+                            parts, error));
+  ASSERT_FALSE(parse_version(std::string(129, '1'), parts, error));
+  ASSERT_TRUE(parse_version("1.2-rc.1+build_7", parts, error));
 }

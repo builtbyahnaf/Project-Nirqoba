@@ -90,12 +90,33 @@ bool parse_version(std::string_view version,
                    std::vector<std::uint64_t>& parts, std::string& error) {
   parts.clear();
   error.clear();
+  if (version.size() > 128) {
+    error = "overlong version";
+    return false;
+  }
   std::size_t end = version.find_first_of("-+");
   const std::string_view core =
       end == std::string_view::npos ? version : version.substr(0, end);
   if (core.empty() || core.size() > 64) {
     error = "empty or overlong version";
     return false;
+  }
+  if (end != std::string_view::npos) {
+    // Suffixes separate otherwise equal numeric cores, so validate them
+    // strictly instead of ignoring arbitrary trailing bytes.
+    const std::string_view suffix = version.substr(end + 1);
+    if (suffix.empty() || suffix.size() > 64) {
+      error = "empty or overlong version suffix";
+      return false;
+    }
+    for (const char ch : suffix) {
+      if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+            (ch >= '0' && ch <= '9') || ch == '.' || ch == '-' ||
+            ch == '+' || ch == '_')) {
+        error = "invalid character in version suffix";
+        return false;
+      }
+    }
   }
   std::size_t start = 0;
   while (true) {
