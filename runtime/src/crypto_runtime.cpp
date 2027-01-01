@@ -196,15 +196,29 @@ class KeyLease {
   bool held_ = false;
 };
 
+// Computes a monotonic deadline without overflowing the clock representation.
+// TTLs that cannot be represented are rejected instead of wrapping into the
+// past or undefined behavior.
+bool expiry_deadline(int64_t ttl_ms, Clock::time_point& out) {
+  if (ttl_ms < 0) return false;
+  const auto current = Clock::now();
+  const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+      Clock::time_point::max() - current);
+  if (ttl_ms > remaining.count()) return false;
+  out = current + std::chrono::milliseconds(ttl_ms);
+  return true;
+}
+
 int32_t populate_expiry(KeyRecord& record, int64_t ttl_ms) {
   if (!valid_ttl(ttl_ms)) return NRQ_CRYPTO_ERR_INVALID;
   if (ttl_ms < 0) {
     record.has_expiry = false;
     return NRQ_CRYPTO_OK;
   }
+  if (!expiry_deadline(ttl_ms, record.expires_at)) {
+    return NRQ_CRYPTO_ERR_INVALID;
+  }
   record.has_expiry = true;
-  record.expires_at =
-      Clock::now() + std::chrono::milliseconds(ttl_ms);
   return NRQ_CRYPTO_OK;
 }
 
@@ -527,7 +541,6 @@ int32_t nrq_crypto_key_derive_hkdf(const void* parent, const uint8_t* salt,
   record->algorithm = algorithm;
   record->flags = flags;
 
-  const Clock::time_point current = Clock::now();
   Clock::time_point child_expiry{};
   bool child_has_expiry = false;
   if (parent_record->has_expiry) {
@@ -536,15 +549,18 @@ int32_t nrq_crypto_key_derive_hkdf(const void* parent, const uint8_t* salt,
       child_expiry = parent_record->expires_at;
     } else {
       child_has_expiry = true;
-      child_expiry = current + std::chrono::milliseconds(ttl_ms);
-      if (child_expiry > parent_record->expires_at) {
+      if (!expiry_deadline(ttl_ms, child_expiry) ||
+          child_expiry > parent_record->expires_at) {
         secure_clear(record->raw.data(), record->raw.size());
         return NRQ_CRYPTO_ERR_INVALID;
       }
     }
   } else if (ttl_ms >= 0) {
     child_has_expiry = true;
-    child_expiry = current + std::chrono::milliseconds(ttl_ms);
+    if (!expiry_deadline(ttl_ms, child_expiry)) {
+      secure_clear(record->raw.data(), record->raw.size());
+      return NRQ_CRYPTO_ERR_INVALID;
+    }
   }
   record->has_expiry = child_has_expiry;
   record->expires_at = child_expiry;

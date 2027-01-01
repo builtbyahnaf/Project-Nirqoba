@@ -579,6 +579,42 @@ TEST(CryptoRuntimeTest, KeyDerivationAndExpiryBound) {
   ASSERT_TRUE(too_long.ptr == nullptr);
 }
 
+TEST(CryptoRuntimeTest, RejectsUnrepresentableExpiryDeadlines) {
+  const int64_t max_ttl = std::numeric_limits<int64_t>::max();
+  void* key = nullptr;
+  ASSERT_EQ(nrq_crypto_key_generate(NRQ_CRYPTO_KEY_HMAC_SHA256, 0, max_ttl,
+                                    &key),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_TRUE(key == nullptr);
+  uint8_t raw[32] = {};
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_AES256_GCM, 0, max_ttl, raw,
+                                  32, &key),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_TRUE(key == nullptr);
+
+  ScopedPtr parent;
+  ASSERT_EQ(nrq_crypto_key_generate(NRQ_CRYPTO_KEY_HMAC_SHA256, 0, -1,
+                                    &parent.ptr),
+            int32_t{NRQ_CRYPTO_OK});
+  void* child = nullptr;
+  ASSERT_EQ(nrq_crypto_key_derive_hkdf(parent.ptr, nullptr, 0, nullptr, 0,
+                                       NRQ_CRYPTO_KEY_HMAC_SHA256, 0, max_ttl,
+                                       &child),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_TRUE(child == nullptr);
+
+  void* replacement = nullptr;
+  ASSERT_EQ(nrq_crypto_key_rotate(parent.ptr, 0, max_ttl, &replacement),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_TRUE(replacement == nullptr);
+  ASSERT_EQ(nrq_crypto_key_status(parent.ptr),
+            int32_t{NRQ_CRYPTO_KEY_STATUS_ACTIVE});
+  uint8_t digest[32];
+  const uint8_t data[] = {1};
+  ASSERT_EQ(nrq_crypto_key_hmac_sha256(parent.ptr, data, 1, digest),
+            int32_t{NRQ_CRYPTO_OK});
+}
+
 TEST(CryptoRuntimeTest, KeyExpiryRevokeAndDestroyStates) {
   ScopedPtr expiring;
   ASSERT_EQ(nrq_crypto_key_generate(NRQ_CRYPTO_KEY_HMAC_SHA256,
