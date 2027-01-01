@@ -1778,11 +1778,17 @@ int32_t nrq_audit_verify(NrqAuditVerification* out) {
         st.anchored = false;
         st.anchor_present = false;
       }
-    } else if (status == NRQ_AUDIT_ERR_ROLLBACK ||
-               status == NRQ_AUDIT_ERR_TRUNCATED ||
-               status == NRQ_AUDIT_ERR_INTEGRITY) {
-      st.degraded = true;
-      st.last_error = status;
+    } else {
+      // A failed verification cannot continue to report a prior anchor
+      // agreement as current state. Keep the diagnostic degraded/error
+      // fields and drop the stale anchored claim.
+      st.anchored = false;
+      if (status == NRQ_AUDIT_ERR_ROLLBACK ||
+          status == NRQ_AUDIT_ERR_TRUNCATED ||
+          status == NRQ_AUDIT_ERR_INTEGRITY) {
+        st.degraded = true;
+        st.last_error = status;
+      }
     }
   }
   fill_verification_from_scan(scan, status, out);
@@ -1871,6 +1877,7 @@ int32_t nrq_audit_checkpoint_info(NrqAuditCheckpointInfo* out) {
   const int32_t status = read_checkpoint_with_ring_locked(
       st, st.anchor_path, cp, present, &reason);
   if (status != kNoError) {
+    st.anchored = false;
     if (out != nullptr) fill_checkpoint_info(cp, status, out);
     return status;
   }

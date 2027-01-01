@@ -1244,6 +1244,7 @@ TEST(AuditRuntimeTest, MalformedConfiguredAnchorIsRejectedAndRecoverable) {
   ASSERT_EQ(nrq_audit_checkpoint(), NRQ_AUDIT_OK);
   const std::string original_anchor = read_text(dir.anchor());
   ASSERT_FALSE(original_anchor.empty());
+  ASSERT_TRUE((status().flags & NRQ_AUDIT_STATUS_ANCHORED) != 0);
 
   // A truncated external checkpoint fails verification with an integrity
   // error, makes checkpoint inspection explicit, and blocks reconfiguration
@@ -1254,9 +1255,19 @@ TEST(AuditRuntimeTest, MalformedConfiguredAnchorIsRejectedAndRecoverable) {
   const NrqAuditStatus degraded = status();
   ASSERT_TRUE((degraded.flags & NRQ_AUDIT_STATUS_DEGRADED) != 0);
   ASSERT_EQ(degraded.last_error, NRQ_AUDIT_ERR_INTEGRITY);
+  // A failed anchor verification drops the stale anchored claim.
+  ASSERT_TRUE((degraded.flags & NRQ_AUDIT_STATUS_ANCHORED) == 0);
   NrqAuditCheckpointInfo info{};
   ASSERT_EQ(nrq_audit_checkpoint_info(&info), NRQ_AUDIT_ERR_INTEGRITY);
   ASSERT_EQ(info.status, NRQ_AUDIT_ERR_INTEGRITY);
+  // Restoring the checkpoint makes verification anchored again; a later
+  // checkpoint inspection failure must also drop the anchored status.
+  write_text(dir.anchor(), original_anchor);
+  ASSERT_EQ(verify().status, NRQ_AUDIT_OK);
+  ASSERT_TRUE((status().flags & NRQ_AUDIT_STATUS_ANCHORED) != 0);
+  write_text(dir.anchor(), original_anchor.substr(0, original_anchor.size() / 2));
+  ASSERT_EQ(nrq_audit_checkpoint_info(&info), NRQ_AUDIT_ERR_INTEGRITY);
+  ASSERT_TRUE((status().flags & NRQ_AUDIT_STATUS_ANCHORED) == 0);
   ASSERT_EQ(configure(dir), NRQ_AUDIT_ERR_INTEGRITY);
   const std::string contents_before_restore = read_text(dir.log());
   ASSERT_TRUE(contents_before_restore.find("audit.checkpoint") != std::string::npos);
