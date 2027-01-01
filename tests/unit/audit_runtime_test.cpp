@@ -152,14 +152,20 @@ bool set_readonly_attribute(const std::string& path, bool readonly) {
 TEST(AuditRuntimeTest, CompilerEmitUnconfiguredAndInvalidInput) {
   ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
   ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
-  ASSERT_TRUE((status().flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
-  // Without a configured sink a compiler security event is not silently
-  // accepted: it reports NOT_CONFIGURED and no record is written.
+  const NrqAuditStatus unconfigured = status();
+  ASSERT_TRUE((unconfigured.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  // A fresh process with no sink reports NOT_CONFIGURED; a sink previously
+  // shut down in this process reports CLOSED. Neither silently accepts the
+  // event or writes a record.
+  const int32_t expected_unconfigured =
+      (unconfigured.flags & NRQ_AUDIT_STATUS_CLOSED) != 0
+          ? NRQ_AUDIT_ERR_CLOSED
+          : NRQ_AUDIT_ERR_NOT_CONFIGURED;
   ASSERT_EQ(nrq_audit_emit_compiler_event(
                 "compiler.provenance_recorded", "success",
                 "provenance_written", "compiler.provenance", "/tmp/x", "c1",
                 7),
-            NRQ_AUDIT_ERR_NOT_CONFIGURED);
+            expected_unconfigured);
 
   AuditDir dir("compiler_invalid");
   ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
