@@ -125,6 +125,7 @@ add_executable(nirqoba_unit_tests
   unit/glob_test.cpp
   unit/process_test.cpp
   unit/isolation_test.cpp
+  unit/platform_security_test.cpp
   unit/ipc_protocol_test.cpp
   unit/runtime_shutdown_test.cpp
   unit/input_lifecycle_test.cpp
