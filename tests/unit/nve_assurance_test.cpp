@@ -403,6 +403,94 @@ TEST(NveAssurance, NRQ3078KeepsHelpAndIsNeverSuppressedAsWarning) {
   ASSERT_TRUE(human.find("= suggestion:") != std::string::npos);
 }
 
+TEST(NveAssurance, S13RecordInvariantMutationAndClassificationMatrix) {
+  FunctionVerification record;
+  record.function_symbol = "f_odd.symbol-1";
+  record.function_name = "f_odd.symbol-1";
+  Obligation obligation = make_obligation(7, ProofState::RuntimeEnforced);
+  obligation.function_symbol = record.function_symbol;
+  obligation.function_name = record.function_name;
+  obligation.source_text = "x >= 0 && x < 1024";
+  obligation.contract_id = "contract-odd:7";
+  obligation.contract_scope = "function";
+  obligation.trust = TrustClassification::Verified;
+  record.obligations.push_back(obligation);
+
+  std::vector<VerificationInvariantViolation> violations;
+  ASSERT_TRUE(validate_verification_records({record}, violations));
+  ASSERT_TRUE(violations.empty());
+  const std::string manifest = encode_manifest({record});
+  std::vector<Obligation> decoded;
+  ASSERT_TRUE(decode_manifest(manifest, decoded));
+  ASSERT_EQ(decoded.size(), std::size_t{1});
+  ASSERT_TRUE(decoded[0].id == obligation.id);
+  ASSERT_TRUE(decoded[0].state == ProofState::RuntimeEnforced);
+  ASSERT_TRUE(decoded[0].trust == TrustClassification::Verified);
+  ASSERT_EQ(decoded[0].source_text, obligation.source_text);
+  ASSERT_EQ(decoded[0].contract_id, obligation.contract_id);
+  ASSERT_EQ(decoded[0].contract_scope, obligation.contract_scope);
+
+  // Each structural invariant is independently enforced.
+  {
+    FunctionVerification bad = record;
+    bad.obligations[0].id = 0;
+    std::vector<VerificationInvariantViolation> v;
+    ASSERT_FALSE(validate_verification_records({bad}, v));
+    ASSERT_TRUE(has_field(v, VerificationInvariantViolation::Field::ObligationId));
+  }
+  {
+    FunctionVerification bad = record;
+    bad.obligations[0].source_text.clear();
+    std::vector<VerificationInvariantViolation> v;
+    ASSERT_FALSE(validate_verification_records({bad}, v));
+    ASSERT_TRUE(has_field(v, VerificationInvariantViolation::Field::SourceText));
+  }
+  {
+    FunctionVerification bad = record;
+    bad.obligations[0].function_symbol = "other";
+    std::vector<VerificationInvariantViolation> v;
+    ASSERT_FALSE(validate_verification_records({bad}, v));
+    ASSERT_TRUE(has_field(v, VerificationInvariantViolation::Field::FunctionSymbol));
+  }
+  {
+    FunctionVerification bad = record;
+    bad.obligations[0].contract_id.clear();
+    bad.obligations[0].contract_scope.clear();
+    std::vector<VerificationInvariantViolation> v;
+    ASSERT_FALSE(validate_verification_records({bad}, v));
+    ASSERT_TRUE(has_field(v, VerificationInvariantViolation::Field::ContractIdentity));
+    ASSERT_TRUE(has_field(v, VerificationInvariantViolation::Field::ContractScope));
+  }
+
+  // Classification precedence for each proof state and trust classification.
+  const ProofState states[] = {ProofState::Proven, ProofState::Contradicted,
+                               ProofState::Unproven, ProofState::Unsupported,
+                               ProofState::RuntimeEnforced};
+  for (ProofState state : states) {
+    Obligation unreachable = make_obligation(9, state);
+    unreachable.reachable = false;
+    unreachable.trust = TrustClassification::External;
+    ASSERT_TRUE(classify_obligation(unreachable) ==
+                GuaranteeClass::VacuouslyProven);
+    Obligation external = make_obligation(10, state);
+    external.trust = TrustClassification::External;
+    ASSERT_TRUE(classify_obligation(external) ==
+                GuaranteeClass::ExternalBoundary);
+  }
+  Obligation assumed_runtime = make_obligation(11, ProofState::RuntimeEnforced);
+  assumed_runtime.trust = TrustClassification::Assumed;
+  ASSERT_TRUE(classify_obligation(assumed_runtime) ==
+              GuaranteeClass::AssumedPrecondition);
+  Obligation assumed_contradicted =
+      make_obligation(12, ProofState::Contradicted);
+  assumed_contradicted.trust = TrustClassification::Assumed;
+  ASSERT_TRUE(classify_obligation(assumed_contradicted) ==
+              GuaranteeClass::CompileTimeRejected);
+  const AssuranceInventory inventory = build_assurance_inventory({record});
+  ASSERT_EQ(inventory.total, std::size_t{1});
+  ASSERT_EQ(inventory.runtime_enforced, std::size_t{1});
+}
+
 TEST(NveAssurance, TirVerifierEmitsNRQ3078ForRecordInvariantViolation) {
   DiagnosticEngine diag;
   auto program = parse_source(
