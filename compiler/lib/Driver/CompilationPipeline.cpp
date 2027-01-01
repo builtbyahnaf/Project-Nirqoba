@@ -870,6 +870,9 @@ int run_pipeline(const PipelineOptions& options,
                             diagnostics)) {
       return fail_with(diagnostics, sources, options);
     }
+    if (!check_mlir_per_function_obligations("MLIR optimization pipeline")) {
+      return fail_with(diagnostics, sources, options);
+    }
 
     llvm::outs() << "// === Lowered MLIR (LLVM dialect) ===\n";
     mlir_module->print(llvm::outs(), print_flags);
@@ -888,6 +891,9 @@ int run_pipeline(const PipelineOptions& options,
   if (!check_nve_manifest("MLIR lowering pipeline",
                           expected_nve_manifest, mlir_nve_manifest(),
                           diagnostics)) {
+    return fail_with(diagnostics, sources, options);
+  }
+  if (!check_mlir_per_function_obligations("MLIR lowering pipeline")) {
     return fail_with(diagnostics, sources, options);
   }
 
