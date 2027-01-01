@@ -221,3 +221,11 @@ TEST(NveAssurance, EmptyInventoryFormatsAllZeros) {
 
 // ------------------------------------------- verification-record invariants
 
+TEST(NveAssurance, AcceptsWellFormedRecord) {
+  FunctionVerification record = make_record();
+  record.obligations.push_back(make_obligation(2, ProofState::Unproven));
+  std::vector<VerificationInvariantViolation> violations;
+  ASSERT_TRUE(validate_verification_record(record, violations));
+  ASSERT_TRUE(violations.empty());
+}
+
