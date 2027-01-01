@@ -72,6 +72,36 @@ int scenario_missing_key() {
   return 0;
 }
 
+int scenario_required_missing_sink() {
+  REQUIRE(emit_application() == NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_REQUIRED) != 0);
+  REQUIRE(status.dropped_optional >= 1u);
+  return 0;
+}
+
+int scenario_required_missing_key() {
+  REQUIRE(emit_application() == NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_REQUIRED) != 0);
+  REQUIRE(status.last_error == NRQ_AUDIT_ERR_CONFIG);
+  return 0;
+}
+
+int scenario_required_malformed() {
+  REQUIRE(emit_application() == NRQ_AUDIT_ERR_NOT_CONFIGURED);
+  NrqAuditStatus status{};
+  REQUIRE(nrq_audit_status(&status) == NRQ_AUDIT_OK);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_CONFIGURED) == 0);
+  REQUIRE((status.flags & NRQ_AUDIT_STATUS_REQUIRED) != 0);
+  REQUIRE(status.last_error == NRQ_AUDIT_ERR_CONFIG);
+  return 0;
+}
+
 int scenario_invalid_sync() {
   REQUIRE(emit_application() == NRQ_AUDIT_ERR_NOT_CONFIGURED);
   NrqAuditStatus status{};
@@ -304,6 +334,39 @@ int run_parent(const std::string& exe) {
     return 1;
   }
 
+  // 2c. Required audit remains required even when no sink is configured.
+  clear_audit_env();
+  set_env("NIRQOBA_AUDIT_REQUIRED", "1");
+  rc = run_child(exe, "required_missing_sink");
+  if (rc != 0) return finish("required_missing_sink", rc);
+
+  // 2d. Required audit remains required when a sink path lacks its key.
+  clear_audit_env();
+  const std::string required_missing_log =
+      (std::filesystem::path(dir) / "required_missing_key.log").string();
+  set_env("NIRQOBA_AUDIT_PATH", required_missing_log.c_str());
+  set_env("NIRQOBA_AUDIT_REQUIRED", "1");
+  rc = run_child(exe, "required_missing_key");
+  if (rc != 0) return finish("required_missing_key", rc);
+  if (std::filesystem::exists(required_missing_log)) {
+    clean();
+    return 1;
+  }
+
+  // 2e. A malformed required value fails closed as required.
+  clear_audit_env();
+  const std::string required_malformed_log =
+      (std::filesystem::path(dir) / "required_malformed.log").string();
+  set_env("NIRQOBA_AUDIT_PATH", required_malformed_log.c_str());
+  set_env("NIRQOBA_AUDIT_KEY", kOldKeyHex);
+  set_env("NIRQOBA_AUDIT_REQUIRED", "not-a-number");
+  rc = run_child(exe, "required_malformed");
+  if (rc != 0) return finish("required_malformed", rc);
+  if (std::filesystem::exists(required_malformed_log)) {
+    clean();
+    return 1;
+  }
+
   // 3. Invalid numeric environment values fail closed.
   clear_audit_env();
   const std::string invalid_sync_log =
@@ -471,6 +534,12 @@ int run_parent(const std::string& exe) {
 int run_scenario(const std::string& scenario) {
   if (scenario == "configured") return scenario_configured();
   if (scenario == "missing_key") return scenario_missing_key();
+  if (scenario == "required_missing_sink")
+    return scenario_required_missing_sink();
+  if (scenario == "required_missing_key")
+    return scenario_required_missing_key();
+  if (scenario == "required_malformed")
+    return scenario_required_malformed();
   if (scenario == "invalid_sync") return scenario_invalid_sync();
   if (scenario == "invalid_old_key") return scenario_invalid_old_key();
   if (scenario == "write_old") return scenario_write_old();

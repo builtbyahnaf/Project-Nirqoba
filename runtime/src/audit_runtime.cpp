@@ -1256,6 +1256,21 @@ int32_t configure_locked(AuditState& st, const char* log_path,
 void ensure_auto_config_locked(AuditState& st) {
   if (st.auto_checked) return;
   st.auto_checked = true;
+  // Required-audit policy must be resolved before any later validation can
+  // return early. A malformed required value fails closed as required rather
+  // than silently degrading the sink to advisory.
+  int64_t required_mode = 0;
+  if (const char* text = std::getenv("NIRQOBA_AUDIT_REQUIRED")) {
+    if (!parse_env_i64(text, required_mode) ||
+        (required_mode != 0 && required_mode != 1)) {
+      st.required = true;
+      st.last_error = NRQ_AUDIT_ERR_CONFIG;
+      return;
+    }
+    st.required = required_mode != 0;
+  } else {
+    st.required = false;
+  }
   const char* path = std::getenv("NIRQOBA_AUDIT_PATH");
   if (path == nullptr || path[0] == '\0') return;
   const char* key_text = std::getenv("NIRQOBA_AUDIT_KEY");
@@ -1272,14 +1287,34 @@ void ensure_auto_config_locked(AuditState& st) {
   const char* anchor_path = std::getenv("NIRQOBA_AUDIT_ANCHOR_PATH");
   const char* anchor_key_text = std::getenv("NIRQOBA_AUDIT_ANCHOR_KEY");
   std::vector<uint8_t> anchor_key;
-  struct EnvKeyWipe {
+  struct EnvScratchWipe {
     std::vector<uint8_t>& record;
     std::vector<uint8_t>& anchor;
-    ~EnvKeyWipe() {
+    std::vector<uint8_t>& old_key;
+    std::vector<uint8_t>& old_anchor;
+    std::string& list;
+    std::string& piece;
+    std::unordered_map<std::string, std::vector<uint8_t>>& record_map;
+    std::unordered_map<std::string, std::vector<uint8_t>>& anchor_map;
+    ~EnvScratchWipe() {
       secure_zero_bytes(record);
       secure_zero_bytes(anchor);
+      secure_zero_bytes(old_key);
+      secure_zero_bytes(old_anchor);
+      secure_zero_string(list);
+      secure_zero_string(piece);
+      secure_zero_key_map(record_map);
+      secure_zero_key_map(anchor_map);
     }
-  } env_key_wipe{key, anchor_key};
+  };
+  std::vector<uint8_t> old_key;
+  std::vector<uint8_t> old_anchor;
+  std::string list;
+  std::string piece;
+  std::unordered_map<std::string, std::vector<uint8_t>> record_map;
+  std::unordered_map<std::string, std::vector<uint8_t>> anchor_map;
+  EnvScratchWipe scratch{key, anchor_key, old_key, old_anchor, list, piece,
+                         record_map, anchor_map};
   const bool has_anchor = anchor_path != nullptr && anchor_path[0] != '\0';
   if (has_anchor) {
     if (anchor_key_text == nullptr || anchor_key_text[0] == '\0' ||
@@ -1292,7 +1327,6 @@ void ensure_auto_config_locked(AuditState& st) {
   int64_t max_records = 0;
   int64_t max_archives = 0;
   int64_t sync_mode = NRQ_AUDIT_SYNC_DURABLE;
-  int64_t required_mode = 0;
   if (const char* text = std::getenv("NIRQOBA_AUDIT_MAX_RECORDS")) {
     if (!parse_env_i64(text, max_records) || max_records < 0) {
       st.last_error = NRQ_AUDIT_ERR_CONFIG;
@@ -1313,59 +1347,63 @@ void ensure_auto_config_locked(AuditState& st) {
       return;
     }
   }
-  if (const char* text = std::getenv("NIRQOBA_AUDIT_REQUIRED")) {
-    if (!parse_env_i64(text, required_mode) ||
-        (required_mode != 0 && required_mode != 1)) {
-      st.last_error = NRQ_AUDIT_ERR_CONFIG;
-      return;
-    }
-  }
   // Optional historical HMAC keys allow verification after rotation across a
-  // process restart without disabling integrity checks.
+  // process restart without disabling integrity checks. Parse into scratch
+  // storage so a malformed list cannot leave partial keys or unwiped copies.
   if (const char* old_keys = std::getenv("NIRQOBA_AUDIT_OLD_KEYS")) {
-    std::string list(old_keys);
+    list.assign(old_keys);
     std::size_t start = 0;
     while (start <= list.size()) {
       const std::size_t comma = list.find(',', start);
-      const std::string piece = list.substr(
-          start, comma == std::string::npos ? std::string::npos : comma - start);
+      piece.assign(list, start,
+                   comma == std::string::npos ? std::string::npos
+                                              : comma - start);
       if (!piece.empty()) {
-        std::vector<uint8_t> old_key;
         if (!hex_decode(piece, old_key) || old_key.size() < kKeyMinBytes ||
             old_key.size() > kKeyMaxBytes) {
           st.last_error = NRQ_AUDIT_ERR_CONFIG;
           return;
         }
-        const std::string id =
-            record_key_id(old_key.data(), old_key.size());
-        if (!id.empty()) st.pending_record_keys[id] = old_key;
+        const std::string id = record_key_id(old_key.data(), old_key.size());
+        if (!id.empty()) record_map[id] = old_key;
       }
+      secure_zero_string(piece);
+      secure_zero_bytes(old_key);
       if (comma == std::string::npos) break;
       start = comma + 1;
     }
+    secure_zero_string(list);
   }
   if (const char* old_anchors = std::getenv("NIRQOBA_AUDIT_OLD_ANCHOR_KEYS")) {
-    std::string list(old_anchors);
+    list.assign(old_anchors);
     std::size_t start = 0;
     while (start <= list.size()) {
       const std::size_t comma = list.find(',', start);
-      const std::string piece = list.substr(
-          start, comma == std::string::npos ? std::string::npos : comma - start);
+      piece.assign(list, start,
+                   comma == std::string::npos ? std::string::npos
+                                              : comma - start);
       if (!piece.empty()) {
-        std::vector<uint8_t> old_anchor;
         if (!hex_decode(piece, old_anchor) ||
             old_anchor.size() < kKeyMinBytes ||
             old_anchor.size() > kKeyMaxBytes) {
           st.last_error = NRQ_AUDIT_ERR_CONFIG;
           return;
         }
-        const std::string id =
-            anchor_key_id(old_anchor.data(), old_anchor.size());
-        if (!id.empty()) st.pending_anchor_keys[id] = old_anchor;
+        const std::string id = anchor_key_id(old_anchor.data(), old_anchor.size());
+        if (!id.empty()) anchor_map[id] = old_anchor;
       }
+      secure_zero_string(piece);
+      secure_zero_bytes(old_anchor);
       if (comma == std::string::npos) break;
       start = comma + 1;
     }
+    secure_zero_string(list);
+  }
+  for (auto& entry : record_map) {
+    st.pending_record_keys[entry.first] = entry.second;
+  }
+  for (auto& entry : anchor_map) {
+    st.pending_anchor_keys[entry.first] = entry.second;
   }
   const int32_t status = configure_locked(
       st, path, key.data(), key.size(), has_anchor ? anchor_key.data() : nullptr,
