@@ -175,6 +175,54 @@ TEST(NveMlirObligations, RejectsMissingExtraAndChangedFunctions) {
               std::string::npos);
 }
 
+TEST(NveMlirObligations, S13RepeatedLoweringIsDeterministicAndValidated) {
+  std::vector<FunctionVerification> first;
+  {
+    mlir::DialectRegistry registry;
+    register_all_dialects(registry);
+    mlir::MLIRContext context(registry);
+    context.loadAllAvailableDialects();
+    DiagnosticEngine diagnostics;
+    auto module = lower_to_mlir(kTwoFunctions, context, diagnostics, first);
+    ASSERT_TRUE(static_cast<bool>(module));
+    ASSERT_FALSE(diagnostics.has_errors());
+    ASSERT_EQ(first.size(), 2u);
+  }
+  mlir::DialectRegistry registry;
+  register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  DiagnosticEngine diagnostics;
+  std::vector<FunctionVerification> second;
+  auto module = lower_to_mlir(kTwoFunctions, context, diagnostics, second);
+  ASSERT_TRUE(static_cast<bool>(module));
+  ASSERT_FALSE(diagnostics.has_errors());
+  ASSERT_EQ(second.size(), first.size());
+  for (size_t i = 0; i < first.size(); ++i) {
+    ASSERT_EQ(first[i].function_symbol, second[i].function_symbol);
+    ASSERT_EQ(first[i].function_name, second[i].function_name);
+    ASSERT_EQ(first[i].obligations.size(), second[i].obligations.size());
+    for (size_t j = 0; j < first[i].obligations.size(); ++j) {
+      const Obligation& a = first[i].obligations[j];
+      const Obligation& b = second[i].obligations[j];
+      ASSERT_TRUE(a.id == b.id);
+      ASSERT_EQ(a.function_symbol, b.function_symbol);
+      ASSERT_EQ(a.source_text, b.source_text);
+      ASSERT_EQ(a.contract_id, b.contract_id);
+      ASSERT_EQ(a.contract_scope, b.contract_scope);
+      ASSERT_TRUE(a.state == b.state);
+      ASSERT_TRUE(a.trust == b.trust);
+      ASSERT_TRUE(a.reachable == b.reachable);
+    }
+  }
+  const std::vector<FunctionVerification> collected =
+      collect_mlir_nve_obligations(*module);
+  std::string difference = "stale";
+  ASSERT_TRUE(compare_mlir_nve_obligations(*module, first, difference));
+  ASSERT_TRUE(difference.empty());
+  ASSERT_EQ(collected.size(), first.size());
+}
+
 TEST(NveMlirObligations, RejectsMalformedAndEmptyAttributes) {
   mlir::DialectRegistry registry;
   register_all_dialects(registry);
