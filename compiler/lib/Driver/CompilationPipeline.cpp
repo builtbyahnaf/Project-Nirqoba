@@ -42,6 +42,7 @@
 #include "nirqoba/Frontend/AstPrinter.h"
 #include "nirqoba/Lowering/PassPipeline.h"
 #include "nirqoba/Platform/TargetPlatform.h"
+#include "nirqoba/SupplyChain/Digest.h"
 #include "nirqoba/Lowering/RegisterDialects.h"
 #include "nirqoba/Lowering/TirToMlir.h"
 #include "nirqoba/Sema/TypeChecker.h"
@@ -338,22 +339,17 @@ bool write_dep_info(const PipelineOptions& options,
                     const vector<unique_ptr<ModuleUnit>>& units,
                     DiagnosticEngine& diagnostics) {
   const vector<string> paths = collect_module_paths(units);
-
-  ofstream out(options.dep_info_path, ios::binary | ios::trunc);
-  if (!out.is_open() || !out.good()) {
+  string content;
+  for (const string& path : paths) {
+    content += path;
+    content += "\n";
+  }
+  string write_error;
+  if (!supplychain::write_file_atomic(options.dep_info_path, content,
+                                      write_error)) {
     diagnostics.error(diag::kDependencyInfoFailed, SourceLocation{},
                       "cannot write dependency information to '" +
-                          options.dep_info_path + "'");
-    return false;
-  }
-  for (const string& path : paths) {
-    out << path << "\n";
-  }
-  out.flush();
-  if (!out.good()) {
-    diagnostics.error(diag::kDependencyInfoFailed, SourceLocation{},
-                      "failed while writing dependency information to '" +
-                          options.dep_info_path + "'");
+                          options.dep_info_path + "': " + write_error);
     return false;
   }
   return true;
