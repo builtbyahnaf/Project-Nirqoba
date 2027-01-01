@@ -65,6 +65,10 @@ if(WIN32)
     src/glob_windows.cpp
     src/process_windows.cpp
     src/isolation_common.cpp
+    src/platform_security_internal.h
+    src/platform_security_common.cpp
+    src/platform_security_windows.cpp
+    src/platform_security_file_windows.cpp
     src/ipc_protocol.cpp
     src/ipc_runtime.cpp
     src/ipc_transport_windows.cpp
