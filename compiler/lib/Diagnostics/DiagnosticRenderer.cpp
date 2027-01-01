@@ -134,7 +134,7 @@ string format_release(const Diagnostic& diag, const SourceFile* source,
       diag.code == "NRQ3049" || diag.code == "NRQ3050" ||
       diag.code == "NRQ3051" || diag.code == "NRQ3052" ||
       diag.code == "NRQ3053" || diag.code == "NRQ3060" ||
-      diag.code == "NRQ3061";
+      diag.code == "NRQ3061" || diag.code == "NRQ3078";
 
   string header;
   if (diag.location.is_valid()) {
