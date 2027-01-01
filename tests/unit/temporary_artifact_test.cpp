@@ -207,6 +207,29 @@ TEST(TemporaryDirectoryTest, RefusesANonEmptyTargetAndRemovesStaging) {
   ASSERT_EQ(read_text(final_path), std::string("existing"));
 }
 
+TEST(TemporaryDirectoryTest, CreateRefusesExistingStagingPath) {
+  TestDirectory directory;
+  const fs::path final_path = directory.path() / "project";
+  const fs::path staged =
+      TemporaryDirectory::make_staged_path(final_path);
+  ASSERT_TRUE(fs::create_directory(staged));
+  write_text(staged / "keep.txt", "preexisting");
+  {
+    TemporaryDirectory staging(staged, final_path);
+    ASSERT_FALSE(staging.create());
+    ASSERT_FALSE(staging.owns_staged_directory());
+  }
+  ASSERT_TRUE(fs::exists(staged / "keep.txt"));
+  ASSERT_EQ(read_text(staged / "keep.txt"), std::string("preexisting"));
+
+  const fs::path nested_final = directory.path() / "a" / "b" / "project";
+  TemporaryDirectory nested(
+      TemporaryDirectory::make_staged_path(nested_final), nested_final);
+  ASSERT_TRUE(nested.create());
+  ASSERT_TRUE(nested.owns_staged_directory());
+  nested.discard();
+}
+
 TEST(TemporaryDirectoryTest, MoveTransfersDirectoryCleanup) {
   TestDirectory directory;
   const fs::path final_path = directory.path() / "project";

@@ -77,8 +77,17 @@ fs::path TemporaryDirectory::make_staged_path(const fs::path& final_path) {
 }
 
 bool TemporaryDirectory::create() {
+  if (staged_path_.empty()) return false;
   error_code error;
-  if (!fs::create_directories(staged_path_, error) && error) return false;
+  // Create ancestors separately, then claim the staging leaf exclusively. An
+  // existing directory at the staging path is not ours to adopt or publish.
+  const fs::path parent = staged_path_.parent_path();
+  if (!parent.empty()) {
+    fs::create_directories(parent, error);
+    if (error) return false;
+  }
+  error.clear();
+  if (!fs::create_directory(staged_path_, error) || error) return false;
   owns_staged_directory_ = true;
   return true;
 }
