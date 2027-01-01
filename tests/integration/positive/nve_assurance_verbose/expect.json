@@ -1,0 +1,14 @@
+{
+  "mode": "check",
+  "args": ["--verbose"],
+  "expect_exit": 0,
+  "expect_stderr_contains": [
+    "nve-policy: mode=advisory source=default security_warnings=0 verified_functions=1 runtime_enforced=0",
+    "nve: obligations=1 proven=1 contradicted=0 unproven=0 unsupported=0 runtime_enforced=0 verified_functions=1",
+    "assurance: proven=1 rejected=0 runtime_enforced=0 assumed=0 external=0 advisory=0 unsupported=0 vacuous=0"
+  ],
+  "expect_stderr_not_contains": [
+    "error[",
+    "warning["
+  ]
+}
