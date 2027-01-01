@@ -382,6 +382,91 @@ TEST(ipc_protocol, frame_mac_and_replay_guard_rejects_duplicates_and_gaps) {
   ASSERT_EQ(guard.check(UINT64_MAX, 1), -NRQ_IPC_ERR_LIMIT);
 }
 
+TEST(ipc_protocol, s13_header_and_delegation_mutation_properties) {
+  FrameHeader header;
+  header.version = 1;
+  header.type = FrameType::Data;
+  header.flags = 0;
+  header.epoch = 7;
+  header.sequence = 123456789;
+  header.payload_len = 0;
+  header.reserved = 0;
+  for (int i = 0; i < 16; ++i) header.session_id[i] = 0;
+  uint8_t encoded[kHeaderBytes] = {};
+  encode_header(header, encoded);
+  FrameHeader decoded{};
+  const uint8_t values[] = {0x00, 0x01, 0x7f, 0x80, 0xff};
+  for (size_t i = 0; i < kHeaderBytes; ++i) {
+    for (uint8_t value : values) {
+      uint8_t mutated[kHeaderBytes];
+      std::memcpy(mutated, encoded, kHeaderBytes);
+      mutated[i] = value;
+      if (decode_header(mutated, decoded) == DecodeStatus::Ok) {
+        uint8_t reencoded[kHeaderBytes] = {};
+        encode_header(decoded, reencoded);
+        ASSERT_EQ(std::memcmp(reencoded, mutated, kHeaderBytes), 0);
+      }
+    }
+  }
+
+  // Every truncated delegation request or response is rejected without
+  // reading past the supplied buffer.
+  const std::string path = "C:/tmp/s13-delegation.txt";
+  std::vector<uint8_t> payload;
+  ASSERT_EQ(encode_deleg_read(42, path, payload), 0);
+  for (size_t len = 0; len < payload.size(); ++len) {
+    uint64_t id = 0;
+    std::string out_path;
+    ASSERT_TRUE(decode_deleg_read(payload.data(), len, id, out_path) != 0);
+  }
+  uint64_t id = 0;
+  std::string out_path;
+  ASSERT_EQ(decode_deleg_read(payload.data(), payload.size(), id, out_path),
+            0);
+  std::vector<uint8_t> reencoded;
+  ASSERT_EQ(encode_deleg_read(id, out_path, reencoded), 0);
+  ASSERT_TRUE(reencoded == payload);
+
+  const uint8_t body[] = {1, 2, 3, 0, 4};
+  ASSERT_EQ(encode_deleg_write(43, path, body, sizeof(body), 1024, payload), 0);
+  for (size_t len = 0; len < payload.size(); ++len) {
+    uint64_t rid = 0;
+    std::string rp;
+    std::vector<uint8_t> rb;
+    ASSERT_TRUE(decode_deleg_write(payload.data(), len, rid, rp, rb) != 0);
+  }
+  ASSERT_EQ(decode_deleg_write(payload.data(), payload.size(), id, out_path,
+                               reencoded),
+            0);
+  ASSERT_EQ(reencoded.size(), sizeof(body));
+
+  ASSERT_EQ(encode_deleg_result(44, -NRQ_IPC_ERR_INVALID, body, sizeof(body),
+                                payload),
+            0);
+  const size_t result_len = payload.size();
+  for (size_t len = 0; len < result_len; ++len) {
+    uint64_t rid = 0;
+    int32_t st = 0;
+    std::vector<uint8_t> rb;
+    ASSERT_TRUE(decode_deleg_result(payload.data(), len, rid, st, rb) != 0);
+  }
+
+  // A NUL byte inside the length-prefixed path is rejected by decode even
+  // though the enclosing payload is structurally complete.
+  std::vector<uint8_t> nul_payload;
+  ASSERT_EQ(encode_deleg_read(1, std::string("ok"), nul_payload), 0);
+  ASSERT_TRUE(nul_payload.size() > 12u);
+  nul_payload[12] = 0;
+  ASSERT_EQ(decode_deleg_read(nul_payload.data(), nul_payload.size(), id,
+                              out_path),
+            -NRQ_IPC_ERR_PROTOCOL);
+
+  ReplayGuard guard;
+  guard.expected_sequence = UINT64_MAX;
+  ASSERT_EQ(guard.check(UINT64_MAX, guard.expected_epoch),
+            -NRQ_IPC_ERR_LIMIT);
+}
+
 TEST(ipc_protocol, delegation_and_identity_codecs_enforce_bounds) {
   std::vector<uint8_t> payload;
   const std::string path = "C:/tmp/nirqoba-delegation-test.txt";
