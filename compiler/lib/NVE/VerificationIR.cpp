@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <set>
 #include <sstream>
 
 namespace nirq {
@@ -106,6 +107,123 @@ VerificationSummary summarize_verifications(
     }
   }
   return summary;
+}
+
+std::string invariant_field_name(
+    VerificationInvariantViolation::Field field) {
+  switch (field) {
+    case VerificationInvariantViolation::Field::Record: return "record";
+    case VerificationInvariantViolation::Field::ObligationId:
+      return "obligation_id";
+    case VerificationInvariantViolation::Field::FunctionSymbol:
+      return "function_symbol";
+    case VerificationInvariantViolation::Field::SourceText:
+      return "source_text";
+    case VerificationInvariantViolation::Field::ContractIdentity:
+      return "contract_identity";
+    case VerificationInvariantViolation::Field::ContractScope:
+      return "contract_scope";
+    case VerificationInvariantViolation::Field::FailureCategory:
+      return "failure_category";
+  }
+  return "record";
+}
+
+namespace {
+
+void add_invariant_violation(
+    std::vector<VerificationInvariantViolation>& violations,
+    VerificationInvariantViolation::Field field,
+    const std::string& function_symbol, std::uint64_t obligation_id,
+    std::string message) {
+  VerificationInvariantViolation violation;
+  violation.field = field;
+  violation.function_symbol = function_symbol;
+  violation.obligation_id = obligation_id;
+  violation.message = std::move(message);
+  violations.push_back(std::move(violation));
+}
+
+}  // namespace
+
+bool validate_verification_record(
+    const FunctionVerification& verification,
+    std::vector<VerificationInvariantViolation>& violations) {
+  const std::size_t before = violations.size();
+  if (!verification.obligations.empty() &&
+      verification.function_symbol.empty()) {
+    add_invariant_violation(
+        violations, VerificationInvariantViolation::Field::Record, "", 0,
+        "verification record with obligations has an empty function symbol");
+  }
+  std::set<std::uint64_t> seen_ids;
+  for (const Obligation& obligation : verification.obligations) {
+    const std::string& symbol = obligation.function_symbol;
+    if (obligation.id == 0) {
+      add_invariant_violation(
+          violations, VerificationInvariantViolation::Field::ObligationId,
+          symbol, obligation.id,
+          "obligation has id 0; obligation ids are one-based");
+    } else if (!seen_ids.insert(obligation.id).second) {
+      add_invariant_violation(
+          violations, VerificationInvariantViolation::Field::ObligationId,
+          symbol, obligation.id,
+          "duplicate obligation id " + std::to_string(obligation.id));
+    }
+    if (obligation.function_symbol.empty()) {
+      add_invariant_violation(
+          violations, VerificationInvariantViolation::Field::FunctionSymbol,
+          symbol, obligation.id, "obligation has an empty function symbol");
+    } else if (obligation.function_symbol != verification.function_symbol) {
+      add_invariant_violation(
+          violations, VerificationInvariantViolation::Field::FunctionSymbol,
+          symbol, obligation.id,
+          "obligation function symbol '" + obligation.function_symbol +
+              "' does not match record symbol '" +
+              verification.function_symbol + "'");
+    }
+    if (obligation.source_text.empty()) {
+      add_invariant_violation(
+          violations, VerificationInvariantViolation::Field::SourceText,
+          symbol, obligation.id, "obligation has no source expression");
+    }
+    if (obligation.contract_id.empty()) {
+      add_invariant_violation(
+          violations, VerificationInvariantViolation::Field::ContractIdentity,
+          symbol, obligation.id, "obligation has no contract identity");
+    }
+    if (obligation.contract_scope.empty()) {
+      add_invariant_violation(
+          violations, VerificationInvariantViolation::Field::ContractScope,
+          symbol, obligation.id, "obligation has no contract scope");
+    }
+    if (obligation.state == ProofState::Proven) {
+      if (!obligation.failure_category.empty()) {
+        add_invariant_violation(
+            violations, VerificationInvariantViolation::Field::FailureCategory,
+            symbol, obligation.id,
+            "proven obligation carries failure category '" +
+                obligation.failure_category + "'");
+      }
+    } else if (obligation.failure_category.empty()) {
+      add_invariant_violation(
+          violations, VerificationInvariantViolation::Field::FailureCategory,
+          symbol, obligation.id,
+          "non-proven obligation (" + proof_state_name(obligation.state) +
+              ") has no failure category");
+    }
+  }
+  return violations.size() == before;
+}
+
+bool validate_verification_records(
+    const std::vector<FunctionVerification>& verifications,
+    std::vector<VerificationInvariantViolation>& violations) {
+  const std::size_t before = violations.size();
+  for (const FunctionVerification& verification : verifications) {
+    validate_verification_record(verification, violations);
+  }
+  return violations.size() == before;
 }
 
 std::string proof_state_name(ProofState state) {
