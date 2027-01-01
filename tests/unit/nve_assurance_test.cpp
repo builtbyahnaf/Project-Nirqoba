@@ -1,0 +1,82 @@
+// NVE 1.287-beta Phase S11 assurance unit tests: guarantee classification,
+// inventory reporting, verification-record invariant validation, explicit
+// diagnostics and lossless manifest round-tripping.
+
+#include "test_harness.h"
+
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "nirqoba/Diagnostics/Diagnostic.h"
+#include "nirqoba/Diagnostics/DiagnosticEngine.h"
+#include "nirqoba/Diagnostics/DiagnosticRenderer.h"
+#include "nirqoba/Frontend/Lexer.h"
+#include "nirqoba/Frontend/Parser.h"
+#include "nirqoba/Frontend/SourceFile.h"
+#include "nirqoba/NVE/Assurance.h"
+#include "nirqoba/NVE/StaticVerifier.h"
+#include "nirqoba/NVE/VerificationIR.h"
+#include "nirqoba/Sema/TypeChecker.h"
+#include "nirqoba/TIR/Builder.h"
+#include "nirqoba/TIR/IR.h"
+#include "nirqoba/TIR/Verifier.h"
+
+using namespace nirq;
+using namespace nirq::nve;
+
+namespace {
+
+std::unique_ptr<Program> parse_source(const std::string& code,
+                                      DiagnosticEngine& diag) {
+  SourceFile source("nve_assurance_test.nrqba", code);
+  Lexer lexer(source, diag);
+  Parser parser(lexer.tokenize(), diag);
+  return parser.parse_program();
+}
+
+const Diagnostic* find_diagnostic(const DiagnosticEngine& diag,
+                                  const std::string& code) {
+  for (const Diagnostic& diagnostic : diag.diagnostics()) {
+    if (diagnostic.code == code) return &diagnostic;
+  }
+  return nullptr;
+}
+
+std::string wrap_main(const std::string& body) {
+  return "int function main() {\n" + body + "\n  return 0;\n}\n";
+}
+
+Obligation make_obligation(std::uint64_t id,
+                           ProofState state = ProofState::Proven) {
+  Obligation obligation;
+  obligation.id = id;
+  obligation.function_symbol = "f";
+  obligation.function_name = "f";
+  obligation.source_text = "x > 0";
+  obligation.contract_id = "contract-" + std::to_string(id);
+  obligation.contract_scope = "function";
+  obligation.state = state;
+  if (state != ProofState::Proven)
+    obligation.failure_category = "insufficient_information";
+  return obligation;
+}
+
+FunctionVerification make_record() {
+  FunctionVerification record;
+  record.function_symbol = "f";
+  record.function_name = "f";
+  record.obligations.push_back(make_obligation(1));
+  return record;
+}
+
+bool has_field(const std::vector<VerificationInvariantViolation>& violations,
+               VerificationInvariantViolation::Field field) {
+  for (const VerificationInvariantViolation& violation : violations) {
+    if (violation.field == field) return true;
+  }
+  return false;
+}
+
+}  // namespace
