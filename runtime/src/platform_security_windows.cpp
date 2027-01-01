@@ -241,6 +241,9 @@ bool valid_identity(const NrqPlatformIdentity* id) {
 }
 
 struct TokenHandle {
+  // Serializes per-token operations so a concurrent free cannot close the
+  // native handle while another operation is still using it.
+  std::mutex mutex;
   HANDLE handle = nullptr;
   uint32_t features = 0;
 };
@@ -588,9 +591,13 @@ int32_t nrq_platform_token_duplicate(void* handle, uint32_t desired_access,
              TOKEN_ADJUST_PRIVILEGES | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_GROUPS)
           : static_cast<DWORD>(desired_access);
   HANDLE duplicate = nullptr;
-  if (!DuplicateTokenEx(source->handle, access, nullptr, SecurityImpersonation,
-                        TokenPrimary, &duplicate)) {
-    return -NRQ_PLATFORM_ERR_DENIED;
+  {
+    std::lock_guard<std::mutex> lock(source->mutex);
+    if (source->handle == nullptr) return -NRQ_PLATFORM_ERR_DENIED;
+    if (!DuplicateTokenEx(source->handle, access, nullptr,
+                          SecurityImpersonation, TokenPrimary, &duplicate)) {
+      return -NRQ_PLATFORM_ERR_DENIED;
+    }
   }
   uint32_t flags = 0;
   if (IsTokenRestricted(duplicate)) flags |= NRQ_PLATFORM_TOKEN_RESTRICTED;
@@ -622,12 +629,17 @@ int32_t nrq_platform_token_restrict(void* handle, uint32_t features,
   auto source = lookup_token(handle);
   if (!source) return -NRQ_PLATFORM_ERR_DENIED;
   HANDLE restricted = nullptr;
-  if (!create_restricted_native(source->handle, &restricted)) {
-    const DWORD error = GetLastError();
-    (void)nirq::platform_security::emit_event(
-        "runtime.platform_policy_denied", "denied", "token_restriction_failed",
-        "platform.token", "platform-token", "platform");
-    return win_error(error);
+  {
+    std::lock_guard<std::mutex> lock(source->mutex);
+    if (source->handle == nullptr) return -NRQ_PLATFORM_ERR_DENIED;
+    if (!create_restricted_native(source->handle, &restricted)) {
+      const DWORD error = GetLastError();
+      (void)nirq::platform_security::emit_event(
+          "runtime.platform_policy_denied", "denied",
+          "token_restriction_failed", "platform.token", "platform-token",
+          "platform");
+      return win_error(error);
+    }
   }
   uint32_t applied = NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN;
   if ((features & NRQ_PLATFORM_FEATURE_LOW_INTEGRITY) != 0) {
@@ -660,6 +672,8 @@ int32_t nrq_platform_token_query(void* handle, uint32_t* out_flags,
                                  uint32_t* out_group_count) {
   auto token = lookup_token(handle);
   if (!token) return -NRQ_PLATFORM_ERR_DENIED;
+  std::lock_guard<std::mutex> lock(token->mutex);
+  if (token->handle == nullptr) return -NRQ_PLATFORM_ERR_DENIED;
   uint32_t flags = 0;
   if (IsTokenRestricted(token->handle)) flags |= NRQ_PLATFORM_TOKEN_RESTRICTED;
   TOKEN_ELEVATION elevation{};
@@ -710,6 +724,8 @@ int32_t nrq_platform_token_remove_privilege(void* handle, const char* name,
   if (name == nullptr || *name == '\0') return -NRQ_PLATFORM_ERR_INVALID;
   auto token = lookup_token(handle);
   if (!token) return -NRQ_PLATFORM_ERR_DENIED;
+  std::lock_guard<std::mutex> lock(token->mutex);
+  if (token->handle == nullptr) return -NRQ_PLATFORM_ERR_DENIED;
   const std::wstring wide_name = utf8_to_wide(name);
   if (wide_name.empty()) return -NRQ_PLATFORM_ERR_INVALID;
   LUID luid{};
@@ -764,9 +780,12 @@ int32_t nrq_platform_token_free(void* handle) {
     token = it->second;
     token_registry().erase(it);
   }
-  if (token && token->handle != nullptr) {
-    CloseHandle(token->handle);
-    token->handle = nullptr;
+  if (token) {
+    std::lock_guard<std::mutex> lock(token->mutex);
+    if (token->handle != nullptr) {
+      CloseHandle(token->handle);
+      token->handle = nullptr;
+    }
   }
   return 0;
 }

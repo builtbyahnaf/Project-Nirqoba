@@ -407,6 +407,38 @@ TEST(PlatformSecurityTest, TokenCurrentDuplicateRestrictAndFree) {
 #endif
 }
 
+TEST(PlatformSecurityTest, ConcurrentTokenOperationsAgainstFreeStaySerialized) {
+#if defined(_WIN32)
+  for (int round = 0; round < 100; ++round) {
+    void* current = nullptr;
+    ASSERT_EQ(nrq_platform_token_current(&current), int32_t{0});
+    ASSERT_NE(current, nullptr);
+    std::atomic<bool> stop{false};
+    std::atomic<int> bad{0};
+    std::thread worker([&]() {
+      while (!stop.load(std::memory_order_relaxed)) {
+        uint32_t flags = 0;
+        const int32_t qrc = nrq_platform_token_query(
+            current, &flags, nullptr, nullptr, nullptr);
+        if (qrc != 0 && qrc != -NRQ_PLATFORM_ERR_DENIED) bad.fetch_add(1);
+        void* dup = nullptr;
+        const int32_t drc = nrq_platform_token_duplicate(current, 0, &dup);
+        if (drc == 0) {
+          if (nrq_platform_token_free(dup) != 0) bad.fetch_add(1);
+        } else if (drc != -NRQ_PLATFORM_ERR_DENIED) {
+          bad.fetch_add(1);
+        }
+      }
+    });
+    const int32_t free_rc = nrq_platform_token_free(current);
+    stop.store(true, std::memory_order_relaxed);
+    worker.join();
+    ASSERT_EQ(free_rc, int32_t{0});
+    ASSERT_EQ(bad.load(), 0);
+  }
+#endif
+}
+
 TEST(PlatformSecurityTest, EnvironmentNameClassification) {
 #if defined(_WIN32)
   ASSERT_EQ(nrq_platform_environment_name_is_sensitive("PASSWORD"), int32_t{1});
