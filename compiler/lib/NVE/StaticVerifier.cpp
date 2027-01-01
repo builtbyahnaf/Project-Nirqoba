@@ -5436,6 +5436,7 @@ VerificationSummary StaticVerifier::run(std::vector<Program*> programs) {
     summary.contradicted += part.contradicted;
     summary.unproven += part.unproven;
     summary.unsupported += part.unsupported;
+    summary.runtime_enforced += part.runtime_enforced;
   }
   return summary;
 }
