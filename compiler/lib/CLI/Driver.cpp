@@ -509,14 +509,9 @@ public void function greet(int argument_count) {
 
 static bool write_scaffold_file(const fs::path& path, const string& contents,
                                 string& error) {
-  ofstream out(path, ios::binary | ios::trunc);
-  if (!out) {
-    error = "cannot create '" + path.string() + "'";
-    return false;
-  }
-  out << contents;
-  if (!out) {
-    error = "cannot write '" + path.string() + "'";
+  string write_error;
+  if (!supplychain::write_file_exclusive(path, contents, write_error)) {
+    error = "cannot write '" + path.string() + "': " + write_error;
     return false;
   }
   return true;
