@@ -2178,10 +2178,13 @@ scheduler-side task deadline/cancellation integration in `runtime/src/scheduler.
   `ResilienceDeadlineTest` 7/7, `ResilienceTaskTest` 10/10,
   `ResilienceCancelScopeTest` 9/9, `ResilienceSupervisorTest` 12/12,
   `ResilienceAdmissionTest` 8/8, `ResilienceQueueTest` 6/6,
-  `ResilienceRecoveryTest` 8/8 and dedicated
-  `nirqoba_resilience_authority_test` 8/8; integration
-  `nve_resilience_tmr` 1/1. See `reports/nve-1.279-beta.md` for exact commands,
-  final regression runs and limits.
+  `ResilienceRecoveryTest` 8/8, `AuditSchemaTest` 7/7,
+  `AuditComponentsTest` 11/11 (including three S9 resilience emission tests)
+  and dedicated `nirqoba_resilience_authority_test` 9/9; integration
+  `nve_resilience_tmr` 1/1; regression `SchedulerTest` 52/52,
+  `CancelTest` 23/23 and `NveResource` 23/23; full unit suite 1713/1713 and
+  auxiliary CTest targets 6/6. See `reports/nve-1.279-beta.md` for exact
+  commands, repeated-run notes and limits.
 - **Limits and non-claims:** Windows x86_64 `RelWithDebInfo` only is qualified;
   Linux resilience sources are mirrored in the build list but uncompiled and
   unqualified; Debug not qualified. Cancellation is cooperative, deadlines do
