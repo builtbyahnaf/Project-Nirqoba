@@ -1,0 +1,16 @@
+{
+  "mode": "build",
+  "args": ["--emit=mlir"],
+  "expect_exit": 0,
+  "expect_stdout_contains": [
+    "nirqoba.nve_manifest = \"NVE-MANIFEST-V5",
+    "nirqoba.nve_obligations = \"NVE-MANIFEST-V5",
+    "llvm.func internal @helper",
+    "llvm.func @main"
+  ],
+  "expect_stderr_not_contains": [
+    "error[NRQ3053]",
+    "error[NRQ3078]",
+    "error["
+  ]
+}

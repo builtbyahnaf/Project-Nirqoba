@@ -1,0 +1,10 @@
+int function helper(int x) {
+    verify { assert 1 == 1; }
+    return x;
+}
+
+int function main() {
+    int y = 7;
+    verify { assert y == 7; }
+    return helper(y) - y;
+}
