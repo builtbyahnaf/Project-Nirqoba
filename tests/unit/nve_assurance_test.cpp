@@ -229,3 +229,21 @@ TEST(NveAssurance, AcceptsWellFormedRecord) {
   ASSERT_TRUE(violations.empty());
 }
 
+TEST(NveAssurance, RejectsZeroAndDuplicateObligationIds) {
+  FunctionVerification record = make_record();
+  record.obligations.push_back(make_obligation(0));
+  record.obligations.push_back(make_obligation(1));
+  std::vector<VerificationInvariantViolation> violations;
+  ASSERT_FALSE(validate_verification_record(record, violations));
+  ASSERT_EQ(violations.size(), 2u);
+  ASSERT_TRUE(has_field(violations,
+                        VerificationInvariantViolation::Field::ObligationId));
+  ASSERT_EQ(violations[0].message.find("id 0") != std::string::npos, true);
+  ASSERT_EQ(violations[1].message.find("duplicate obligation id 1") !=
+                std::string::npos,
+            true);
+  ASSERT_EQ(invariant_field_name(
+                VerificationInvariantViolation::Field::ObligationId),
+            "obligation_id");
+}
+
