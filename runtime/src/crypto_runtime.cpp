@@ -92,6 +92,7 @@ struct KeyRecord {
   Clock::time_point expires_at{};
   std::vector<uint8_t> raw;
   std::uint64_t in_flight = 0;
+  ~KeyRecord() { secure_clear(raw.data(), raw.size()); }
 };
 
 struct KeyRegistry {
@@ -598,14 +599,14 @@ int32_t nrq_crypto_key_rotate(const void* key, uint32_t flags, int64_t ttl_ms,
     secure_clear(record->raw.data(), record->raw.size());
     return status;
   }
-  {
+  status = insert_key_record(std::move(record), out_new_key);
+  if (status == NRQ_CRYPTO_OK) {
     std::lock_guard<std::mutex> lock(old_record->mutex);
     if (old_record->state == KeyState::Active) {
       old_record->state = KeyState::Revoked;
     }
   }
   lease.release();
-  status = insert_key_record(std::move(record), out_new_key);
   (void)audit_crypto_event(
       "crypto.key_rotate", status == NRQ_CRYPTO_OK ? "success" : "failure",
       status == NRQ_CRYPTO_OK ? "rotated" : "registry_failure",
