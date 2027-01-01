@@ -172,14 +172,14 @@ TIR_MAIN = (
 
 MLIR_MAIN = (
     b"// === Unlowered MLIR (nrq dialect) ===\n"
-    b'module attributes {nirqoba.nve_manifest = "NVE-MANIFEST-V5|0123456789abcdef|0"} {\n'
+    b'module attributes {nirqoba.nve_manifest = "NVE-MANIFEST-V5|14650fb0739d0383|0"} {\n'
     b"  func.func @main() -> i64 {\n"
     b"    %c0 = arith.constant 0 : i64\n"
     b"    return %c0 : i64\n"
     b"  }\n"
     b"}\n"
     b"// === Lowered MLIR (LLVM dialect) ===\n"
-    b'module attributes {nirqoba.nve_manifest = "NVE-MANIFEST-V5|0123456789abcdef|0"} {\n'
+    b'module attributes {nirqoba.nve_manifest = "NVE-MANIFEST-V5|14650fb0739d0383|0"} {\n'
     b"  llvm.func @main() -> i64 {\n"
     b"    %c0 = llvm.mlir.constant(0 : i64) : i64\n"
     b"    llvm.return %c0 : i64\n"
@@ -189,7 +189,7 @@ MLIR_MAIN = (
 
 LLVM_RAW_MAIN = (
     b'target triple = "x86_64-pc-windows-msvc"\n'
-    b'!0 = !{!"NVE-MANIFEST-V5|0123456789abcdef|0"}\n'
+    b'!0 = !{!"NVE-MANIFEST-V5|14650fb0739d0383|0"}\n'
     b"define i64 @main() {\n"
     b"entry:\n"
     b"  ret i64 0\n"
@@ -199,7 +199,7 @@ LLVM_RAW_MAIN = (
 LLVM_OPT_MAIN = (
     b'target triple = "x86_64-pc-windows-msvc"\n'
     b'!1 = !{i32 1, !"nrqoba.target.triple", !"x86_64-pc-windows-msvc"}\n'
-    b'!0 = !{!"NVE-MANIFEST-V5|0123456789abcdef|0"}\n'
+    b'!0 = !{!"NVE-MANIFEST-V5|14650fb0739d0383|0"}\n'
     b"define i64 @main() {\n"
     b"entry:\n"
     b"  ret i64 0\n"
@@ -208,7 +208,7 @@ LLVM_OPT_MAIN = (
 
 LLVM_RAW_GUARD = (
     b'target triple = "x86_64-pc-windows-msvc"\n'
-    b'!0 = !{!"NVE-MANIFEST-V5|0123456789abcdef|0"}\n'
+    b'!0 = !{!"NVE-MANIFEST-V5|14650fb0739d0383|0"}\n'
     b'@__nrq_strlit_0 = private constant [44 x i8] c"kind=runtime condition=\\22guard failed\\22\\00"\n'
     b"define i64 @main() {\n"
     b"entry:\n"
@@ -222,7 +222,7 @@ LLVM_RAW_GUARD = (
 LLVM_OPT_GUARD = (
     b'target triple = "x86_64-pc-windows-msvc"\n'
     b'!1 = !{i32 1, !"nrqoba.target.triple", !"x86_64-pc-windows-msvc"}\n'
-    b'!0 = !{!"NVE-MANIFEST-V5|0123456789abcdef|0"}\n'
+    b'!0 = !{!"NVE-MANIFEST-V5|14650fb0739d0383|0"}\n'
     b'@__nrq_strlit_0 = private constant [44 x i8] c"kind=runtime condition=\\22guard failed\\22\\00"\n'
     b"define i64 @main() {\n"
     b"entry:\n"
@@ -258,14 +258,14 @@ TIR_RUNTIME = (
 
 MLIR_RUNTIME_GUARD = (
     b"// === Unlowered MLIR (nrq dialect) ===\n"
-    b'module attributes {nirqoba.nve_manifest = "NVE-MANIFEST-V5|0123456789abcdef|1;O|main|main|1|assert|runtime_enforced|runtime_guard|runtime_guard||D%3Aunit|1|1|0|4|value%20%3E%200||||nve-0123456789abcdef|function|verified"} {\n'
+    b'module attributes {nirqoba.nve_manifest = "NVE-MANIFEST-V5|a58d9edf96994059|1;O|main|main|1|assert|runtime_enforced|runtime_guard|runtime_guard||D%3Aunit|1|1|0|4|value%20%3E%200||||nve-0123456789abcdef|function|verified"} {\n'
     b"  func.func @main() -> i64 {\n"
     b"    %0 = call @nrq_nve_guard(%c1, %p, %q) : (i32, !llvm.ptr, !llvm.ptr) -> i32\n"
     b"    return %c0 : i64\n"
     b"  }\n"
     b"}\n"
     b"// === Lowered MLIR (LLVM dialect) ===\n"
-    b'module attributes {nirqoba.nve_manifest = "NVE-MANIFEST-V5|0123456789abcdef|1;O|main|main|1|assert|runtime_enforced|runtime_guard|runtime_guard||D%3Aunit|1|1|0|4|value%20%3E%200||||nve-0123456789abcdef|function|verified"} {\n'
+    b'module attributes {nirqoba.nve_manifest = "NVE-MANIFEST-V5|a58d9edf96994059|1;O|main|main|1|assert|runtime_enforced|runtime_guard|runtime_guard||D%3Aunit|1|1|0|4|value%20%3E%200||||nve-0123456789abcdef|function|verified"} {\n'
     b"  llvm.func @main() -> i64 {\n"
     b"    %0 = llvm.call tail @nrq_nve_guard(%c1, %p, %q) : (i32, !llvm.ptr, !llvm.ptr) -> i32\n"
     b"    llvm.return %c0 : i64\n"
@@ -275,7 +275,7 @@ MLIR_RUNTIME_GUARD = (
 
 LLVM_RAW_RUNTIME = (
     b'target triple = "x86_64-pc-windows-msvc"\n'
-    b'!0 = !{!"NVE-MANIFEST-V5|0123456789abcdef|1;O|main|main|1|assert|runtime_enforced|runtime_guard|runtime_guard||D%3Aunit|1|1|0|4|value%20%3E%200||||nve-0123456789abcdef|function|verified"}\n'
+    b'!0 = !{!"NVE-MANIFEST-V5|a58d9edf96994059|1;O|main|main|1|assert|runtime_enforced|runtime_guard|runtime_guard||D%3Aunit|1|1|0|4|value%20%3E%200||||nve-0123456789abcdef|function|verified"}\n'
     b'@__nrq_strlit_0 = private constant [44 x i8] c"kind=runtime condition=\\22guard failed\\22\\00"\n'
     b"define i64 @main() {\n"
     b"entry:\n"
@@ -837,8 +837,8 @@ def main() -> int:
             b"llvm.func @main() -> i64 {\n",
             b"llvm.func @main() -> i64 {\n  // placeholder\n",
         ).replace(
-            b"module attributes {nirqoba.nve_manifest = \"NVE-MANIFEST-V5|0123456789abcdef|1;O|main|main|1|assert|runtime_enforced|runtime_guard|runtime_guard||D%3Aunit|1|1|0|4|value%20%3E%200||||nve-0123456789abcdef|function|verified\"} {\n  llvm.func",
-            b"module attributes {nirqoba.nve_manifest = \"NVE-MANIFEST-V5|0123456789abcdef|0\"} {\n  llvm.func",
+            b"module attributes {nirqoba.nve_manifest = \"NVE-MANIFEST-V5|a58d9edf96994059|1;O|main|main|1|assert|runtime_enforced|runtime_guard|runtime_guard||D%3Aunit|1|1|0|4|value%20%3E%200||||nve-0123456789abcdef|function|verified\"} {\n  llvm.func",
+            b"module attributes {nirqoba.nve_manifest = \"NVE-MANIFEST-V5|14650fb0739d0383|0\"} {\n  llvm.func",
         )
         r.case(
             "behavior_tir_to_mlir_manifest_changed",
@@ -880,8 +880,8 @@ def main() -> int:
         )
         # MLIR -> LLVM raw: manifest mismatch.
         llvm_bad_manifest = LLVM_RAW_RUNTIME.replace(
-            b"NVE-MANIFEST-V5|0123456789abcdef|1;O|main|main|1|assert|runtime_enforced|runtime_guard|runtime_guard||D%3Aunit|1|1|0|4|value%20%3E%200||||nve-0123456789abcdef|function|verified",
-            b"NVE-MANIFEST-V5|0123456789abcdef|0",
+            b"NVE-MANIFEST-V5|a58d9edf96994059|1;O|main|main|1|assert|runtime_enforced|runtime_guard|runtime_guard||D%3Aunit|1|1|0|4|value%20%3E%200||||nve-0123456789abcdef|function|verified",
+            b"NVE-MANIFEST-V5|14650fb0739d0383|0",
         )
         r.case(
             "behavior_mlir_to_llvm_manifest_mismatch",
@@ -897,7 +897,7 @@ def main() -> int:
         # MLIR -> LLVM raw: target-neutral entry point removed.
         llvm_no_main = (
             b'target triple = "x86_64-pc-windows-msvc"\n'
-            b'!0 = !{!"NVE-MANIFEST-V5|0123456789abcdef|0"}\n'
+            b'!0 = !{!"NVE-MANIFEST-V5|14650fb0739d0383|0"}\n'
             b"define i64 @other() {\n"
             b"entry:\n"
             b"  ret i64 0\n"
@@ -950,7 +950,7 @@ def main() -> int:
         opt_no_main = (
             b'target triple = "x86_64-pc-windows-msvc"\n'
             b'!1 = !{i32 1, !"nrqoba.target.triple", !"x86_64-pc-windows-msvc"}\n'
-            b'!0 = !{!"NVE-MANIFEST-V5|0123456789abcdef|0"}\n'
+            b'!0 = !{!"NVE-MANIFEST-V5|14650fb0739d0383|0"}\n'
             b"define internal i64 @main() {\n"
             b"entry:\n"
             b"  ret i64 0\n"

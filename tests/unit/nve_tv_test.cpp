@@ -7,6 +7,7 @@
 #include "test_harness.h"
 
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -30,7 +31,7 @@ std::string sha_of(const std::string& bytes) {
 const char* kMlirMain =
     "// === Unlowered MLIR (nrq dialect) ===\n"
     "module attributes {nirqoba.nve_manifest = "
-    "\"NVE-MANIFEST-V5|0123456789abcdef|0\"} {\n"
+    "\"NVE-MANIFEST-V5|14650fb0739d0383|0\"} {\n"
     "  func.func @main() -> i64 {\n"
     "    %c0 = arith.constant 0 : i64\n"
     "    return %c0 : i64\n"
@@ -38,7 +39,7 @@ const char* kMlirMain =
     "}\n"
     "// === Lowered MLIR (LLVM dialect) ===\n"
     "module attributes {nirqoba.nve_manifest = "
-    "\"NVE-MANIFEST-V5|0123456789abcdef|0\"} {\n"
+    "\"NVE-MANIFEST-V5|14650fb0739d0383|0\"} {\n"
     "  llvm.func @main() -> i64 {\n"
     "    %c0 = llvm.mlir.constant(0 : i64) : i64\n"
     "    llvm.return %c0 : i64\n"
@@ -140,6 +141,18 @@ const char* kTirRuntime =
     "    tir.return %0\n"
     "  }\n";
 
+std::string fnv1a64_hex(const std::string& text) {
+  std::uint64_t hash = 1469598103934665603ULL;
+  for (unsigned char c : text) {
+    hash ^= static_cast<std::uint64_t>(c);
+    hash *= 1099511628211ULL;
+  }
+  char buffer[17] = {};
+  std::snprintf(buffer, sizeof(buffer), "%016llx",
+                static_cast<unsigned long long>(hash));
+  return std::string(buffer);
+}
+
 std::string make_manifest_record(const std::string& state,
                                  const std::string& text) {
   std::vector<std::string> f(24, std::string());
@@ -154,12 +167,12 @@ std::string make_manifest_record(const std::string& state,
   f[20] = "nve-contract";
   f[21] = "function";
   f[22] = "verified";
-  std::string out = "NVE-MANIFEST-V5|0123456789abcdef|1;O|";
+  std::string fields;
   for (std::size_t i = 0; i < f.size(); ++i) {
-    if (i) out += "|";
-    out += f[i];
+    if (i) fields += "|";
+    fields += f[i];
   }
-  return out;
+  return "NVE-MANIFEST-V5|" + fnv1a64_hex("O|" + fields) + "|1;O|" + fields;
 }
 
 }  // namespace
@@ -524,7 +537,7 @@ TEST(NveTVSerializer, EnforcesBundleAndDependencyLimits) {
 TEST(NveTVManifest, ParsesRecordsAndRejectsMalformed) {
   std::vector<ObligationRecord> records;
   std::string error;
-  ASSERT_TRUE(parse_manifest("NVE-MANIFEST-V5|0123456789abcdef|0", records,
+  ASSERT_TRUE(parse_manifest("NVE-MANIFEST-V5|14650fb0739d0383|0", records,
                              error));
   ASSERT_TRUE(records.empty());
 
@@ -646,16 +659,16 @@ TEST(NveTVArtifacts, ParsesMlirSectionsAndAttributes) {
   const std::string mlir =
       "// === Unlowered MLIR (nrq dialect) ===\n"
       "module attributes {nirqoba.nve_manifest = "
-      "\"NVE-MANIFEST-V5|0123456789abcdef|0\"} {\n"
+      "\"NVE-MANIFEST-V5|14650fb0739d0383|0\"} {\n"
       "  func.func @main() -> i64 attributes {nirqoba.nve_obligations = "
-      "\"NVE-MANIFEST-V5|0123456789abcdef|0\"} {\n"
+      "\"NVE-MANIFEST-V5|14650fb0739d0383|0\"} {\n"
       "    %c0 = arith.constant 0 : i64\n"
       "    return %c0 : i64\n"
       "  }\n"
       "}\n"
       "// === Lowered MLIR (LLVM dialect) ===\n"
       "module attributes {nirqoba.nve_manifest = "
-      "\"NVE-MANIFEST-V5|0123456789abcdef|0\"} {\n"
+      "\"NVE-MANIFEST-V5|14650fb0739d0383|0\"} {\n"
       "  llvm.func @main() -> i64 {\n"
       "    %c0 = llvm.mlir.constant(0 : i64) : i64\n"
       "    llvm.return %c0 : i64\n"
@@ -667,14 +680,14 @@ TEST(NveTVArtifacts, ParsesMlirSectionsAndAttributes) {
   ASSERT_TRUE(parsed.mlir.has_unlowered);
   ASSERT_TRUE(parsed.mlir.has_lowered);
   ASSERT_TRUE(parsed.mlir.unlowered.manifest ==
-              "NVE-MANIFEST-V5|0123456789abcdef|0");
+              "NVE-MANIFEST-V5|14650fb0739d0383|0");
   ASSERT_TRUE(parsed.mlir.lowered.manifest ==
-              "NVE-MANIFEST-V5|0123456789abcdef|0");
+              "NVE-MANIFEST-V5|14650fb0739d0383|0");
   ASSERT_TRUE(parsed.mlir.unlowered.manifest_records.empty());
   ASSERT_TRUE(parsed.mlir.unlowered.functions.count("main") == 1u);
   ASSERT_TRUE(parsed.mlir.lowered.functions.count("main") == 1u);
   ASSERT_TRUE(parsed.mlir.unlowered.function_obligation_attrs.at("main") ==
-              "NVE-MANIFEST-V5|0123456789abcdef|0");
+              "NVE-MANIFEST-V5|14650fb0739d0383|0");
   ASSERT_TRUE(parsed.mlir.lowered.functions["main"].return_type == "i64");
 
   // Missing section markers is malformed.
@@ -687,7 +700,7 @@ TEST(NveTVArtifacts, ParsesMlirSectionsAndAttributes) {
   const std::string decls =
       "// === Unlowered MLIR (nrq dialect) ===\n"
       "module attributes {nirqoba.nve_manifest = "
-      "\"NVE-MANIFEST-V5|0123456789abcdef|0\"} {\n"
+      "\"NVE-MANIFEST-V5|14650fb0739d0383|0\"} {\n"
       "  llvm.func @nrq_nve_guard(i32, !llvm.ptr {llvm.nocapture})\n"
       "  func.func @main() -> i64 {\n"
       "    return %c0 : i64\n"
@@ -695,7 +708,7 @@ TEST(NveTVArtifacts, ParsesMlirSectionsAndAttributes) {
       "}\n"
       "// === Lowered MLIR (LLVM dialect) ===\n"
       "module attributes {nirqoba.nve_manifest = "
-      "\"NVE-MANIFEST-V5|0123456789abcdef|0\"} {\n"
+      "\"NVE-MANIFEST-V5|14650fb0739d0383|0\"} {\n"
       "  llvm.func @main() -> i64 {\n"
       "    llvm.return %c0 : i64\n"
       "  }\n"
@@ -712,7 +725,7 @@ TEST(NveTVArtifacts, ParsesMlirSectionsAndAttributes) {
   const std::string guarded =
       "// === Unlowered MLIR (nrq dialect) ===\n"
       "module attributes {nirqoba.nve_manifest = "
-      "\"NVE-MANIFEST-V5|0123456789abcdef|0\"} {\n"
+      "\"NVE-MANIFEST-V5|14650fb0739d0383|0\"} {\n"
       "  func.func @main() -> i64 {\n"
       "    %0 = call @nrq_nve_guard(%c1, %p, %q) : (i32, !llvm.ptr, "
       "!llvm.ptr) -> i32\n"
@@ -721,7 +734,7 @@ TEST(NveTVArtifacts, ParsesMlirSectionsAndAttributes) {
       "}\n"
       "// === Lowered MLIR (LLVM dialect) ===\n"
       "module attributes {nirqoba.nve_manifest = "
-      "\"NVE-MANIFEST-V5|0123456789abcdef|0\"} {\n"
+      "\"NVE-MANIFEST-V5|14650fb0739d0383|0\"} {\n"
       "  llvm.func @main() -> i64 {\n"
       "    %0 = llvm.call tail @nrq_nve_guard(%c1, %p, %q) : (i32, "
       "!llvm.ptr, !llvm.ptr) -> i32\n"
@@ -1654,7 +1667,7 @@ TEST(NveTVManifest, HandlesQuotesCountsAndRecordDecoding) {
 
   // Trailing metadata after the quoted payload is ignored.
   ASSERT_TRUE(parse_manifest(
-      "NVE-MANIFEST-V5|0123456789abcdef|0\", \"extra\":1", records, error));
+      "NVE-MANIFEST-V5|14650fb0739d0383|0\", \"extra\":1", records, error));
   ASSERT_TRUE(records.empty());
 
   // Header, count and record-shape errors fail closed.
@@ -1676,11 +1689,11 @@ TEST(NveTVManifest, HandlesQuotesCountsAndRecordDecoding) {
 
   // Non-canonical counts, extra header fields and over-wide records are
   // rejected instead of being silently tolerated.
-  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|0123456789abcdef|00", records,
+  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|14650fb0739d0383|00", records,
                               error));
   ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|0123456789abcdef|+0", records,
                               error));
-  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|0123456789abcdef|0|extra",
+  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|14650fb0739d0383|0|extra",
                               records, error));
   const std::string too_wide =
       make_manifest_record("runtime_enforced", "value%20%3E%200") + "|x|y";
@@ -1702,16 +1715,28 @@ TEST(NveTVManifest, HandlesQuotesCountsAndRecordDecoding) {
 
   // Count mismatch is rejected.
   const std::string body = one.substr(37);  // Strip the header prefix.
-  const std::string two =
-      "NVE-MANIFEST-V5|0123456789abcdef|2;O|" + body + ";O|" + body;
+  const std::string two_records = "O|" + body + ";O|" + body;
+  const std::string two = "NVE-MANIFEST-V5|" + fnv1a64_hex(two_records) +
+                          "|2;O|" + body + ";O|" + body;
   std::vector<ObligationRecord> pair;
   ASSERT_TRUE(parse_manifest(two, pair, error));
   ASSERT_EQ(pair.size(), 2u);
   ASSERT_TRUE(pair[0] == pair[1]);
   ASSERT_FALSE(parse_manifest(
-      "NVE-MANIFEST-V5|0123456789abcdef|1;O|" + body + ";O|" + body, records,
-      error));
+      "NVE-MANIFEST-V5|" + fnv1a64_hex(two_records) + "|1;O|" + body +
+          ";O|" + body,
+      records, error));
   ASSERT_TRUE(error.find("does not match") != std::string::npos);
+
+  // A record mutation with a stale digest is rejected even when the count and
+  // record shape remain otherwise valid.
+  std::string stale = two;
+  const std::size_t state_pos = stale.find("runtime_enforced");
+  ASSERT_TRUE(state_pos != std::string::npos);
+  stale.replace(state_pos, std::string("runtime_enforced").size(),
+                "runtime_rejected");
+  ASSERT_FALSE(parse_manifest(stale, records, error));
+  ASSERT_TRUE(error.find("digest") != std::string::npos);
 }
 
 TEST(NveTVManifest, NormalizesClauseTextKindsAndTypes) {
@@ -1788,7 +1813,7 @@ TEST(NveTVArtifacts, ParsesLlvmMetadataCallingConventionsAndUnsupportedForms) {
       "!0 = !{i32 1, !\"nrqoba.target.triple\", "
       "!\"x86_64-pc-windows-msvc\"}\n"
       "!1 = !{i32 7, !\"nirqoba.nve_manifest\", "
-      "!\"NVE-MANIFEST-V5|0123456789abcdef|0\"}\n";
+      "!\"NVE-MANIFEST-V5|14650fb0739d0383|0\"}\n";
   ParsedArtifact parsed;
   ASSERT_TRUE(
       parse_artifact(ArtifactKind::LlvmOptimized, llvm, limits, parsed));
@@ -1796,7 +1821,7 @@ TEST(NveTVArtifacts, ParsesLlvmMetadataCallingConventionsAndUnsupportedForms) {
   ASSERT_TRUE(parsed.supported);
   ASSERT_TRUE(parsed.summary.target_triple == "x86_64-pc-windows-msvc");
   ASSERT_TRUE(parsed.summary.target_meta_triple == "x86_64-pc-windows-msvc");
-  ASSERT_TRUE(parsed.summary.manifest == "NVE-MANIFEST-V5|0123456789abcdef|0");
+  ASSERT_TRUE(parsed.summary.manifest == "NVE-MANIFEST-V5|14650fb0739d0383|0");
   ASSERT_TRUE(parsed.summary.functions.at("main").calling_convention == "ccc");
   ASSERT_TRUE(parsed.summary.functions.at("helper").calling_convention ==
               "fastcc");

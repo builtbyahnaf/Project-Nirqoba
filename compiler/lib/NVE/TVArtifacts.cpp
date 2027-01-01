@@ -212,6 +212,37 @@ bool parse_u64_dec(std::string_view text, std::uint64_t& out) {
   return true;
 }
 
+bool is_lower_hex_16(std::string_view text) {
+  if (text.size() != 16) return false;
+  for (char ch : text) {
+    if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) return false;
+  }
+  return true;
+}
+
+// The manifest header carries the FNV-1a64 digest of the record section
+// produced by VerificationIR::encode_manifest. Parsing re-computes it so a
+// manifest with altered records but a stale digest is rejected instead of
+// being treated as canonical translation-validation evidence.
+std::uint64_t fnv1a64_manifest(std::string_view text) {
+  std::uint64_t hash = 1469598103934665603ULL;
+  for (unsigned char c : text) {
+    hash ^= static_cast<std::uint64_t>(c);
+    hash *= 1099511628211ULL;
+  }
+  return hash;
+}
+
+std::string manifest_digest_hex(std::string_view records) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  const std::uint64_t digest = fnv1a64_manifest(records);
+  std::string out(16, '0');
+  for (int i = 15; i >= 0; --i) {
+    out[static_cast<std::size_t>(i)] = kHex[digest >> ((15 - i) * 4) & 0x0fu];
+  }
+  return out;
+}
+
 std::uint16_t read_u16(std::string_view bytes, std::size_t offset) {
   if (offset > bytes.size() || bytes.size() - offset < 2) return 0;
   return static_cast<std::uint16_t>(
@@ -377,6 +408,10 @@ bool parse_manifest(std::string_view manifest,
     error = "malformed manifest header";
     return false;
   }
+  if (!is_lower_hex_16(header_parts[1])) {
+    error = "malformed manifest digest";
+    return false;
+  }
   std::uint64_t count = 0;
   if (!parse_u64_dec(header_parts[2], count)) {
     error = "malformed manifest obligation count";
@@ -385,6 +420,10 @@ bool parse_manifest(std::string_view manifest,
   if (first_sep == std::string_view::npos) {
     if (count != 0) {
       error = "manifest count nonzero without records";
+      return false;
+    }
+    if (header_parts[1] != manifest_digest_hex("")) {
+      error = "manifest digest does not match its records";
       return false;
     }
     return true;
@@ -420,6 +459,13 @@ bool parse_manifest(std::string_view manifest,
   }
   if (seen != count) {
     error = "manifest count does not match record count";
+    return false;
+  }
+  // first_sep points at the leading ';' of the record section; the digest
+  // covers the encoded section beginning with 'O|'.
+  if (header_parts[1] !=
+      manifest_digest_hex(manifest.substr(first_sep + 1))) {
+    error = "manifest digest does not match its records";
     return false;
   }
   return true;
