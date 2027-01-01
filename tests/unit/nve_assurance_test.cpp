@@ -80,3 +80,28 @@ bool has_field(const std::vector<VerificationInvariantViolation>& violations,
 }
 
 }  // namespace
+
+// ------------------------------------------------------ guarantee classes
+
+TEST(NveAssurance, GuaranteeClassNamesAreStable) {
+  ASSERT_EQ(std::string(guarantee_class_name(GuaranteeClass::CompileTimeProven)),
+            "compile_time_proven");
+  ASSERT_EQ(
+      std::string(guarantee_class_name(GuaranteeClass::CompileTimeRejected)),
+      "compile_time_rejected");
+  ASSERT_EQ(std::string(guarantee_class_name(GuaranteeClass::RuntimeEnforced)),
+            "runtime_enforced");
+  ASSERT_EQ(
+      std::string(guarantee_class_name(GuaranteeClass::AssumedPrecondition)),
+      "assumed_precondition");
+  ASSERT_EQ(std::string(guarantee_class_name(GuaranteeClass::ExternalBoundary)),
+            "external_boundary");
+  ASSERT_EQ(std::string(guarantee_class_name(GuaranteeClass::AdvisoryUnproven)),
+            "advisory_unproven");
+  ASSERT_EQ(
+      std::string(guarantee_class_name(GuaranteeClass::UnsupportedUnqualified)),
+      "unsupported_unqualified");
+  ASSERT_EQ(std::string(guarantee_class_name(GuaranteeClass::VacuouslyProven)),
+            "vacuously_proven");
+}
+
