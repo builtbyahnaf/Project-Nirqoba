@@ -220,6 +220,28 @@ TEST(IsolationTest, PolicyDefaultsAndValidationRejectUnsafeShapes) {
 }
 
 
+TEST(IsolationTest, PolicyFsRootListIsBounded) {
+  void* policy = nullptr;
+  ASSERT_EQ(create_policy(&policy), int32_t{0});
+  for (int i = 0; i < 256; ++i) {
+    const std::string root = "C:/nrq_iso_roots/" + std::to_string(i);
+    ASSERT_EQ(nrq_isolation_policy_add_fs_root(policy, root.c_str(),
+                                               NRQ_ISO_FS_READ),
+              int32_t{0});
+  }
+  ASSERT_EQ(nrq_isolation_policy_validate(policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, "C:/nrq_iso_roots/overflow", NRQ_ISO_FS_READ),
+            -NRQ_ISO_ERR_POLICY);
+  ASSERT_EQ(nrq_isolation_policy_validate(policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_clear_fs_roots(policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, "C:/nrq_iso_roots/reused", NRQ_ISO_FS_READ),
+            int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_validate(policy), int32_t{0});
+  nrq_isolation_policy_free(policy);
+}
+
 TEST(IsolationTest, EnvironmentClearsByDefaultAndInheritsWhenRequested) {
 #if defined(_WIN32)
   const char* name = "NRQ_ISO_ISOLATION_MARKER";

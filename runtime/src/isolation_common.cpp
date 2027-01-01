@@ -12,6 +12,10 @@
 namespace nirq::isolation {
 namespace {
 
+// A policy is a fixed-size declaration, not an unbounded collection; cap the
+// launch-root list so repeated C ABI calls cannot grow policy storage forever.
+constexpr size_t kMaxFsRoots = 256;
+
 bool valid_mode_bits(int32_t mode) {
   return mode != 0 &&
          (mode & ~(NRQ_ISO_FS_READ | NRQ_ISO_FS_WRITE)) == 0;
@@ -112,6 +116,7 @@ int32_t validate_policy(const Policy& policy) {
       (platform_guarantees() & NRQ_ISO_GUARANTEE_NETWORK_DENY) == 0) {
     return -NRQ_ISO_ERR_UNSUPPORTED;
   }
+  if (policy.roots.size() > kMaxFsRoots) return -NRQ_ISO_ERR_POLICY;
   for (const FsRoot& root : policy.roots) {
     if (!valid_fs_root_path(root.path) || !valid_mode_bits(root.mode)) {
       return -NRQ_ISO_ERR_POLICY;
@@ -211,6 +216,9 @@ int32_t nrq_isolation_policy_add_fs_root(void* handle, const char* root,
   try {
     std::string text(root);
     if (!nirq::isolation::valid_fs_root_path(text) || text.size() > 4096) {
+      return -NRQ_ISO_ERR_POLICY;
+    }
+    if (policy->roots.size() >= nirq::isolation::kMaxFsRoots) {
       return -NRQ_ISO_ERR_POLICY;
     }
     nirq::isolation::FsRoot entry;

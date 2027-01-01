@@ -126,10 +126,11 @@ int32_t nrq_isolation_policy_set_environment(void* policy, int32_t mode);
 // mode is NRQ_ISO_NETWORK_ALLOW or NRQ_ISO_NETWORK_DENY.
 int32_t nrq_isolation_policy_set_network(void* policy, int32_t mode);
 
-// Adds a lexical filesystem launch root (UTF-8 absolute path, or relative path
-// resolved against the parent working directory) with NRQ_ISO_FS_READ and/or
-// NRQ_ISO_FS_WRITE. Duplicate/overlapping roots are allowed; validation rejects
-// empty paths, traversal components and reparse-point/symlink components.
+// Adds a lexical filesystem launch root (UTF-8 absolute path) with
+// NRQ_ISO_FS_READ and/or NRQ_ISO_FS_WRITE. Relative paths, drive-relative
+// paths, UNC paths, Win32 device/extended namespaces and traversal components
+// are rejected. Up to 256 roots may be added; duplicate/overlapping roots are
+// allowed. Reparse-point/symlink components are rejected at launch time.
 int32_t nrq_isolation_policy_add_fs_root(void* policy, const char* root,
                                          int32_t access_mode);
 int32_t nrq_isolation_policy_clear_fs_roots(void* policy);
