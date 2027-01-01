@@ -175,3 +175,25 @@ TEST(NveMlirObligations, RejectsMissingExtraAndChangedFunctions) {
               std::string::npos);
 }
 
+TEST(NveMlirObligations, RejectsMalformedAndEmptyAttributes) {
+  mlir::DialectRegistry registry;
+  register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  DiagnosticEngine diagnostics;
+  std::vector<FunctionVerification> expected;
+  auto module = lower_to_mlir(kOneFunction, context, diagnostics, expected);
+  ASSERT_TRUE(static_cast<bool>(module));
+  mlir::Operation* main_op = find_function_op(*module, "main");
+  ASSERT_TRUE(main_op != nullptr);
+  std::string difference;
+
+  set_obligation_attribute(main_op, "not-a-manifest");
+  ASSERT_FALSE(compare_mlir_nve_obligations(*module, expected, difference));
+  ASSERT_TRUE(difference.find("malformed") != std::string::npos);
+
+  set_obligation_attribute(main_op, encode_manifest({}));
+  ASSERT_FALSE(compare_mlir_nve_obligations(*module, expected, difference));
+  ASSERT_TRUE(difference.find("is empty") != std::string::npos);
+}
+
