@@ -613,6 +613,72 @@ TEST(CapabilityRuntimeTest, ProcessRunSecureMediatesBindingAndPolicies) {
 }
 
 TEST(CapabilityRuntimeTest,
+     ProcessRunSecureFailsClosedOnInvalidPolicyAndNullInputs) {
+  const std::string program = "C:\\Windows\\System32\\whoami.exe";
+  void* valid_platform = nullptr;
+  ASSERT_EQ(nrq_platform_policy_create(&valid_platform), int32_t{0});
+  void* invalid_platform = nullptr;
+  ASSERT_EQ(nrq_platform_policy_create(&invalid_platform), int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_set_feature(invalid_platform, 1u << 20, 1),
+            int32_t{0});
+  void* deny_isolation = create_default_isolation_policy();
+  ASSERT_EQ(nrq_isolation_policy_set_network(deny_isolation,
+                                             NRQ_ISO_NETWORK_DENY),
+            int32_t{0});
+  void* handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run.secure", program.c_str(), -1, &handle),
+            int32_t{0});
+
+  int32_t exit_code = 7;
+  void* out = reinterpret_cast<void*>(1);
+  void* err = reinterpret_cast<void*>(1);
+  ASSERT_EQ(nrq_cap_process_run_secure(handle, program.c_str(),
+                                       invalid_platform, nullptr, &exit_code,
+                                       &out, &err),
+            -NRQ_PLATFORM_ERR_POLICY);
+  ASSERT_EQ(exit_code, int32_t{0});
+  ASSERT_EQ(out, nullptr);
+  ASSERT_EQ(err, nullptr);
+
+  exit_code = 7;
+  out = reinterpret_cast<void*>(1);
+  err = reinterpret_cast<void*>(1);
+  ASSERT_EQ(nrq_cap_process_run_secure(handle, program.c_str(),
+                                       valid_platform, deny_isolation,
+                                       &exit_code, &out, &err),
+            -NRQ_ISO_ERR_UNSUPPORTED);
+  ASSERT_EQ(exit_code, int32_t{0});
+  ASSERT_EQ(out, nullptr);
+  ASSERT_EQ(err, nullptr);
+
+  ASSERT_EQ(nrq_cap_process_run_secure(handle, program.c_str(), nullptr,
+                                       nullptr, &exit_code, &out, &err),
+            -NRQ_CAP_ERR_INVALID);
+  ASSERT_EQ(nrq_cap_process_run_secure(handle, nullptr, valid_platform,
+                                       nullptr, &exit_code, &out, &err),
+            -NRQ_CAP_ERR_INVALID);
+  release_if_handle(handle);
+
+  void* expired = nullptr;
+  ASSERT_EQ(nrq_cap_bind("process.run.secure", program.c_str(), 0, &expired),
+            int32_t{0});
+  exit_code = 7;
+  out = reinterpret_cast<void*>(1);
+  err = reinterpret_cast<void*>(1);
+  ASSERT_EQ(nrq_cap_process_run_secure(expired, program.c_str(),
+                                       valid_platform, nullptr, &exit_code,
+                                       &out, &err),
+            -NRQ_CAP_ERR_EXPIRED);
+  ASSERT_EQ(exit_code, int32_t{0});
+  ASSERT_EQ(out, nullptr);
+  ASSERT_EQ(err, nullptr);
+  release_if_handle(expired);
+  nrq_isolation_policy_free(deny_isolation);
+  nrq_platform_policy_free(invalid_platform);
+  nrq_platform_policy_free(valid_platform);
+}
+
+TEST(CapabilityRuntimeTest,
      ProcessRunIsolatedExpiredLeaseFailsBeforeLaunch) {
   const std::string program = "C:\\Windows\\System32\\whoami.exe";
   void* policy = create_default_isolation_policy();
