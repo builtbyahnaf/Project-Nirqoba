@@ -1953,6 +1953,87 @@ TEST(ipc_runtime, isolated_child_roundtrip_and_abrupt_termination_cleanup) {
   nrq_ipc_trust_free(ct);
 }
 
+TEST(ipc_runtime, zero_trust_key_zero_rekey_nonce_and_transport_lifetime) {
+  const uint8_t zero_key[32] = {};
+  void* zero_trust = nullptr;
+  ASSERT_EQ(nrq_ipc_trust_create(zero_key, 0, 0, nullptr, nullptr, &zero_trust),
+            -NRQ_IPC_ERR_INVALID);
+  ASSERT_EQ(zero_trust, static_cast<void*>(nullptr));
+
+  const std::array<uint8_t, 32>& key = main_key();
+
+  // A structurally valid REKEY_INIT carrying an all-zero client nonce is
+  // rejected without rotating session keys.
+  {
+    const std::string endpoint = unique_endpoint("zerorekey");
+    void* trust = make_trust(key.data());
+    void* server = nullptr;
+    ASSERT_EQ(nrq_ipc_server_create(endpoint.c_str(), trust, 2, 5000, 1024,
+                                    &server),
+              0);
+    RawOpen r = open_raw_session(server, endpoint, key.data());
+    ASSERT_EQ(r.connect_rc, 0);
+    ASSERT_EQ(r.accept_rc, 0);
+    ASSERT_EQ(r.handshake_rc, 0);
+    std::vector<uint8_t> payload;
+    payload.push_back(0);
+    payload.push_back(1);
+    payload.insert(payload.end(), 16, 0);
+    ASSERT_EQ(raw_send_frame(r.peer.conn, r.peer, r.peer.c2s,
+                             FrameType::RekeyInit, payload.data(),
+                             payload.size(), 1, 1),
+              0);
+    uint8_t* data = nullptr;
+    size_t len = 0;
+    ASSERT_EQ(nrq_ipc_session_receive(r.server_session, &data, &len, 3000),
+              -NRQ_IPC_ERR_PROTOCOL);
+    ASSERT_EQ(data, static_cast<uint8_t*>(nullptr));
+    free_raw_session(r);
+    nrq_ipc_server_free(server);
+    nrq_ipc_trust_free(trust);
+  }
+
+  // Connecting to a missing endpoint with a finite deadline reports timeout.
+  {
+    const std::string missing = unique_endpoint("missing");
+    void* conn = nullptr;
+    ASSERT_EQ(transport::connect_endpoint(missing, 40, &conn),
+              -NRQ_IPC_ERR_TIMEOUT);
+    ASSERT_EQ(conn, static_cast<void*>(nullptr));
+  }
+
+  // Closing a connection with an in-flight read waits safely and unblocks it.
+  {
+    const std::string endpoint = unique_endpoint("closerace");
+    void* listener = nullptr;
+    ASSERT_EQ(transport::listen_endpoint(endpoint, 4, &listener), 0);
+    void* server_conn = nullptr;
+    int32_t accept_rc = 999;
+    std::thread accept_thread([&] {
+      accept_rc = transport::accept_connection(listener, 3000, &server_conn);
+    });
+    void* client_conn = nullptr;
+    ASSERT_EQ(transport::connect_endpoint(endpoint, 3000, &client_conn), 0);
+    accept_thread.join();
+    ASSERT_EQ(accept_rc, 0);
+    ASSERT_NE(server_conn, nullptr);
+    ASSERT_NE(client_conn, nullptr);
+    uint8_t buffer[16];
+    size_t got = 0;
+    int32_t read_rc = 999;
+    std::thread reader([&] {
+      read_rc = transport::read_some(client_conn, buffer, sizeof(buffer),
+                                     5000, &got);
+    });
+    transport::close_connection(client_conn);
+    reader.join();
+    ASSERT_TRUE(read_rc != 0);
+    transport::free_connection(client_conn);
+    transport::free_connection(server_conn);
+    transport::free_listener(listener);
+  }
+}
+
 TEST(ipc_runtime, zz_audit_events_present_and_secrets_redacted) {
   std::ifstream input(g_audit_path, std::ios::binary);
   ASSERT_TRUE(input.good());

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cctype>
+#include <condition_variable>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -30,14 +31,61 @@ struct Listener {
   PSECURITY_DESCRIPTOR sd = nullptr;
   SECURITY_ATTRIBUTES sa{};
   std::mutex mutex;
+  std::condition_variable idle;
   HANDLE pending = nullptr;
   HANDLE connecting = nullptr;
   bool ever_created = false;
   bool closing = false;
+  size_t active = 0;
 };
 
 struct Connection {
+  std::mutex mutex;
+  std::condition_variable idle;
   HANDLE pipe = INVALID_HANDLE_VALUE;
+  size_t active = 0;
+  bool closing = false;
+  bool closed = false;
+};
+
+// Tracks an in-flight connection operation so close waits for it before
+// releasing the pipe handle, and new operations fail once closing starts.
+struct ConnectionOp {
+  Connection* conn = nullptr;
+  HANDLE pipe = INVALID_HANDLE_VALUE;
+  int32_t status = -NRQ_IPC_ERR_CLOSED;
+  explicit ConnectionOp(Connection* c) : conn(c) {
+    if (conn == nullptr) {
+      status = -NRQ_IPC_ERR_INVALID;
+      return;
+    }
+    std::lock_guard<std::mutex> lock(conn->mutex);
+    if (conn->closing || conn->closed ||
+        conn->pipe == INVALID_HANDLE_VALUE || conn->pipe == nullptr) {
+      status = -NRQ_IPC_ERR_CLOSED;
+      return;
+    }
+    ++conn->active;
+    pipe = conn->pipe;
+    status = 0;
+  }
+  ~ConnectionOp() {
+    if (conn == nullptr || status != 0) return;
+    std::lock_guard<std::mutex> lock(conn->mutex);
+    if (conn->active > 0) --conn->active;
+    if (conn->active == 0) conn->idle.notify_all();
+  }
+  bool ok() const { return status == 0; }
+};
+
+struct ListenerActiveGuard {
+  Listener* listener = nullptr;
+  ~ListenerActiveGuard() {
+    if (listener == nullptr) return;
+    std::lock_guard<std::mutex> lock(listener->mutex);
+    if (listener->active > 0) --listener->active;
+    if (listener->active == 0) listener->idle.notify_all();
+  }
 };
 
 int64_t remaining_ms(Clock::time_point deadline) {
@@ -240,6 +288,12 @@ int32_t accept_connection(void* listener_handle, int64_t timeout_ms,
   *out_conn = nullptr;
   auto* listener = static_cast<Listener*>(listener_handle);
   if (listener == nullptr) return -NRQ_IPC_ERR_INVALID;
+  {
+    std::lock_guard<std::mutex> lock(listener->mutex);
+    if (listener->closing) return -NRQ_IPC_ERR_CLOSED;
+    ++listener->active;
+  }
+  ListenerActiveGuard active_guard{listener};
   HANDLE pipe = nullptr;
   {
     std::lock_guard<std::mutex> lock(listener->mutex);
@@ -361,7 +415,7 @@ int32_t connect_endpoint(const std::string& endpoint_name, int64_t timeout_ms,
     }
     if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PIPE_NOT_CONNECTED) {
       if (!infinite && remaining_ms(deadline) <= 0)
-        return -NRQ_IPC_ERR_STORAGE;
+        return -NRQ_IPC_ERR_TIMEOUT;
       Sleep(5);
       continue;
     }
@@ -374,7 +428,9 @@ int32_t read_some(void* conn_handle, uint8_t* buffer, size_t capacity,
   auto* conn = static_cast<Connection*>(conn_handle);
   if (conn == nullptr || buffer == nullptr || out_read == nullptr)
     return -NRQ_IPC_ERR_INVALID;
-  return overlapped_transfer(conn->pipe, false, buffer, capacity, timeout_ms,
+  ConnectionOp op(conn);
+  if (!op.ok()) return op.status;
+  return overlapped_transfer(op.pipe, false, buffer, capacity, timeout_ms,
                              out_read);
 }
 
@@ -410,6 +466,9 @@ int32_t write_all(void* conn_handle, const uint8_t* buffer, size_t length,
   if (conn_handle == nullptr || (length != 0 && buffer == nullptr))
     return -NRQ_IPC_ERR_INVALID;
   if (length == 0) return 0;
+  auto* conn = static_cast<Connection*>(conn_handle);
+  ConnectionOp op(conn);
+  if (!op.ok()) return op.status;
   const bool infinite = timeout_ms < 0;
   Clock::time_point deadline = Clock::now();
   if (timeout_ms > 0) deadline += std::chrono::milliseconds(timeout_ms);
@@ -419,8 +478,8 @@ int32_t write_all(void* conn_handle, const uint8_t* buffer, size_t length,
     if (!infinite && remain <= 0) return -NRQ_IPC_ERR_TIMEOUT;
     size_t put = 0;
     int32_t rc = overlapped_transfer(
-        static_cast<Connection*>(conn_handle)->pipe, true,
-        const_cast<uint8_t*>(buffer + total), length - total, remain, &put);
+        op.pipe, true, const_cast<uint8_t*>(buffer + total), length - total,
+        remain, &put);
     total += put;
     if (rc != 0) return rc;
     if (put == 0) return -NRQ_IPC_ERR_CLOSED;
@@ -431,11 +490,22 @@ int32_t write_all(void* conn_handle, const uint8_t* buffer, size_t length,
 void close_connection(void* conn_handle) {
   auto* conn = static_cast<Connection*>(conn_handle);
   if (conn == nullptr) return;
-  if (conn->pipe != INVALID_HANDLE_VALUE && conn->pipe != nullptr) {
-    CancelIoEx(conn->pipe, nullptr);
-    DisconnectNamedPipe(conn->pipe);
-    CloseHandle(conn->pipe);
+  HANDLE pipe = INVALID_HANDLE_VALUE;
+  {
+    std::unique_lock<std::mutex> lock(conn->mutex);
+    if (conn->closed) return;
+    conn->closing = true;
+    pipe = conn->pipe;
+    if (pipe != INVALID_HANDLE_VALUE && pipe != nullptr)
+      CancelIoEx(pipe, nullptr);
+    conn->idle.wait(lock, [conn] { return conn->active == 0; });
+    if (conn->closed) return;
+    conn->closed = true;
     conn->pipe = INVALID_HANDLE_VALUE;
+  }
+  if (pipe != INVALID_HANDLE_VALUE && pipe != nullptr) {
+    DisconnectNamedPipe(pipe);
+    CloseHandle(pipe);
   }
 }
 
@@ -464,23 +534,33 @@ void free_listener(void* listener_handle) {
   auto* listener = static_cast<Listener*>(listener_handle);
   if (listener == nullptr) return;
   close_listener(listener);
-  std::lock_guard<std::mutex> lock(listener->mutex);
-  if (listener->pending != nullptr) {
-    CloseHandle(listener->pending);
-    listener->pending = nullptr;
+  HANDLE pending = nullptr;
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  {
+    std::unique_lock<std::mutex> lock(listener->mutex);
+    listener->idle.wait(lock, [listener] { return listener->active == 0; });
+    if (listener->pending != nullptr) {
+      pending = listener->pending;
+      listener->pending = nullptr;
+    }
+    if (listener->connecting != nullptr)
+      CancelIoEx(listener->connecting, nullptr);
+    sd = listener->sd;
+    listener->sd = nullptr;
   }
-  if (listener->sd != nullptr) LocalFree(listener->sd);
+  if (pending != nullptr) CloseHandle(pending);
+  if (sd != nullptr) LocalFree(sd);
   delete listener;
 }
 
 int32_t peer_identity(void* conn_handle, bool server_side, PeerIdentity& out) {
   auto* conn = static_cast<Connection*>(conn_handle);
-  if (conn == nullptr || conn->pipe == INVALID_HANDLE_VALUE ||
-      conn->pipe == nullptr)
-    return -NRQ_IPC_ERR_INVALID;
+  if (conn == nullptr) return -NRQ_IPC_ERR_INVALID;
+  ConnectionOp op(conn);
+  if (!op.ok()) return op.status;
   DWORD pid = 0;
-  BOOL ok = server_side ? GetNamedPipeClientProcessId(conn->pipe, &pid)
-                        : GetNamedPipeServerProcessId(conn->pipe, &pid);
+  BOOL ok = server_side ? GetNamedPipeClientProcessId(op.pipe, &pid)
+                        : GetNamedPipeServerProcessId(op.pipe, &pid);
   if (!ok || pid == 0) return -NRQ_IPC_ERR_IDENTITY;
   if (!query_process_identity(pid, out)) return -NRQ_IPC_ERR_IDENTITY;
   return 0;

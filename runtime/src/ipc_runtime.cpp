@@ -100,6 +100,12 @@ bool valid_image_hash_pin(const char* text) {
   return true;
 }
 
+bool all_zero_bytes(const uint8_t* data, size_t length) {
+  uint8_t diff = 0;
+  for (size_t i = 0; i < length; ++i) diff |= data[i];
+  return diff == 0;
+}
+
 struct TrustPolicy {
   uint32_t magic = kTrustMagic;
   uint8_t key[NRQ_IPC_CHANNEL_KEY_BYTES] = {};
@@ -402,19 +408,18 @@ int64_t remaining_deadline_ms(Clock::time_point deadline) {
 
 int32_t session_hmac(Session* s, bool sending, const uint8_t* data,
                      size_t len, uint8_t out[32]) {
-  void* key = nullptr;
-  {
-    std::lock_guard<std::mutex> lock(s->state_mutex);
-    key = sending ? (s->is_server ? s->s2c_key : s->c2s_key)
-                  : (s->is_server ? s->c2s_key : s->s2c_key);
-  }
+  // Keep the session state lock held across key use so key rotation or session
+  // teardown cannot destroy the key between selection and HMAC computation.
+  std::lock_guard<std::mutex> lock(s->state_mutex);
+  void* key = sending ? (s->is_server ? s->s2c_key : s->c2s_key)
+                      : (s->is_server ? s->c2s_key : s->s2c_key);
   if (key == nullptr) {
-    int32_t te = terminal_error(s);
+    int32_t te = terminal_error_locked(s);
     return te != 0 ? te : -NRQ_IPC_ERR_INTEGRITY;
   }
   int32_t rc = nrq_crypto_key_hmac_sha256(key, data, len, out);
   if (rc != NRQ_CRYPTO_OK) {
-    int32_t te = terminal_error(s);
+    int32_t te = terminal_error_locked(s);
     return te != 0 ? te : -NRQ_IPC_ERR_INTEGRITY;
   }
   return 0;
@@ -1135,6 +1140,8 @@ int32_t derive_rekey_keys(Session* s, const uint8_t client_nonce[16],
 int32_t encode_rekey_nonce(FrameType type, const uint8_t nonce[16],
                            std::vector<uint8_t>& out) {
   (void)type;
+  if (nonce == nullptr || all_zero_bytes(nonce, 16))
+    return -NRQ_IPC_ERR_INVALID;
   Writer w;
   w.u16(kProtocolVersion);
   w.bytes(nonce, 16);
@@ -1149,6 +1156,7 @@ int32_t decode_rekey_nonce(const std::vector<uint8_t>& payload,
   if (!r.u16(version) || version != kProtocolVersion ||
       !r.bytes(nonce, 16) || !r.remaining())
     return -NRQ_IPC_ERR_PROTOCOL;
+  if (all_zero_bytes(nonce, 16)) return -NRQ_IPC_ERR_PROTOCOL;
   return 0;
 }
 
@@ -1524,6 +1532,8 @@ int32_t nrq_ipc_trust_create(const uint8_t channel_key[32], uint32_t flags,
   if (out_trust == nullptr) return -NRQ_IPC_ERR_INVALID;
   *out_trust = nullptr;
   if (channel_key == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (all_zero_bytes(channel_key, NRQ_IPC_CHANNEL_KEY_BYTES))
+    return -NRQ_IPC_ERR_INVALID;
   if ((flags & ~NRQ_IPC_TRUST_SAME_USER) != 0)
     return -NRQ_IPC_ERR_INVALID;
   if (!valid_identity_pin(expected_user_id, 127))
@@ -1969,7 +1979,8 @@ int32_t nrq_ipc_session_rotate_keys(void* session_handle, int64_t timeout_ms) {
       NRQ_CRYPTO_OK)
     return -NRQ_IPC_ERR_CRYPTO;
   std::vector<uint8_t> init;
-  encode_rekey_nonce(FrameType::RekeyInit, client_nonce, init);
+  rc = encode_rekey_nonce(FrameType::RekeyInit, client_nonce, init);
+  if (rc != 0) return rc;
   rc = send_frame_locked(s, FrameType::RekeyInit, init.data(), init.size(),
                          eff, true);
   if (rc != 0) return rc;
