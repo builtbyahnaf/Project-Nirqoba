@@ -1608,6 +1608,52 @@ TEST(NveProofCache, DependencyFingerprintChangeInvalidatesReuse) {
   ASSERT_TRUE(cache.lookup(k_indep, status));
 }
 
+TEST(NveProofSerializer, S13CertificateAndBundleMutationFuzz) {
+  Proposition prop = Proposition::make_binary(
+      PropKind::Eq, Proposition::make_var("k"), Proposition::make_var("k"));
+  ProofObligation ob = make_obligation("obl-s13", prop);
+  ProofCertificate cert =
+      make_cert(ob.obligation_id, {make_step(1, ProofRule::Refl, prop)}, 1);
+  const std::string serialized = serialize_certificate(cert);
+  ASSERT_TRUE(!serialized.empty());
+  std::string err;
+  ProofCertificate parsed;
+  ASSERT_TRUE(deserialize_certificate(serialized, parsed, {}, err) ==
+              ProofStatus::Proven);
+
+  for (std::size_t pos = 0; pos < serialized.size(); pos += 3) {
+    for (unsigned char mask : {0x01u, 0x80u}) {
+      std::string mutated = serialized;
+      mutated[pos] = static_cast<char>(
+          static_cast<unsigned char>(mutated[pos]) ^ mask);
+      ProofCertificate candidate;
+      std::string parse_error;
+      ASSERT_TRUE(deserialize_certificate(mutated, candidate, {},
+                                          parse_error) != ProofStatus::Proven);
+    }
+  }
+  for (std::size_t len = 0; len < serialized.size(); len += 2) {
+    ProofCertificate candidate;
+    std::string parse_error;
+    ASSERT_TRUE(deserialize_certificate(serialized.substr(0, len), candidate,
+                                        {}, parse_error) !=
+                ProofStatus::Proven);
+  }
+  const std::string bundle = serialize_bundle(ob, cert);
+  ProofObligation b_ob;
+  ProofCertificate b_cert;
+  ASSERT_TRUE(deserialize_bundle(bundle, b_ob, b_cert, {}, err) ==
+              ProofStatus::Proven);
+  for (std::size_t len = 0; len < bundle.size(); len += 3) {
+    ProofObligation candidate_ob;
+    ProofCertificate candidate_cert;
+    std::string parse_error;
+    ASSERT_TRUE(deserialize_bundle(bundle.substr(0, len), candidate_ob,
+                                   candidate_cert, {}, parse_error) !=
+                ProofStatus::Proven);
+  }
+}
+
 TEST(NveProofSerializer, RejectsUnknownProofRuleAfterResign) {
   Proposition prop = Proposition::make_bool(true);
   ProofCertificate cert =
