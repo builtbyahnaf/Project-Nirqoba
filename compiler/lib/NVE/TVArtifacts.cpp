@@ -1374,6 +1374,16 @@ bool parse_artifact(ArtifactKind kind, std::string_view bytes,
     out.error = "artifact exceeds max_artifact_bytes";
     return false;
   }
+  // Textual artifacts are line-oriented canonical compiler output. An embedded
+  // NUL byte cannot be represented safely by line/string parsers or downstream
+  // C consumers, so reject it instead of parsing a truncated prefix.
+  if (kind != ArtifactKind::Object && kind != ArtifactKind::Executable &&
+      bytes.find('\0') != std::string_view::npos) {
+    out.well_formed = false;
+    out.supported = false;
+    out.error = "artifact contains embedded NUL byte";
+    return false;
+  }
   switch (kind) {
   case ArtifactKind::Ast: parse_ast(bytes, out); break;
   case ArtifactKind::Tir: parse_tir(bytes, out); break;

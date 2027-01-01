@@ -18,6 +18,7 @@
 #include "nirqoba/NVE/TVEvidence.h"
 #include "nirqoba/NVE/TVGenerator.h"
 #include "nirqoba/NVE/TVSerializer.h"
+#include "nirqoba/NVE/VerificationIR.h"
 
 namespace {
 
@@ -652,6 +653,176 @@ TEST(NveTVArtifacts, RejectsMalformedAstAndTir) {
   ASSERT_FALSE(parsed.well_formed);
   ASSERT_FALSE(parse_artifact(ArtifactKind::Ast, "", limits, parsed));
   ASSERT_FALSE(parsed.well_formed);
+}
+
+TEST(NveTVManifest, S13ManifestMutationFuzzAndRoundTripProperty) {
+  using namespace nirq::nve;
+  const std::string base =
+      make_manifest_record("runtime_enforced", "value %3E 0");
+  std::vector<ObligationRecord> records;
+  std::string error;
+  ASSERT_TRUE(parse_manifest(base, records, error));
+
+  // Every proper prefix is rejected with a diagnostic.
+  for (std::size_t len = 0; len < base.size(); ++len) {
+    std::vector<ObligationRecord> out;
+    std::string err;
+    ASSERT_FALSE(parse_manifest(base.substr(0, len), out, err));
+    ASSERT_TRUE(!err.empty());
+  }
+
+  // Every single-byte record mutation with a stale header digest fails.
+  const std::size_t header_end = base.find(';') + 1;
+  for (std::size_t pos = header_end; pos < base.size(); ++pos) {
+    std::string mutated = base;
+    mutated[pos] = mutated[pos] == 'X' ? 'Y' : 'X';
+    std::vector<ObligationRecord> out;
+    std::string err;
+    ASSERT_FALSE(parse_manifest(mutated, out, err));
+  }
+
+  // Every single-character digest mutation fails too.
+  const std::size_t digest_start = base.find('|') + 1;
+  for (std::size_t pos = digest_start; pos < digest_start + 16; ++pos) {
+    std::string mutated = base;
+    mutated[pos] = mutated[pos] == '0' ? '1' : '0';
+    std::vector<ObligationRecord> out;
+    std::string err;
+    ASSERT_FALSE(parse_manifest(mutated, out, err));
+  }
+
+  // Encoding and decoding preserves unusual content across all fields.
+  FunctionVerification function;
+  function.function_symbol = "fn|a;b%c\n";
+  function.function_name = "name\twith spaces";
+  const std::string weird = std::string("x > 0 | a;b %25\n") + "z";
+  for (std::uint64_t id = 1; id <= 3; ++id) {
+    Obligation ob;
+    ob.id = id;
+    ob.kind = id == 1 ? ObligationKind::Assert
+                      : (id == 2 ? ObligationKind::Reject
+                                 : ObligationKind::MemoryBounds);
+    ob.function_symbol = function.function_symbol;
+    ob.function_name = function.function_name;
+    ob.location.file = "dir|file;name.nrqba";
+    ob.location.line = id * 3;
+    ob.location.column = id * 5;
+    ob.location.offset = id * 7;
+    ob.location.length = id * 11;
+    ob.source_text = weird + std::to_string(id);
+    ob.type_info = "bool";
+    ob.control_flow_context = "if-then|else;";
+    ob.dependencies = {id + 10, id + 20};
+    ob.state = id == 1 ? ProofState::Proven
+                       : (id == 2 ? ProofState::Contradicted
+                                  : ProofState::RuntimeEnforced);
+    if (ob.state != ProofState::Proven)
+      ob.failure_category = "insufficient_information";
+    ob.rule = "rule|name;%25";
+    ob.inferred = "range=[0,10]|ok";
+    ob.explanation = "line1\nline2;with|separators";
+    ob.guidance = "use %00 escaping";
+    ob.reachable = id != 2;
+    ob.contract_id = "contract|id;%25";
+    ob.contract_scope = "loop";
+    ob.trust = id == 3 ? TrustClassification::Assumed
+                       : TrustClassification::Verified;
+    ob.static_bound = id == 3 ? 64 : -1;
+    function.obligations.push_back(ob);
+  }
+  std::vector<FunctionVerification> functions{function};
+  const std::string manifest = encode_manifest(functions);
+  std::vector<Obligation> decoded;
+  ASSERT_TRUE(decode_manifest(manifest, decoded));
+  ASSERT_EQ(decoded.size(), std::size_t{3});
+  for (std::size_t i = 0; i < decoded.size(); ++i) {
+    const Obligation& expected = function.obligations[i];
+    const Obligation& got = decoded[i];
+    ASSERT_EQ(got.id, expected.id);
+    ASSERT_EQ(got.function_symbol, expected.function_symbol);
+    ASSERT_EQ(got.function_name, expected.function_name);
+    ASSERT_EQ(got.kind, expected.kind);
+    ASSERT_EQ(got.state, expected.state);
+    ASSERT_EQ(got.source_text, expected.source_text);
+    ASSERT_EQ(got.control_flow_context, expected.control_flow_context);
+    ASSERT_EQ(got.location.file, expected.location.file);
+    ASSERT_EQ(got.location.line, expected.location.line);
+    ASSERT_TRUE(got.dependencies == expected.dependencies);
+    ASSERT_EQ(got.reachable, expected.reachable);
+    ASSERT_EQ(got.contract_id, expected.contract_id);
+    ASSERT_EQ(got.contract_scope, expected.contract_scope);
+    ASSERT_EQ(got.trust, expected.trust);
+    ASSERT_EQ(got.static_bound, expected.static_bound);
+  }
+  ASSERT_TRUE(compare_manifests(manifest, encode_manifest(functions), error));
+}
+
+TEST(NveTVSerializer, S13BundleAndArtifactMutationProperties) {
+  TVBundle bundle = make_ast_tir_bundle(kAstMain, kTirMain);
+  const std::string valid = serialize_bundle(bundle);
+  TVBundle parsed;
+  std::string error;
+  ASSERT_TRUE(deserialize_bundle(valid, parsed, TVLimits{}, error) ==
+              Status::Proven);
+
+  // Every proper prefix of a signed bundle must be rejected.
+  for (std::size_t len = 0; len < valid.size(); ++len) {
+    TVBundle candidate;
+    std::string err;
+    ASSERT_TRUE(deserialize_bundle(valid.substr(0, len), candidate,
+                                   TVLimits{}, err) != Status::Proven);
+  }
+
+  // Stale-footer mutations are rejected; accepted inputs re-serialize
+  // canonically without loss.
+  for (std::size_t pos = 0; pos < valid.size(); pos += 7) {
+    std::string mutated = valid;
+    mutated[pos] = mutated[pos] == 'X' ? 'Y' : 'X';
+    TVBundle candidate;
+    std::string err;
+    const Status status =
+        deserialize_bundle(mutated, candidate, TVLimits{}, err);
+    if (status == Status::Proven) {
+      ASSERT_EQ(serialize_bundle(candidate), mutated);
+    }
+  }
+
+  // Oversized and truncated artifacts fail closed in the parser.
+  TVLimits tiny;
+  tiny.max_artifact_bytes = 8;
+  ParsedArtifact artifact;
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Tir, kTirMain, tiny, artifact));
+  ASSERT_FALSE(artifact.well_formed);
+  for (std::size_t len = 0; len < std::string(kTirMain).size(); len += 3) {
+    ParsedArtifact truncated;
+    const bool parsed_ok =
+        parse_artifact(ArtifactKind::Tir,
+                       std::string(kTirMain).substr(0, len), TVLimits{},
+                       truncated);
+    if (!parsed_ok) ASSERT_FALSE(truncated.well_formed);
+  }
+  // NUL injection in textual artifacts is rejected for every text kind.
+  std::string mlir_with_nul = kMlirMain;
+  mlir_with_nul.insert(mlir_with_nul.find("module"), 1, '\0');
+  ParsedArtifact bad_mlir;
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Mlir, mlir_with_nul, TVLimits{},
+                              bad_mlir));
+  ASSERT_FALSE(bad_mlir.well_formed);
+  std::string llvm_with_nul = "target triple = \"x86_64-pc-windows-msvc\"\n";
+  llvm_with_nul.insert(0, 1, '\0');
+  ParsedArtifact bad_llvm;
+  ASSERT_FALSE(parse_artifact(ArtifactKind::LlvmRaw, llvm_with_nul,
+                              TVLimits{}, bad_llvm));
+  std::string tir_with_nul = kTirMain;
+  tir_with_nul.insert(0, 1, '\0');
+  ParsedArtifact bad_tir;
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Tir, tir_with_nul, TVLimits{},
+                              bad_tir));
+  const std::string manifest_with_nul =
+      std::string(kAstMain) + std::string(1, '\0');
+  ParsedArtifact bad_ast;
+  ASSERT_FALSE(parse_artifact(ArtifactKind::Ast, manifest_with_nul,
+                              TVLimits{}, bad_ast));
 }
 
 TEST(NveTVArtifacts, ParsesMlirSectionsAndAttributes) {
