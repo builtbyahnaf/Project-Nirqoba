@@ -660,6 +660,36 @@ TEST(ResilienceSupervisorTest, ExpiredBackoffEventuallyRestartsAndCompletes) {
   nrq_scheduler_shutdown();
 }
 
+TEST(ResilienceSupervisorTest, S13ShutdownIsIdempotentAndRejectsLateChildren) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+  NrqSupervisionPolicy policy = base_policy();
+  void* sup = nullptr;
+  ASSERT_EQ(nrq_supervisor_create(&policy, nullptr, nullptr, &sup),
+            int32_t{0});
+  AddFrame frame{11, 31};
+  void* child = spawn_add(&frame);
+  ASSERT_NE(child, nullptr);
+  ASSERT_EQ(nrq_supervisor_add_task(sup, child), int32_t{0});
+  ASSERT_EQ(nrq_supervisor_wait(sup, 3000), int32_t{0});
+  ASSERT_EQ(nrq_supervisor_shutdown(sup, 1000), int32_t{0});
+  ASSERT_EQ(nrq_supervisor_shutdown(sup, 1000), int32_t{0});
+  AddFrame late_frame{1, 2};
+  void* late = spawn_add(&late_frame);
+  ASSERT_NE(late, nullptr);
+  ASSERT_EQ(nrq_supervisor_add_task(sup, late),
+            -NRQ_RESILIENCE_ERR_STATE);
+  NrqSupervisorStatus status = supervisor_status(sup);
+  ASSERT_EQ(status.active_children, uint32_t{0});
+  ASSERT_EQ(status.outcome, NRQ_RESILIENCE_SUPERVISOR_OUTCOME_SHUTDOWN);
+  nrq_task_release(late);
+  nrq_task_release(child);
+  ASSERT_EQ(nrq_supervisor_destroy(sup), int32_t{0});
+  ASSERT_EQ(nrq_supervisor_status(sup, &status),
+            -NRQ_RESILIENCE_ERR_INVALID);
+  nrq_scheduler_shutdown();
+}
+
 TEST(ResilienceSupervisorTest, ConcurrentPollDoesNotStartDuplicateRestart) {
   nrq_scheduler_shutdown();
   nrq_scheduler_configure(1, 0);
