@@ -98,6 +98,7 @@ add_library(nirqoba_compiler_lib STATIC
 
   # NVE (verification IR, integer domain, static verifier)
   lib/NVE/VerificationIR.cpp
+  lib/NVE/Assurance.cpp
   lib/NVE/IntegerDomain.cpp
   lib/NVE/StaticVerifier.cpp
   lib/NVE/Provenance.cpp
