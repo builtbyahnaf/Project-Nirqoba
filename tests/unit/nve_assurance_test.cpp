@@ -166,3 +166,48 @@ TEST(NveAssurance, ClassificationPrecedenceIsDeterministic) {
               GuaranteeClass::AssumedPrecondition);
 }
 
+TEST(NveAssurance, InventoryCountsEveryClassAndFormatsExactly) {
+  FunctionVerification record;
+  record.function_symbol = "f";
+  record.function_name = "f";
+
+  record.obligations.push_back(make_obligation(1, ProofState::Proven));
+
+  Obligation rejected = make_obligation(2, ProofState::Contradicted);
+  record.obligations.push_back(rejected);
+
+  Obligation runtime = make_obligation(3, ProofState::RuntimeEnforced);
+  runtime.trust = TrustClassification::Verified;
+  record.obligations.push_back(runtime);
+
+  Obligation assumed = make_obligation(4, ProofState::Unproven);
+  assumed.trust = TrustClassification::Assumed;
+  record.obligations.push_back(assumed);
+
+  Obligation external = make_obligation(5, ProofState::Unproven);
+  external.trust = TrustClassification::External;
+  record.obligations.push_back(external);
+
+  record.obligations.push_back(make_obligation(6, ProofState::Unproven));
+  record.obligations.push_back(make_obligation(7, ProofState::Unsupported));
+
+  Obligation vacuous = make_obligation(8, ProofState::Unproven);
+  vacuous.reachable = false;
+  record.obligations.push_back(vacuous);
+
+  const AssuranceInventory inventory = build_assurance_inventory({record});
+  ASSERT_EQ(inventory.total, 8u);
+  ASSERT_EQ(inventory.compile_time_proven, 1u);
+  ASSERT_EQ(inventory.compile_time_rejected, 1u);
+  ASSERT_EQ(inventory.runtime_enforced, 1u);
+  ASSERT_EQ(inventory.assumed_precondition, 1u);
+  ASSERT_EQ(inventory.external_boundary, 1u);
+  ASSERT_EQ(inventory.advisory_unproven, 1u);
+  ASSERT_EQ(inventory.unsupported_unqualified, 1u);
+  ASSERT_EQ(inventory.vacuously_proven, 1u);
+  ASSERT_EQ(
+      format_assurance_inventory(inventory),
+      "assurance: proven=1 rejected=1 runtime_enforced=1 assumed=1 external=1 "
+      "advisory=1 unsupported=1 vacuous=1");
+}
+
