@@ -106,3 +106,16 @@ platform transport (`ipc_transport_windows.cpp` or
 `advapi32` for token/SID and security-descriptor APIs; the compiler driver
 adds `advapi32.lib` to the default link set for compiled programs that use the
 runtime. Linux links only the source mirror and is not qualified.
+
+## 8. S12 hardening (`1.289-beta`)
+
+- Zero nonces and zero session identifiers are rejected at protocol and runtime
+  boundaries; trust material handling, HMAC key lifetime and connection close
+  are hardened. Session integrity and authenticity remain distinct from
+  confidentiality: S8 does not claim encryption or confidentiality.
+- The Linux transport mirror validates endpoint names (`nirqoba-` prefix,
+  96-byte limit, `[A-Za-z0-9._-]`) as defense in depth. This mirror is
+  source-only and unqualified on the Windows host; the runtime endpoint
+  validator remains authoritative on qualified Windows behavior.
+- Required audit delivery failures continue to fail closed; audit records are
+  evidence, not authorization or prevention.

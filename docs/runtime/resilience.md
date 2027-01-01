@@ -482,3 +482,14 @@ programs.
 - S9 does not add update/deployment systems, authorization redesign,
   application state persistence/recovery, distributed orchestration, shared
   memory/zero-copy or replacements for S7/S8.
+
+## 15. S12 hardening (`1.289-beta`)
+
+- Concurrent supervisor `poll`/`wait` calls for the same child cannot start
+  two factory restarts: restart scheduling marks the child in progress and
+  clears the awaiting state, and every restart exit path clears the progress
+  marker. This prevents a leaked duplicate replacement handle; restart counts,
+  backoff and authority recheck limits are unchanged.
+- The guarantee remains bounded, cooperative and non-automatic: recovery plans
+  classify next actions, restarts never copy or restore authority or secrets,
+  and a restart count is not verified recovery. No new benchmark was added.

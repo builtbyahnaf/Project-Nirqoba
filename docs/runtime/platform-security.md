@@ -258,3 +258,17 @@ handle-based opens are the actual boundary.
   identity verification is not repeated in the background or cached beyond the
   operation. No new S10 benchmark was added for `1.283-beta`; see
   `reports/nve-1.283-beta.md` for the validation record.
+
+### S12 hardening (`1.289-beta`)
+
+- Per-handle platform file operations are serialized against concurrent close
+  and free using a per-entry lock; the shared handle keeps the entry alive but
+  does not by itself protect its fields. Token handle operations are likewise
+  serialized against free, and null SID pointer results from token queries are
+  rejected before dereference.
+- Identity and path namespace handling rejects reparse targets where required;
+  audit storage and supply-chain source roots apply the same rule. Local audit
+  files remain tamper-evident, not independently anchored or tamper-proof, and
+  audit events remain evidence rather than enforcement.
+- Platform qualification is unchanged: Windows x86_64 `RelWithDebInfo` only;
+  non-Windows remains unsupported and unqualified. No new benchmark was added.
