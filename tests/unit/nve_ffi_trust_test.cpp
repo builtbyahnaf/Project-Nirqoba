@@ -693,6 +693,137 @@ TEST(NveFfiTrustVerifier, EscalationWithoutKernelEvidenceFailsClosed) {
   EXPECT_TRUE(has_diag_code(diag, diag::kTrustBoundaryViolation));
 }
 
+TEST(NveFfiContract, S13SerializedMetadataMutationFuzz) {
+  const std::string contract = serialize_ffi_contract(make_complete_contract());
+  const std::string meta =
+      serialize_dependency_metadata(make_dep_meta("crypto_ext", "1.2.0", "a"));
+  FfiContract parsed_contract;
+  DependencyMetadata parsed_meta;
+  std::string err;
+  ASSERT_TRUE(parse_ffi_contract(contract, parsed_contract, err));
+  ASSERT_TRUE(parse_dependency_metadata(meta, parsed_meta, err));
+
+  // Every proper prefix is rejected for both formats.
+  for (std::size_t len = 0; len < contract.size(); ++len) {
+    FfiContract out;
+    std::string e;
+    EXPECT_FALSE(parse_ffi_contract(contract.substr(0, len), out, e));
+  }
+  for (std::size_t len = 0; len < meta.size(); ++len) {
+    DependencyMetadata out;
+    std::string e;
+    EXPECT_FALSE(parse_dependency_metadata(meta.substr(0, len), out, e));
+  }
+
+  // Deterministic mutations fail closed or re-serialize identically.
+  for (std::size_t pos = 0; pos < contract.size(); pos += 11) {
+    std::string mutated = contract;
+    mutated[pos] = mutated[pos] == 'X' ? 'Y' : 'X';
+    FfiContract out;
+    std::string e;
+    if (parse_ffi_contract(mutated, out, e)) {
+      EXPECT_EQ(serialize_ffi_contract(out), mutated);
+    }
+  }
+  for (std::size_t pos = 0; pos < meta.size(); pos += 11) {
+    std::string mutated = meta;
+    mutated[pos] = mutated[pos] == 'X' ? 'Y' : 'X';
+    DependencyMetadata out;
+    std::string e;
+    if (parse_dependency_metadata(mutated, out, e)) {
+      EXPECT_EQ(serialize_dependency_metadata(out), mutated);
+    }
+  }
+
+  // Raw CR and NUL bytes injected anywhere fail closed.
+  for (std::size_t pos = 0; pos < contract.size(); pos += 29) {
+    FfiContract out;
+    std::string e;
+    std::string cr = contract;
+    cr.insert(pos, 1, '\r');
+    EXPECT_FALSE(parse_ffi_contract(cr, out, e));
+    std::string nul = contract;
+    nul.insert(pos, 1, '\0');
+    EXPECT_FALSE(parse_ffi_contract(nul, out, e));
+  }
+}
+
+TEST(NveDependencyMetadata, S13NonProofEvidenceNeverSatisfiesIndependentTrust) {
+  TrustPolicy policy;
+  const auto target = AbiTargetSpec::host_default();
+  for (EvidenceKind kind :
+       {EvidenceKind::Checksum, EvidenceKind::Signature,
+        EvidenceKind::RegistryClaim}) {
+    DependencyMetadata m = make_dep_meta("crypto_ext", "1.2.0", "payload");
+    m.requested_trust_level = TrustLevel::IndependentlyVerified;
+    m.evidence.clear();
+    DependencyEvidenceRef ref;
+    ref.kind = kind;
+    ref.digest_sha256 = proof::sha256_hex("evidence");
+    ref.verifier_version = "1.0";
+    ref.verified_by_kernel = false;
+    m.evidence.push_back(ref);
+    EXPECT_FALSE(m.has_independent_evidence());
+    const auto res = verify_dependency_metadata(
+        m, target, m.dependency_id, m.version, m.content_sha256,
+        m.content_size, policy);
+    EXPECT_FALSE(res.valid);
+    EXPECT_EQ(res.status, DependencyStatus::EscalationAttempt);
+    EXPECT_NE(res.effective_trust_level, TrustLevel::IndependentlyVerified);
+    EXPECT_NE(res.effective_trust_level, TrustLevel::ContractVerified);
+  }
+  // Claiming verified_by_kernel on a non-proof evidence kind cannot be parsed.
+  DependencyMetadata m = make_dep_meta("crypto_ext", "1.2.0", "payload");
+  m.evidence.clear();
+  DependencyEvidenceRef forged;
+  forged.kind = EvidenceKind::Checksum;
+  forged.digest_sha256 = proof::sha256_hex("payload");
+  forged.verifier_version = "1.0";
+  forged.verified_by_kernel = true;
+  m.evidence.push_back(forged);
+  const std::string serialized = serialize_dependency_metadata(m);
+  DependencyMetadata roundtrip;
+  std::string error;
+  ASSERT_TRUE(parse_dependency_metadata(serialized, roundtrip, error));
+  ASSERT_EQ(roundtrip.evidence.size(), std::size_t{1});
+  EXPECT_FALSE(roundtrip.evidence[0].verified_by_kernel);
+  EXPECT_TRUE(serialized.find(":0\n") != std::string::npos);
+}
+
+TEST(NveFfiContract, S13RoundTripSpecialSymbolsAndAbiRejections) {
+  FfiContract c = make_complete_contract("sym|with;separators%25");
+  const std::string text = serialize_ffi_contract(c);
+  FfiContract parsed;
+  std::string err;
+  ASSERT_TRUE(parse_ffi_contract(text, parsed, err));
+  EXPECT_EQ(parsed.symbol, c.symbol);
+  EXPECT_EQ(parsed.content_sha256(), c.content_sha256());
+  const auto target = AbiTargetSpec::host_default();
+
+  FfiContract wrong_count = c;
+  const auto count_res =
+      validate_abi_compatibility(wrong_count, target, 2, false,
+                                 CallingConvention::Default);
+  EXPECT_FALSE(count_res.ok);
+  FfiContract wrong_cc = c;
+  wrong_cc.calling_convention = CallingConvention::StdCall;
+  EXPECT_FALSE(validate_abi_compatibility(wrong_cc, target, 1, false,
+                                          CallingConvention::Cdecl).ok);
+  FfiContract wrong_size = c;
+  wrong_size.params[0].size_bytes += 1;
+  EXPECT_FALSE(validate_abi_compatibility(wrong_size, target, 1, false,
+                                          CallingConvention::Default).ok);
+  FfiContract bad_align = c;
+  bad_align.params[0].align_bytes = 3;
+  EXPECT_FALSE(validate_ffi_contract(bad_align, target, 1, false,
+                                     CallingConvention::Default).ok);
+  FfiContract variadic_mismatch = c;
+  variadic_mismatch.variadic = true;
+  variadic_mismatch.fixed_param_count = 0;
+  EXPECT_FALSE(validate_abi_compatibility(variadic_mismatch, target, 1, false,
+                                          CallingConvention::Default).ok);
+}
+
 TEST(NveFfiTrustVerifier, DuplicateProgrammaticRegistrationFailsClosed) {
   DiagnosticEngine diag;
   auto prog = parse_source("extern int function ext_hash(int x);\n"
