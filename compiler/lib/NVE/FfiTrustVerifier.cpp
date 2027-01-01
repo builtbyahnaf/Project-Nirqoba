@@ -133,6 +133,17 @@ struct FfiTrustVerifier::Impl {
                           "regenerate canonical NVE-FFI-CONTRACT-V1 metadata");
           continue;
         }
+        // A later metadata file must not silently override a contract that an
+        // earlier file (for example a command-line one) already defined.
+        // Duplicate definitions are ambiguous authority and fail closed.
+        if (contracts.find(c.symbol) != contracts.end()) {
+          emit_meta_error(
+              SourceLocation{},
+              "duplicate FFI contract for symbol '" + c.symbol + "' in '" +
+                  path + "'",
+              "declare each symbol in exactly one NVE-FFI-CONTRACT-V1 file");
+          continue;
+        }
         contracts[c.symbol] = std::move(c);
       } else if (content.rfind("format_version=NVE-DEP-META-V1\n", 0) == 0) {
         ffi::DependencyMetadata m;
@@ -142,6 +153,15 @@ struct FfiTrustVerifier::Impl {
                           "malformed dependency metadata '" + path + "': " +
                               err,
                           "regenerate canonical NVE-DEP-META-V1 metadata");
+          continue;
+        }
+        if (dependency_metadata.find(m.dependency_id) !=
+            dependency_metadata.end()) {
+          emit_meta_error(
+              SourceLocation{},
+              "duplicate dependency metadata for '" + m.dependency_id +
+                  "' in '" + path + "'",
+              "declare each dependency in exactly one NVE-DEP-META-V1 file");
           continue;
         }
         dependency_metadata[m.dependency_id] = std::move(m);

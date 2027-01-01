@@ -2,6 +2,9 @@
 // ecosystem trust unit tests.
 #include "test_harness.h"
 
+#include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <string>
@@ -602,6 +605,72 @@ TEST(NveFfiTrustVerifier, ChecksExternalCallsNestedInAggregates) {
   verifier.register_contract(c);
   verifier.run({prog.get()});
   EXPECT_EQ(verifier.extern_calls_checked(), 1u);
+}
+
+TEST(NveFfiTrustVerifier, DuplicateMetadataFilesFailClosed) {
+  namespace fs = std::filesystem;
+  const std::string stamp = std::to_string(
+      static_cast<unsigned long long>(
+          std::chrono::steady_clock::now().time_since_epoch().count()));
+  const fs::path dir = fs::temp_directory_path();
+  const fs::path contract_a = dir / ("nrqba_ffi_dup_a_" + stamp + ".txt");
+  const fs::path contract_b = dir / ("nrqba_ffi_dup_b_" + stamp + ".txt");
+  const fs::path meta_a = dir / ("nrqba_dep_dup_a_" + stamp + ".txt");
+  const fs::path meta_b = dir / ("nrqba_dep_dup_b_" + stamp + ".txt");
+
+  FfiContract first = make_complete_contract("ext_hash");
+  FfiContract second = make_complete_contract("ext_hash");
+  second.declared_trust_level = TrustLevel::IndependentlyVerified;
+  {
+    std::ofstream out_a(contract_a, std::ios::binary | std::ios::trunc);
+    out_a << serialize_ffi_contract(first);
+    std::ofstream out_b(contract_b, std::ios::binary | std::ios::trunc);
+    out_b << serialize_ffi_contract(second);
+  }
+  DependencyMetadata dep_a = make_dep_meta("crypto_ext", "1.2.0", "a");
+  DependencyMetadata dep_b = make_dep_meta("crypto_ext", "1.2.1", "b");
+  {
+    std::ofstream out_a(meta_a, std::ios::binary | std::ios::trunc);
+    out_a << serialize_dependency_metadata(dep_a);
+    std::ofstream out_b(meta_b, std::ios::binary | std::ios::trunc);
+    out_b << serialize_dependency_metadata(dep_b);
+  }
+
+  DiagnosticEngine diag;
+  auto prog = parse_source("extern int function ext_hash(int x);\n"
+                           "int function main() { return 0; }\n",
+                           diag);
+  ASSERT_TRUE(prog != nullptr);
+
+  TrustPolicy tp;
+  tp.mode = TrustPolicyMode::Advisory;
+  tp.metadata_paths = {contract_a.string(), contract_b.string(),
+                       meta_a.string(), meta_b.string()};
+
+  FfiTrustVerifier verifier(diag, {}, {});
+  verifier.set_trust_policy(tp);
+  verifier.run({prog.get()});
+
+  bool saw_contract_dup = false;
+  bool saw_dep_dup = false;
+  for (const Diagnostic& d : diag.diagnostics()) {
+    if (d.code == diag::kDependencyMetadataViolation &&
+        d.message.find("duplicate FFI contract") != std::string::npos) {
+      saw_contract_dup = true;
+    }
+    if (d.code == diag::kDependencyMetadataViolation &&
+        d.message.find("duplicate dependency metadata") != std::string::npos) {
+      saw_dep_dup = true;
+    }
+  }
+  EXPECT_TRUE(saw_contract_dup);
+  EXPECT_TRUE(saw_dep_dup);
+
+  std::error_code ec;
+  fs::remove(contract_a, ec);
+  fs::remove(contract_b, ec);
+  fs::remove(meta_a, ec);
+  fs::remove(meta_b, ec);
 }
 
 TEST(NveFfiTrustVerifier, EscalationWithoutKernelEvidenceFailsClosed) {
