@@ -777,7 +777,13 @@ Stage-independent records and a canonical manifest:
   Any dropped, duplicated or altered obligation (including a dropped contract
   id, scope or trust tag) fails compilation with `NRQ3053` naming the stage and
   the manifest difference.
-- `--verbose` reports `nve: obligations=N proven=N contradicted=N unproven=N unsupported=N runtime_enforced=N verified_functions=N`.
+- Per-function `nirqoba.nve_obligations` attributes are compared against the
+  static engine records at MLIR translation, the MLIR optimization pipeline and
+  the MLIR lowering pipeline (`1.287-beta`), in addition to the module-manifest
+  checks above; a missing, changed or unexpected function fails with `NRQ3053`.
+- `--verbose` reports `nve: obligations=N proven=N contradicted=N unproven=N unsupported=N runtime_enforced=N verified_functions=N` followed by
+  `assurance: proven=N rejected=N runtime_enforced=N assumed=N external=N advisory=N unsupported=N vacuous=N` (`1.287-beta`). The assurance line is a
+  classification view of the same records; it adds no analysis pass.
 - `Reject` marker comments render as `// nve #1 reject state=proven` and carry
   the same kind/source/contract/trust metadata as other markers.
 
@@ -1035,3 +1041,16 @@ compiler-integrated verifier (`FfiTrustVerifier`):
 
 Design: `docs/nve/FFI_TRUST_DESIGN.md`; qualification:
 `reports/nve-1.226-beta.md`.
+
+## Phase S11 security verification and assurance (`1.287-beta`)
+
+S11 adds a deterministic assurance classification vocabulary and inventory over
+the existing verification records (`NVE/Assurance.h`, `NVE/Assurance.cpp`),
+explicit structural/classification invariant validation with error diagnostic
+`NRQ3078` in the static and TIR verifiers, and per-function MLIR
+`nirqoba.nve_obligations` comparison at the existing MLIR translation,
+optimization and lowering boundaries. It adds no parallel verifier, no runtime
+monitoring or instrumentation, no new runtime cost and no replacement for
+S2-S10 runtime/platform guarantees. See
+`docs/nve/SECURITY_ASSURANCE_ARCHITECTURE.md` and
+`reports/nve-1.287-beta.md`.
