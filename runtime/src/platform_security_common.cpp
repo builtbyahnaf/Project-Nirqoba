@@ -2,6 +2,8 @@
 // Shared S10 policy storage, feature classification and audit bridge.
 #include "platform_security_internal.h"
 
+#include "audit_internal.h"
+
 #include <cctype>
 #include <new>
 
@@ -113,9 +115,22 @@ bool env_name_is_loader(std::string_view name) {
   return contains_ci(name, "_DLL") || contains_ci(name, "LIBRARY_PATH");
 }
 
+int32_t emit_event(const char* event, const char* outcome, const char* reason,
+                   const char* operation, const char* resource,
+                   const char* authority, int64_t detail) {
+  return nirq::audit::emit_trusted(
+      nirq::audit::Component::Runtime, event, outcome, reason, operation,
+      resource, authority, nullptr, detail);
+}
+
+bool audit_blocks(int32_t emit_status) {
+  return nirq::audit::delivery_required_failure(emit_status);
+}
+
 }  // namespace nirq::platform_security
 
 extern "C" {
+
 int32_t nrq_platform_policy_create(void** out_policy) {
   if (out_policy == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
   *out_policy = nullptr;
@@ -204,6 +219,7 @@ const char* nrq_platform_policy_describe(const void* handle) {
   }
   return "enforced";
 }
+
 int32_t nrq_platform_environment_name_is_sensitive(const char* name) {
   if (name == nullptr || *name == '\0') return -NRQ_PLATFORM_ERR_INVALID;
   return nirq::platform_security::env_name_is_sensitive(name) ? 1 : 0;
