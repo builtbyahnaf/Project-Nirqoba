@@ -692,3 +692,47 @@ TEST(NveFfiTrustVerifier, EscalationWithoutKernelEvidenceFailsClosed) {
   verifier.run({prog.get()});
   EXPECT_TRUE(has_diag_code(diag, diag::kTrustBoundaryViolation));
 }
+
+TEST(NveFfiTrustVerifier, DuplicateProgrammaticRegistrationFailsClosed) {
+  DiagnosticEngine diag;
+  auto prog = parse_source("extern int function ext_hash(int x);\n"
+                           "int function main() { return 0; }\n",
+                           diag);
+  ASSERT_TRUE(prog != nullptr);
+
+  TrustPolicy tp;
+  tp.mode = TrustPolicyMode::Advisory;
+
+  FfiTrustVerifier verifier(diag, {}, {});
+  verifier.set_trust_policy(tp);
+  FfiContract first = make_complete_contract("ext_hash");
+  FfiContract second = make_complete_contract("ext_hash");
+  second.declared_trust_level = TrustLevel::IndependentlyVerified;
+  verifier.register_contract(first);
+  verifier.register_contract(second);
+
+  DependencyMetadata dep_first = make_dep_meta("crypto_ext", "1.2.0", "a");
+  DependencyMetadata dep_second = make_dep_meta("crypto_ext", "1.2.1", "b");
+  verifier.register_dependency_metadata(dep_first);
+  verifier.register_dependency_metadata(dep_second);
+
+  const std::size_t errors = verifier.run({prog.get()});
+  EXPECT_TRUE(errors >= 2u);
+  bool saw_contract_dup = false;
+  bool saw_dep_dup = false;
+  for (const Diagnostic& d : diag.diagnostics()) {
+    if (d.code == diag::kDependencyMetadataViolation &&
+        d.message.find("duplicate FFI contract for symbol 'ext_hash'") !=
+            std::string::npos) {
+      saw_contract_dup = true;
+    }
+    if (d.code == diag::kDependencyMetadataViolation &&
+        d.message.find("duplicate dependency metadata for 'crypto_ext'") !=
+            std::string::npos) {
+      saw_dep_dup = true;
+    }
+  }
+  EXPECT_TRUE(saw_contract_dup);
+  EXPECT_TRUE(saw_dep_dup);
+  EXPECT_EQ(verifier.metadata_errors(), 2u);
+}

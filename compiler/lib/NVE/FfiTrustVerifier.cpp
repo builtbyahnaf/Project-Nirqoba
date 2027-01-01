@@ -48,6 +48,7 @@ struct FfiTrustVerifier::Impl {
   ffi::AbiTargetSpec target_spec = ffi::AbiTargetSpec::host_default();
   std::map<std::string, ffi::FfiContract> contracts;
   std::map<std::string, ffi::DependencyMetadata> dependency_metadata;
+  std::vector<std::string> pending_registration_errors;
 
   std::size_t extern_decls = 0;
   std::size_t extern_calls = 0;
@@ -645,6 +646,11 @@ struct FfiTrustVerifier::Impl {
     const auto start = std::chrono::steady_clock::now();
     const std::size_t errors_before = trust_errs + abi_errs + meta_errs;
 
+    for (const std::string& message : pending_registration_errors) {
+      emit_meta_error(SourceLocation{}, message,
+                      "declare each symbol or dependency in exactly one metadata record");
+    }
+    pending_registration_errors.clear();
     load_configured_metadata_files();
     verify_registered_dependencies();
 
@@ -691,13 +697,24 @@ void FfiTrustVerifier::set_target_spec(ffi::AbiTargetSpec target) {
 
 void FfiTrustVerifier::register_contract(ffi::FfiContract contract) {
   const std::string key = contract.symbol;
-  impl_->contracts[key] = std::move(contract);
+  if (impl_->contracts.find(key) != impl_->contracts.end()) {
+    impl_->pending_registration_errors.push_back(
+        "duplicate FFI contract for symbol '" + key + "'");
+    return;
+  }
+  impl_->contracts.emplace(key, std::move(contract));
 }
 
 void FfiTrustVerifier::register_dependency_metadata(
     ffi::DependencyMetadata metadata) {
   const std::string key = metadata.dependency_id;
-  impl_->dependency_metadata[key] = std::move(metadata);
+  if (impl_->dependency_metadata.find(key) !=
+      impl_->dependency_metadata.end()) {
+    impl_->pending_registration_errors.push_back(
+        "duplicate dependency metadata for '" + key + "'");
+    return;
+  }
+  impl_->dependency_metadata.emplace(key, std::move(metadata));
 }
 
 std::size_t FfiTrustVerifier::run(std::vector<Program*> programs) {
