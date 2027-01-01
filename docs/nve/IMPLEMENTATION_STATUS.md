@@ -1,4 +1,4 @@
-# NVE Implementation Status (through `1.283-beta`)
+# NVE Implementation Status (through `1.287-beta`)
 
 **Reconciliation note (`1.242-beta`, S3):** Earlier revisions of this
 heading stopped at `1.212-beta` while later Phase 10-12 sections were appended
@@ -13,8 +13,8 @@ on the existing HMMM/CDMM ownership model and secure-allocation family.
 Historical milestone text and tables below are retained as historical evidence
 and are not rewritten.
 
-Latest milestone in this document: **1.283-beta — S10 Platform Security and Privilege Boundaries** (see the S10 section at the end). Previous milestone: **1.279-beta — S9 Runtime Resilience
-and Fault Tolerance** (see the S9 section at the end). Prior NVE milestone
+Latest milestone in this document: **1.287-beta - S11 Security Verification and Assurance** (see the S11 section at the end). Previous milestone: **1.283-beta - S10 Platform Security and Privilege Boundaries** (see the S10 section at the end); before that, **1.279-beta - S9 Runtime Resilience
+and Fault Tolerance**. Prior NVE milestone
 sections remain as recorded: 1.212-beta Phase 9, 1.221-beta Phase 11,
 1.226-beta Phase 12, 1.231-beta S0/S1, 1.234-beta S2, 1.242-beta S3, 1.247-beta
 S4, 1.254-beta S5, 1.262-beta S6, 1.268-beta S7, 1.276-beta S8 and 1.279-beta S9. The historical
@@ -2275,3 +2275,53 @@ rather than replacing them.
   administrators, `LocalSystem`, a compromised host/runtime or same-user
   process-memory access. No new S10 benchmark was added. See
   `docs/runtime/platform-security.md` and `reports/nve-1.283-beta.md`.
+
+## S11: Security verification and assurance (`1.287-beta`)
+
+S11 adds an evidence-backed assurance view over the existing NVE verification
+records, explicit record-invariant validation and per-function MLIR metadata
+checks across the existing compiler pipeline. It adds no parallel verifier, no
+new security framework, no runtime monitor and no duplicate analysis pass.
+
+- **Guarantee vocabulary:** `compiler/include/nirqoba/NVE/Assurance.h` and
+  `lib/NVE/Assurance.cpp` add `GuaranteeClass` (`compile_time_proven`,
+  `compile_time_rejected`, `runtime_enforced`, `assumed_precondition`,
+  `external_boundary`, `advisory_unproven`, `unsupported_unqualified`,
+  `vacuously_proven`), `guarantee_class_name`, deterministic
+  `classify_obligation` precedence and `build_assurance_inventory` /
+  `format_assurance_inventory`. Warnings are not enforcement, audit is not
+  prevention, assumptions and external trust are never promoted to proofs, and
+  passing tests are not universal proof.
+- **Verbose assurance inventory:** under `--verbose` the pipeline prints one
+  `assurance:` line after the existing `nve:` summary. It is reporting only;
+  no code generation, manifest or `--ignore-warnings` behavior changes.
+- **Record invariants:** `validate_verification_record` and
+  `validate_verification_records` in `VerificationIR.h/.cpp` reject zero or
+  duplicate obligation ids, empty/mismatched function symbols, missing source
+  expressions, missing contract identity/scope and proven/non-proven
+  failure-category disagreement. `encode_manifest`/`decode_manifest` remain
+  lossless codecs. The static verifier validates every record it produces and
+  fixes `runtime_enforced` summary accumulation; the TIR verifier validates
+  records after the existing `NRQ3053` table/marker checks. Invariant
+  violations are reported as error `NRQ3078` (rendered with NVE help and never
+  suppressed as a warning); `NRQ3053` remains the staging-integrity
+  diagnostic.
+- **Per-function MLIR checks:** `collect_mlir_nve_obligations` and
+  `compare_mlir_nve_obligations` decode `nirqoba.nve_obligations` on functions
+  and reject malformed/digest-failing, empty, mixed-function and duplicate
+  attributes; `CompilationPipeline` compares them against the static engine's
+  per-function records at MLIR translation, the MLIR optimization pipeline and
+  the MLIR lowering pipeline, failing with `NRQ3053` on missing, changed or
+  unexpected functions. Module-manifest checks stay unchanged.
+- **Tests (Windows x64 `RelWithDebInfo`):** `NveAssurance` 15/15,
+  `NveMlirObligations` 4/4, integration `nve_assurance_` 5/5 (verbose static,
+  verbose runtime, verbose `--ignore-warnings`, `-O2` metadata and
+  `--emit=mlir` per-function obligations), full unit suite and auxiliary CTest
+  re-run. Exact counts are in `reports/nve-1.287-beta.md`.
+- **Limits and non-claims:** Windows x64 `RelWithDebInfo` only is qualified;
+  Linux/macOS are not compiled or executed for S11 and remain unqualified.
+  Classification is only as precise as the underlying NVE records; S11 adds no
+  universal proof, no runtime monitoring, no new benchmark and no replacement
+  for S2-S10 runtime/platform guarantees. See
+  `docs/nve/SECURITY_ASSURANCE_ARCHITECTURE.md` and
+  `reports/nve-1.287-beta.md`.
