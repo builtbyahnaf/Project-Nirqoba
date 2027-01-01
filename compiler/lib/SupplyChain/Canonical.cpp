@@ -131,6 +131,13 @@ bool CanonicalWriter::add_encoded(std::string_view key,
     ok_ = false;
     return false;
   }
+  // The parser bounds the complete line, including key and '='. Enforce the
+  // same total here so a writer cannot emit a document it cannot parse.
+  const std::size_t line_bytes = key.size() + 1u + encoded_value.size();
+  if (line_bytes > kMaxCanonicalLineBytes) {
+    ok_ = false;
+    return false;
+  }
   // Validate canonical encoding of the supplied text before writing it.
   // Raw '|' characters are composite delimiters; each component must decode
   // and re-encode byte-identically.
@@ -149,8 +156,13 @@ bool CanonicalWriter::add_encoded(std::string_view key,
     if (bar == std::string_view::npos) break;
     component_start = bar + 1;
   }
-  if (body_.size() + header_.size() + encoded_value.size() + key.size() + 32 >
-      kMaxCanonicalBytes) {
+  // Account for the newline after this line and the exact integrity footer
+  // ("integrity_sha256=" + 64 hex digits + newline) so finish() always
+  // produces a document within kMaxCanonicalBytes.
+  constexpr std::size_t kFooterBytes = 17u + 64u + 1u;
+  const std::size_t used = header_.size() + body_.size();
+  if (used > kMaxCanonicalBytes ||
+      line_bytes + 1u + kFooterBytes > kMaxCanonicalBytes - used) {
     ok_ = false;
     return false;
   }

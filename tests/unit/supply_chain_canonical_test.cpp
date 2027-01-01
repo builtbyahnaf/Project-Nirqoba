@@ -113,6 +113,56 @@ TEST(SupplyChainCanonical, PercentEncodingCompositeAndBounds) {
   ASSERT_FALSE(is_sha256_hex(std::string(63, 'a')));
 }
 
+TEST(SupplyChainCanonical, WriterEnforcesSameBoundsAsParser) {
+  // A value that fits alone but pushes the complete line past the line limit
+  // is rejected, matching the parser's per-line bound.
+  CanonicalWriter overlong("TEST-FORMAT-V1");
+  ASSERT_FALSE(overlong.add("name", std::string(kMaxCanonicalLineBytes, 'a')));
+  ASSERT_FALSE(overlong.ok());
+
+  // A line exactly at the limit is accepted and round-trips through the parser.
+  CanonicalWriter exact("TEST-FORMAT-V1");
+  const std::size_t exact_value_len =
+      kMaxCanonicalLineBytes - std::string("name=").size();
+  ASSERT_TRUE(exact.add("name", std::string(exact_value_len, 'a')));
+  CanonicalObject object;
+  std::string error;
+  ASSERT_TRUE(object.parse(exact.finish(), "TEST-FORMAT-V1", {"name"}, error));
+  std::string name;
+  ASSERT_TRUE(object.required("name", name, error));
+  ASSERT_EQ(name.size(), exact_value_len);
+
+  // Fill a document to the exact byte limit including header, newlines and
+  // integrity footer. The output must be accepted by parse(), and a further
+  // line must be rejected because it cannot fit with the footer.
+  const std::string header = "TEST-FORMAT-V1";
+  const std::size_t header_len = header.size() + 1u;
+  const std::size_t footer_len = 17u + 64u + 1u;
+  const std::string key = "item";
+  const std::string full(kMaxCanonicalLineBytes - key.size() - 1u, 'a');
+  const std::size_t per_line = kMaxCanonicalLineBytes + 1u;
+  const std::size_t capacity = kMaxCanonicalBytes - header_len - footer_len;
+  const std::size_t full_lines = capacity / per_line;
+  const std::size_t remainder = capacity % per_line;
+  CanonicalWriter filled(header);
+  for (std::size_t i = 0; i < full_lines; ++i) {
+    ASSERT_TRUE(filled.add(key, full));
+  }
+  const std::size_t partial_line_bytes = remainder - 1u;
+  ASSERT_TRUE(partial_line_bytes > key.size() + 1u);
+  const std::size_t partial_value_len = partial_line_bytes - key.size() - 1u;
+  ASSERT_TRUE(partial_value_len <= kMaxCanonicalLineBytes);
+  ASSERT_TRUE(
+      filled.add(key, std::string(partial_value_len, 'b')));
+  const std::string max_text = filled.finish();
+  ASSERT_EQ(max_text.size(), kMaxCanonicalBytes);
+  CanonicalObject max_object;
+  ASSERT_TRUE(
+      max_object.parse(max_text, header, {"item"}, error));
+  ASSERT_FALSE(filled.add(key, "x"));
+  ASSERT_FALSE(filled.ok());
+}
+
 TEST(SupplyChainDigest, StreamingSha256MatchesKnownVectorAndOneShot) {
   const std::string vector = "abc";
   ASSERT_EQ(nirq::nve::proof::sha256_hex(vector),
