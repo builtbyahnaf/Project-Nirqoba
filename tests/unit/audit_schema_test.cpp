@@ -150,6 +150,45 @@ TEST(AuditSchemaTest, CatalogRecognizesAllResilienceEvents) {
   }
 }
 
+TEST(AuditSchemaTest, CatalogRecognizesAllPlatformSecurityEvents) {
+  using namespace nirq::audit;
+  static constexpr const char* kPlatformEvents[] = {
+      "runtime.platform_policy_denied",
+      "runtime.platform_policy_required_unavailable",
+      "runtime.platform_identity_verified",
+      "runtime.platform_identity_rejected",
+      "runtime.platform_token_created",
+      "runtime.platform_token_restricted",
+      "runtime.platform_privilege_removed",
+      "runtime.platform_process_launch",
+      "runtime.platform_process_launch_failed",
+      "runtime.platform_handle_denied",
+      "runtime.platform_file_opened",
+      "runtime.platform_file_denied",
+      "runtime.platform_environment_filtered",
+      "runtime.platform_environment_denied",
+      "runtime.platform_cleanup",
+      "runtime.platform_corruption_detected",
+  };
+  for (const char* name : kPlatformEvents) {
+    ASSERT_TRUE(catalog_allows("runtime", "runtime", name));
+    Event event = valid_runtime_event();
+    event.component = "runtime";
+    event.category = "runtime";
+    event.event = name;
+    event.outcome = "transition";
+    event.reason = "test";
+    event.operation = "platform.test";
+    ASSERT_TRUE(validate_event(event, nullptr));
+  }
+  ASSERT_FALSE(catalog_allows("runtime", "runtime",
+                              "runtime.platform_unknown"));
+  ASSERT_FALSE(catalog_allows("capability", "capability",
+                              "runtime.platform_process_launch"));
+  ASSERT_FALSE(catalog_allows("application", "application",
+                              "runtime.platform_file_denied"));
+}
+
 TEST(AuditSchemaTest, OutcomesAndSafeTextBoundaries) {
   using namespace nirq::audit;
   ASSERT_TRUE(valid_outcome("success"));

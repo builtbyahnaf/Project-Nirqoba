@@ -127,6 +127,22 @@ constexpr CatalogEntry kCatalog[] = {
     {"runtime", "runtime", "runtime.resilience_authority_rejected"},
     {"runtime", "runtime", "runtime.resilience_corruption_detected"},
     {"runtime", "runtime", "runtime.resilience_cleanup"},
+    {"runtime", "runtime", "runtime.platform_policy_denied"},
+    {"runtime", "runtime", "runtime.platform_policy_required_unavailable"},
+    {"runtime", "runtime", "runtime.platform_identity_verified"},
+    {"runtime", "runtime", "runtime.platform_identity_rejected"},
+    {"runtime", "runtime", "runtime.platform_token_created"},
+    {"runtime", "runtime", "runtime.platform_token_restricted"},
+    {"runtime", "runtime", "runtime.platform_privilege_removed"},
+    {"runtime", "runtime", "runtime.platform_process_launch"},
+    {"runtime", "runtime", "runtime.platform_process_launch_failed"},
+    {"runtime", "runtime", "runtime.platform_handle_denied"},
+    {"runtime", "runtime", "runtime.platform_file_opened"},
+    {"runtime", "runtime", "runtime.platform_file_denied"},
+    {"runtime", "runtime", "runtime.platform_environment_filtered"},
+    {"runtime", "runtime", "runtime.platform_environment_denied"},
+    {"runtime", "runtime", "runtime.platform_cleanup"},
+    {"runtime", "runtime", "runtime.platform_corruption_detected"},
 };
 
 constexpr const char* kOutcomes[] = {
