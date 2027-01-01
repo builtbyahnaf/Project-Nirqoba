@@ -570,4 +570,16 @@ int32_t nrq_platform_temp_file_create(const char* directory, uint32_t flags,
   return -NRQ_PLATFORM_ERR_STATE;
 }
 
+int32_t nrq_platform_path_validate(const char* path, uint32_t flags) {
+  if (path == nullptr || path[0] == '\0') {
+    return -NRQ_PLATFORM_ERR_INVALID;
+  }
+  if ((flags & ~NRQ_PLATFORM_OPEN_REJECT_REPARSE) != 0) {
+    return -NRQ_PLATFORM_ERR_INVALID;
+  }
+  const std::wstring wide = utf8_path_to_wide(path);
+  std::wstring full;
+  return wide_path_check(wide, flags, full);
+}
+
 }  // extern "C"
