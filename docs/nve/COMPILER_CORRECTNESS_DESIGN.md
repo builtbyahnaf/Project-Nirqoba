@@ -364,3 +364,14 @@ deterministic and bounded by the default limits in `TVLimits`.
   listed transformations against this design's supported subset and explicit
   TCB, not a proof of the compiler implementation, source-language semantics or
   target hardware.
+
+### S11 pipeline per-function checks (`1.287-beta`)
+
+In addition to the TV checks above, `CompilationPipeline` compares each
+function's `nirqoba.nve_obligations` record against the static engine's
+expected record after MLIR translation, after the MLIR optimization pipeline
+(`--emit=mlir`) and after the MLIR lowering pipeline. The comparison rejects
+missing, changed or unexpected functions as well as malformed, empty,
+mixed-function or duplicate attributes, failing compilation with `NRQ3053`.
+This is a runtime-pipeline integrity check over the existing attributes, not a
+second translation validation and not a formal proof of the compiler.
