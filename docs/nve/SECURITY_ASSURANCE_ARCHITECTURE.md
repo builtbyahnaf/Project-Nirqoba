@@ -69,3 +69,119 @@ instrumentation or overhead, and does not alter code generation, the manifest or
 runtime clause is counted under `runtime_enforced` in both the existing `nve:`
 summary and the assurance inventory.
 
+## Verification record invariants and `NRQ3078`
+
+`VerificationIR.h` exposes `validate_verification_record` and
+`validate_verification_records` over the durable `FunctionVerification`
+record. The rules are:
+
+- a record with obligations must carry a non-empty function symbol;
+- obligation ids are one-based and unique within the record;
+- every obligation's function symbol is non-empty and equals the record symbol;
+- every obligation has a non-empty source expression, contract identity and
+  contract scope;
+- a `Proven` obligation carries no failure category, and every non-`Proven`
+  obligation names one.
+
+`encode_manifest` and `decode_manifest` remain lossless round-trip codecs;
+they preserve unusual records rather than rejecting them, and explicit
+validation is what reports an invalid record. In the static verifier, records
+produced by the engine are validated before lowering; a violation is reported
+as error `NRQ3078` naming the function, invariant field and reason, and
+compilation fails closed. The TIR verifier validates each record after its
+existing table/marker pairing checks: `NRQ3053` remains the table/marker
+staging-integrity diagnostic, while `NRQ3078` is the structural and
+classification invariant diagnostic. `NRQ3078` is an error rendered with the
+same help/suggestion path as other NVE diagnostics and is never treated as a
+warning.
+
+## Cross-phase per-function MLIR metadata checks
+
+`TirToMlir` attaches `nirqoba.nve_obligations` to each function that has NVE
+obligations and `nirqoba.nve_manifest` to the module. `collect_mlir_nve_obligations`
+reads those attributes, decodes each manifest, and rejects malformed or
+digest-failing attributes, empty attributes, attributes mixing obligations from
+different functions, and duplicate attributes for one function.
+`compare_mlir_nve_obligations` compares them against the static engine's
+expected per-function records and reports missing, changed or unexpected
+functions.
+
+`CompilationPipeline` invokes that comparison in addition to the existing
+module-manifest check after MLIR translation, after the MLIR optimization
+pipeline (`--emit=mlir`), and after the MLIR lowering pipeline. A mismatch
+fails compilation with `NRQ3053` naming the stage and difference. This
+complements module-level manifest equality with per-function record equality;
+it does not introduce a second analysis or translate anything beyond the
+existing lowering.
+
+## Integration with S2-S10 boundaries
+
+S11 classifies and checks the existing verification records and does not
+replace or duplicate the S2-S10 runtime layers:
+
+| Phase | Boundary | S11 relation |
+|---|---|---|
+| S2 | Capability mediation | Explicit verification obligations involving runtime capabilities remain runtime-enforced; capability checks are not proof obligations. |
+| S3 | Secret ownership and secure memory | Secret/lifecycle obligations keep their existing states and diagnostics; no new secret runtime metadata is added. |
+| S4 | Cryptographic key boundaries | Key operations remain external/runtime boundaries as classified by existing provenance and trust records. |
+| S5 | Trusted audit | Audit events are evidence, never proof or authorization; `NRQ3078` remains a compiler diagnostic. |
+| S7 | Execution isolation | Isolation policies and runtime limits are enforced by the runtime and are not restated as compile-time proofs. |
+| S8 | Secure IPC | Session authentication and replay protection remain runtime/cryptographic guarantees, not NVE obligations. |
+| S9 | Resilience and recovery | Failure, cancellation and recovery invariants remain runtime-enforced; S11 adds no recovery behavior. |
+| S10 | Platform security | OS-enforced platform policy remains OS/runtime-enforced; S11 does not claim it as compile-time proof. |
+
+## Diagnostics and `--ignore-warnings` boundaries
+
+- `NRQ3078` is an error, emitted for structural/classification record
+  violations in the static engine and TIR verifier.
+- `--ignore-warnings` remains presentation-only for Warning-severity human
+  output. It does not hide errors, rejected verification, runtime guard
+  diagnostics or `NRQ3078`, and does not change the verbose assurance line or
+  `nve-policy:` reporting.
+- The existing advisory fixture with `--verbose --ignore-warnings` still
+  reports `security_warnings=1` in `nve-policy:` while hiding the warning
+  text, and emits no assurance counts for programs without NVE obligations.
+
+## Verification evidence
+
+The S11 evidence set is recorded in `docs/nve/VERIFICATION_MATRIX.md` and
+`reports/nve-1.287-beta.md`. Principal artefacts:
+
+- `tests/unit/nve_assurance_test.cpp`: guarantee class names, classification
+  coverage and precedence, inventory counts/format, zero inventory, record
+  invariant acceptance and rejection, lossless manifest round-trip,
+  `StaticVerifier` runtime-enforced summary, `NRQ3078` renderer behavior and
+  TIR verifier emission.
+- `tests/unit/nve_mlir_metadata_test.cpp`: per-function attribute collection
+  and comparison, missing/extra/changed functions, malformed/empty attributes
+  and mixed/duplicate attributes.
+- Integration fixtures under `tests/integration/positive/nve_assurance_*`:
+  verbose assurance inventory for static and runtime clauses, verbose
+  `--ignore-warnings` boundary, optimized `-O2` metadata preservation and
+  `--emit=mlir` per-function obligation attributes on lowered `llvm.func`.
+
+## Platform qualification and limits
+
+- Qualified: Windows x86_64 `RelWithDebInfo`.
+- Linux and macOS: not compiled or executed for S11 on the Windows host; Linux
+  source qualification remains deferred and macOS is out of scope. Debug is
+  not separately qualified.
+- S11 adds no runtime instrumentation, no monitoring subsystem, no benchmark and
+  no runtime cost to ordinary programs; the assurance inventory runs only in
+  `--verbose` reporting and the per-function comparison runs only during
+  compilation at the existing MLIR stage boundaries.
+- Classification is only as precise as the underlying NVE obligation record:
+  assumptions, external trust and unsupported subsets are reported as such and
+  are not promoted to proofs.
+- Malformed MLIR attributes are rejected in the comparison helper, but there is
+  no claim that arbitrary host memory corruption or tampered build artefacts
+  outside the checked pipeline boundaries are detected.
+
+## References
+
+- `docs/nve/ARCHITECTURE.md` - compiler/NVE architecture and pipeline.
+- `docs/nve/SEMANTICS.md` - language and verification semantics.
+- `docs/nve/VERIFICATION_MATRIX.md` - verification evidence matrix.
+- `docs/nve/COMPILER_CORRECTNESS_DESIGN.md` - translation validation.
+- `docs/nve/WARNING_SUPPRESSION.md` - `--ignore-warnings` boundaries.
+- `docs/nve/IMPLEMENTATION_STATUS.md` - milestone status.
