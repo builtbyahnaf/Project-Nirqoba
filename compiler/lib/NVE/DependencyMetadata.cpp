@@ -251,6 +251,10 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
     error = "dependency metadata missing integrity_sha256 footer";
     return false;
   }
+  if (footer_pos != 0 && text[footer_pos - 1] != '\n') {
+    error = "integrity_sha256 footer must start on its own line";
+    return false;
+  }
   const std::string_view body = text.substr(0, footer_pos);
   const std::string_view footer_line =
       text.substr(footer_pos, text.size() - footer_pos - 1);
@@ -283,6 +287,10 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
   std::size_t pos = 0;
   while (pos < body.size()) {
     const std::size_t nl = body.find('\n', pos);
+    if (nl == std::string_view::npos) {
+      error = "malformed metadata line ending";
+      return false;
+    }
     const std::string_view line = body.substr(pos, nl - pos);
     pos = nl + 1;
     const std::size_t eq = line.find('=');

@@ -245,6 +245,26 @@ TEST(NveFfiContract, StrictParserRejectsTamperingAndNonCanonical) {
   EXPECT_FALSE(parse_ffi_contract(with_nul, out, err));
 }
 
+TEST(NveFfiContract, RejectsEmbeddedFooterMarker) {
+  FfiContract out;
+  std::string err;
+  // The footer marker appears mid-line, so the body has no trailing newline.
+  // This must be rejected instead of being treated as a footer.
+  const std::string body = "format_version=NVE-FFI-CONTRACT-V1";
+  const std::string embedded =
+      body + "integrity_sha256=" + proof::sha256_hex(body) + "\n";
+  EXPECT_FALSE(parse_ffi_contract(embedded, out, err));
+  EXPECT_FALSE(err.empty());
+
+  const std::string dep_body = "format_version=NVE-DEP-META-V1";
+  const std::string embedded_dep =
+      dep_body + "integrity_sha256=" + proof::sha256_hex(dep_body) + "\n";
+  DependencyMetadata dm;
+  err.clear();
+  EXPECT_FALSE(parse_dependency_metadata(embedded_dep, dm, err));
+  EXPECT_FALSE(err.empty());
+}
+
 TEST(NveFfiContract, AbiValidationDetectsMismatches) {
   FfiContract c = make_complete_contract();
   const auto target = AbiTargetSpec::host_default();
