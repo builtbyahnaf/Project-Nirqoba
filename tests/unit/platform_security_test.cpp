@@ -243,3 +243,153 @@ TEST(PlatformSecurityTest, PolicyMasksEffectiveAndValidation) {
 #endif
 }
 
+TEST(PlatformSecurityTest, IdentityRoundTripAndMutationDetection) {
+#if defined(_WIN32)
+  NrqPlatformIdentity self{};
+  ASSERT_EQ(nrq_platform_identity_self(&self), int32_t{0});
+  ASSERT_EQ(self.struct_size, static_cast<uint32_t>(sizeof(self)));
+  ASSERT_EQ(self.platform, static_cast<uint32_t>(NRQ_PLATFORM_WINDOWS));
+  ASSERT_EQ(self.pid, static_cast<uint64_t>(GetCurrentProcessId()));
+  ASSERT_NE(self.process_creation_time, 0ull);
+  ASSERT_NE(self.executable_hash[0], '\0');
+  ASSERT_NE(self.image_hash[0], '\0');
+  ASSERT_NE(self.user_id[0], '\0');
+
+  NrqPlatformIdentity queried{};
+  ASSERT_EQ(nrq_platform_identity_query(self.pid, &queried), int32_t{0});
+  ASSERT_EQ(nrq_platform_identity_equal(&self, &queried), int32_t{1});
+  ASSERT_EQ(nrq_platform_identity_revalidate(&self), int32_t{0});
+
+  NrqPlatformIdentity mutated = self;
+  mutated.image_hash[0] =
+      mutated.image_hash[0] == 'a' ? 'b' : 'a';
+  ASSERT_EQ(nrq_platform_identity_equal(&self, &mutated), int32_t{0});
+  ASSERT_EQ(nrq_platform_identity_revalidate(&mutated),
+            -NRQ_PLATFORM_ERR_STALE);
+
+  NrqPlatformIdentity wrong_time = self;
+  wrong_time.process_creation_time += 1;
+  ASSERT_EQ(nrq_platform_identity_revalidate(&wrong_time),
+            -NRQ_PLATFORM_ERR_STALE);
+
+  ASSERT_EQ(nrq_platform_identity_query(0, &queried),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_identity_query(self.pid, nullptr),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_identity_equal(nullptr, &self),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_identity_self(nullptr),
+            -NRQ_PLATFORM_ERR_INVALID);
+#endif
+}
+
+TEST(PlatformSecurityTest, IdentityFromProcessRejectsExitedAndStaleHandles) {
+#if defined(_WIN32)
+  void* command = make_live_shell_command();
+  set_captured_stdio(command);
+  void* process = nullptr;
+  ASSERT_EQ(nrq_process_spawn(command, &process), int32_t{0});
+  ASSERT_NE(process, nullptr);
+
+  NrqPlatformIdentity identity{};
+  ASSERT_EQ(nrq_platform_identity_from_process(process, &identity),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_identity_revalidate(&identity), int32_t{0});
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  // The process instance is gone; revalidation must not accept the PID alone.
+  ASSERT_EQ(nrq_platform_identity_revalidate(&identity),
+            -NRQ_PLATFORM_ERR_STALE);
+  ASSERT_EQ(nrq_platform_identity_from_process(process, &identity),
+            -NRQ_PLATFORM_ERR_STALE);
+
+  nrq_process_free(process);
+  // Freed process handles are rejected rather than dereferenced.
+  NrqPlatformIdentity after{};
+  ASSERT_EQ(nrq_platform_identity_from_process(process, &after),
+            -NRQ_PLATFORM_ERR_DENIED);
+  uint32_t features = 99;
+  ASSERT_EQ(nrq_platform_process_applied_features(process, &features),
+            -NRQ_PLATFORM_ERR_DENIED);
+  ASSERT_EQ(nrq_platform_process_applied_features(nullptr, &features),
+            -NRQ_PLATFORM_ERR_DENIED);
+  ASSERT_EQ(nrq_platform_process_is_restricted(process),
+            -NRQ_PLATFORM_ERR_DENIED);
+  nrq_process_command_free(command);
+#endif
+}
+
+TEST(PlatformSecurityTest, TokenCurrentDuplicateRestrictAndFree) {
+#if defined(_WIN32)
+  void* current = nullptr;
+  ASSERT_EQ(nrq_platform_token_current(&current), int32_t{0});
+  ASSERT_NE(current, nullptr);
+
+  uint32_t flags = 0, integrity = 0, privileges = 0, groups = 0;
+  ASSERT_EQ(nrq_platform_token_query(current, &flags, &integrity, &privileges,
+                                     &groups),
+            int32_t{0});
+  ASSERT_NE(integrity, static_cast<uint32_t>(NRQ_PLATFORM_INTEGRITY_UNKNOWN));
+  ASSERT_TRUE(groups > 0u);
+
+  void* duplicate = nullptr;
+  ASSERT_EQ(nrq_platform_token_duplicate(current, 0, &duplicate), int32_t{0});
+  ASSERT_NE(duplicate, nullptr);
+  ASSERT_NE(duplicate, current);
+  uint32_t dup_flags = 0;
+  ASSERT_EQ(nrq_platform_token_query(duplicate, &dup_flags, nullptr, nullptr,
+                                     nullptr),
+            int32_t{0});
+  ASSERT_EQ(dup_flags & NRQ_PLATFORM_TOKEN_RESTRICTED, 0u);
+
+  void* restricted = nullptr;
+  ASSERT_EQ(nrq_platform_token_restrict(
+                current,
+                NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN |
+                    NRQ_PLATFORM_FEATURE_LOW_INTEGRITY,
+                &restricted),
+            int32_t{0});
+  ASSERT_NE(restricted, nullptr);
+  uint32_t restricted_flags = 0, restricted_integrity = 0;
+  ASSERT_EQ(nrq_platform_token_query(restricted, &restricted_flags,
+                                     &restricted_integrity, nullptr, nullptr),
+            int32_t{0});
+  ASSERT_NE(restricted_flags & NRQ_PLATFORM_TOKEN_RESTRICTED, 0u);
+  ASSERT_NE(restricted_flags & NRQ_PLATFORM_TOKEN_LOW_INTEGRITY, 0u);
+  ASSERT_EQ(restricted_integrity,
+            static_cast<uint32_t>(NRQ_PLATFORM_INTEGRITY_LOW));
+
+  // The source token is unchanged.
+  uint32_t source_flags = 0;
+  ASSERT_EQ(nrq_platform_token_query(current, &source_flags, nullptr, nullptr,
+                                     nullptr),
+            int32_t{0});
+  ASSERT_EQ(source_flags & NRQ_PLATFORM_TOKEN_RESTRICTED, 0u);
+
+  int32_t changed = 99;
+  ASSERT_EQ(nrq_platform_token_remove_privilege(current, "SeShutdownPrivilege",
+                                                &changed),
+            int32_t{0});
+  ASSERT_TRUE(changed == 0 || changed == 1);
+  ASSERT_EQ(nrq_platform_token_remove_privilege(current, "", &changed),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_token_remove_privilege(current, "SeNotARealPrivilege",
+                                                &changed),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_token_restrict(current, 1u << 20, &restricted),
+            -NRQ_PLATFORM_ERR_INVALID);
+
+  ASSERT_EQ(nrq_platform_token_free(restricted), int32_t{0});
+  ASSERT_EQ(nrq_platform_token_free(duplicate), int32_t{0});
+  ASSERT_EQ(nrq_platform_token_free(current), int32_t{0});
+  // Free is idempotent; other operations reject freed handles.
+  ASSERT_EQ(nrq_platform_token_free(current), int32_t{0});
+  ASSERT_EQ(nrq_platform_token_query(current, nullptr, nullptr, nullptr,
+                                     nullptr),
+            -NRQ_PLATFORM_ERR_DENIED);
+  void* copy = nullptr;
+  ASSERT_EQ(nrq_platform_token_duplicate(current, 0, &copy),
+            -NRQ_PLATFORM_ERR_DENIED);
+  ASSERT_EQ(copy, static_cast<void*>(nullptr));
+#endif
+}
+
