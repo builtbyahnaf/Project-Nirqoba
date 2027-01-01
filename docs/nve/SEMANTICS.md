@@ -1936,3 +1936,30 @@ parser does not accept a resource-domain qualifier on `borrow source` returns,
 and some generic/aggregate-field reinitialization cases fail closed with
 `NRQ3015`; direct thread closure payload tracking is confirmed while nested
 call propagation inside a thread closure is not.
+
+## Security assurance semantics (Phase S11, `1.287-beta`)
+
+S11 makes the meaning of an NVE verification result explicit without changing
+the existing static or runtime semantics. Each obligation classifies
+deterministically as `compile_time_proven`, `compile_time_rejected`,
+`runtime_enforced`, `assumed_precondition`, `external_boundary`,
+`advisory_unproven`, `unsupported_unqualified` or `vacuously_proven` using
+the fixed precedence unreachable, external trust, contradiction, assumed trust,
+runtime enforcement, proven, unsupported, unproven. An unreachable clause is
+vacuously proven; a contradicted clause is compile-time rejected even when
+assumed; external trust is reported before contradiction; assumptions and
+unsupported subsets are never promoted to compile-time proofs. Warnings remain
+advisory and are not enforcement, audit records remain evidence and not
+prevention or authorization, and runtime/platform guarantees from S2-S10 keep
+their own enforcement loci rather than becoming compile-time proofs.
+
+Records are structurally validated: obligation ids are one-based and unique,
+function symbols agree with the record, source expressions and contract
+identity/scope are non-empty, and failure categories agree with proof state
+(`proven` carries none; non-proven names one). Violations are errors reported
+as `NRQ3078`, never hidden by `--ignore-warnings`; `NRQ3053` continues to
+report TIR table/marker staging integrity. Per-function
+`nirqoba.nve_obligations` attributes must survive MLIR translation, the MLIR
+optimization pipeline and MLIR lowering unchanged. The assurance inventory is
+verbose reporting only and adds no runtime behavior, instrumentation or
+overhead. See `docs/nve/SECURITY_ASSURANCE_ARCHITECTURE.md`.
