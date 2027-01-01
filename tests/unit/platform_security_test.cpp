@@ -841,3 +841,102 @@ TEST(PlatformSecurityTest, SecureTempFileDeletesOnLastHandleClose) {
 #endif
 }
 
+TEST(PlatformSecurityTest, EmitsPlatformAuditEventsWithoutSensitiveValues) {
+#if defined(_WIN32)
+  PlatformAuditSink sink("events");
+  ASSERT_EQ(sink.configure(), NRQ_AUDIT_OK);
+
+  NrqPlatformIdentity self{};
+  ASSERT_EQ(nrq_platform_identity_self(&self), int32_t{0});
+  void* token = nullptr;
+  ASSERT_EQ(nrq_platform_token_current(&token), int32_t{0});
+  ASSERT_EQ(nrq_platform_token_free(token), int32_t{0});
+
+  const auto dir = unique_ps_dir("audit_files");
+  const auto path = dir / "audit.txt";
+  {
+    std::ofstream out(path, std::ios::binary);
+    out << "audit-file";
+  }
+  void* file = nullptr;
+  NrqPlatformFileIdentity identity{};
+  ASSERT_EQ(nrq_platform_file_open_secure(
+                path.string().c_str(),
+                NRQ_PLATFORM_OPEN_REJECT_REPARSE |
+                    NRQ_PLATFORM_OPEN_REQUIRE_REGULAR,
+                &file, &identity),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_file_free(file), int32_t{0});
+
+  const char* marker = "AUDIT_SECRET_ENV_VALUE_7721";
+  ASSERT_EQ(nrq_env_set("NRQ_AUDIT_PASSWORD", marker), int32_t{0});
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_platform_policy_create(&policy), int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_set_feature(
+                policy, NRQ_PLATFORM_FEATURE_STRIP_SENSITIVE_ENV, 1),
+            int32_t{0});
+  void* command = make_shell_command("exit 0");
+  set_captured_stdio(command);
+  ASSERT_EQ(nrq_process_command_set_env(command, "NRQ_AUDIT_TOKEN", marker),
+            int32_t{0});
+  void* process = nullptr;
+  ASSERT_EQ(nrq_platform_process_spawn(command, policy, &process), int32_t{0});
+  ASSERT_NE(process, nullptr);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_platform_policy_free(policy);
+  ASSERT_EQ(nrq_env_remove("NRQ_AUDIT_PASSWORD"), int32_t{0});
+
+  const std::string log = sink.read_log();
+  ASSERT_TRUE(log.find("runtime.platform_identity_verified") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("runtime.platform_token_created") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("runtime.platform_file_opened") != std::string::npos);
+  ASSERT_TRUE(log.find("runtime.platform_process_launch") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("runtime.platform_environment_filtered") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("runtime.platform_environment_denied") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"operation\":\"process.secure\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find(marker) == std::string::npos);
+  // Cleanup and corruption names remain catalog-only reservations.
+  ASSERT_TRUE(log.find("runtime.platform_cleanup") == std::string::npos);
+  ASSERT_TRUE(log.find("runtime.platform_corruption_detected") ==
+              std::string::npos);
+  NrqAuditVerification verification{};
+  ASSERT_EQ(nrq_audit_verify(&verification), NRQ_AUDIT_OK);
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+#endif
+}
+
+TEST(PlatformSecurityTest, RequiredAuditFailureBlocksTokenAndSpawn) {
+#if defined(_WIN32)
+  PlatformAuditSink sink("required");
+  ASSERT_EQ(sink.configure(1), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+
+  void* token = reinterpret_cast<void*>(0x1);
+  ASSERT_EQ(nrq_platform_token_current(&token), -NRQ_PLATFORM_ERR_AUDIT);
+  ASSERT_EQ(token, static_cast<void*>(nullptr));
+
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_platform_policy_create(&policy), int32_t{0});
+  void* command = make_shell_command("exit 0");
+  set_captured_stdio(command);
+  void* process = reinterpret_cast<void*>(0x1);
+  ASSERT_EQ(nrq_platform_process_spawn(command, policy, &process),
+            -NRQ_PLATFORM_ERR_AUDIT);
+  ASSERT_EQ(process, static_cast<void*>(nullptr));
+  nrq_process_command_free(command);
+  nrq_platform_policy_free(policy);
+
+  // Restore the default so later tests do not inherit required mode.
+  ASSERT_EQ(sink.configure(0), NRQ_AUDIT_OK);
+#endif
+}
