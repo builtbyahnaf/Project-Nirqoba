@@ -218,6 +218,16 @@ if(WIN32)
   set_property(TARGET nirqoba_isolation_sleeper PROPERTY CXX_STANDARD_REQUIRED ON)
   nirqoba_set_target_warnings(nirqoba_isolation_sleeper)
 
+  # Reports whether a numeric handle value is present in the spawned process,
+  # used to verify ProcessRunner restricts inherited handles.
+  add_executable(nirqoba_handle_probe
+    unit/handle_probe_helper.cpp
+  )
+  set_property(TARGET nirqoba_handle_probe PROPERTY CXX_STANDARD 20)
+  set_property(TARGET nirqoba_handle_probe PROPERTY CXX_STANDARD_REQUIRED ON)
+  nirqoba_set_target_warnings(nirqoba_handle_probe)
+  add_dependencies(nirqoba_unit_tests nirqoba_handle_probe)
+
   add_executable(nirqoba_capability_runtime_test
     support/unit_test_main.cpp
     unit/capability_runtime_behavior_test.cpp

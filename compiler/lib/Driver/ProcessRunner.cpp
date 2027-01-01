@@ -270,12 +270,12 @@ ProcessResult run_process(const string& executable,
     cmdline += L" " + quote_argument(to_wstring(arg));
   }
 
-  STARTUPINFOW si;
+  STARTUPINFOEXW si;
   ZeroMemory(&si, sizeof(si));
-  si.cb = sizeof(si);
-  si.dwFlags |= STARTF_USESTDHANDLES;
-  si.hStdOutput = hChildWrite;
-  si.hStdError = hErrorWrite;
+  si.StartupInfo.cb = sizeof(si);
+  si.StartupInfo.dwFlags |= STARTF_USESTDHANDLES;
+  si.StartupInfo.hStdOutput = hChildWrite;
+  si.StartupInfo.hStdError = hErrorWrite;
   // The child's standard input is this driver's own, so a program launched by
   // `run` reads the console or pipe the driver was given and `input()` reaches
   // the terminal instead of meeting an invalid handle. A driver with no stdin of
@@ -290,13 +290,72 @@ ProcessResult run_process(const string& executable,
   if (stdin_source != nullptr && stdin_source != INVALID_HANDLE_VALUE &&
       DuplicateHandle(GetCurrentProcess(), stdin_source, GetCurrentProcess(),
                       &hInheritedInput, 0, TRUE, DUPLICATE_SAME_ACCESS)) {
-    si.hStdInput = hInheritedInput;
+    si.StartupInfo.hStdInput = hInheritedInput;
   } else {
     hNullInput = CreateFileW(L"NUL", GENERIC_READ,
                              FILE_SHARE_READ | FILE_SHARE_WRITE, &sa_inherit,
                              OPEN_EXISTING, 0, nullptr);
-    si.hStdInput = hNullInput;
+    si.StartupInfo.hStdInput = hNullInput;
   }
+  if (si.StartupInfo.hStdInput == nullptr ||
+      si.StartupInfo.hStdInput == INVALID_HANDLE_VALUE) {
+    CloseHandle(hChildRead);
+    CloseHandle(hChildWrite);
+    CloseHandle(hErrorRead);
+    CloseHandle(hErrorWrite);
+    result.launched = false;
+    result.exit_code = -1;
+    result.output = "Failed to prepare child standard input";
+    return result;
+  }
+
+  // Restrict inheritance to the three child standard handles instead of
+  // handing every inheritable handle in the compiler process to the child.
+  // If the attribute list cannot be prepared, fail closed rather than falling
+  // back to unrestricted inheritance.
+  SIZE_T attr_size = 0;
+  InitializeProcThreadAttributeList(nullptr, 1, 0, &attr_size);
+  vector<BYTE> attr_storage;
+  LPPROC_THREAD_ATTRIBUTE_LIST attr_list = nullptr;
+  bool attr_ready = false;
+  // Must outlive CreateProcessW: the attribute list references this buffer
+  // until the list is deleted.
+  HANDLE inherited_handles[3] = {si.StartupInfo.hStdInput, hChildWrite,
+                                 hErrorWrite};
+  if (attr_size > 0) {
+    try {
+      attr_storage.resize(attr_size);
+    } catch (...) {
+      attr_storage.clear();
+    }
+    if (!attr_storage.empty()) {
+      attr_list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
+          attr_storage.data());
+      if (InitializeProcThreadAttributeList(attr_list, 1, 0, &attr_size)) {
+        if (UpdateProcThreadAttribute(
+                attr_list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                inherited_handles, sizeof(inherited_handles), nullptr,
+                nullptr)) {
+          attr_ready = true;
+        } else {
+          DeleteProcThreadAttributeList(attr_list);
+        }
+      }
+    }
+  }
+  if (!attr_ready) {
+    CloseHandle(hChildRead);
+    CloseHandle(hChildWrite);
+    CloseHandle(hErrorRead);
+    CloseHandle(hErrorWrite);
+    if (hNullInput != INVALID_HANDLE_VALUE) CloseHandle(hNullInput);
+    if (hInheritedInput != INVALID_HANDLE_VALUE) CloseHandle(hInheritedInput);
+    result.launched = false;
+    result.exit_code = -1;
+    result.output = "Failed to restrict child handle inheritance";
+    return result;
+  }
+  si.lpAttributeList = attr_list;
 
   PROCESS_INFORMATION pi;
   ZeroMemory(&pi, sizeof(pi));
@@ -312,12 +371,13 @@ ProcessResult run_process(const string& executable,
       cmdline_buf.data(),
       nullptr,
       nullptr,
-      TRUE,  // inherit handles
-      0,
+      TRUE,  // inherit only the handles named in the attribute list
+      EXTENDED_STARTUPINFO_PRESENT,
       nullptr,
       nullptr,
-      &si,
+      &si.StartupInfo,
       &pi);
+  DeleteProcThreadAttributeList(attr_list);
 
   // Close the write ends in the parent so EOF can be read from both pipes.
   CloseHandle(hChildWrite);

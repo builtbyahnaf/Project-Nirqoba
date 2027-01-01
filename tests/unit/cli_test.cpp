@@ -2,6 +2,18 @@
 
 #include "nirqoba/CLI/CommandLine.h"
 #include "nirqoba/CLI/Driver.h"
+#include "nirqoba/Driver/ProcessRunner.h"
+
+#include <cstdio>
+#include <filesystem>
+#include <vector>
+
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 using namespace nirq;
 using namespace std;
@@ -29,6 +41,76 @@ TEST(CliTest, ParseVersionAndHelp) {
     ASSERT_EQ(opts.command, CommandKind::Help);
     ASSERT_EQ(opts.help_topic, "build");
   }
+}
+
+#if defined(_WIN32)
+static std::wstring widen_probe_path(const std::string& text) {
+  if (text.empty()) return std::wstring();
+  const int needed = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                         static_cast<int>(text.size()), nullptr,
+                                         0);
+  if (needed <= 0) return std::wstring();
+  std::wstring out(static_cast<size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                      out.data(), needed);
+  return out;
+}
+
+static std::string handle_probe_path() {
+  wchar_t buffer[4096];
+  const DWORD len =
+      GetModuleFileNameW(nullptr, buffer, sizeof(buffer) / sizeof(buffer[0]));
+  if (len == 0 || len >= sizeof(buffer) / sizeof(buffer[0])) return {};
+  const std::filesystem::path exe(buffer, buffer + len);
+  return (exe.parent_path() / "nirqoba_handle_probe.exe").string();
+}
+#endif
+
+TEST(CliTest, ProcessRunnerRestrictsInheritedHandles) {
+#if defined(_WIN32)
+  const std::string probe = handle_probe_path();
+  ASSERT_FALSE(probe.empty());
+  const char marker[] = "nirqoba-s12-inherited-marker";
+  SECURITY_ATTRIBUTES sa{};
+  sa.nLength = sizeof(sa);
+  sa.bInheritHandle = TRUE;
+  HANDLE read_end = INVALID_HANDLE_VALUE;
+  HANDLE write_end = INVALID_HANDLE_VALUE;
+  ASSERT_NE(CreatePipe(&read_end, &write_end, &sa, 0), 0);
+  DWORD written = 0;
+  ASSERT_NE(WriteFile(write_end, marker, sizeof(marker) - 1, &written, nullptr),
+            0);
+  ASSERT_EQ(written, static_cast<DWORD>(sizeof(marker) - 1));
+  CloseHandle(write_end);
+  const std::string handle_arg = std::to_string(
+      static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(read_end)));
+
+  // Positive control: a direct inheriting CreateProcessW lets the probe read
+  // the marker from the inherited pipe, proving the probe detects inheritance.
+  {
+    std::wstring cmdline = L"\"" + widen_probe_path(probe) + L"\" " +
+                           widen_probe_path(handle_arg);
+    std::vector<wchar_t> buf(cmdline.begin(), cmdline.end());
+    buf.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    ASSERT_NE(CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, 0,
+                             nullptr, nullptr, &si, &pi),
+              0);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 99;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    ASSERT_EQ(code, DWORD{0});
+  }
+
+  const ProcessResult restricted = run_process(probe, {handle_arg});
+  ASSERT_TRUE(restricted.launched);
+  ASSERT_EQ(restricted.exit_code, 1);
+  CloseHandle(read_end);
+#endif
 }
 
 TEST(CliTest, ParseNvePolicyFlag) {
