@@ -105,3 +105,34 @@ TEST(NveAssurance, GuaranteeClassNamesAreStable) {
             "vacuously_proven");
 }
 
+TEST(NveAssurance, ClassificationCoversEveryProofStateAndTrust) {
+  Obligation obligation = make_obligation(1, ProofState::Proven);
+  ASSERT_TRUE(classify_obligation(obligation) ==
+              GuaranteeClass::CompileTimeProven);
+
+  obligation.state = ProofState::Contradicted;
+  ASSERT_TRUE(classify_obligation(obligation) ==
+              GuaranteeClass::CompileTimeRejected);
+
+  obligation.state = ProofState::Unproven;
+  ASSERT_TRUE(classify_obligation(obligation) ==
+              GuaranteeClass::AdvisoryUnproven);
+
+  obligation.state = ProofState::Unsupported;
+  ASSERT_TRUE(classify_obligation(obligation) ==
+              GuaranteeClass::UnsupportedUnqualified);
+
+  obligation.state = ProofState::RuntimeEnforced;
+  ASSERT_TRUE(classify_obligation(obligation) ==
+              GuaranteeClass::RuntimeEnforced);
+
+  obligation.state = ProofState::Proven;
+  obligation.trust = TrustClassification::Assumed;
+  ASSERT_TRUE(classify_obligation(obligation) ==
+              GuaranteeClass::AssumedPrecondition);
+
+  obligation.trust = TrustClassification::External;
+  ASSERT_TRUE(classify_obligation(obligation) ==
+              GuaranteeClass::ExternalBoundary);
+}
+
