@@ -354,3 +354,34 @@ TEST(NveAssurance, ManifestRoundTripRemainsLosslessForUnusualRecords) {
 
 // --------------------------------------------------------- engine wiring
 
+TEST(NveAssurance, StaticVerifierSummaryCountsRuntimeEnforced) {
+  DiagnosticEngine diag;
+  auto program = parse_source(
+      "int function check(int x) {\n"
+      "  verify runtime { assert x > 0; }\n"
+      "  return x;\n"
+      "}\n"
+      "int function main() { return check(3); }\n",
+      diag);
+  ASSERT_TRUE(program != nullptr);
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*program));
+  ASSERT_FALSE(diag.has_errors());
+
+  std::unordered_map<std::string, const FunctionDecl*> symbols;
+  std::unordered_map<const FunctionDecl*, std::string> declarations;
+  for (const std::unique_ptr<FunctionDecl>& function : program->functions()) {
+    if (!function || !function->has_body() || function->is_generic()) continue;
+    const std::string symbol =
+        function->has_link_symbol() ? function->link_symbol() : function->name();
+    symbols[symbol] = function.get();
+    declarations[function.get()] = symbol;
+  }
+  StaticVerifier verifier(diag, std::move(symbols), std::move(declarations));
+  const VerificationSummary summary = verifier.run({program.get()});
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_EQ(summary.runtime_enforced, 1u);
+  ASSERT_EQ(summary.proven, 0u);
+  ASSERT_EQ(summary.total, 1u);
+}
+
