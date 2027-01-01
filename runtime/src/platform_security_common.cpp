@@ -2,6 +2,7 @@
 // Shared S10 policy storage, feature classification and audit bridge.
 #include "platform_security_internal.h"
 
+#include <cctype>
 #include <new>
 
 namespace nirq::platform_security {
@@ -15,7 +16,36 @@ constexpr uint32_t kAllFeatures =
     NRQ_PLATFORM_FEATURE_REQUIRE_ABS_IMAGE |
     NRQ_PLATFORM_FEATURE_STRICT_HANDLE_LIST;
 
+bool contains_ci(std::string_view haystack, std::string_view needle) {
+  if (needle.empty() || needle.size() > haystack.size()) return false;
+  for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+    bool match = true;
+    for (size_t j = 0; j < needle.size(); ++j) {
+      const unsigned char a = static_cast<unsigned char>(haystack[i + j]);
+      const unsigned char b = static_cast<unsigned char>(needle[j]);
+      if (std::toupper(a) != std::toupper(b)) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
+}
+
+bool equals_ci(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (std::toupper(static_cast<unsigned char>(a[i])) !=
+        std::toupper(static_cast<unsigned char>(b[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
 }  // namespace
+
 Policy* policy_from_handle(void* handle) {
   return static_cast<Policy*>(handle);
 }
@@ -52,6 +82,35 @@ std::string describe_policy(const Policy& policy) {
   return "enabled=" + std::to_string(policy.enabled) +
          ";required=" + std::to_string(policy.required) +
          ";effective=" + std::to_string(effective_for(policy));
+}
+
+bool env_name_is_sensitive(std::string_view name) {
+  if (name.empty()) return false;
+  // Explicit credential-style names. Matching is intentionally broad and
+  // name-only: values are never examined, stored or logged.
+  static constexpr const char* kTokens[] = {
+      "PASSWORD", "PASSWD", "PASSPHRASE", "SECRET", "TOKEN", "API_KEY",
+      "APIKEY", "ACCESS_KEY", "PRIVATE_KEY", "CREDENTIAL", "AUTH",
+      "COOKIE", "SESSION_KEY", "CLIENT_KEY", "CONNECTION_STRING",
+      "DATABASE_URL", "AWS_SESSION", "GITHUB_TOKEN", "NPM_TOKEN"};
+  for (const char* token : kTokens) {
+    if (contains_ci(name, token)) return true;
+  }
+  return false;
+}
+
+bool env_name_is_loader(std::string_view name) {
+  static constexpr const char* kExact[] = {
+      "PATH", "PATHEXT", "COMSPEC", "LD_PRELOAD", "LD_LIBRARY_PATH",
+      "LD_AUDIT", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+      "DYLD_FRAMEWORK_PATH", "PYTHONPATH", "PYTHONHOME", "NODE_OPTIONS",
+      "NODE_PATH", "RUBYOPT", "PERL5OPT", "JAVA_TOOL_OPTIONS",
+      "_JAVA_OPTIONS", "CLASSPATH"};
+  for (const char* exact : kExact) {
+    if (equals_ci(name, exact)) return true;
+  }
+  // Windows DLL-search and shell auto-run variables.
+  return contains_ci(name, "_DLL") || contains_ci(name, "LIBRARY_PATH");
 }
 
 }  // namespace nirq::platform_security
@@ -145,4 +204,14 @@ const char* nrq_platform_policy_describe(const void* handle) {
   }
   return "enforced";
 }
+int32_t nrq_platform_environment_name_is_sensitive(const char* name) {
+  if (name == nullptr || *name == '\0') return -NRQ_PLATFORM_ERR_INVALID;
+  return nirq::platform_security::env_name_is_sensitive(name) ? 1 : 0;
+}
+
+int32_t nrq_platform_environment_name_is_loader(const char* name) {
+  if (name == nullptr || *name == '\0') return -NRQ_PLATFORM_ERR_INVALID;
+  return nirq::platform_security::env_name_is_loader(name) ? 1 : 0;
+}
+
 }  // extern "C"
