@@ -273,7 +273,12 @@ struct Lease {
 // is released so slow disk I/O never serializes revocation.
 int32_t begin_operation(void* handle, const char* expected_operation,
                         std::string_view expected_resource, Lease& lease) {
-  const std::string resource(expected_resource);
+  std::string resource;
+  try {
+    resource.assign(expected_resource);
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  }
   std::shared_ptr<Grant> grant = lookup(handle);
   if (!grant) {
     (void)emit_capability_event("capability.authorization", "denied",
