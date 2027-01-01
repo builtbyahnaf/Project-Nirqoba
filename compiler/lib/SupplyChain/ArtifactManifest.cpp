@@ -25,6 +25,32 @@ bool canonical_uint(std::string_view text, std::uint64_t& out) {
   return parse_uint64_decimal(text, out);
 }
 
+bool is_reserved_device_component(std::string_view component) {
+  // Windows resolves device names in any directory and strips trailing dots
+  // and spaces, so a manifest component must not collapse into such a name.
+  if (component.empty()) return true;
+  const char last = component.back();
+  if (last == '.' || last == ' ') return true;
+  const std::size_t dot = component.find('.');
+  const std::string_view base =
+      dot == std::string_view::npos ? component : component.substr(0, dot);
+  char upper[8] = {};
+  if (base.empty() || base.size() > 4) return false;
+  for (std::size_t i = 0; i < base.size(); ++i) {
+    char ch = base[i];
+    if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+    upper[i] = ch;
+  }
+  const std::string_view name(upper, base.size());
+  if (name == "CON" || name == "PRN" || name == "AUX" || name == "NUL") {
+    return true;
+  }
+  if (name.size() == 4 && (name.substr(0, 3) == "COM" || name.substr(0, 3) == "LPT")) {
+    return name[3] >= '1' && name[3] <= '9';
+  }
+  return false;
+}
+
 }  // namespace
 
 bool is_safe_relative_path(std::string_view path) {
@@ -41,6 +67,7 @@ bool is_safe_relative_path(std::string_view path) {
         slash == std::string_view::npos ? path.substr(start)
                                         : path.substr(start, slash - start);
     if (component.empty() || component == "." || component == "..") return false;
+    if (is_reserved_device_component(component)) return false;
     for (const unsigned char ch : component) {
       if (ch < 0x20u || ch == 0x7fu) return false;
     }

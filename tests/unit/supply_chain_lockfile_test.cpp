@@ -2,6 +2,7 @@
 #include "test_harness.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -71,6 +72,40 @@ TEST(SupplyChainLockfile, TreeDigestChangesWithManifestSourceOrLibrary) {
   ASSERT_TRUE(compute_tree_digest(dir, changed, error));
   ASSERT_NE(digest, changed);
   std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+}
+
+TEST(SupplyChainLockfile, RejectsReparsePointSourceDirectory) {
+  const auto dir = unique_lock_dir();
+  write_text(dir / "Nirqoba.toml", "[package]\nname = \"app\"\n");
+  const auto outside = std::filesystem::temp_directory_path() /
+                       ("nrq_s6_lock_outside_" + std::to_string(std::rand()));
+  std::error_code ec;
+  std::filesystem::remove_all(outside, ec);
+  std::filesystem::create_directories(outside, ec);
+  write_text(outside / "external.nrqba", "fn hidden() {}\n");
+#ifdef _WIN32
+  std::filesystem::remove_all(dir / "src", ec);
+  const std::string command =
+      "cmd /d /s /c \"mklink /J \"" + (dir / "src").string() +
+      "\" \"" + outside.string() + "\" >nul 2>&1\"";
+  if (std::system(command.c_str()) == 0) {
+    std::string digest;
+    std::string error;
+    ASSERT_FALSE(compute_tree_digest(dir, digest, error));
+    std::filesystem::remove_all(dir / "src", ec);
+  }
+#else
+  std::filesystem::remove_all(dir / "src", ec);
+  std::filesystem::create_directory_symlink(outside, dir / "src", ec);
+  if (!ec) {
+    std::string digest;
+    std::string error;
+    ASSERT_FALSE(compute_tree_digest(dir, digest, error));
+    std::filesystem::remove_all(dir / "src", ec);
+  }
+#endif
+  std::filesystem::remove_all(outside, ec);
   std::filesystem::remove_all(dir, ec);
 }
 

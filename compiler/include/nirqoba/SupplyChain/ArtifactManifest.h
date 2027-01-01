@@ -34,7 +34,8 @@ struct ArtifactManifest {
 };
 
 // True for a non-empty '/'-separated relative path with no '.', '..', drive,
-// backslash, control or absolute component.
+// backslash, control, absolute component, trailing dot/space alias or Windows
+// reserved device name.
 bool is_safe_relative_path(std::string_view path);
 
 // Digests every listed file under root and compares size and SHA-256. Any

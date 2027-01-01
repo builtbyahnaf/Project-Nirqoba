@@ -114,6 +114,15 @@ bool compute_tree_digest(const std::filesystem::path& project_root,
               directory.generic_string() + "'";
       return false;
     }
+#ifdef _WIN32
+    const DWORD attributes = GetFileAttributesW(directory.wstring().c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES ||
+        (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+      error = "reparse points are not allowed in the project tree: '" +
+              directory.generic_string() + "'";
+      return false;
+    }
+#endif
     if (!fs::is_directory(status)) continue;
     if (!collect_tree_files(project_root, directory, 0, relative_paths, error)) {
       return false;

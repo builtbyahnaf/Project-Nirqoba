@@ -236,6 +236,12 @@ TEST(SupplyChainArtifactManifest, VerifiesPayloadAndRejectsEscapes) {
   ASSERT_FALSE(is_safe_relative_path("/absolute"));
   ASSERT_FALSE(is_safe_relative_path("C:/drive"));
   ASSERT_FALSE(is_safe_relative_path("a/../b"));
+  ASSERT_FALSE(is_safe_relative_path("CON"));
+  ASSERT_FALSE(is_safe_relative_path("dir/nul.txt"));
+  ASSERT_FALSE(is_safe_relative_path("a/COM1"));
+  ASSERT_FALSE(is_safe_relative_path("a/b."));
+  ASSERT_FALSE(is_safe_relative_path("a/b "));
+  ASSERT_TRUE(is_safe_relative_path("a/console.txt"));
   ASSERT_TRUE(is_safe_relative_path("a/b.bin"));
   std::error_code ec;
   std::filesystem::remove_all(root, ec);
