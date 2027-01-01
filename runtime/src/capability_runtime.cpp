@@ -1105,6 +1105,101 @@ int32_t nrq_cap_process_run_isolated(void* handle, const char* program,
   return kOk;
 }
 
+int32_t nrq_cap_process_run_secure(void* handle, const char* program,
+                                   const void* platform_policy,
+                                   const void* isolation_policy,
+                                   int32_t* out_exit_code, void** out_stdout,
+                                   void** out_stderr) {
+  if (out_exit_code != nullptr) *out_exit_code = 0;
+  if (out_stdout != nullptr) *out_stdout = nullptr;
+  if (out_stderr != nullptr) *out_stderr = nullptr;
+  if (program == nullptr || platform_policy == nullptr) return kInvalid;
+  Lease lease;
+  const int32_t status =
+      begin_operation(handle, "process.run.secure", program, lease);
+  if (status != kOk) return status;
+  const auto failed = [&](int32_t failure_code) {
+    (void)emit_capability_event("capability.operation_failed", "failure",
+                                "backend_error", "process.run.secure",
+                                program, authority_label(lease.grant),
+                                failure_code);
+    return failure_code;
+  };
+  void* command = nullptr;
+  int32_t code = nrq_process_command_create(program, &command);
+  if (code != 0) return failed(code);
+  nrq_process_command_set_stdio(command, 1, 1);  // capture stdout
+  nrq_process_command_set_stdio(command, 2, 1);  // capture stderr
+  void* process = nullptr;
+  if (isolation_policy != nullptr) {
+    code = nrq_platform_process_spawn_isolated(
+        command, platform_policy, isolation_policy, &process);
+  } else {
+    code = nrq_platform_process_spawn(command, platform_policy, &process);
+  }
+  nrq_process_command_free(command);
+  if (code != 0) return failed(code);
+
+  int32_t authority = kOk;
+  for (;;) {
+    int32_t timed_out = 0;
+    code = nrq_process_wait_timeout(process, 10, &timed_out);
+    if (code != 0) break;
+    if (timed_out == 0) break;
+    authority = live_authority_status(lease);
+    if (authority != kOk) {
+      int32_t requested = 0;
+      (void)nirq::isolation::terminate_for_revocation(process, &requested);
+      (void)nrq_process_wait(process);
+      break;
+    }
+  }
+  if (code == 0 && authority == kOk) {
+    // A final check closes the race between normal exit and revocation.
+    authority = live_authority_status(lease);
+  }
+  if (code == 0 && authority != kOk) {
+    nrq_process_free(process);
+    return failed(authority);
+  }
+  if (code != 0) {
+    nrq_process_free(process);
+    return failed(code);
+  }
+  int32_t running = 0;
+  int64_t exit_value = 0;
+  int32_t abnormal = 0;
+  code = nrq_process_status(process, &running, &exit_value, &abnormal);
+  if (code != 0) {
+    nrq_process_free(process);
+    return failed(code);
+  }
+  void* stdout_buffer = nullptr;
+  void* stderr_buffer = nullptr;
+  code = nrq_process_stdout_text(process, &stdout_buffer);
+  if (code == 0) code = nrq_process_stderr_text(process, &stderr_buffer);
+  nrq_process_free(process);
+  if (code != 0) {
+    if (stdout_buffer != nullptr) nrq_process_free_bytes(stdout_buffer);
+    if (stderr_buffer != nullptr) nrq_process_free_bytes(stderr_buffer);
+    return failed(code);
+  }
+  if (out_exit_code != nullptr) {
+    out_exit_code[0] = static_cast<int32_t>(exit_value);
+  }
+  if (out_stdout != nullptr) {
+    *out_stdout = stdout_buffer;
+  } else if (stdout_buffer != nullptr) {
+    nrq_process_free_bytes(stdout_buffer);
+  }
+  if (out_stderr != nullptr) {
+    *out_stderr = stderr_buffer;
+  } else if (stderr_buffer != nullptr) {
+    nrq_process_free_bytes(stderr_buffer);
+  }
+  return kOk;
+}
+
 int32_t nrq_cap_audit_configure(void* handle, const char* log_path,
                                 const char* record_key_hex,
                                 const char* anchor_path,
