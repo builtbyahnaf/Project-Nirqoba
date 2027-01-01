@@ -211,3 +211,13 @@ TEST(NveAssurance, InventoryCountsEveryClassAndFormatsExactly) {
       "advisory=1 unsupported=1 vacuous=1");
 }
 
+TEST(NveAssurance, EmptyInventoryFormatsAllZeros) {
+  AssuranceInventory inventory;
+  ASSERT_EQ(inventory.total, 0u);
+  ASSERT_EQ(format_assurance_inventory(inventory),
+            "assurance: proven=0 rejected=0 runtime_enforced=0 assumed=0 "
+            "external=0 advisory=0 unsupported=0 vacuous=0");
+}
+
+// ------------------------------------------- verification-record invariants
+
