@@ -12,6 +12,7 @@
 
 #include "nirqoba/Diagnostics/DiagnosticEngine.h"
 #include "nirqoba/Driver/RuntimeConfiguration.h"
+#include "nirqoba/NVE/VerificationIR.h"
 #include "nirqoba/TIR/IR.h"
 
 namespace nirq {
@@ -72,5 +73,24 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
     bool inspect_cdmm = false,
     const StructFieldTable* struct_types = nullptr,
     bool emit_debug_info = false);
+
+// Collects the per-function `nirqoba.nve_obligations` manifests carried as
+// string attributes on MLIR function operations. Every function with at least
+// one NVE obligation has exactly one attribute holding that function's
+// canonical manifest. This is the per-function counterpart to the module-level
+// `nirqoba.nve_manifest`: it lets the pipeline check that each function's
+// obligation record survived MLIR translation and each pass pipeline, not just
+// the aggregate module manifest.
+std::vector<nve::FunctionVerification> collect_mlir_nve_obligations(
+    mlir::ModuleOp module);
+
+// Compares the per-function obligation attributes in `module` against
+// `expected`. Returns true when every expected function has exactly one
+// attribute whose decoded obligations match, and no extra attribute exists.
+// On mismatch fills `difference` with the first discrepancy.
+bool compare_mlir_nve_obligations(
+    mlir::ModuleOp module,
+    const std::vector<nve::FunctionVerification>& expected,
+    std::string& difference);
 
 }  // namespace nirq
