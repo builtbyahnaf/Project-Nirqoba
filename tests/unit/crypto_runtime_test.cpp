@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -199,6 +200,25 @@ TEST(CryptoRuntimeTest, HkdfRfc5869Vector) {
   std::vector<uint8_t> over_max(NRQ_CRYPTO_HKDF_SHA256_MAX_OUTPUT + 1);
   ASSERT_EQ(nrq_crypto_hkdf_sha256(nullptr, 0, ikm.data(), ikm.size(), nullptr,
                                    0, over_max.data(), over_max.size()),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+}
+
+TEST(CryptoRuntimeTest, HkdfRejectsOversizedInputAndOutput) {
+  uint8_t salt[16] = {};
+  uint8_t ikm[32] = {};
+  uint8_t info[1] = {1};
+  uint8_t out[32] = {};
+  ASSERT_EQ(nrq_crypto_hkdf_sha256(
+                salt, sizeof(salt), ikm, sizeof(ikm), info,
+                std::numeric_limits<size_t>::max(), out, sizeof(out)),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_hkdf_sha256(
+                salt, sizeof(salt), ikm, sizeof(ikm), info, sizeof(info), out,
+                static_cast<size_t>(NRQ_CRYPTO_HKDF_SHA256_MAX_OUTPUT) + 1),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_hkdf_sha256(
+                salt, sizeof(salt), ikm, sizeof(ikm), info, sizeof(info), out,
+                0),
             int32_t{NRQ_CRYPTO_ERR_INVALID});
 }
 

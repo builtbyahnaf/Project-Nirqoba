@@ -216,7 +216,11 @@ int32_t generate_raw_key(int32_t algorithm, std::vector<uint8_t>& raw) {
       key_bytes_for_algorithm(algorithm, generated, minimum_import,
                               maximum_import);
   if (length_status != NRQ_CRYPTO_OK) return length_status;
-  raw.assign(generated, 0);
+  try {
+    raw.assign(generated, 0);
+  } catch (const std::bad_alloc&) {
+    return NRQ_CRYPTO_ERR_CONFIG;
+  }
   const int32_t status = nirq::crypto::random_bytes(raw.data(), raw.size());
   if (status != NRQ_CRYPTO_OK) {
     secure_clear(raw.data(), raw.size());
@@ -255,27 +259,28 @@ int32_t hkdf_sha256_impl(const uint8_t* salt, std::size_t salt_len,
   uint8_t counter = 1;
   while (written < out_len) {
     input.clear();
+    if (info_len > std::numeric_limits<std::size_t>::max() -
+                       previous_len - 1) {
+      secure_clear(input.data(), input.size());
+      secure_clear(prk, sizeof(prk));
+      secure_clear(previous, sizeof(previous));
+      return NRQ_CRYPTO_ERR_INVALID;
+    }
     try {
-      if (previous_len != 0 &&
-          info_len > std::numeric_limits<std::size_t>::max() -
-                         previous_len - 1) {
-        secure_clear(prk, sizeof(prk));
-        secure_clear(previous, sizeof(previous));
-        return NRQ_CRYPTO_ERR_INVALID;
-      }
       input.reserve(previous_len + info_len + 1);
-    } catch (const std::bad_alloc&) {
+      if (previous_len != 0) {
+        input.insert(input.end(), previous, previous + previous_len);
+      }
+      if (info_len != 0) {
+        input.insert(input.end(), info, info + info_len);
+      }
+      input.push_back(counter);
+    } catch (...) {
+      secure_clear(input.data(), input.size());
       secure_clear(prk, sizeof(prk));
       secure_clear(previous, sizeof(previous));
       return NRQ_CRYPTO_ERR_CONFIG;
     }
-    if (previous_len != 0) {
-      input.insert(input.end(), previous, previous + previous_len);
-    }
-    if (info_len != 0) {
-      input.insert(input.end(), info, info + info_len);
-    }
-    input.push_back(counter);
     status = nirq::crypto::hmac_sha256(prk, sizeof(prk), input.data(),
                                        input.size(), previous);
     if (status != NRQ_CRYPTO_OK) {
@@ -644,7 +649,11 @@ int32_t nrq_crypto_key_destroy(void* key) {
                          [&] { return record->in_flight == 0; });
     secure_clear(record->raw.data(), record->raw.size());
     record->raw.clear();
-    record->raw.shrink_to_fit();
+    try {
+      record->raw.shrink_to_fit();
+    } catch (...) {
+      // Best-effort release; the wiped key record stays valid regardless.
+    }
   }
   (void)audit_crypto_event("crypto.key_destroy", "success", "destroyed",
                            "crypto.key_destroy");
