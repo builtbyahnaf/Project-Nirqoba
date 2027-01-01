@@ -1663,6 +1663,19 @@ TEST(NveTVManifest, HandlesQuotesCountsAndRecordDecoding) {
                               records, error));
   ASSERT_TRUE(error.find("too few fields") != std::string::npos);
 
+  // Non-canonical counts, extra header fields and over-wide records are
+  // rejected instead of being silently tolerated.
+  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|0123456789abcdef|00", records,
+                              error));
+  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|0123456789abcdef|+0", records,
+                              error));
+  ASSERT_FALSE(parse_manifest("NVE-MANIFEST-V5|0123456789abcdef|0|extra",
+                              records, error));
+  const std::string too_wide =
+      make_manifest_record("runtime_enforced", "value%20%3E%200") + "|x|y";
+  ASSERT_FALSE(parse_manifest(too_wide, records, error));
+  ASSERT_TRUE(error.find("too many fields") != std::string::npos);
+
   // Percent-encoded text is decoded and normalized on read.
   const std::string one = make_manifest_record(
       "runtime_enforced", "((value%20%20%3E%200))");

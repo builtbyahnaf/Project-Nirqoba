@@ -201,6 +201,10 @@ std::string decode_manifest_text(std::string_view encoded) {
 
 bool parse_u64_dec(std::string_view text, std::uint64_t& out) {
   if (text.empty()) return false;
+  if (text.size() > 1 && text[0] == '0') return false;
+  for (char ch : text) {
+    if (ch < '0' || ch > '9') return false;
+  }
   unsigned long long value = 0;
   const auto res = std::from_chars(text.data(), text.data() + text.size(), value);
   if (res.ec != std::errc() || res.ptr != text.data() + text.size()) return false;
@@ -209,14 +213,14 @@ bool parse_u64_dec(std::string_view text, std::uint64_t& out) {
 }
 
 std::uint16_t read_u16(std::string_view bytes, std::size_t offset) {
-  if (offset + 2 > bytes.size()) return 0;
+  if (offset > bytes.size() || bytes.size() - offset < 2) return 0;
   return static_cast<std::uint16_t>(
       static_cast<unsigned char>(bytes[offset]) |
       (static_cast<unsigned char>(bytes[offset + 1]) << 8));
 }
 
 std::uint32_t read_u32(std::string_view bytes, std::size_t offset) {
-  if (offset + 4 > bytes.size()) return 0;
+  if (offset > bytes.size() || bytes.size() - offset < 4) return 0;
   return static_cast<std::uint32_t>(
       static_cast<unsigned char>(bytes[offset]) |
       (static_cast<unsigned char>(bytes[offset + 1]) << 8) |
@@ -369,7 +373,7 @@ bool parse_manifest(std::string_view manifest,
   const std::string_view header =
       first_sep == std::string_view::npos ? manifest : manifest.substr(0, first_sep);
   const std::vector<std::string> header_parts = split_top_level(header, '|');
-  if (header_parts.size() < 3) {
+  if (header_parts.size() != 3) {
     error = "malformed manifest header";
     return false;
   }
@@ -395,6 +399,10 @@ bool parse_manifest(std::string_view manifest,
     const std::vector<std::string> fields = split_top_level(chunk, '|');
     if (fields.size() < 23) {
       error = "manifest record has too few fields";
+      return false;
+    }
+    if (fields.size() > 25) {
+      error = "manifest record has too many fields";
       return false;
     }
     ObligationRecord rec;
