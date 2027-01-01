@@ -1538,6 +1538,58 @@ TEST(CapabilityRuntimeTest, AuditOperationFailuresAndArgumentValidation) {
   nrq_audit_forget_keys();
 }
 
+TEST(CapabilityRuntimeTest, S13ForgedTokensAndAttenuationOverflowFailClosed) {
+  const int64_t tokens[] = {0, 1, -1, 42, 0x7fffffffLL,
+                            std::numeric_limits<int64_t>::max(),
+                            std::numeric_limits<int64_t>::min(), -424242};
+  for (int64_t tok : tokens) {
+    void* handle = nrq_cap_handle_from_token(tok);
+    if (handle == nullptr) continue;
+    ASSERT_TRUE(nrq_cap_status(handle) < 0);
+    ASSERT_TRUE(nrq_cap_release(handle) != 0);
+    void* raw = nullptr;
+    ASSERT_TRUE(nrq_cap_env_read(handle, "PATH", &raw) < 0);
+    ASSERT_TRUE(raw == nullptr);
+  }
+  for (int i = 1; i <= 64; ++i) {
+    const int64_t tok = (static_cast<int64_t>(i) * 0x0101010101010101LL) ^
+                        (static_cast<int64_t>(1) << (i % 62));
+    void* handle = nrq_cap_handle_from_token(tok);
+    if (handle == nullptr) continue;
+    ASSERT_TRUE(nrq_cap_status(handle) < 0);
+    ASSERT_TRUE(nrq_cap_release(handle) != 0);
+  }
+
+  const std::string name = unique_suffix("NRQ_CAP_S13");
+  nrq_env_set(name.c_str(), "value");
+  void* parent = nullptr;
+  ASSERT_EQ(nrq_cap_bind("env.var", name.c_str(), 5000, &parent), 0);
+  void* child = nullptr;
+  ASSERT_EQ(nrq_cap_attenuate(parent, "env.var", name.c_str(),
+                              std::numeric_limits<int64_t>::max(), &child),
+            -NRQ_CAP_ERR_INVALID);
+  ASSERT_TRUE(child == nullptr);
+  ASSERT_EQ(nrq_cap_attenuate(parent, "env.exists", name.c_str(), -1, &child),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  ASSERT_TRUE(child == nullptr);
+  ASSERT_EQ(nrq_cap_attenuate(parent, "env.var", "wrong", -1, &child),
+            -NRQ_CAP_ERR_WRONG_RESOURCE);
+  ASSERT_TRUE(child == nullptr);
+  ASSERT_EQ(nrq_cap_status(parent), 0);
+  ASSERT_EQ(nrq_cap_attenuate(parent, "env.var", name.c_str(), -1, &child), 0);
+  ASSERT_TRUE(child != nullptr);
+  ASSERT_EQ(nrq_cap_revoke(parent), 0);
+  void* grandchild = nullptr;
+  ASSERT_EQ(nrq_cap_attenuate(child, "env.var", name.c_str(), -1, &grandchild),
+            -NRQ_CAP_ERR_REVOKED);
+  ASSERT_TRUE(grandchild == nullptr);
+  ASSERT_EQ(nrq_cap_status(child), -NRQ_CAP_ERR_REVOKED);
+  ASSERT_EQ(nrq_cap_release(child), 0);
+  ASSERT_EQ(nrq_cap_release(parent), 0);
+  ASSERT_EQ(nrq_cap_status(child), -NRQ_CAP_ERR_RELEASED);
+  nrq_env_remove(name.c_str());
+}
+
 TEST(CapabilityRuntimeTest, RequiredAuditFailureBlocksProtectedOperations) {
   TempDir tmp;
   const std::string log = tmp.file(L"required.log");
