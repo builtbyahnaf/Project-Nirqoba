@@ -1024,23 +1024,104 @@ void watchdog_loop(HANDLE stop_event, HANDLE job, HANDLE process_handle,
 
 int32_t spawn_command(const Command* input,
                       const nirq::isolation::Policy* policy,
+                      const nirq::platform_security::Policy* platform_policy,
                       void** out_process) {
     if (out_process == nullptr) return ERROR_INVALID_PARAMETER;
     *out_process = nullptr;
     if (input == nullptr) return ERROR_INVALID_PARAMETER;
     const bool isolated = policy != nullptr;
-    Command isolated_command;
+    const bool platform = platform_policy != nullptr;
+    uint32_t platform_effective = 0;
+
+    struct PlatformLaunchGuard {
+        bool active = false;
+        bool committed = false;
+        int32_t code = 0;
+        const char* reason = "launch_failed";
+        ~PlatformLaunchGuard() {
+            if (active && !committed) {
+                (void)nirq::platform_security::emit_event(
+                    "runtime.platform_process_launch_failed", "failure",
+                    reason, "process.secure", "process-program", "platform",
+                    code);
+            }
+        }
+    } platform_guard;
+    struct ScopedHandle {
+        HANDLE handle = nullptr;
+        ~ScopedHandle() {
+            if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+                CloseHandle(handle);
+            }
+        }
+        void reset(HANDLE value) {
+            if (handle != nullptr && handle != INVALID_HANDLE_VALUE) {
+                CloseHandle(handle);
+            }
+            handle = value;
+        }
+        HANDLE release() {
+            HANDLE value = handle;
+            handle = nullptr;
+            return value;
+        }
+    } image_guard, token_guard;
+
+    if (platform) {
+        const int32_t valid =
+            nirq::platform_security::validate_policy(*platform_policy);
+        if (valid != 0) {
+            (void)nirq::platform_security::emit_event(
+                valid == -NRQ_PLATFORM_ERR_UNSUPPORTED
+                    ? "runtime.platform_policy_required_unavailable"
+                    : "runtime.platform_policy_denied",
+                "denied",
+                valid == -NRQ_PLATFORM_ERR_UNSUPPORTED
+                    ? "required_unavailable"
+                    : "policy_invalid",
+                "process.secure", "process-program", "platform", valid);
+            return valid;
+        }
+        platform_effective =
+            nirq::platform_security::effective_for(*platform_policy);
+        platform_guard.active = true;
+        platform_guard.code = 0;
+        const int32_t emit_status =
+            nirq::platform_security::emit_event(
+                "runtime.platform_process_launch", "transition", "launching",
+                "process.secure", "process-program", "platform",
+                static_cast<int64_t>(platform_effective));
+        if (nirq::platform_security::audit_blocks(emit_status)) {
+            platform_guard.code = -NRQ_PLATFORM_ERR_AUDIT;
+            platform_guard.reason = "audit_required";
+            return -NRQ_PLATFORM_ERR_AUDIT;
+        }
+    }
+
+    Command local_command;
     const Command* command = input;
+    bool local_copy = false;
     std::string audit_resource;
     try {
         if (isolated) {
-            isolated_command = *input;
-            isolated_command.inherit_env =
+            local_command = *input;
+            local_command.inherit_env =
                 policy->env_mode == NRQ_ISO_ENV_INHERIT;
-            command = &isolated_command;
+            command = &local_command;
+            local_copy = true;
+        }
+        if (platform &&
+            (platform_effective & NRQ_PLATFORM_FEATURE_CLEAR_ENV) != 0) {
+            if (!local_copy) {
+                local_command = *command;
+                command = &local_command;
+                local_copy = true;
+            }
+            local_command.inherit_env = false;
         }
         audit_resource = wide_to_utf8(command->program);
     } catch (...) {
+        platform_guard.code = ERROR_NOT_ENOUGH_MEMORY;
         return ERROR_NOT_ENOUGH_MEMORY;
     }
 
@@ -1069,22 +1150,123 @@ int32_t spawn_command(const Command* input,
     }
 
     std::wstring command_line;
+    std::wstring launch_program = command->program;
     std::vector<wchar_t> environment_block;
     std::vector<wchar_t> mutable_command;
     std::vector<HANDLE> inherit_list;
     std::vector<BYTE> attribute_buffer;
     SIZE_T attribute_size = 0;
     bool attributes_initialized = false;
+    bool token_restricted = false;
 
     try {
-        command_line = quote_windows_arg(command->program);
+        if (platform) {
+            std::wstring resolved;
+            if (!resolve_program_for_policy(command->program, resolved) ||
+                resolved.empty()) {
+                platform_guard.reason = "image_resolution_failed";
+                return -NRQ_PLATFORM_ERR_POLICY;
+            }
+            if (wide_path_has_reparse(resolved)) {
+                platform_guard.reason = "image_reparse";
+                (void)nirq::platform_security::emit_event(
+                    "runtime.platform_file_denied", "denied", "reparse",
+                    "process.secure", "process-image", "platform",
+                    -NRQ_PLATFORM_ERR_REPARSE);
+                return -NRQ_PLATFORM_ERR_REPARSE;
+            }
+            HANDLE image = CreateFileW(
+                resolved.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                OPEN_EXISTING,
+                FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN,
+                nullptr);
+            if (image == INVALID_HANDLE_VALUE || image == nullptr) {
+                const DWORD error = GetLastError();
+                platform_guard.reason = "image_open_failed";
+                platform_guard.code = status_from(error);
+                (void)nirq::platform_security::emit_event(
+                    "runtime.platform_file_denied", "denied",
+                    "image_open_failed", "process.secure", "process-image",
+                    "platform", platform_guard.code);
+                return platform_guard.code;
+            }
+            BY_HANDLE_FILE_INFORMATION image_info{};
+            if (!GetFileInformationByHandle(image, &image_info) ||
+                (image_info.dwFileAttributes &
+                 FILE_ATTRIBUTE_REPARSE_POINT) != 0 ||
+                (image_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                CloseHandle(image);
+                const bool is_reparse =
+                    (image_info.dwFileAttributes &
+                     FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+                platform_guard.reason =
+                    is_reparse ? "image_reparse" : "image_not_regular";
+                return is_reparse ? -NRQ_PLATFORM_ERR_REPARSE
+                                  : -NRQ_PLATFORM_ERR_POLICY;
+            }
+            image_guard.reset(image);
+            launch_program = resolved;
+        }
+
+        command_line = quote_windows_arg(launch_program);
         for (const std::wstring& arg : command->args) {
             command_line.push_back(L' ');
             command_line += quote_windows_arg(arg);
         }
-        const int32_t env_status =
-            build_environment_block(*command, environment_block);
+        const bool strip_sensitive =
+            platform &&
+            (platform_effective & NRQ_PLATFORM_FEATURE_STRIP_SENSITIVE_ENV) != 0;
+        uint32_t filtered_env = 0;
+        uint32_t denied_env = 0;
+        const int32_t env_status = build_environment_block(
+            *command, environment_block, strip_sensitive, &filtered_env,
+            &denied_env);
         if (env_status != 0) return env_status;
+        if (filtered_env > 0) {
+            const int32_t emit = nirq::platform_security::emit_event(
+                "runtime.platform_environment_filtered", "success", "filtered",
+                "process.secure", "environment", "platform",
+                static_cast<int64_t>(filtered_env));
+            if (nirq::platform_security::audit_blocks(emit)) {
+                platform_guard.reason = "audit_required";
+                return -NRQ_PLATFORM_ERR_AUDIT;
+            }
+        }
+        if (denied_env > 0) {
+            const int32_t emit = nirq::platform_security::emit_event(
+                "runtime.platform_environment_denied", "denied",
+                "sensitive_name", "process.secure", "environment",
+                "platform", static_cast<int64_t>(denied_env));
+            if (nirq::platform_security::audit_blocks(emit)) {
+                platform_guard.reason = "audit_required";
+                return -NRQ_PLATFORM_ERR_AUDIT;
+            }
+        }
+
+        if (platform &&
+            (platform_effective &
+             (NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN |
+              NRQ_PLATFORM_FEATURE_LOW_INTEGRITY)) != 0) {
+            void* native_token = nullptr;
+            uint32_t applied = 0;
+            bool restricted = false;
+            const int32_t token_status = nirq::platform_security::create_launch_token(
+                platform_effective &
+                    (NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN |
+                     NRQ_PLATFORM_FEATURE_LOW_INTEGRITY),
+                &native_token, &applied, &restricted);
+            if (token_status != 0) {
+                platform_guard.reason = "token_creation_failed";
+                platform_guard.code = token_status;
+                (void)nirq::platform_security::emit_event(
+                    "runtime.platform_policy_denied", "denied",
+                    "token_creation_failed", "process.secure", "token",
+                    "platform", token_status);
+                return token_status;
+            }
+            token_restricted = restricted;
+            token_guard.reset(static_cast<HANDLE>(native_token));
+        }
 
         inherit_list.reserve(3);
         mutable_command.assign(command_line.begin(), command_line.end());
@@ -1251,11 +1433,24 @@ int32_t spawn_command(const Command* input,
     PROCESS_INFORMATION info{};
     const wchar_t* working_dir =
         command->has_working_dir ? command->working_dir.c_str() : nullptr;
-    const BOOL created = CreateProcessW(
-        nullptr, mutable_command.data(), nullptr, nullptr, TRUE,
-        CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT |
-            CREATE_SUSPENDED,
-        environment_block.data(), working_dir, &startup.StartupInfo, &info);
+    const DWORD create_flags = CREATE_UNICODE_ENVIRONMENT |
+                               EXTENDED_STARTUPINFO_PRESENT |
+                               CREATE_SUSPENDED;
+    BOOL created = FALSE;
+    if (token_guard.handle != nullptr) {
+        created = CreateProcessAsUserW(
+            token_guard.handle,
+            platform ? launch_program.c_str() : nullptr,
+            mutable_command.data(), nullptr, nullptr, TRUE, create_flags,
+            environment_block.data(), working_dir, &startup.StartupInfo,
+            &info);
+    } else {
+        created = CreateProcessW(
+            platform ? launch_program.c_str() : nullptr,
+            mutable_command.data(), nullptr, nullptr, TRUE, create_flags,
+            environment_block.data(), working_dir, &startup.StartupInfo,
+            &info);
+    }
     const DWORD create_error = created ? ERROR_SUCCESS : GetLastError();
     DeleteProcThreadAttributeList(attributes);
     attributes_initialized = false;
@@ -1365,6 +1560,9 @@ int32_t spawn_command(const Command* input,
     stdout_setup.spool = nullptr;
     stderr_setup.spool = nullptr;
     process->isolated = isolated;
+    process->platform_managed = platform;
+    process->platform_features = platform_effective;
+    process->platform_restricted = token_restricted;
     if (isolated) {
         process->output_limit_bytes = policy->max_output_bytes;
         process->wall_timeout_ms = policy->wall_timeout_ms;
@@ -1467,6 +1665,21 @@ int32_t spawn_command(const Command* input,
             nrq_process_free(process);
             return -NRQ_ISO_ERR_AUDIT;
         }
+    }
+
+    if (platform) {
+        const int32_t emit_status = nirq::platform_security::emit_event(
+            "runtime.platform_process_launch", "success", "launched",
+            "process.secure", "process-program", "platform",
+            static_cast<int64_t>(platform_effective));
+        if (nirq::platform_security::audit_blocks(emit_status)) {
+            platform_guard.code = -NRQ_PLATFORM_ERR_AUDIT;
+            platform_guard.reason = "audit_required";
+            nrq_process_close(process);
+            nrq_process_free(process);
+            return -NRQ_PLATFORM_ERR_AUDIT;
+        }
+        platform_guard.committed = true;
     }
 
     *out_process = process;
@@ -1607,14 +1820,15 @@ void nrq_process_command_free(void* handle) {
 
 int32_t nrq_process_spawn(void* handle, void** out_process) {
     if (handle == nullptr) return ERROR_INVALID_PARAMETER;
-    return spawn_command(static_cast<const Command*>(handle), nullptr, out_process);
+    return spawn_command(static_cast<const Command*>(handle), nullptr, nullptr,
+                         out_process);
 }
 
 int32_t nrq_process_spawn_isolated(void* handle, void* policy, void** out_process) {
     if (handle == nullptr || policy == nullptr) return -NRQ_ISO_ERR_INVALID;
     return spawn_command(static_cast<const Command*>(handle),
                          static_cast<const nirq::isolation::Policy*>(policy),
-                         out_process);
+                         nullptr, out_process);
 }
 
 int32_t nrq_process_wait_timeout(void* handle, int64_t timeout_ms,
