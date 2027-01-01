@@ -3,6 +3,7 @@
 
 #include "test_harness.h"
 
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -572,6 +573,106 @@ TEST(NveVerificationIR, ManifestDetectsTamperingAndMalformedInput) {
   std::vector<Obligation> empty;
   ASSERT_TRUE(decode_manifest(encode_manifest({}), empty));
   ASSERT_TRUE(empty.empty());
+}
+
+TEST(NveVerificationIR, ManifestDecoderRejectsNonCanonicalInput) {
+  Obligation obligation = make_obligation(1, ProofState::Proven, "x == 5");
+  obligation.dependencies = {7, 9};
+  const std::string record = encode_obligation_record(obligation);
+
+  auto split_record = [](const std::string& r) {
+    std::vector<std::string> fields;
+    std::size_t start = 0;
+    while (true) {
+      const std::size_t bar = r.find('|', start);
+      if (bar == std::string::npos) {
+        fields.push_back(r.substr(start));
+        return fields;
+      }
+      fields.push_back(r.substr(start, bar - start));
+      start = bar + 1;
+    }
+  };
+  auto join_fields = [](const std::vector<std::string>& fields) {
+    std::string out;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+      if (i > 0) out.push_back('|');
+      out += fields[i];
+    }
+    return out;
+  };
+  auto make_manifest = [](const std::string& count,
+                          const std::string& records) {
+    char digest[32];
+    std::snprintf(digest, sizeof(digest), "%016llx",
+                  static_cast<unsigned long long>(fnv1a64(records)));
+    std::string out = "NVE-MANIFEST-V5|";
+    out += digest;
+    out += "|";
+    out += count;
+    if (!records.empty()) {
+      out += ";";
+      out += records;
+    }
+    return out;
+  };
+  auto replace_field = [&](std::size_t index, const std::string& value) {
+    std::vector<std::string> fields = split_record(record);
+    fields[index] = value;
+    return join_fields(fields);
+  };
+
+  std::vector<Obligation> decoded;
+  const std::string baseline = make_manifest("1", record);
+  ASSERT_TRUE(decode_manifest(baseline, decoded));
+  ASSERT_EQ(decoded.size(), 1u);
+
+  // Non-canonical integer spellings that std::stoull/std::stoll tolerate are
+  // rejected even when the digest is valid.
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(3, "+1")), decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(3, "01")), decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(3, " 1")), decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(3, "1x")), decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(10, "04")), decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(8, "07,9")), decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(8, "7,9,")), decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(24, "-0")), decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(24, "+1")), decoded));
+
+  // Percent-encoded fields must be exactly the canonical encoder output.
+  std::vector<std::string> fields = split_record(record);
+  ASSERT_TRUE(fields[14].find('%') != std::string::npos);
+  std::string lowered = fields[14];
+  const std::size_t escape = lowered.find('%');
+  ASSERT_TRUE(escape + 1 < lowered.size());
+  if (lowered[escape + 1] >= 'A' && lowered[escape + 1] <= 'F') {
+    lowered[escape + 1] =
+        static_cast<char>(lowered[escape + 1] - 'A' + 'a');
+  } else {
+    lowered[escape + 2] =
+        static_cast<char>(lowered[escape + 2] - 'A' + 'a');
+  }
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(14, lowered)),
+                               decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(14, "x == 5")),
+                               decoded));
+  std::string truncated = fields[14];
+  truncated[escape + 2] = ' ';
+  ASSERT_FALSE(decode_manifest(make_manifest("1", replace_field(14, truncated)),
+                               decoded));
+
+  // Non-canonical counts and a trailing separator on an empty record list.
+  ASSERT_FALSE(decode_manifest(make_manifest("+1", record), decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("01", record), decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("1 ", record), decoded));
+  ASSERT_FALSE(decode_manifest(make_manifest("1x", record), decoded));
+
+  // A zero count is encoded without a trailing separator and remains valid.
+  std::vector<Obligation> empty;
+  const std::string empty_manifest = make_manifest("0", "");
+  ASSERT_TRUE(decode_manifest(empty_manifest, empty));
+  ASSERT_TRUE(empty.empty());
+  ASSERT_FALSE(decode_manifest(empty_manifest + ";", empty));
 }
 
 TEST(NveVerificationIR, CompareManifestsReportsMissingExtraChanged) {

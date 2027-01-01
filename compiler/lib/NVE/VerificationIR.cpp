@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cstdio>
+#include <limits>
 #include <set>
 #include <sstream>
 
@@ -50,6 +52,55 @@ std::string encode_dependencies(const std::vector<std::uint64_t>& dependencies) 
   return out;
 }
 
+// Strict canonical unsigned decimal: no sign, whitespace, leading zero (except
+// "0"), or trailing characters. This mirrors std::to_string output exactly so
+// a non-canonical manifest cannot smuggle an alternate spelling past decoding.
+bool parse_canonical_u64(std::string_view text, std::uint64_t& out) {
+  if (text.empty()) return false;
+  if (text.size() > 1 && text[0] == '0') return false;
+  for (char c : text) {
+    if (c < '0' || c > '9') return false;
+  }
+  std::uint64_t value = 0;
+  const auto [ptr, ec] =
+      std::from_chars(text.data(), text.data() + text.size(), value, 10);
+  if (ec != std::errc{} || ptr != text.data() + text.size()) return false;
+  out = value;
+  return true;
+}
+
+bool parse_canonical_i64(std::string_view text, std::int64_t& out) {
+  if (text.empty()) return false;
+  std::size_t digits_start = 0;
+  if (text[0] == '-') {
+    if (text.size() == 1) return false;
+    digits_start = 1;
+    // The encoder never emits "-0", and leading zeros are non-canonical.
+    if (text[1] == '0') return false;
+  }
+  if (text.size() - digits_start > 1 && text[digits_start] == '0') return false;
+  for (std::size_t i = digits_start; i < text.size(); ++i) {
+    if (text[i] < '0' || text[i] > '9') return false;
+  }
+  std::int64_t value = 0;
+  const auto [ptr, ec] =
+      std::from_chars(text.data(), text.data() + text.size(), value, 10);
+  if (ec != std::errc{} || ptr != text.data() + text.size()) return false;
+  out = value;
+  return true;
+}
+
+// Decode a percent-encoded manifest field only when the input is exactly the
+// canonical encoding produced by percent_encode. This rejects lowercase hex,
+// malformed or truncated escapes, unencoded reserved characters and overlong
+// forms that the permissive public decoder would otherwise accept.
+bool decode_canonical_field(std::string_view encoded, std::string& out) {
+  std::string decoded = percent_decode(std::string(encoded));
+  if (percent_encode(decoded) != encoded) return false;
+  out = std::move(decoded);
+  return true;
+}
+
 bool decode_dependencies(const std::string& text,
                          std::vector<std::uint64_t>& dependencies) {
   dependencies.clear();
@@ -57,17 +108,13 @@ bool decode_dependencies(const std::string& text,
   std::size_t start = 0;
   while (start <= text.size()) {
     const std::size_t comma = text.find(',', start);
-    const std::string piece = text.substr(
-        start, comma == std::string::npos ? std::string::npos : comma - start);
-    if (piece.empty()) return false;
-    for (char c : piece) {
-      if (std::isdigit(static_cast<unsigned char>(c)) == 0) return false;
-    }
-    try {
-      dependencies.push_back(std::stoull(piece));
-    } catch (...) {
-      return false;
-    }
+    const std::string_view piece =
+        std::string_view(text).substr(start, comma == std::string::npos
+                                                ? std::string_view::npos
+                                                : comma - start);
+    std::uint64_t dependency = 0;
+    if (!parse_canonical_u64(piece, dependency)) return false;
+    dependencies.push_back(dependency);
     if (comma == std::string::npos) break;
     start = comma + 1;
   }
@@ -415,77 +462,84 @@ bool decode_manifest(const std::string& manifest,
   if (manifest.compare(0, prefix.size(), prefix) != 0) return false;
   const std::size_t digest_end = manifest.find('|', prefix.size());
   if (digest_end == std::string::npos) return false;
-  const std::string digest = manifest.substr(prefix.size(),
-                                             digest_end - prefix.size());
+  const std::string_view digest =
+      std::string_view(manifest).substr(prefix.size(), digest_end - prefix.size());
   const std::size_t count_end = manifest.find(';', digest_end + 1);
-  const std::string count_text =
-      manifest.substr(digest_end + 1,
-                      count_end == std::string::npos
-                          ? std::string::npos
-                          : count_end - digest_end - 1);
-  std::size_t count = 0;
-  try {
-    count = static_cast<std::size_t>(std::stoull(count_text));
-  } catch (...) {
-    return false;
-  }
-  const std::string records =
-      count_end == std::string::npos ? std::string() : manifest.substr(count_end + 1);
+  const std::string_view count_text = std::string_view(manifest).substr(
+      digest_end + 1,
+      count_end == std::string::npos ? std::string_view::npos
+                                     : count_end - digest_end - 1);
+  std::uint64_t count64 = 0;
+  if (!parse_canonical_u64(count_text, count64)) return false;
+  if (count64 > std::numeric_limits<std::size_t>::max()) return false;
+  const std::size_t count = static_cast<std::size_t>(count64);
+  const std::string_view records = count_end == std::string::npos
+                                       ? std::string_view()
+                                       : std::string_view(manifest).substr(count_end + 1);
   char expected_digest[32];
   std::snprintf(expected_digest, sizeof(expected_digest), "%016llx",
-                static_cast<unsigned long long>(fnv1a64(records)));
+                static_cast<unsigned long long>(fnv1a64(std::string(records))));
   if (digest != expected_digest) return false;
 
-  if (records.empty()) return count == 0;
+  if (records.empty()) {
+    // A zero count is encoded without a trailing separator.
+    return count == 0 && count_end == std::string::npos;
+  }
+  if (count_end == std::string::npos) return false;
+
   std::size_t start = 0;
   std::size_t decoded_count = 0;
   while (start <= records.size()) {
     const std::size_t semicolon = records.find(';', start);
-    const std::string record = records.substr(
-        start, semicolon == std::string::npos ? std::string::npos : semicolon - start);
-    const std::vector<std::string> fields = split_fields(record);
+    const std::string_view record =
+        records.substr(start, semicolon == std::string_view::npos
+                                  ? std::string_view::npos
+                                  : semicolon - start);
+    const std::vector<std::string> fields = split_fields(std::string(record));
     // O + 24 fields = 25 entries (V2 added contract identity, scope and trust;
     // V3 added the reject obligation kind without changing the field layout;
     // V4 added the RuntimeEnforced state; V5 adds the memory obligation kinds
     // and the static_bound field at the end).
     if (fields.size() != 25 || fields[0] != "O") return false;
     Obligation obligation;
-    obligation.function_symbol = percent_decode(fields[1]);
-    obligation.function_name = percent_decode(fields[2]);
-    try {
-      obligation.id = std::stoull(fields[3]);
-      obligation.location.line = std::stoull(fields[10]);
-      obligation.location.column = std::stoull(fields[11]);
-      obligation.location.offset = std::stoull(fields[12]);
-      obligation.location.length = std::stoull(fields[13]);
-    } catch (...) {
+    if (!decode_canonical_field(fields[1], obligation.function_symbol) ||
+        !decode_canonical_field(fields[2], obligation.function_name)) {
+      return false;
+    }
+    if (!parse_canonical_u64(fields[3], obligation.id) ||
+        !parse_canonical_u64(fields[10], obligation.location.line) ||
+        !parse_canonical_u64(fields[11], obligation.location.column) ||
+        !parse_canonical_u64(fields[12], obligation.location.offset) ||
+        !parse_canonical_u64(fields[13], obligation.location.length)) {
       return false;
     }
     if (!parse_obligation_kind(fields[4], obligation.kind)) return false;
     if (!parse_proof_state(fields[5], obligation.state)) return false;
-    obligation.failure_category = percent_decode(fields[6]);
-    obligation.rule = percent_decode(fields[7]);
-    if (!decode_dependencies(fields[8], obligation.dependencies)) return false;
-    obligation.location.file = percent_decode(fields[9]);
-    obligation.source_text = percent_decode(fields[14]);
-    obligation.type_info = percent_decode(fields[15]);
-    obligation.control_flow_context = percent_decode(fields[16]);
-    obligation.inferred = percent_decode(fields[17]);
-    obligation.explanation = percent_decode(fields[18]);
-    obligation.guidance = percent_decode(fields[19]);
-    obligation.reachable = fields[20] == "1";
-    if (fields[20] != "0" && fields[20] != "1") return false;
-    obligation.contract_id = percent_decode(fields[21]);
-    obligation.contract_scope = percent_decode(fields[22]);
-    if (!parse_trust_classification(fields[23], obligation.trust)) return false;
-    try {
-      obligation.static_bound = std::stoll(fields[24]);
-    } catch (...) {
+    if (!decode_canonical_field(fields[6], obligation.failure_category) ||
+        !decode_canonical_field(fields[7], obligation.rule)) {
       return false;
     }
-    obligations.push_back(obligation);
+    if (!decode_dependencies(fields[8], obligation.dependencies)) return false;
+    if (!decode_canonical_field(fields[9], obligation.location.file) ||
+        !decode_canonical_field(fields[14], obligation.source_text) ||
+        !decode_canonical_field(fields[15], obligation.type_info) ||
+        !decode_canonical_field(fields[16], obligation.control_flow_context) ||
+        !decode_canonical_field(fields[17], obligation.inferred) ||
+        !decode_canonical_field(fields[18], obligation.explanation) ||
+        !decode_canonical_field(fields[19], obligation.guidance)) {
+      return false;
+    }
+    if (fields[20] != "0" && fields[20] != "1") return false;
+    obligation.reachable = fields[20] == "1";
+    if (!decode_canonical_field(fields[21], obligation.contract_id) ||
+        !decode_canonical_field(fields[22], obligation.contract_scope)) {
+      return false;
+    }
+    if (!parse_trust_classification(fields[23], obligation.trust)) return false;
+    if (!parse_canonical_i64(fields[24], obligation.static_bound)) return false;
+    obligations.push_back(std::move(obligation));
     ++decoded_count;
-    if (semicolon == std::string::npos) break;
+    if (semicolon == std::string_view::npos) break;
     start = semicolon + 1;
   }
   return decoded_count == count;
