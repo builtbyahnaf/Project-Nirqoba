@@ -234,6 +234,11 @@ inline constexpr const char* kSecureMemoryViolation = "NRQ3076";
 // dependency project, or two paths pin the same dependency inconsistently
 // (S6 1.262-beta).
 inline constexpr const char* kDependencyPinViolation = "NRQ3077";
+// An NVE verification record violates a structural or classification
+// invariant: a zero or duplicate obligation id, a mismatched function symbol,
+// a missing source expression or contract identity, or a proof state and
+// failure category that disagree (S11 1.287-beta).
+inline constexpr const char* kVerificationInvariantViolation = "NRQ3078";
 // A `@cfg(...)` annotation uses a predicate the language does not define.
 inline constexpr const char* kInvalidCfgPredicate = "NRQ2015";
 // A `@cfg(capability("..."))` predicate names a capability outside the catalog.
