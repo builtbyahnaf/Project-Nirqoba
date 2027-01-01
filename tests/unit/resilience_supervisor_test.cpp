@@ -60,6 +60,21 @@ int64_t fail_step(void* raw) {
   return nrq_task_poll_step_status();
 }
 
+struct GatedFailFrame {
+  std::atomic<bool>* release = nullptr;
+  int64_t error_code = 0;
+};
+
+int64_t gated_fail_step(void* raw) {
+  auto* frame = static_cast<GatedFailFrame*>(raw);
+  while (frame->release != nullptr &&
+         !frame->release->load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  nrq_task_fail_current(frame->error_code);
+  return nrq_task_poll_step_status();
+}
+
 struct SleepFrame {
   int64_t state = 0;
   int64_t delay_ms = 1000;
@@ -322,10 +337,13 @@ TEST(ResilienceSupervisorTest, FailureContainmentCancelsSiblings) {
   ASSERT_NE(sibling, nullptr);
   ASSERT_EQ(nrq_supervisor_add_task(sup, sibling), int32_t{0});
   ASSERT_TRUE(wait_flag(sibling_started));
-  FailFrame fail{33};
-  void* failing = spawn_fail(&fail);
+  std::atomic<bool> fail_release{false};
+  GatedFailFrame fail{&fail_release, 33};
+  void* failing = nrq_task_spawn(&fail, sizeof(fail), &gated_fail_step,
+                                 NRQ_TASK_POOL_CPU);
   ASSERT_NE(failing, nullptr);
   ASSERT_EQ(nrq_supervisor_add_task(sup, failing), int32_t{0});
+  fail_release.store(true, std::memory_order_release);
   ASSERT_EQ(nrq_supervisor_wait(sup, 2000), int32_t{0});
   NrqTaskResilienceStatus sib_status{};
   sib_status.struct_size = sizeof(sib_status);
