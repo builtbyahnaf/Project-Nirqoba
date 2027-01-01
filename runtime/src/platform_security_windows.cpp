@@ -134,10 +134,14 @@ uint32_t token_integrity(HANDLE token) {
   const auto* label =
       reinterpret_cast<const TOKEN_MANDATORY_LABEL*>(buffer.data());
   if (label->Label.Sid == nullptr) return NRQ_PLATFORM_INTEGRITY_UNKNOWN;
-  const UCHAR count = *GetSidSubAuthorityCount(label->Label.Sid);
+  const UCHAR* count_ptr = GetSidSubAuthorityCount(label->Label.Sid);
+  if (count_ptr == nullptr) return NRQ_PLATFORM_INTEGRITY_UNKNOWN;
+  const UCHAR count = *count_ptr;
   if (count == 0) return NRQ_PLATFORM_INTEGRITY_UNKNOWN;
-  return integrity_from_rid(
-      *GetSidSubAuthority(label->Label.Sid, static_cast<DWORD>(count - 1)));
+  const PDWORD rid =
+      GetSidSubAuthority(label->Label.Sid, static_cast<DWORD>(count - 1));
+  if (rid == nullptr) return NRQ_PLATFORM_INTEGRITY_UNKNOWN;
+  return integrity_from_rid(*rid);
 }
 
 bool token_user_string(HANDLE token, char out[NRQ_PLATFORM_IDENTITY_USER_CHARS]) {
@@ -149,6 +153,7 @@ bool token_user_string(HANDLE token, char out[NRQ_PLATFORM_IDENTITY_USER_CHARS])
     return false;
   }
   const auto* user = reinterpret_cast<const TOKEN_USER*>(buffer.data());
+  if (user->User.Sid == nullptr) return false;
   LPWSTR sid_text = nullptr;
   if (!ConvertSidToStringSidW(user->User.Sid, &sid_text)) return false;
   const std::string utf8 = wide_to_utf8(sid_text);
