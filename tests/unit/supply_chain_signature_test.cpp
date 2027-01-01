@@ -139,6 +139,49 @@ TEST(SupplyChainSignature, RsaVerificationFailsClosedOnBadInput) {
   ASSERT_FALSE(mismatched.to_text(text, error));
 }
 
+TEST(SupplyChainSignature, S13EnvelopeMutationAndTruncationFuzz) {
+  const auto key = sample_key(21);
+  const std::string payload = "NIRQOBA-ATTESTATION-V1\ns13\n";
+  SignatureEnvelope envelope;
+  std::string error;
+  ASSERT_TRUE(sign_hmac_sha256(key, payload, envelope, error));
+  std::string text;
+  ASSERT_TRUE(envelope.to_text(text, error));
+  SignatureEnvelope parsed;
+  ASSERT_TRUE(SignatureEnvelope::parse(text, parsed, error));
+  const TrustStore store = store_with(key, false);
+  ASSERT_TRUE(verify_signature(parsed, payload, store, &key, error));
+
+  for (std::size_t pos = 0; pos < text.size(); pos += 3) {
+    std::string mutated = text;
+    mutated[pos] = static_cast<char>(
+        static_cast<unsigned char>(mutated[pos]) ^ 0x20u);
+    SignatureEnvelope candidate;
+    std::string parse_error;
+    if (SignatureEnvelope::parse(mutated, candidate, parse_error)) {
+      std::string verify_error;
+      ASSERT_FALSE(
+          verify_signature(candidate, payload, store, &key, verify_error));
+    }
+  }
+  for (std::size_t len = 0; len < text.size(); len += 2) {
+    SignatureEnvelope candidate;
+    std::string parse_error;
+    ASSERT_FALSE(
+        SignatureEnvelope::parse(text.substr(0, len), candidate, parse_error));
+  }
+
+  // Envelope parse rejects non-hex signatures and wrong payload digests.
+  std::string bad_hex = text;
+  const std::size_t sig_pos = bad_hex.find("signature=");
+  ASSERT_TRUE(sig_pos != std::string::npos);
+  const std::size_t hex_start = bad_hex.find('=', sig_pos) + 1;
+  ASSERT_TRUE(hex_start < bad_hex.size());
+  bad_hex[hex_start] = 'z';
+  SignatureEnvelope reject_candidate;
+  ASSERT_FALSE(SignatureEnvelope::parse(bad_hex, reject_candidate, error));
+}
+
 TEST(SupplyChainPolicy, CanonicalParseAndFailClosedRules) {
   SupplyChainPolicy policy;
   policy.require_provenance = true;
