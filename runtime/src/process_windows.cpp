@@ -246,10 +246,19 @@ bool parse_env_entry(const wchar_t* entry, std::wstring& name,
 }
 
 int32_t build_environment_block(const Command& command,
-                                std::vector<wchar_t>& block) {
+                                std::vector<wchar_t>& block,
+                                bool strip_sensitive = false,
+                                uint32_t* out_filtered = nullptr,
+                                uint32_t* out_denied = nullptr) {
     std::map<std::wstring, std::wstring, bool (*)(const std::wstring&,
                                                   const std::wstring&)>
         environment(env_name_less);
+    uint32_t filtered = 0;
+    uint32_t denied = 0;
+    const auto sensitive_name = [](const std::wstring& name) {
+        const std::string utf8 = wide_to_utf8(name);
+        return nirq::platform_security::env_name_is_sensitive(utf8);
+    };
     if (command.inherit_env) {
         wchar_t* raw = GetEnvironmentStringsW();
         if (raw == nullptr) return status_from(GetLastError());
@@ -258,19 +267,32 @@ int32_t build_environment_block(const Command& command,
             std::wstring name;
             std::wstring value;
             if (parse_env_entry(cursor, name, value)) {
-                environment[name] = value;
+                if (strip_sensitive && sensitive_name(name)) {
+                    ++filtered;
+                } else {
+                    environment[name] = value;
+                }
             }
-            cursor += std::wcslen(cursor) + 1;
+            cursor += L'\0' + std::wcslen(cursor) + 1;
         }
         FreeEnvironmentStringsW(raw);
     }
     for (const EnvOp& op : command.env_ops) {
+        if (strip_sensitive && sensitive_name(op.name)) {
+            // Sensitive names may not be re-added through the command once
+            // filtering is enabled; any previous inherited value stays absent.
+            environment.erase(op.name);
+            if (!op.remove) ++denied;
+            continue;
+        }
         if (op.remove) {
             environment.erase(op.name);
         } else {
             environment[op.name] = op.value;
         }
     }
+    if (out_filtered != nullptr) *out_filtered = filtered;
+    if (out_denied != nullptr) *out_denied = denied;
     block.clear();
     for (const auto& pair : environment) {
         block.insert(block.end(), pair.first.begin(), pair.first.end());
