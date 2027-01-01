@@ -280,3 +280,22 @@ TEST(NveAssurance, RejectsSymbolMismatchEmptySymbolAndEmptyRecordSymbol) {
             "function_symbol");
 }
 
+TEST(NveAssurance, RejectsMissingSourceContractIdentityAndScope) {
+  FunctionVerification record = make_record();
+  record.obligations[0].source_text.clear();
+  record.obligations[0].contract_id.clear();
+  record.obligations[0].contract_scope.clear();
+  std::vector<VerificationInvariantViolation> violations;
+  ASSERT_FALSE(validate_verification_record(record, violations));
+  ASSERT_EQ(violations.size(), 3u);
+  ASSERT_TRUE(has_field(violations,
+                        VerificationInvariantViolation::Field::SourceText));
+  ASSERT_TRUE(has_field(
+      violations, VerificationInvariantViolation::Field::ContractIdentity));
+  ASSERT_TRUE(has_field(violations,
+                        VerificationInvariantViolation::Field::ContractScope));
+  ASSERT_EQ(invariant_field_name(
+                VerificationInvariantViolation::Field::ContractIdentity),
+            "contract_identity");
+}
+
