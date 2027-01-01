@@ -481,4 +481,93 @@ int32_t nrq_platform_file_free(void* file) {
   return 0;
 }
 
+int32_t nrq_platform_temp_file_create(const char* directory, uint32_t flags,
+                                      void** out_file,
+                                      char* out_path_utf8,
+                                      size_t out_path_capacity) {
+  if (out_file == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
+  *out_file = nullptr;
+  if (out_path_utf8 == nullptr && out_path_capacity != 0) {
+    return -NRQ_PLATFORM_ERR_INVALID;
+  }
+  if (out_path_utf8 != nullptr && out_path_capacity == 0) {
+    return -NRQ_PLATFORM_ERR_INVALID;
+  }
+  const uint32_t allowed_flags =
+      NRQ_PLATFORM_OPEN_REJECT_REPARSE | NRQ_PLATFORM_OPEN_REQUIRE_REGULAR |
+      NRQ_PLATFORM_OPEN_TEMP;
+  if ((flags & ~allowed_flags) != 0) return -NRQ_PLATFORM_ERR_INVALID;
+
+  std::wstring directory_wide;
+  if (directory == nullptr || directory[0] == '\0') {
+    std::vector<wchar_t> temp_path(32768);
+    const DWORD length = GetTempPathW(
+        static_cast<DWORD>(temp_path.size()), temp_path.data());
+    if (length == 0 || length >= temp_path.size()) {
+      return -NRQ_PLATFORM_ERR_STATE;
+    }
+    directory_wide.assign(temp_path.data(), length);
+  } else {
+    directory_wide = utf8_path_to_wide(directory);
+  }
+  std::wstring full_dir;
+  const int32_t dir_status =
+      wide_path_check(directory_wide, NRQ_PLATFORM_OPEN_REJECT_REPARSE,
+                      full_dir);
+  if (dir_status != 0) return dir_status;
+  const DWORD dir_attrs = GetFileAttributesW(full_dir.c_str());
+  if (dir_attrs == INVALID_FILE_ATTRIBUTES ||
+      (dir_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+      (dir_attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+    return -NRQ_PLATFORM_ERR_DENIED;
+  }
+  while (!full_dir.empty() && full_dir.back() == L'\\') full_dir.pop_back();
+
+  static constexpr char kHex[] = "0123456789abcdef";
+  for (int attempt = 0; attempt < 64; ++attempt) {
+    uint8_t random[16] = {};
+    if (BCryptGenRandom(nullptr, random, sizeof(random),
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+      return -NRQ_PLATFORM_ERR_STATE;
+    }
+    std::wstring name = L"nrq-";
+    for (size_t i = 0; i < sizeof(random); ++i) {
+      name.push_back(static_cast<wchar_t>(kHex[random[i] >> 4]));
+      name.push_back(static_cast<wchar_t>(kHex[random[i] & 0x0f]));
+    }
+    name += L".tmp";
+    const std::wstring candidate = full_dir + L"\\" + name;
+    if (path_has_reparse_component(candidate)) {
+      return -NRQ_PLATFORM_ERR_REPARSE;
+    }
+    const std::string candidate_utf8 = wide_to_utf8(candidate);
+    void* file = nullptr;
+    NrqPlatformFileIdentity identity{};
+    identity.struct_size = sizeof(identity);
+    const int32_t status = open_secure_native(
+        candidate_utf8.c_str(),
+        NRQ_PLATFORM_OPEN_REJECT_REPARSE | NRQ_PLATFORM_OPEN_REQUIRE_REGULAR |
+            NRQ_PLATFORM_OPEN_CREATE_NEW | NRQ_PLATFORM_OPEN_TEMP,
+        &file, &identity, nullptr);
+    if (status == -NRQ_PLATFORM_ERR_DENIED) continue;
+    if (status != 0) return status;
+    if (out_path_utf8 != nullptr) {
+      if (candidate_utf8.size() + 1 > out_path_capacity) {
+        nrq_platform_file_free(file);
+        return -NRQ_PLATFORM_ERR_INVALID;
+      }
+      std::memcpy(out_path_utf8, candidate_utf8.c_str(),
+                  candidate_utf8.size() + 1);
+    }
+    const int32_t emit = emit_file_open_result(0, "file.temp_create");
+    if (emit != 0) {
+      nrq_platform_file_free(file);
+      return emit;
+    }
+    *out_file = file;
+    return 0;
+  }
+  return -NRQ_PLATFORM_ERR_STATE;
+}
+
 }  // extern "C"
