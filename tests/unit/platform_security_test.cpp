@@ -534,3 +534,167 @@ TEST(PlatformSecurityTest, SecureSpawnClearsAndStripsSensitiveEnvironment) {
 #endif
 }
 
+TEST(PlatformSecurityTest, CombinedIsolationAndPlatformSpawn) {
+#if defined(_WIN32)
+  void* platform_policy = nullptr;
+  void* isolation_policy = nullptr;
+  ASSERT_EQ(nrq_platform_policy_create(&platform_policy), int32_t{0});
+  ASSERT_EQ(nrq_isolation_policy_create(&isolation_policy), int32_t{0});
+  void* command = make_shell_command("exit 0");
+  set_captured_stdio(command);
+  void* process = nullptr;
+  ASSERT_EQ(nrq_platform_process_spawn_isolated(
+                command, platform_policy, isolation_policy, &process),
+            int32_t{0});
+  ASSERT_NE(process, nullptr);
+  NrqIsolationBoundaryInfo info{};
+  ASSERT_EQ(nrq_isolation_process_info(process, &info), int32_t{0});
+  ASSERT_NE(info.root_process_id, 0u);
+  ASSERT_EQ(nrq_platform_process_is_restricted(process), int32_t{0});
+  NrqPlatformIdentity identity{};
+  ASSERT_EQ(nrq_platform_identity_from_process(process, &identity),
+            int32_t{0});
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+
+  // Isolation validation failure leaves no child even though the platform
+  // policy was accepted.
+  ASSERT_EQ(nrq_isolation_policy_set_network(isolation_policy,
+                                             NRQ_ISO_NETWORK_DENY),
+            int32_t{0});
+  command = make_shell_command("exit 0");
+  set_captured_stdio(command);
+  void* no_process = reinterpret_cast<void*>(0x1);
+  ASSERT_EQ(nrq_platform_process_spawn_isolated(
+                command, platform_policy, isolation_policy, &no_process),
+            -NRQ_ISO_ERR_UNSUPPORTED);
+  ASSERT_EQ(no_process, static_cast<void*>(nullptr));
+  nrq_process_command_free(command);
+
+  // Platform validation failure leaves no child too.
+  ASSERT_EQ(nrq_platform_policy_set_feature(platform_policy, 1u << 20, 1),
+            int32_t{0});
+  nrq_isolation_policy_free(isolation_policy);
+  ASSERT_EQ(nrq_isolation_policy_create(&isolation_policy), int32_t{0});
+  command = make_shell_command("exit 0");
+  no_process = reinterpret_cast<void*>(0x1);
+  ASSERT_EQ(nrq_platform_process_spawn_isolated(
+                command, platform_policy, isolation_policy, &no_process),
+            -NRQ_PLATFORM_ERR_POLICY);
+  ASSERT_EQ(no_process, static_cast<void*>(nullptr));
+  nrq_process_command_free(command);
+  nrq_isolation_policy_free(isolation_policy);
+  nrq_platform_policy_free(platform_policy);
+#endif
+}
+
+TEST(PlatformSecurityTest, SecureFileIdentityReadWriteAndVerifiedOpen) {
+#if defined(_WIN32)
+  const auto dir = unique_ps_dir("files");
+  const auto path = dir / "payload.txt";
+  {
+    std::ofstream out(path, std::ios::binary);
+    out << "hello-secure-file";
+  }
+  const std::string path_utf8 = path.string();
+
+  NrqPlatformFileIdentity identity{};
+  void* file = nullptr;
+  ASSERT_EQ(nrq_platform_file_open_secure(
+                path_utf8.c_str(),
+                NRQ_PLATFORM_OPEN_REJECT_REPARSE |
+                    NRQ_PLATFORM_OPEN_REQUIRE_REGULAR,
+                &file, &identity),
+            int32_t{0});
+  ASSERT_NE(file, nullptr);
+  ASSERT_EQ(identity.struct_size,
+            static_cast<uint32_t>(sizeof(identity)));
+  ASSERT_NE(identity.volume_serial, 0ull);
+  ASSERT_NE(identity.file_index, 0ull);
+  ASSERT_EQ(identity.size, uint64_t{17});
+
+  NrqPlatformFileIdentity from_handle{};
+  ASSERT_EQ(nrq_platform_file_identity(file, &from_handle), int32_t{0});
+  ASSERT_EQ(from_handle.file_index, identity.file_index);
+  ASSERT_EQ(from_handle.size, identity.size);
+
+  char buffer[64] = {};
+  int64_t read_bytes = 0;
+  ASSERT_EQ(nrq_platform_file_read(file, buffer, sizeof(buffer), &read_bytes),
+            int32_t{0});
+  ASSERT_EQ(read_bytes, int64_t{17});
+  ASSERT_TRUE(std::string(buffer, static_cast<size_t>(read_bytes)) ==
+              "hello-secure-file");
+  // A second read at EOF returns zero bytes.
+  ASSERT_EQ(nrq_platform_file_read(file, buffer, sizeof(buffer), &read_bytes),
+            int32_t{0});
+  ASSERT_EQ(read_bytes, int64_t{0});
+
+  void* duplicate = nullptr;
+  ASSERT_EQ(nrq_platform_file_duplicate(file, 1, &duplicate), int32_t{0});
+  ASSERT_NE(duplicate, nullptr);
+  int32_t inheritable = -1;
+  ASSERT_EQ(nrq_platform_file_is_inheritable(file, &inheritable), int32_t{0});
+  ASSERT_EQ(inheritable, int32_t{0});
+  ASSERT_EQ(nrq_platform_file_is_inheritable(duplicate, &inheritable),
+            int32_t{0});
+  ASSERT_EQ(inheritable, int32_t{1});
+
+  ASSERT_EQ(nrq_platform_file_close(file), int32_t{0});
+  // Closed but not freed handles are rejected.
+  ASSERT_EQ(nrq_platform_file_identity(file, &from_handle),
+            -NRQ_PLATFORM_ERR_STALE);
+  ASSERT_EQ(nrq_platform_file_read(file, buffer, sizeof(buffer), &read_bytes),
+            -NRQ_PLATFORM_ERR_STALE);
+  ASSERT_EQ(nrq_platform_file_free(duplicate), int32_t{0});
+  ASSERT_EQ(nrq_platform_file_free(file), int32_t{0});
+  ASSERT_EQ(nrq_platform_file_free(file), -NRQ_PLATFORM_ERR_STALE);
+
+  // Verified open succeeds only while identity fields still match.
+  void* verified = nullptr;
+  ASSERT_EQ(nrq_platform_file_open_verified(path_utf8.c_str(), &identity,
+                                            &verified),
+            int32_t{0});
+  ASSERT_NE(verified, nullptr);
+  ASSERT_EQ(nrq_platform_file_free(verified), int32_t{0});
+
+  {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << "replaced-with-longer-payload";
+  }
+  void* stale = nullptr;
+  ASSERT_EQ(nrq_platform_file_open_verified(path_utf8.c_str(), &identity,
+                                            &stale),
+            -NRQ_PLATFORM_ERR_STALE);
+  ASSERT_EQ(stale, static_cast<void*>(nullptr));
+  NrqPlatformFileIdentity changed{};
+  ASSERT_EQ(nrq_platform_file_identity_path(path_utf8.c_str(), &changed),
+            int32_t{0});
+  ASSERT_EQ(changed.file_index, identity.file_index);
+  ASSERT_TRUE(changed.size != identity.size);
+
+  // Creating over an existing file fails without truncating it.
+  void* existing = nullptr;
+  ASSERT_EQ(nrq_platform_file_open_secure(
+                path_utf8.c_str(),
+                NRQ_PLATFORM_OPEN_REJECT_REPARSE |
+                    NRQ_PLATFORM_OPEN_REQUIRE_REGULAR |
+                    NRQ_PLATFORM_OPEN_CREATE_NEW | NRQ_PLATFORM_OPEN_WRITE,
+                &existing, nullptr),
+            -NRQ_PLATFORM_ERR_DENIED);
+  ASSERT_EQ(existing, static_cast<void*>(nullptr));
+  ASSERT_TRUE(read_text(path) == "replaced-with-longer-payload");
+
+  // Opening a directory through the regular-file path is denied.
+  void* directory = nullptr;
+  ASSERT_EQ(nrq_platform_file_open_secure(
+                dir.string().c_str(), NRQ_PLATFORM_OPEN_REQUIRE_REGULAR,
+                &directory, nullptr),
+            -NRQ_PLATFORM_ERR_DENIED);
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+#endif
+}
+
