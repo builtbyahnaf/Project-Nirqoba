@@ -148,3 +148,98 @@ class PlatformAuditSink {
 
 }  // namespace
 
+TEST(PlatformSecurityTest, ReportsPlatformAndGuarantees) {
+#if defined(_WIN32)
+  ASSERT_EQ(nrq_platform_security_available(), int32_t{1});
+  ASSERT_EQ(nrq_platform_security_platform(), int32_t{NRQ_PLATFORM_WINDOWS});
+  const uint32_t guarantees = nrq_platform_security_guarantees();
+  ASSERT_NE(guarantees & NRQ_PLATFORM_GUARANTEE_PROCESS_IDENTITY, 0u);
+  ASSERT_NE(guarantees & NRQ_PLATFORM_GUARANTEE_RESTRICTED_TOKEN, 0u);
+  ASSERT_NE(guarantees & NRQ_PLATFORM_GUARANTEE_LOW_INTEGRITY, 0u);
+  ASSERT_NE(guarantees & NRQ_PLATFORM_GUARANTEE_FILE_IDENTITY, 0u);
+  ASSERT_NE(guarantees & NRQ_PLATFORM_GUARANTEE_REPARSE_REJECTION, 0u);
+  ASSERT_NE(guarantees & NRQ_PLATFORM_GUARANTEE_SECURE_TEMP_FILE, 0u);
+  ASSERT_NE(guarantees & NRQ_PLATFORM_GUARANTEE_RESTRICTED_PRIVILEGES, 0u);
+  ASSERT_TRUE(std::string(nrq_platform_security_platform_name()) ==
+              "windows-x64");
+  ASSERT_TRUE(std::string(nrq_platform_error_name(-NRQ_PLATFORM_ERR_STALE)) ==
+              "stale");
+  ASSERT_TRUE(std::string(nrq_platform_feature_name(
+                  NRQ_PLATFORM_FEATURE_LOW_INTEGRITY)) == "low_integrity");
+#endif
+}
+
+TEST(PlatformSecurityTest, PolicyMasksEffectiveAndValidation) {
+#if defined(_WIN32)
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_platform_policy_create(&policy), int32_t{0});
+  ASSERT_NE(policy, nullptr);
+  ASSERT_EQ(nrq_platform_policy_validate(policy), int32_t{0});
+
+  uint32_t requested = 1, effective = 1, required = 1;
+  ASSERT_EQ(nrq_platform_policy_effective(policy, &requested, &effective,
+                                          &required),
+            int32_t{0});
+  ASSERT_EQ(requested, 0u);
+  ASSERT_EQ(effective, 0u);
+  ASSERT_EQ(required, 0u);
+  ASSERT_TRUE(std::string(nrq_platform_policy_describe(policy)) == "none");
+
+  const uint32_t mask = NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN |
+                        NRQ_PLATFORM_FEATURE_LOW_INTEGRITY |
+                        NRQ_PLATFORM_FEATURE_STRIP_SENSITIVE_ENV |
+                        NRQ_PLATFORM_FEATURE_CLEAR_ENV |
+                        NRQ_PLATFORM_FEATURE_REQUIRE_ABS_IMAGE |
+                        NRQ_PLATFORM_FEATURE_STRICT_HANDLE_LIST;
+  ASSERT_EQ(nrq_platform_policy_set_feature(
+                policy, NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN, 1),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_set_feature(
+                policy, NRQ_PLATFORM_FEATURE_LOW_INTEGRITY, 1),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_require_feature(
+                policy, NRQ_PLATFORM_FEATURE_LOW_INTEGRITY, 1),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_validate(policy), int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_effective(policy, &requested, &effective,
+                                          &required),
+            int32_t{0});
+  ASSERT_EQ(requested, NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN |
+                           NRQ_PLATFORM_FEATURE_LOW_INTEGRITY);
+  ASSERT_EQ(effective,
+            NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN |
+                NRQ_PLATFORM_FEATURE_LOW_INTEGRITY);
+  ASSERT_EQ(required, NRQ_PLATFORM_FEATURE_LOW_INTEGRITY);
+  uint32_t unavailable = 99;
+  ASSERT_EQ(nrq_platform_policy_unavailable(policy, &unavailable), int32_t{0});
+  ASSERT_EQ(unavailable, 0u);
+  ASSERT_TRUE(std::string(nrq_platform_policy_describe(policy)) == "enforced");
+
+  // Clearing an enabled feature also clears its required bit.
+  ASSERT_EQ(nrq_platform_policy_set_feature(
+                policy, NRQ_PLATFORM_FEATURE_LOW_INTEGRITY, 0),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_effective(policy, &requested, &effective,
+                                          &required),
+            int32_t{0});
+  ASSERT_EQ(required, 0u);
+  ASSERT_EQ(effective, NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN);
+
+  // Unknown feature bits fail validation rather than silently ignoring.
+  ASSERT_EQ(nrq_platform_policy_set_feature(policy, 1u << 20, 1), int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_validate(policy),
+            -NRQ_PLATFORM_ERR_POLICY);
+  ASSERT_EQ(nrq_platform_policy_set_feature(policy, 0, 1),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_policy_set_feature(policy,
+                                            NRQ_PLATFORM_FEATURE_LOW_INTEGRITY |
+                                                NRQ_PLATFORM_FEATURE_CLEAR_ENV,
+                                            1),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_policy_validate(nullptr),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_policy_free(policy), int32_t{0});
+  (void)mask;
+#endif
+}
+
