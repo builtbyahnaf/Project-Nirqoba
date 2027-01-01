@@ -1004,6 +1004,72 @@ TEST(CryptoRuntimeTest, S13AeadEveryTagBitFlipAndLeaseInheritance) {
   ASSERT_EQ(nrq_crypto_key_status(child.ptr), NRQ_CRYPTO_KEY_STATUS_EXPIRED);
 }
 
+TEST(CryptoRuntimeTest, S13KeyImportLengthMatrixAndRotationFailurePreservesOldKey) {
+  std::vector<uint8_t> raw(129, 0x5a);
+  for (int len = 1; len <= 64; ++len) {
+    ScopedPtr key;
+    ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_HMAC_SHA256, 0, -1, raw.data(),
+                                    static_cast<size_t>(len), &key.ptr),
+              NRQ_CRYPTO_OK);
+    ASSERT_TRUE(key.ptr != nullptr);
+  }
+  ScopedPtr rejected;
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_HMAC_SHA256, 0, -1, raw.data(),
+                                  0, &rejected.ptr),
+            NRQ_CRYPTO_ERR_INVALID);
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_HMAC_SHA256, 0, -1, raw.data(),
+                                  65, &rejected.ptr),
+            NRQ_CRYPTO_ERR_INVALID);
+  ASSERT_TRUE(rejected.ptr == nullptr);
+
+  for (int len = 1; len <= 128; ++len) {
+    ScopedPtr key;
+    ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_HMAC_SHA512, 0, -1, raw.data(),
+                                    static_cast<size_t>(len), &key.ptr),
+              NRQ_CRYPTO_OK);
+    ASSERT_TRUE(key.ptr != nullptr);
+  }
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_HMAC_SHA512, 0, -1, raw.data(),
+                                  0, &rejected.ptr),
+            NRQ_CRYPTO_ERR_INVALID);
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_HMAC_SHA512, 0, -1, raw.data(),
+                                  129, &rejected.ptr),
+            NRQ_CRYPTO_ERR_INVALID);
+  for (size_t len : {size_t{0}, size_t{31}, size_t{33}, size_t{64}}) {
+    ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_AES256_GCM, 0, -1, raw.data(),
+                                    len, &rejected.ptr),
+              NRQ_CRYPTO_ERR_INVALID);
+    ASSERT_TRUE(rejected.ptr == nullptr);
+  }
+  ASSERT_EQ(nrq_crypto_key_import(NRQ_CRYPTO_KEY_AES256_GCM, 0, -1, raw.data(),
+                                  32, &rejected.ptr),
+            NRQ_CRYPTO_OK);
+  rejected.reset();
+
+  // A rejected rotation must leave the original key active and usable.
+  ScopedPtr original;
+  ASSERT_EQ(nrq_crypto_key_generate(NRQ_CRYPTO_KEY_AES256_GCM,
+                                    NRQ_CRYPTO_KEY_FLAG_EXPORTABLE, -1,
+                                    &original.ptr),
+            NRQ_CRYPTO_OK);
+  void* replacement = nullptr;
+  ASSERT_EQ(nrq_crypto_key_rotate(original.ptr, 0x80, -1, &replacement),
+            NRQ_CRYPTO_ERR_INVALID);
+  ASSERT_TRUE(replacement == nullptr);
+  ASSERT_EQ(nrq_crypto_key_rotate(original.ptr, 0, -2, &replacement),
+            NRQ_CRYPTO_ERR_INVALID);
+  ASSERT_TRUE(replacement == nullptr);
+  ASSERT_EQ(nrq_crypto_key_status(original.ptr),
+            NRQ_CRYPTO_KEY_STATUS_ACTIVE);
+  uint8_t nonce[12] = {};
+  uint8_t tag[16];
+  uint8_t cipher[4];
+  const uint8_t plain[4] = {1, 2, 3, 4};
+  ASSERT_EQ(nrq_crypto_key_aead_seal(original.ptr, nonce, nullptr, 0, plain, 4,
+                                     cipher, 4, tag),
+            NRQ_CRYPTO_OK);
+}
+
 TEST(CryptoRuntimeTest, VerificationRejectsMalformedAndWeakParameters) {
   const std::vector<uint8_t> spki = from_hex(kRsaSpkiHex);
   const std::vector<uint8_t> signature = from_hex(kRsaSignatureHex);
