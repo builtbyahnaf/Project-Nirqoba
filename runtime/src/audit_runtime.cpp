@@ -69,6 +69,11 @@ void secure_zero_key_map(
   keys.clear();
 }
 
+struct SecretVectorWipe {
+  std::vector<uint8_t>& bytes;
+  ~SecretVectorWipe() { secure_zero_bytes(bytes); }
+};
+
 std::string hex_encode(const uint8_t* data, std::size_t len) {
   static const char* digits = "0123456789abcdef";
   std::string out;
@@ -90,19 +95,22 @@ int hex_value(char ch) {
 bool hex_decode(const std::string& text, std::vector<uint8_t>& out) {
   out.clear();
   if (text.empty() || text.size() % 2 != 0) return false;
-  out.reserve(text.size() / 2);
-  for (std::size_t i = 0; i < text.size(); i += 2) {
-    const int high = hex_value(text[i]);
-    const int low = hex_value(text[i + 1]);
-    if (high < 0 || low < 0) {
-      // Wipe any decoded prefix before returning; clearing a vector does not
-      // erase its capacity.
-      for (uint8_t& byte : out) byte = 0;
-      std::atomic_thread_fence(std::memory_order_seq_cst);
-      out.clear();
-      return false;
+  try {
+    out.reserve(text.size() / 2);
+    for (std::size_t i = 0; i < text.size(); i += 2) {
+      const int high = hex_value(text[i]);
+      const int low = hex_value(text[i + 1]);
+      if (high < 0 || low < 0) {
+        // Wipe any decoded prefix before returning; clearing a vector does
+        // not erase its capacity.
+        secure_zero_bytes(out);
+        return false;
+      }
+      out.push_back(static_cast<uint8_t>((high << 4) | low));
     }
-    out.push_back(static_cast<uint8_t>((high << 4) | low));
+  } catch (...) {
+    secure_zero_bytes(out);
+    return false;
   }
   return true;
 }
@@ -1048,7 +1056,12 @@ bool parse_env_i64(const char* text, int64_t& out) {
 
 bool copy_key(const uint8_t* key, std::size_t len, std::vector<uint8_t>& out) {
   if (key == nullptr || len < kKeyMinBytes || len > kKeyMaxBytes) return false;
-  out.assign(key, key + len);
+  try {
+    out.assign(key, key + len);
+  } catch (...) {
+    secure_zero_bytes(out);
+    return false;
+  }
   return true;
 }
 
@@ -1689,15 +1702,29 @@ int32_t nrq_audit_register_key(const uint8_t* key, size_t key_len) {
   if (key == nullptr || key_len < kKeyMinBytes || key_len > kKeyMaxBytes) {
     return NRQ_AUDIT_ERR_INVALID;
   }
-  const std::string id = record_key_id(key, key_len);
+  std::vector<uint8_t> copy;
+  std::string id;
+  try {
+    copy.assign(key, key + key_len);
+    id = record_key_id(copy.data(), copy.size());
+  } catch (...) {
+    secure_zero_bytes(copy);
+    return NRQ_AUDIT_ERR_STORAGE;
+  }
+  SecretVectorWipe wipe{copy};
   if (id.empty()) return NRQ_AUDIT_ERR_KEY;
-  std::vector<uint8_t> copy(key, key + key_len);
   AuditState& st = state();
   std::lock_guard<std::mutex> lock(st.mutex);
-  if (st.configured) {
-    st.record_keys[id] = std::move(copy);
-  } else {
-    st.pending_record_keys[id] = std::move(copy);
+  try {
+    auto& keys = st.configured ? st.record_keys : st.pending_record_keys;
+    const auto it = keys.find(id);
+    if (it == keys.end()) {
+      keys.emplace(id, copy);
+    } else {
+      it->second = copy;
+    }
+  } catch (...) {
+    return NRQ_AUDIT_ERR_STORAGE;
   }
   return kNoError;
 }
@@ -1707,14 +1734,34 @@ int32_t nrq_audit_rotate_key(const uint8_t* new_key, size_t key_len) {
   if (new_key == nullptr || key_len < kKeyMinBytes || key_len > kKeyMaxBytes) {
     return NRQ_AUDIT_ERR_INVALID;
   }
-  const std::string id = record_key_id(new_key, key_len);
+  std::vector<uint8_t> copy;
+  std::string id;
+  try {
+    copy.assign(new_key, new_key + key_len);
+    id = record_key_id(copy.data(), copy.size());
+  } catch (...) {
+    secure_zero_bytes(copy);
+    return NRQ_AUDIT_ERR_STORAGE;
+  }
+  SecretVectorWipe wipe{copy};
   if (id.empty()) return NRQ_AUDIT_ERR_KEY;
   AuditState& st = state();
   std::lock_guard<std::mutex> lock(st.mutex);
   if (!st.configured) return NRQ_AUDIT_ERR_NOT_CONFIGURED;
-  st.active_record_key.assign(new_key, new_key + key_len);
-  st.active_record_key_id = id;
-  st.record_keys[id] = st.active_record_key;
+  try {
+    const auto it = st.record_keys.find(id);
+    if (it == st.record_keys.end()) {
+      st.record_keys.emplace(id, copy);
+    } else {
+      it->second = copy;
+    }
+  } catch (...) {
+    return NRQ_AUDIT_ERR_STORAGE;
+  }
+  // Install the new active key and wipe the retired local copy. Historical
+  // keys stay in record_keys so existing records remain verifiable.
+  st.active_record_key.swap(copy);
+  st.active_record_key_id = std::move(id);
   return kNoError;
 }
 
@@ -1723,15 +1770,29 @@ int32_t nrq_audit_register_anchor_key(const uint8_t* key, size_t key_len) {
   if (key == nullptr || key_len < kKeyMinBytes || key_len > kKeyMaxBytes) {
     return NRQ_AUDIT_ERR_INVALID;
   }
-  const std::string id = anchor_key_id(key, key_len);
+  std::vector<uint8_t> copy;
+  std::string id;
+  try {
+    copy.assign(key, key + key_len);
+    id = anchor_key_id(copy.data(), copy.size());
+  } catch (...) {
+    secure_zero_bytes(copy);
+    return NRQ_AUDIT_ERR_STORAGE;
+  }
+  SecretVectorWipe wipe{copy};
   if (id.empty()) return NRQ_AUDIT_ERR_KEY;
-  std::vector<uint8_t> copy(key, key + key_len);
   AuditState& st = state();
   std::lock_guard<std::mutex> lock(st.mutex);
-  if (st.configured) {
-    st.anchor_keys[id] = std::move(copy);
-  } else {
-    st.pending_anchor_keys[id] = std::move(copy);
+  try {
+    auto& keys = st.configured ? st.anchor_keys : st.pending_anchor_keys;
+    const auto it = keys.find(id);
+    if (it == keys.end()) {
+      keys.emplace(id, copy);
+    } else {
+      it->second = copy;
+    }
+  } catch (...) {
+    return NRQ_AUDIT_ERR_STORAGE;
   }
   return kNoError;
 }
@@ -1741,15 +1802,33 @@ int32_t nrq_audit_rotate_anchor_key(const uint8_t* new_key, size_t key_len) {
   if (new_key == nullptr || key_len < kKeyMinBytes || key_len > kKeyMaxBytes) {
     return NRQ_AUDIT_ERR_INVALID;
   }
-  const std::string id = anchor_key_id(new_key, key_len);
+  std::vector<uint8_t> copy;
+  std::string id;
+  try {
+    copy.assign(new_key, new_key + key_len);
+    id = anchor_key_id(copy.data(), copy.size());
+  } catch (...) {
+    secure_zero_bytes(copy);
+    return NRQ_AUDIT_ERR_STORAGE;
+  }
+  SecretVectorWipe wipe{copy};
   if (id.empty()) return NRQ_AUDIT_ERR_KEY;
   AuditState& st = state();
   std::lock_guard<std::mutex> lock(st.mutex);
   if (!st.configured) return NRQ_AUDIT_ERR_NOT_CONFIGURED;
   if (st.anchor_path.empty()) return NRQ_AUDIT_ERR_CONFIG;
-  st.active_anchor_key.assign(new_key, new_key + key_len);
-  st.active_anchor_key_id = id;
-  st.anchor_keys[id] = st.active_anchor_key;
+  try {
+    const auto it = st.anchor_keys.find(id);
+    if (it == st.anchor_keys.end()) {
+      st.anchor_keys.emplace(id, copy);
+    } else {
+      it->second = copy;
+    }
+  } catch (...) {
+    return NRQ_AUDIT_ERR_STORAGE;
+  }
+  st.active_anchor_key.swap(copy);
+  st.active_anchor_key_id = std::move(id);
   return kNoError;
 }
 
