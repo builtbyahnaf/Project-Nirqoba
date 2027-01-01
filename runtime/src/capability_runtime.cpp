@@ -35,6 +35,7 @@
 #include "nirqoba/runtime/net.h"
 #include "nirqoba/runtime/nve.h"
 #include "nirqoba/runtime/process.h"
+#include "nirqoba/runtime/platform_security.h"
 
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
@@ -86,6 +87,7 @@ constexpr OperationSpec kOperations[] = {
     {"tls.connect", "net.connect", OperationKind::Plain},
     {"process.run", "process.exec", OperationKind::Plain},
     {"process.run.isolated", "process.exec", OperationKind::Plain},
+    {"process.run.secure", "process.exec", OperationKind::Plain},
     {"ipc.listen", "ipc.listen", OperationKind::Plain},
     {"ipc.connect", "ipc.connect", OperationKind::Plain},
     {"audit.configure", "audit.admin", OperationKind::AuditConfigure},
