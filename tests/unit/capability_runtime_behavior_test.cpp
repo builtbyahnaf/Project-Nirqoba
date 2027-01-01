@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <thread>
 #include <vector>
@@ -223,6 +224,15 @@ TEST(CapabilityRuntimeTest, InvalidBindInputsFailClosed) {
 
   ASSERT_EQ(nrq_cap_bind("env.var", "PATH", -1, nullptr),
             -NRQ_CAP_ERR_INVALID);
+
+  // A lease that cannot be represented on the monotonic clock fails closed
+  // instead of overflowing into an already-expired deadline.
+  ASSERT_EQ(nrq_cap_bind("env.var", "PATH",
+                         std::numeric_limits<int64_t>::max(), &handle),
+            int32_t{0});
+  ASSERT_TRUE(handle != nullptr);
+  ASSERT_EQ(nrq_cap_status(handle), -NRQ_CAP_ERR_INVALID);
+  release_if_handle(handle);
 }
 
 TEST(CapabilityRuntimeTest, FilesystemMediationRoundTripAndScope) {
@@ -927,6 +937,13 @@ TEST(CapabilityRuntimeTest, AttenuationNarrowsButNeverEscalates) {
             -NRQ_CAP_ERR_INVALID);
   ASSERT_EQ(extended, nullptr);
 
+  // An unrepresentable child lease is rejected rather than wrapped.
+  void* overflow = nullptr;
+  ASSERT_EQ(nrq_cap_attenuate(parent, "env.var", name.c_str(),
+                              std::numeric_limits<int64_t>::max(), &overflow),
+            -NRQ_CAP_ERR_INVALID);
+  ASSERT_EQ(overflow, nullptr);
+
   // Different operation or resource cannot be derived from this authority.
   void* wrong = nullptr;
   ASSERT_EQ(nrq_cap_attenuate(parent, "env.set", name.c_str(), 50, &wrong),
@@ -1260,6 +1277,11 @@ TEST(CapabilityRuntimeTest, AuditConfigureRejectsInvalidKeysAndRecordsFailure) {
   ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), short_key, nullptr,
                                     nullptr, 0, 0, NRQ_AUDIT_SYNC_DURABLE, 0),
             int32_t{NRQ_AUDIT_ERR_INVALID});
+  const std::string oversized_key(130, 'a');
+  ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(),
+                                    oversized_key.c_str(), nullptr, nullptr, 0,
+                                    0, NRQ_AUDIT_SYNC_DURABLE, 0),
+            int32_t{NRQ_AUDIT_ERR_INVALID});
   ASSERT_EQ(nrq_cap_audit_configure(configure, log.c_str(), valid_key.c_str(),
                                     anchor.c_str(), "bogus-anchor", 0, 0,
                                     NRQ_AUDIT_SYNC_DURABLE, 0),
@@ -1286,6 +1308,7 @@ TEST(CapabilityRuntimeTest, AuditConfigureRejectsInvalidKeysAndRecordsFailure) {
   ASSERT_TRUE(contents.find("audit_anchor_key_invalid") != std::string::npos);
   ASSERT_TRUE(contents.find(malformed) == std::string::npos);
   ASSERT_TRUE(contents.find(short_key) == std::string::npos);
+  ASSERT_TRUE(contents.find(oversized_key) == std::string::npos);
   ASSERT_TRUE(contents.find("bogus-anchor") == std::string::npos);
   ASSERT_TRUE(contents.find(valid_key) == std::string::npos);
   ASSERT_TRUE(contents.find(valid_anchor_key) == std::string::npos);

@@ -191,6 +191,18 @@ std::chrono::steady_clock::time_point now() {
   return std::chrono::steady_clock::now();
 }
 
+bool lease_deadline(int64_t ttl_ms,
+                    std::chrono::steady_clock::time_point& deadline) {
+  if (ttl_ms <= 0) return false;
+  const auto current = now();
+  const auto remaining =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          std::chrono::steady_clock::time_point::max() - current);
+  if (ttl_ms > remaining.count()) return false;
+  deadline = current + std::chrono::milliseconds(ttl_ms);
+  return true;
+}
+
 std::shared_ptr<Grant> lookup(void* handle) {
   if (handle == nullptr) return nullptr;
   Registry& reg = registry();
@@ -342,6 +354,20 @@ bool runtime_supported() {
 }
 
 #ifdef _WIN32
+struct HandleGuard {
+  HANDLE value = INVALID_HANDLE_VALUE;
+  explicit HandleGuard(HANDLE handle) : value(handle) {}
+  HandleGuard(const HandleGuard&) = delete;
+  HandleGuard& operator=(const HandleGuard&) = delete;
+  ~HandleGuard() { close(); }
+  void close() {
+    if (value != INVALID_HANDLE_VALUE) {
+      CloseHandle(value);
+      value = INVALID_HANDLE_VALUE;
+    }
+  }
+};
+
 bool capture_file_identity(const std::string& path, bool allow_absent,
                            FileIdentity& identity) {
   identity = FileIdentity{};
@@ -402,22 +428,36 @@ void wipe_key_buffer(std::vector<uint8_t>& bytes) {
   bytes.clear();
 }
 
-bool decode_hex_key(const char* text, std::vector<uint8_t>& out) {
+struct SecretVectorWipe {
+  std::vector<uint8_t>& bytes;
+  ~SecretVectorWipe() { wipe_key_buffer(bytes); }
+};
+
+enum class KeyDecode { Ok, Invalid, AllocationFailed };
+
+KeyDecode decode_hex_key(const char* text, std::vector<uint8_t>& out) {
   wipe_key_buffer(out);
-  if (text == nullptr) return false;
+  if (text == nullptr) return KeyDecode::Invalid;
   const std::size_t length = std::strlen(text);
-  if (length < 32 || length > 128 || length % 2 != 0) return false;
-  out.reserve(length / 2);
-  for (std::size_t i = 0; i < length; i += 2) {
-    const int high = hex_nibble(text[i]);
-    const int low = hex_nibble(text[i + 1]);
-    if (high < 0 || low < 0) {
-      wipe_key_buffer(out);
-      return false;
-    }
-    out.push_back(static_cast<uint8_t>((high << 4) | low));
+  if (length < 32 || length > 128 || length % 2 != 0) {
+    return KeyDecode::Invalid;
   }
-  return true;
+  try {
+    out.reserve(length / 2);
+    for (std::size_t i = 0; i < length; i += 2) {
+      const int high = hex_nibble(text[i]);
+      const int low = hex_nibble(text[i + 1]);
+      if (high < 0 || low < 0) {
+        wipe_key_buffer(out);
+        return KeyDecode::Invalid;
+      }
+      out.push_back(static_cast<uint8_t>((high << 4) | low));
+    }
+  } catch (const std::bad_alloc&) {
+    wipe_key_buffer(out);
+    return KeyDecode::AllocationFailed;
+  }
+  return KeyDecode::Ok;
 }
 
 int32_t create_handle(std::shared_ptr<Grant> grant, void** out_handle) {
@@ -446,7 +486,7 @@ int32_t nrq_cap_bind(const char* operation, const char* resource,
                      int64_t ttl_ms, void** out_handle) {
   if (out_handle == nullptr) return kInvalid;
   *out_handle = nullptr;
-
+  try {
   std::shared_ptr<Grant> grant;
   try {
     grant = std::make_shared<Grant>();
@@ -503,8 +543,13 @@ int32_t nrq_cap_bind(const char* operation, const char* resource,
         grant->has_expiry = true;
         grant->expires_at = now();
       } else if (ttl_ms > 0) {
-        grant->has_expiry = true;
-        grant->expires_at = now() + std::chrono::milliseconds(ttl_ms);
+        if (lease_deadline(ttl_ms, grant->expires_at)) {
+          grant->has_expiry = true;
+        } else {
+          grant->state = GrantState::Invalid;
+          outcome = "denied";
+          reason = "lease_overflow_rejected";
+        }
       }
     }
   }
@@ -513,6 +558,11 @@ int32_t nrq_cap_bind(const char* operation, const char* resource,
       resource != nullptr ? resource : "", authority_label(grant), ttl_ms);
   if (audit_blocks_operation(emit_status)) return kAuditFailure;
   return create_handle(std::move(grant), out_handle);
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
+  }
 }
 
 int64_t nrq_cap_handle_to_token(void* handle) {
@@ -524,15 +574,20 @@ void* nrq_cap_handle_from_token(int64_t token) {
 }
 
 int32_t nrq_cap_status(void* handle) {
-  std::shared_ptr<Grant> grant = lookup(handle);
-  if (!grant) return kInvalid;
-  std::shared_ptr<AuthorityRoot> root = grant->root;
-  if (!root) return kInvalid;
-  std::lock_guard<std::mutex> lock(root->mutex);
-  return status_locked(*grant);
+  try {
+    std::shared_ptr<Grant> grant = lookup(handle);
+    if (!grant) return kInvalid;
+    std::shared_ptr<AuthorityRoot> root = grant->root;
+    if (!root) return kInvalid;
+    std::lock_guard<std::mutex> lock(root->mutex);
+    return status_locked(*grant);
+  } catch (...) {
+    return kConfig;
+  }
 }
 
 int32_t nrq_cap_revoke(void* handle) {
+  try {
   std::shared_ptr<Grant> grant = lookup(handle);
   if (!grant) {
     (void)emit_capability_event("capability.revoke", "denied",
@@ -565,9 +620,15 @@ int32_t nrq_cap_revoke(void* handle) {
       authority_label(grant));
   if (audit_blocks_operation(emit_status)) return kAuditFailure;
   return kOk;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
+  }
 }
 
 int32_t nrq_cap_release(void* handle) {
+  try {
   std::shared_ptr<Grant> grant = lookup(handle);
   if (!grant) {
     (void)emit_capability_event("capability.release", "denied",
@@ -593,6 +654,11 @@ int32_t nrq_cap_release(void* handle) {
       authority_label(grant));
   if (audit_blocks_operation(emit_status)) return kAuditFailure;
   return kOk;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
+  }
 }
 
 int32_t nrq_cap_attenuate(void* parent_handle, const char* operation,
@@ -600,6 +666,7 @@ int32_t nrq_cap_attenuate(void* parent_handle, const char* operation,
                           void** out_child) {
   if (out_child == nullptr) return kInvalid;
   *out_child = nullptr;
+  try {
   std::shared_ptr<Grant> parent = lookup(parent_handle);
   if (!parent) {
     (void)emit_capability_event("capability.attenuate", "denied",
@@ -644,11 +711,15 @@ int32_t nrq_cap_attenuate(void* parent_handle, const char* operation,
         child_has_expiry = true;
         child_expiry = current;
       } else {
-        child_has_expiry = true;
-        child_expiry = current + std::chrono::milliseconds(ttl_ms);
-        if (parent->has_expiry && child_expiry > parent->expires_at) {
-          rejection = kInvalid;  // cannot extend the parent's lease
-          reason = "lease_extension_rejected";
+        if (!lease_deadline(ttl_ms, child_expiry)) {
+          rejection = kInvalid;
+          reason = "lease_overflow_rejected";
+        } else {
+          child_has_expiry = true;
+          if (parent->has_expiry && child_expiry > parent->expires_at) {
+            rejection = kInvalid;  // cannot extend the parent's lease
+            reason = "lease_extension_rejected";
+          }
         }
       }
       if (rejection == kOk) {
@@ -675,12 +746,18 @@ int32_t nrq_cap_attenuate(void* parent_handle, const char* operation,
       child->resource.c_str(), authority_label(child), ttl_ms);
   if (audit_blocks_operation(emit_status)) return kAuditFailure;
   return create_handle(std::move(child), out_child);
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
+  }
 }
 
 int32_t nrq_cap_fs_read_text(void* handle, const char* path, void** out_str) {
   if (out_str == nullptr) return kInvalid;
   *out_str = nullptr;
   if (path == nullptr) return kInvalid;
+  try {
   Lease lease;
   const int32_t status =
       begin_operation(handle, "fs.read_text", path, lease);
@@ -689,7 +766,7 @@ int32_t nrq_cap_fs_read_text(void* handle, const char* path, void** out_str) {
   if (lease.grant->kind != OperationKind::FsReadText) return kWrongOperation;
   const std::wstring wide = nirq::win32::utf8_path_to_wide(path);
   if (wide.empty()) return kInvalid;
-  HANDLE file = CreateFileW(
+  const HANDLE file = CreateFileW(
       wide.c_str(), GENERIC_READ,
       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
       OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -700,11 +777,10 @@ int32_t nrq_cap_fs_read_text(void* handle, const char* path, void** out_str) {
     }
     return static_cast<int32_t>(error);
   }
+  HandleGuard guard(file);
   BY_HANDLE_FILE_INFORMATION info{};
   if (!GetFileInformationByHandle(file, &info)) {
-    const DWORD error = GetLastError();
-    CloseHandle(file);
-    return static_cast<int32_t>(error);
+    return static_cast<int32_t>(GetLastError());
   }
   FileIdentity actual;
   actual.exists = true;
@@ -712,7 +788,6 @@ int32_t nrq_cap_fs_read_text(void* handle, const char* path, void** out_str) {
   actual.index_high = info.nFileIndexHigh;
   actual.index_low = info.nFileIndexLow;
   if (!same_file_identity(lease.grant->file_identity, actual)) {
-    CloseHandle(file);
     return kResourceChanged;
   }
   std::vector<char> data;
@@ -720,14 +795,12 @@ int32_t nrq_cap_fs_read_text(void* handle, const char* path, void** out_str) {
   for (;;) {
     DWORD read = 0;
     if (!ReadFile(file, chunk, sizeof(chunk), &read, nullptr)) {
-      const DWORD error = GetLastError();
-      CloseHandle(file);
-      return static_cast<int32_t>(error);
+      return static_cast<int32_t>(GetLastError());
     }
     if (read == 0) break;
     data.insert(data.end(), chunk, chunk + read);
   }
-  CloseHandle(file);
+  guard.close();
   char* buffer = static_cast<char*>(std::malloc(data.size() + 1));
   if (buffer == nullptr) return ERROR_NOT_ENOUGH_MEMORY;
   if (!data.empty()) std::memcpy(buffer, data.data(), data.size());
@@ -737,11 +810,17 @@ int32_t nrq_cap_fs_read_text(void* handle, const char* path, void** out_str) {
 #else
   return kUnsupported;
 #endif
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
+  }
 }
 
 int32_t nrq_cap_fs_write_text(void* handle, const char* path,
                               const char* text) {
   if (path == nullptr || text == nullptr) return kInvalid;
+  try {
   Lease lease;
   const int32_t status =
       begin_operation(handle, "fs.write_text", path, lease);
@@ -821,6 +900,11 @@ int32_t nrq_cap_fs_write_text(void* handle, const char* path,
 #else
   return kUnsupported;
 #endif
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
+  }
 }
 
 // The environment backend is shared by Windows and Linux and returns
@@ -831,58 +915,82 @@ int32_t nrq_cap_env_read(void* handle, const char* name, void** out_value) {
   if (out_value == nullptr) return kInvalid;
   *out_value = nullptr;
   if (name == nullptr) return kInvalid;
-  Lease lease;
-  const int32_t status = begin_operation(handle, "env.var", name, lease);
-  if (status != kOk) return status;
-  const int32_t result = nrq_env_read(name, out_value);
-  if (result != 0) {
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "backend_error", "env.var", name,
-                                authority_label(lease.grant), result);
+  try {
+    Lease lease;
+    const int32_t status = begin_operation(handle, "env.var", name, lease);
+    if (status != kOk) return status;
+    const int32_t result = nrq_env_read(name, out_value);
+    if (result != 0) {
+      (void)emit_capability_event("capability.operation_failed", "failure",
+                                  "backend_error", "env.var", name,
+                                  authority_label(lease.grant), result);
+    }
+    return result;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
   }
-  return result;
 }
 
 int32_t nrq_cap_env_exists(void* handle, const char* name) {
   if (name == nullptr) return kInvalid;
-  Lease lease;
-  const int32_t status = begin_operation(handle, "env.exists", name, lease);
-  if (status != kOk) return status;
-  const int32_t result = nrq_env_has(name);
-  if (result < 0) {
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "backend_error", "env.exists", name,
-                                authority_label(lease.grant), result);
+  try {
+    Lease lease;
+    const int32_t status = begin_operation(handle, "env.exists", name, lease);
+    if (status != kOk) return status;
+    const int32_t result = nrq_env_has(name);
+    if (result < 0) {
+      (void)emit_capability_event("capability.operation_failed", "failure",
+                                  "backend_error", "env.exists", name,
+                                  authority_label(lease.grant), result);
+    }
+    return result;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
   }
-  return result;
 }
 
 int32_t nrq_cap_env_set(void* handle, const char* name, const char* value) {
   if (name == nullptr || value == nullptr) return kInvalid;
-  Lease lease;
-  const int32_t status = begin_operation(handle, "env.set", name, lease);
-  if (status != kOk) return status;
-  const int32_t result = nrq_env_set(name, value);
-  if (result != 0) {
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "backend_error", "env.set", name,
-                                authority_label(lease.grant), result);
+  try {
+    Lease lease;
+    const int32_t status = begin_operation(handle, "env.set", name, lease);
+    if (status != kOk) return status;
+    const int32_t result = nrq_env_set(name, value);
+    if (result != 0) {
+      (void)emit_capability_event("capability.operation_failed", "failure",
+                                  "backend_error", "env.set", name,
+                                  authority_label(lease.grant), result);
+    }
+    return result;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
   }
-  return result;
 }
 
 int32_t nrq_cap_env_remove(void* handle, const char* name) {
   if (name == nullptr) return kInvalid;
-  Lease lease;
-  const int32_t status = begin_operation(handle, "env.remove", name, lease);
-  if (status != kOk) return status;
-  const int32_t result = nrq_env_remove(name);
-  if (result != 0) {
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "backend_error", "env.remove", name,
-                                authority_label(lease.grant), result);
+  try {
+    Lease lease;
+    const int32_t status = begin_operation(handle, "env.remove", name, lease);
+    if (status != kOk) return status;
+    const int32_t result = nrq_env_remove(name);
+    if (result != 0) {
+      (void)emit_capability_event("capability.operation_failed", "failure",
+                                  "backend_error", "env.remove", name,
+                                  authority_label(lease.grant), result);
+    }
+    return result;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
   }
-  return result;
 }
 
 // Network authority is keyed by the exact "host:port" destination string
@@ -895,20 +1003,26 @@ int32_t nrq_cap_net_tcp_connect(void* handle, const char* host, uint16_t port,
   *out_handle = nullptr;
   if (out_detail != nullptr) *out_detail = 0;
   if (host == nullptr) return kInvalid;
-  Lease lease;
-  const std::string destination = network_resource(host, port);
-  const int32_t status = begin_operation(
-      handle, "net.tcp_connect", std::string_view(destination), lease);
-  if (status != kOk) return status;
-  const int32_t result =
-      nrq_net_tcp_connect(host, port, timeout_ms, out_handle, out_detail);
-  if (result != 0) {
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "backend_error", "net.tcp_connect",
-                                destination.c_str(),
-                                authority_label(lease.grant), result);
+  try {
+    Lease lease;
+    const std::string destination = network_resource(host, port);
+    const int32_t status = begin_operation(
+        handle, "net.tcp_connect", std::string_view(destination), lease);
+    if (status != kOk) return status;
+    const int32_t result =
+        nrq_net_tcp_connect(host, port, timeout_ms, out_handle, out_detail);
+    if (result != 0) {
+      (void)emit_capability_event("capability.operation_failed", "failure",
+                                  "backend_error", "net.tcp_connect",
+                                  destination.c_str(),
+                                  authority_label(lease.grant), result);
+    }
+    return result;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
   }
-  return result;
 }
 
 // Verified TLS client connection is gated by the same net.connect authority
@@ -923,21 +1037,27 @@ int32_t nrq_cap_tls_connect(void* handle, const char* host, uint16_t port,
   *out_handle = nullptr;
   if (out_detail != nullptr) *out_detail = 0;
   if (host == nullptr || host[0] == '\0') return kInvalid;
-  Lease lease;
-  const std::string destination = network_resource(host, port);
-  const int32_t status = begin_operation(
-      handle, "tls.connect", std::string_view(destination), lease);
-  if (status != kOk) return status;
-  const int32_t result = nrq_tls_connect(
-      host, port, timeout_ms, verify_mode, ca_pem, ca_len, out_handle,
-      out_detail);
-  if (result != 0) {
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "backend_error", "tls.connect",
-                                destination.c_str(),
-                                authority_label(lease.grant), result);
+  try {
+    Lease lease;
+    const std::string destination = network_resource(host, port);
+    const int32_t status = begin_operation(
+        handle, "tls.connect", std::string_view(destination), lease);
+    if (status != kOk) return status;
+    const int32_t result = nrq_tls_connect(
+        host, port, timeout_ms, verify_mode, ca_pem, ca_len, out_handle,
+        out_detail);
+    if (result != 0) {
+      (void)emit_capability_event("capability.operation_failed", "failure",
+                                  "backend_error", "tls.connect",
+                                  destination.c_str(),
+                                  authority_label(lease.grant), result);
+    }
+    return result;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
   }
-  return result;
 }
 
 // Process execution authority is keyed by the exact program string bound at
@@ -951,6 +1071,7 @@ int32_t nrq_cap_process_run(void* handle, const char* program,
   if (out_stdout != nullptr) *out_stdout = nullptr;
   if (out_stderr != nullptr) *out_stderr = nullptr;
   if (program == nullptr) return kInvalid;
+  try {
   Lease lease;
   const int32_t status = begin_operation(handle, "process.run", program, lease);
   if (status != kOk) return status;
@@ -1004,6 +1125,11 @@ int32_t nrq_cap_process_run(void* handle, const char* program,
     nrq_process_free_bytes(stderr_buffer);
   }
   return kOk;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
+  }
 }
 
 
@@ -1029,6 +1155,7 @@ int32_t nrq_cap_process_run_isolated(void* handle, const char* program,
   if (out_stdout != nullptr) *out_stdout = nullptr;
   if (out_stderr != nullptr) *out_stderr = nullptr;
   if (program == nullptr || policy == nullptr) return kInvalid;
+  try {
   Lease lease;
   const int32_t status =
       begin_operation(handle, "process.run.isolated", program, lease);
@@ -1108,6 +1235,11 @@ int32_t nrq_cap_process_run_isolated(void* handle, const char* program,
     nrq_process_free_bytes(stderr_buffer);
   }
   return kOk;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
+  }
 }
 
 int32_t nrq_cap_process_run_secure(void* handle, const char* program,
@@ -1119,6 +1251,7 @@ int32_t nrq_cap_process_run_secure(void* handle, const char* program,
   if (out_stdout != nullptr) *out_stdout = nullptr;
   if (out_stderr != nullptr) *out_stderr = nullptr;
   if (program == nullptr || platform_policy == nullptr) return kInvalid;
+  try {
   Lease lease;
   const int32_t status =
       begin_operation(handle, "process.run.secure", program, lease);
@@ -1203,6 +1336,11 @@ int32_t nrq_cap_process_run_secure(void* handle, const char* program,
     nrq_process_free_bytes(stderr_buffer);
   }
   return kOk;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
+  }
 }
 
 int32_t nrq_cap_audit_configure(void* handle, const char* log_path,
@@ -1215,47 +1353,63 @@ int32_t nrq_cap_audit_configure(void* handle, const char* log_path,
       record_key_hex == nullptr) {
     return kInvalid;
   }
-  Lease lease;
-  const int32_t status = begin_operation(handle, "audit.configure", log_path,
-                                         lease);
-  if (status != kOk) return status;
-  if (lease.grant->kind != OperationKind::AuditConfigure) {
-    return kWrongOperation;
+  try {
+    Lease lease;
+    const int32_t status = begin_operation(handle, "audit.configure", log_path,
+                                           lease);
+    if (status != kOk) return status;
+    if (lease.grant->kind != OperationKind::AuditConfigure) {
+      return kWrongOperation;
+    }
+    std::vector<uint8_t> record_key;
+    std::vector<uint8_t> anchor_key;
+    SecretVectorWipe record_wipe{record_key};
+    SecretVectorWipe anchor_wipe{anchor_key};
+    const KeyDecode record_decode = decode_hex_key(record_key_hex, record_key);
+    if (record_decode != KeyDecode::Ok) {
+      const int32_t failure =
+          record_decode == KeyDecode::Invalid ? NRQ_AUDIT_ERR_INVALID : kConfig;
+      (void)emit_capability_event(
+          "capability.operation_failed", "failure",
+          record_decode == KeyDecode::Invalid ? "audit_key_invalid"
+                                              : "audit_key_allocation_failed",
+          "audit.configure", log_path, authority_label(lease.grant), failure);
+      return failure;
+    }
+    const bool has_anchor = anchor_path != nullptr && anchor_path[0] != '\0';
+    if (has_anchor) {
+      const KeyDecode anchor_decode = decode_hex_key(anchor_key_hex, anchor_key);
+      if (anchor_decode != KeyDecode::Ok) {
+        const int32_t failure = anchor_decode == KeyDecode::Invalid
+                                    ? NRQ_AUDIT_ERR_INVALID
+                                    : kConfig;
+        (void)emit_capability_event(
+            "capability.operation_failed", "failure",
+            anchor_decode == KeyDecode::Invalid
+                ? "audit_anchor_key_invalid"
+                : "audit_anchor_key_allocation_failed",
+            "audit.configure", log_path, authority_label(lease.grant),
+            failure);
+        return failure;
+      }
+    }
+    const int32_t configured = nrq_audit_configure(
+        log_path, record_key.data(), record_key.size(),
+        has_anchor ? anchor_key.data() : nullptr,
+        has_anchor ? anchor_key.size() : 0, has_anchor ? anchor_path : nullptr,
+        max_records, max_archives, sync_mode, required_mode);
+    if (configured != 0) {
+      (void)emit_capability_event("capability.operation_failed", "failure",
+                                  "audit_configure_failed", "audit.configure",
+                                  log_path, authority_label(lease.grant),
+                                  configured);
+    }
+    return configured;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
   }
-  std::vector<uint8_t> record_key;
-  std::vector<uint8_t> anchor_key;
-  if (!decode_hex_key(record_key_hex, record_key)) {
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "audit_key_invalid", "audit.configure",
-                                log_path, authority_label(lease.grant),
-                                NRQ_AUDIT_ERR_INVALID);
-    return NRQ_AUDIT_ERR_INVALID;
-  }
-  const bool has_anchor = anchor_path != nullptr && anchor_path[0] != '\0';
-  if (has_anchor && !decode_hex_key(anchor_key_hex, anchor_key)) {
-    wipe_key_buffer(record_key);
-    wipe_key_buffer(anchor_key);
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "audit_anchor_key_invalid",
-                                "audit.configure", log_path,
-                                authority_label(lease.grant),
-                                NRQ_AUDIT_ERR_INVALID);
-    return NRQ_AUDIT_ERR_INVALID;
-  }
-  const int32_t configured = nrq_audit_configure(
-      log_path, record_key.data(), record_key.size(),
-      has_anchor ? anchor_key.data() : nullptr,
-      has_anchor ? anchor_key.size() : 0, has_anchor ? anchor_path : nullptr,
-      max_records, max_archives, sync_mode, required_mode);
-  wipe_key_buffer(record_key);
-  wipe_key_buffer(anchor_key);
-  if (configured != 0) {
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "audit_configure_failed", "audit.configure",
-                                log_path, authority_label(lease.grant),
-                                configured);
-  }
-  return configured;
 }
 
 int32_t nrq_cap_audit_read(void* handle, const char* log_path,
@@ -1266,38 +1420,50 @@ int32_t nrq_cap_audit_read(void* handle, const char* log_path,
   }
   *out_text = nullptr;
   *out_len = 0;
-  Lease lease;
-  const int32_t status =
-      begin_operation(handle, "audit.read", log_path, lease);
-  if (status != kOk) return status;
-  if (lease.grant->kind != OperationKind::AuditRead) return kWrongOperation;
-  char* text = nullptr;
-  size_t length = 0;
-  const int32_t read_status =
-      nirq::audit::read_log_file(log_path, &text, &length);
-  if (read_status != 0) {
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "audit_read_failed", "audit.read", log_path,
-                                authority_label(lease.grant), read_status);
-    return read_status;
+  try {
+    Lease lease;
+    const int32_t status =
+        begin_operation(handle, "audit.read", log_path, lease);
+    if (status != kOk) return status;
+    if (lease.grant->kind != OperationKind::AuditRead) return kWrongOperation;
+    char* text = nullptr;
+    size_t length = 0;
+    const int32_t read_status =
+        nirq::audit::read_log_file(log_path, &text, &length);
+    if (read_status != 0) {
+      (void)emit_capability_event("capability.operation_failed", "failure",
+                                  "audit_read_failed", "audit.read", log_path,
+                                  authority_label(lease.grant), read_status);
+      return read_status;
+    }
+    *out_text = text;
+    *out_len = length;
+    return kOk;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
   }
-  *out_text = text;
-  *out_len = length;
-  return kOk;
 }
 
 int32_t nrq_cap_audit_status(void* handle, uint32_t* flags, uint64_t* records,
                              uint64_t* dropped_mandatory,
                              uint64_t* dropped_optional, int32_t* last_error,
                              uint64_t* anchor_seq, uint32_t* rotation_count) {
-  Lease lease;
-  const int32_t status =
-      begin_operation(handle, "audit.status", "status", lease);
-  if (status != kOk) return status;
-  if (lease.grant->kind != OperationKind::AuditStatus) return kWrongOperation;
-  return nrq_audit_status_scalars(flags, records, dropped_mandatory,
-                                  dropped_optional, last_error, anchor_seq,
-                                  rotation_count);
+  try {
+    Lease lease;
+    const int32_t status =
+        begin_operation(handle, "audit.status", "status", lease);
+    if (status != kOk) return status;
+    if (lease.grant->kind != OperationKind::AuditStatus) return kWrongOperation;
+    return nrq_audit_status_scalars(flags, records, dropped_mandatory,
+                                    dropped_optional, last_error, anchor_seq,
+                                    rotation_count);
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
+  }
 }
 
 int32_t nrq_cap_ipc_server_create(void* handle, const char* endpoint_name,
@@ -1308,19 +1474,25 @@ int32_t nrq_cap_ipc_server_create(void* handle, const char* endpoint_name,
   if (out_server == nullptr) return kInvalid;
   *out_server = nullptr;
   if (endpoint_name == nullptr) return kInvalid;
-  Lease lease;
-  const int32_t status =
-      begin_operation(handle, "ipc.listen", endpoint_name, lease);
-  if (status != kOk) return status;
-  int32_t rc = nrq_ipc_server_create(endpoint_name, trust, max_sessions,
-                                     session_timeout_ms, max_payload_bytes,
-                                     out_server);
-  if (rc != 0) {
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "backend_error", "ipc.listen", endpoint_name,
-                                authority_label(lease.grant), rc);
+  try {
+    Lease lease;
+    const int32_t status =
+        begin_operation(handle, "ipc.listen", endpoint_name, lease);
+    if (status != kOk) return status;
+    int32_t rc = nrq_ipc_server_create(endpoint_name, trust, max_sessions,
+                                       session_timeout_ms, max_payload_bytes,
+                                       out_server);
+    if (rc != 0) {
+      (void)emit_capability_event("capability.operation_failed", "failure",
+                                  "backend_error", "ipc.listen", endpoint_name,
+                                  authority_label(lease.grant), rc);
+    }
+    return rc;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
   }
-  return rc;
 }
 
 int32_t nrq_cap_ipc_connect(void* handle, const char* endpoint_name,
@@ -1329,18 +1501,24 @@ int32_t nrq_cap_ipc_connect(void* handle, const char* endpoint_name,
   if (out_session == nullptr) return kInvalid;
   *out_session = nullptr;
   if (endpoint_name == nullptr) return kInvalid;
-  Lease lease;
-  const int32_t status =
-      begin_operation(handle, "ipc.connect", endpoint_name, lease);
-  if (status != kOk) return status;
-  int32_t rc =
-      nrq_ipc_connect(endpoint_name, trust, timeout_ms, out_session);
-  if (rc != 0) {
-    (void)emit_capability_event("capability.operation_failed", "failure",
-                                "backend_error", "ipc.connect", endpoint_name,
-                                authority_label(lease.grant), rc);
+  try {
+    Lease lease;
+    const int32_t status =
+        begin_operation(handle, "ipc.connect", endpoint_name, lease);
+    if (status != kOk) return status;
+    int32_t rc =
+        nrq_ipc_connect(endpoint_name, trust, timeout_ms, out_session);
+    if (rc != 0) {
+      (void)emit_capability_event("capability.operation_failed", "failure",
+                                  "backend_error", "ipc.connect", endpoint_name,
+                                  authority_label(lease.grant), rc);
+    }
+    return rc;
+  } catch (const std::bad_alloc&) {
+    return kConfig;
+  } catch (...) {
+    return kConfig;
   }
-  return rc;
 }
 
 }  // extern "C"
