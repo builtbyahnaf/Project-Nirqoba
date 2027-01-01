@@ -197,3 +197,38 @@ TEST(NveMlirObligations, RejectsMalformedAndEmptyAttributes) {
   ASSERT_TRUE(difference.find("is empty") != std::string::npos);
 }
 
+TEST(NveMlirObligations, RejectsMixedAndDuplicateAttributes) {
+  mlir::DialectRegistry registry;
+  register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  DiagnosticEngine diagnostics;
+  std::vector<FunctionVerification> expected;
+  auto module = lower_to_mlir(kOneFunction, context, diagnostics, expected);
+  ASSERT_TRUE(static_cast<bool>(module));
+  ASSERT_EQ(expected.size(), 1u);
+  mlir::Operation* main_op = find_function_op(*module, "main");
+  mlir::Operation* unused_op = find_function_op(*module, "unused");
+  ASSERT_TRUE(main_op != nullptr);
+  ASSERT_TRUE(unused_op != nullptr);
+  std::string difference;
+
+  // Mixed: one attribute carries obligations from two functions.
+  FunctionVerification other = expected[0];
+  other.function_symbol = "different";
+  other.function_name = "different";
+  other.obligations[0].function_symbol = "different";
+  other.obligations[0].function_name = "different";
+  set_obligation_attribute(main_op,
+                           encode_manifest({expected[0], other}));
+  ASSERT_FALSE(compare_mlir_nve_obligations(*module, expected, difference));
+  ASSERT_TRUE(difference.find("mixes obligations from different functions") !=
+              std::string::npos);
+
+  // Duplicate: two operations carry the same function's attribute.
+  set_obligation_attribute(main_op, encode_manifest({expected[0]}));
+  set_obligation_attribute(unused_op, encode_manifest({expected[0]}));
+  ASSERT_FALSE(compare_mlir_nve_obligations(*module, expected, difference));
+  ASSERT_TRUE(difference.find("duplicate per-function MLIR NVE obligation") !=
+              std::string::npos);
+}
