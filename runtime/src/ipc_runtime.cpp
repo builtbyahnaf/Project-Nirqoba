@@ -571,7 +571,8 @@ int32_t perform_handshake(void* conn, bool is_server, const TrustPolicy& trust,
   if (budget == 0)
     return hs_fail(trust, endpoint, label, "handshake_timeout",
                    -NRQ_IPC_ERR_TIMEOUT);
-  Clock::time_point deadline = Clock::now() + std::chrono::milliseconds(budget);
+  Clock::time_point deadline = transport::deadline_after_ms(
+      static_cast<int64_t>(budget));
 
   HandshakeData hs;
   hs.endpoint = endpoint;
@@ -808,7 +809,8 @@ Session* create_session(void* conn, bool is_server,
   s->label = label;
   s->timeout_ms = hr.timeout_ms;
   s->max_payload = hr.max_payload;
-  s->expires_at = Clock::now() + std::chrono::milliseconds(hr.timeout_ms);
+  s->expires_at = transport::deadline_after_ms(
+      static_cast<int64_t>(hr.timeout_ms));
   std::memcpy(s->session_id, hr.session_id, NRQ_IPC_SESSION_ID_BYTES);
   s->c2s_key = hr.c2s_key;
   s->s2c_key = hr.s2c_key;
@@ -864,8 +866,7 @@ int32_t read_verified_frame_locked(Session* s, int64_t timeout_ms, Frame& out) {
     int32_t te = terminal_error(s);
     return te != 0 ? te : -NRQ_IPC_ERR_CLOSED;
   }
-  Clock::time_point deadline =
-      Clock::now() + std::chrono::milliseconds(eff);
+  Clock::time_point deadline = transport::deadline_after_ms(eff);
   uint8_t header_bytes[kHeaderBytes];
   size_t got = 0;
   int64_t wait_ms = eff == 0 ? 0 : remaining_deadline_ms(deadline);
@@ -1433,12 +1434,10 @@ int32_t delegated_request(Session* s, FrameType type,
   if (te != 0) return te;
   std::lock_guard<std::mutex> recv_lock(s->recv_mutex);
   const bool finite = timeout_ms >= 0;
-  Clock::time_point deadline = Clock::now();
-  if (timeout_ms > 0)
-    deadline += std::chrono::milliseconds(timeout_ms);
   int64_t eff = 0;
   int32_t rc = bounded_timeout(s, timeout_ms, eff);
   if (rc != 0) return rc;
+  Clock::time_point deadline = transport::deadline_after_ms(eff);
   {
     std::lock_guard<std::mutex> send_lock(s->send_mutex);
     if (s->terminated) return terminal_error(s);
@@ -1789,9 +1788,8 @@ int32_t nrq_ipc_connect(const char* endpoint_name, const void* trust,
   if (policy == nullptr) return -NRQ_IPC_ERR_INVALID;
   uint64_t label = next_label();
   std::string session_auth = session_label(label);
-  Clock::time_point connect_deadline = Clock::now();
-  if (timeout_ms > 0)
-    connect_deadline += std::chrono::milliseconds(timeout_ms);
+  Clock::time_point connect_deadline =
+      transport::deadline_after_ms(timeout_ms);
   void* conn = nullptr;
   int32_t rc = transport::connect_endpoint(endpoint, timeout_ms, &conn);
   if (rc != 0) {
@@ -1891,9 +1889,7 @@ int32_t nrq_ipc_session_receive(void* session_handle, uint8_t** out_data,
   if (te != 0) return te;
   std::lock_guard<std::mutex> lock(s->recv_mutex);
   const bool finite = timeout_ms >= 0;
-  Clock::time_point deadline = Clock::now();
-  if (timeout_ms > 0)
-    deadline += std::chrono::milliseconds(timeout_ms);
+  Clock::time_point deadline = transport::deadline_after_ms(timeout_ms);
   bool first_attempt = true;
   for (;;) {
     if (s->terminated) return terminal_error(s);
@@ -1985,9 +1981,7 @@ int32_t nrq_ipc_session_rotate_keys(void* session_handle, int64_t timeout_ms) {
                          eff, true);
   if (rc != 0) return rc;
   const bool finite = timeout_ms >= 0;
-  Clock::time_point deadline = Clock::now();
-  if (timeout_ms > 0)
-    deadline += std::chrono::milliseconds(timeout_ms);
+  Clock::time_point deadline = transport::deadline_after_ms(timeout_ms);
   int64_t wait_ms = -1;
   if (finite) {
     if (timeout_ms == 0) {

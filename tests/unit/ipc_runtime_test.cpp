@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -2064,6 +2065,64 @@ TEST(ipc_runtime, zero_trust_key_zero_rekey_nonce_and_transport_lifetime) {
     transport::free_connection(server_conn);
     transport::free_listener(listener);
   }
+}
+
+TEST(ipc_runtime, huge_timeouts_saturate_and_do_not_abort_sessions) {
+  const std::string endpoint = unique_endpoint("hugetimeout");
+  Pair pair;
+  login_pair(endpoint, pair);
+
+  // receive() with an unrepresentably large timeout must wait for a delayed
+  // message instead of wrapping into an immediate timeout.
+  int32_t recv_rc = 999;
+  std::string received;
+  std::thread receiver([&] {
+    uint8_t* data = nullptr;
+    size_t len = 0;
+    recv_rc = nrq_ipc_session_receive(pair.client_session, &data, &len,
+                                      std::numeric_limits<int64_t>::max());
+    if (recv_rc == 0 && data != nullptr) {
+      received.assign(reinterpret_cast<const char*>(data), len);
+    }
+    nrq_ipc_free(data);
+  });
+  std::this_thread::sleep_for(std::chrono::milliseconds(120));
+  ASSERT_EQ(nrq_ipc_session_send(
+                pair.server_session,
+                reinterpret_cast<const uint8_t*>("delayed-message"), 15,
+                5000),
+            0);
+  receiver.join();
+  ASSERT_EQ(recv_rc, 0);
+  ASSERT_EQ(received, std::string("delayed-message"));
+
+  // The same bound applies to delegated reads: a huge timeout keeps the
+  // session alive and accepts the server response.
+  const std::string path = temp_file_path("huge");
+  write_text_file(path, "delegated-huge-timeout");
+  void* cap = nullptr;
+  ASSERT_EQ(nrq_cap_bind("fs.read_text", path.c_str(), -1, &cap), 0);
+  uint64_t delegation_id = 0;
+  ASSERT_EQ(nrq_ipc_session_delegate(pair.server_session, cap,
+                                     "fs.read_text", path.c_str(), 5000,
+                                     &delegation_id),
+            0);
+  uint8_t* out = nullptr;
+  size_t out_len = 0;
+  int rc = run_delegation_client_op(pair.server_session, pair.client_session,
+                                    [&] {
+                                      return nrq_ipc_session_delegated_read(
+                                          pair.client_session, delegation_id,
+                                          path.c_str(), &out, &out_len,
+                                          std::numeric_limits<int64_t>::max());
+                                    });
+  ASSERT_EQ(rc, 0);
+  ASSERT_EQ(std::string(reinterpret_cast<const char*>(out), out_len),
+            std::string("delegated-huge-timeout"));
+  nrq_ipc_free(out);
+  ASSERT_EQ(nrq_cap_release(cap), 0);
+  close_pair(pair);
+  DeleteFileA(path.c_str());
 }
 
 TEST(ipc_runtime, zz_audit_events_present_and_secrets_redacted) {

@@ -4,6 +4,7 @@
 // platform handles and map failures to negative NRQ_IPC_ERR_* values.
 #pragma once
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -11,6 +12,21 @@
 #include "nirqoba/runtime/ipc.h"
 
 namespace nirq::ipc::transport {
+
+// White-box clock helper for timeout handling. Positive millisecond timeouts
+// are added to a monotonic clock; values beyond the representable clock range
+// saturate at time_point::max() instead of overflowing into the past.
+inline std::chrono::steady_clock::time_point deadline_after_ms(
+    int64_t timeout_ms) {
+  using Clock = std::chrono::steady_clock;
+  const Clock::time_point current = Clock::now();
+  if (timeout_ms <= 0) return current;
+  const auto remaining =
+      std::chrono::duration_cast<std::chrono::milliseconds>(
+          Clock::time_point::max() - current);
+  if (timeout_ms > remaining.count()) return Clock::time_point::max();
+  return current + std::chrono::milliseconds(timeout_ms);
+}
 
 struct PeerIdentity {
   uint64_t pid = 0;

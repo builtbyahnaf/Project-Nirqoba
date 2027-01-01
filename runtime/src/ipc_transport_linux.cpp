@@ -230,8 +230,7 @@ int32_t accept_connection(void* listener_handle, int64_t timeout_ms,
     fd = listener->fd;
   }
   const bool infinite = timeout_ms < 0;
-  Clock::time_point deadline = Clock::now();
-  if (timeout_ms > 0) deadline += std::chrono::milliseconds(timeout_ms);
+  Clock::time_point deadline = deadline_after_ms(timeout_ms);
   for (;;) {
     int64_t remain = infinite ? -1 : remaining_ms(deadline);
     int32_t rc = wait_fd(fd, POLLIN, remain);
@@ -288,8 +287,7 @@ int32_t connect_endpoint(const std::string& endpoint_name, int64_t timeout_ms,
     }
     int64_t wait_ms = timeout_ms;
     if (wait_ms > 0) {
-      Clock::time_point deadline =
-          Clock::now() + std::chrono::milliseconds(timeout_ms);
+      Clock::time_point deadline = deadline_after_ms(timeout_ms);
       wait_ms = remaining_ms(deadline);
     }
     int32_t wr = wait_fd(fd, POLLOUT, wait_ms);
@@ -333,8 +331,7 @@ int32_t read_exact(void* conn_handle, uint8_t* buffer, size_t length,
     return -NRQ_IPC_ERR_INVALID;
   if (length == 0) return 0;
   const bool infinite = timeout_ms < 0;
-  Clock::time_point deadline = Clock::now();
-  if (timeout_ms > 0) deadline += std::chrono::milliseconds(timeout_ms);
+  Clock::time_point deadline = deadline_after_ms(timeout_ms);
   size_t total = 0;
   while (total < length) {
     int64_t remain = infinite ? -1 : remaining_ms(deadline);
@@ -359,8 +356,7 @@ int32_t write_all(void* conn_handle, const uint8_t* buffer, size_t length,
     return -NRQ_IPC_ERR_INVALID;
   if (length == 0) return 0;
   const bool infinite = timeout_ms < 0;
-  Clock::time_point deadline = Clock::now();
-  if (timeout_ms > 0) deadline += std::chrono::milliseconds(timeout_ms);
+  Clock::time_point deadline = deadline_after_ms(timeout_ms);
   size_t total = 0;
   while (total < length) {
     int64_t remain = infinite ? -1 : remaining_ms(deadline);

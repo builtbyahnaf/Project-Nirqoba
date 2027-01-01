@@ -376,8 +376,7 @@ int32_t connect_endpoint(const std::string& endpoint_name, int64_t timeout_ms,
   *out_conn = nullptr;
   std::wstring path = L"\\\\.\\pipe\\" + win32::utf8_to_wide(endpoint_name.c_str());
   const bool infinite = timeout_ms < 0;
-  Clock::time_point deadline = Clock::now();
-  if (timeout_ms > 0) deadline += std::chrono::milliseconds(timeout_ms);
+  Clock::time_point deadline = deadline_after_ms(timeout_ms);
   for (;;) {
     HANDLE pipe = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0,
                               nullptr, OPEN_EXISTING,
@@ -441,8 +440,7 @@ int32_t read_exact(void* conn_handle, uint8_t* buffer, size_t length,
     return -NRQ_IPC_ERR_INVALID;
   if (length == 0) return 0;
   const bool infinite = timeout_ms < 0;
-  Clock::time_point deadline = Clock::now();
-  if (timeout_ms > 0) deadline += std::chrono::milliseconds(timeout_ms);
+  Clock::time_point deadline = deadline_after_ms(timeout_ms);
   size_t total = 0;
   while (total < length) {
     int64_t remain = infinite ? -1 : remaining_ms(deadline);
@@ -470,8 +468,7 @@ int32_t write_all(void* conn_handle, const uint8_t* buffer, size_t length,
   ConnectionOp op(conn);
   if (!op.ok()) return op.status;
   const bool infinite = timeout_ms < 0;
-  Clock::time_point deadline = Clock::now();
-  if (timeout_ms > 0) deadline += std::chrono::milliseconds(timeout_ms);
+  Clock::time_point deadline = deadline_after_ms(timeout_ms);
   size_t total = 0;
   while (total < length) {
     int64_t remain = infinite ? -1 : remaining_ms(deadline);

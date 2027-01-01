@@ -3,7 +3,9 @@
 #include "test_harness.h"
 
 #include <array>
+#include <chrono>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -43,6 +45,21 @@ HandshakeData sample_handshake() {
 }
 
 }  // namespace
+
+TEST(ipc_protocol, deadline_after_ms_saturates_instead_of_wrapping) {
+  const auto before = std::chrono::steady_clock::now();
+  const auto huge = transport::deadline_after_ms(
+      std::numeric_limits<int64_t>::max());
+  ASSERT_TRUE(huge > before);
+  const auto small = transport::deadline_after_ms(50);
+  ASSERT_TRUE(small >= before);
+  ASSERT_TRUE(small <= std::chrono::steady_clock::now() +
+                           std::chrono::milliseconds(1000));
+  const auto zero = transport::deadline_after_ms(0);
+  ASSERT_TRUE(zero >= before);
+  const auto negative = transport::deadline_after_ms(-1);
+  ASSERT_TRUE(negative >= before);
+}
 
 TEST(ipc_protocol, header_roundtrip_and_canonical_byte_order) {
   FrameHeader h;
