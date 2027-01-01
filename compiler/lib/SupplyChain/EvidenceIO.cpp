@@ -82,7 +82,9 @@ bool load_hmac_key_document(const std::filesystem::path& path,
   error.clear();
   std::string bytes;
   if (!read_bounded_file(path, kMaxHmacKeyBytes, bytes, error)) {
-    // Deliberately do not include any bytes that may have been read.
+    // A failed read may still have filled the buffer with key bytes; wipe it
+    // and never include any of it in the error text.
+    wipe_secret_string(bytes);
     if (error.empty()) {
       error = "HMAC key file '" + path.string() + "' could not be read";
     }
