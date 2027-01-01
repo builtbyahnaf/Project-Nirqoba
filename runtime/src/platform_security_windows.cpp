@@ -237,7 +237,88 @@ bool valid_identity(const NrqPlatformIdentity* id) {
          id->pid != 0 && id->process_creation_time != 0 &&
          id->user_id[0] != '\0' && id->image_hash[0] != '\0';
 }
+
+struct TokenHandle {
+  HANDLE handle = nullptr;
+  uint32_t features = 0;
+};
+
+std::mutex& token_registry_mutex() {
+  static std::mutex* mutex = new std::mutex();
+  return *mutex;
+}
+
+std::unordered_map<void*, std::shared_ptr<TokenHandle>>& token_registry() {
+  static auto* map = new std::unordered_map<void*, std::shared_ptr<TokenHandle>>();
+  return *map;
+}
+
+std::shared_ptr<TokenHandle> lookup_token(void* handle) {
+  std::lock_guard<std::mutex> lock(token_registry_mutex());
+  auto it = token_registry().find(handle);
+  return it == token_registry().end() ? nullptr : it->second;
+}
+
+int32_t register_token(HANDLE native, uint32_t features, void** out) {
+  if (native == nullptr || out == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
+  auto entry = std::make_shared<TokenHandle>();
+  entry->handle = native;
+  entry->features = features;
+  void* key = entry.get();
+  std::lock_guard<std::mutex> lock(token_registry_mutex());
+  token_registry().emplace(key, entry);
+  *out = key;
+  return 0;
+}
+
+// Builds a restricted primary token from an open token handle. The caller's
+// user SID is supplied as the restricting SID so access checks are evaluated
+// against both the normal and restricted SID lists; DISABLE_MAX_PRIVILEGE removes
+// privileges that are not enabled by default and LUA_TOKEN marks the token as
+// a least-privilege token.
+bool create_restricted_native(HANDLE source, HANDLE* out) {
+  *out = nullptr;
+  DWORD needed = 0;
+  GetTokenInformation(source, TokenUser, nullptr, 0, &needed);
+  if (needed == 0) return false;
+  std::vector<uint8_t> buffer(needed);
+  if (!GetTokenInformation(source, TokenUser, buffer.data(), needed,
+                           &needed)) {
+    return false;
+  }
+  const auto* user = reinterpret_cast<const TOKEN_USER*>(buffer.data());
+  SID_AND_ATTRIBUTES restricting[1]{};
+  restricting[0].Sid = user->User.Sid;
+  restricting[0].Attributes = 0;
+  HANDLE restricted = nullptr;
+  const DWORD flags = DISABLE_MAX_PRIVILEGE | LUA_TOKEN;
+  if (!CreateRestrictedToken(source, flags, 0, nullptr, 0, nullptr, 1,
+                             restricting, &restricted)) {
+    return false;
+  }
+  *out = restricted;
+  return true;
+}
+
+bool set_low_integrity(HANDLE token) {
+  PSID low_sid = nullptr;
+  SID_IDENTIFIER_AUTHORITY authority = SECURITY_MANDATORY_LABEL_AUTHORITY;
+  if (!AllocateAndInitializeSid(&authority, 1, SECURITY_MANDATORY_LOW_RID, 0,
+                                0, 0, 0, 0, 0, 0, &low_sid)) {
+    return false;
+  }
+  TOKEN_MANDATORY_LABEL label{};
+  label.Label.Attributes = SE_GROUP_INTEGRITY;
+  label.Label.Sid = low_sid;
+  const BOOL set = SetTokenInformation(
+      token, TokenIntegrityLevel, &label,
+      sizeof(label) + static_cast<DWORD>(GetLengthSid(low_sid)));
+  FreeSid(low_sid);
+  return set != 0;
+}
+
 }  // namespace
+
 namespace nirq::platform_security {
 uint32_t platform_supported_features() {
   return NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN |
@@ -257,9 +338,65 @@ bool identity_from_native_handle(void* native_process, uint64_t pid,
   return fill_identity(static_cast<HANDLE>(native_process), static_cast<DWORD>(pid),
                        out_identity);
 }
+
+int32_t create_launch_token(uint32_t features, void** out_native_handle,
+                            uint32_t* out_applied, bool* out_restricted) {
+  if (out_native_handle == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
+  *out_native_handle = nullptr;
+  if (out_applied != nullptr) *out_applied = 0;
+  if (out_restricted != nullptr) *out_restricted = false;
+  const uint32_t allowed =
+      NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN | NRQ_PLATFORM_FEATURE_LOW_INTEGRITY;
+  if ((features & ~allowed) != 0) return -NRQ_PLATFORM_ERR_POLICY;
+  if (features == 0) return 0;
+
+  HANDLE source = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(),
+                        TOKEN_QUERY | TOKEN_DUPLICATE |
+                            TOKEN_ASSIGN_PRIMARY | TOKEN_ADJUST_DEFAULT |
+                            TOKEN_ADJUST_PRIVILEGES | TOKEN_ADJUST_GROUPS,
+                        &source)) {
+    return -NRQ_PLATFORM_ERR_DENIED;
+  }
+  HANDLE launch = nullptr;
+  uint32_t applied = 0;
+  bool restricted = false;
+  if ((features & NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN) != 0) {
+    if (!create_restricted_native(source, &launch)) {
+      CloseHandle(source);
+      return -NRQ_PLATFORM_ERR_DENIED;
+    }
+    applied |= NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN;
+    restricted = true;
+  } else {
+    if (!DuplicateTokenEx(source, TOKEN_QUERY | TOKEN_DUPLICATE |
+                                      TOKEN_ASSIGN_PRIMARY |
+                                      TOKEN_ADJUST_DEFAULT |
+                                      TOKEN_ADJUST_PRIVILEGES |
+                                      TOKEN_ADJUST_GROUPS,
+                          nullptr, SecurityImpersonation, TokenPrimary,
+                          &launch)) {
+      CloseHandle(source);
+      return -NRQ_PLATFORM_ERR_DENIED;
+    }
+  }
+  CloseHandle(source);
+  if ((features & NRQ_PLATFORM_FEATURE_LOW_INTEGRITY) != 0) {
+    if (!set_low_integrity(launch)) {
+      CloseHandle(launch);
+      return -NRQ_PLATFORM_ERR_DENIED;
+    }
+    applied |= NRQ_PLATFORM_FEATURE_LOW_INTEGRITY;
+  }
+  *out_native_handle = launch;
+  if (out_applied != nullptr) *out_applied = applied;
+  if (out_restricted != nullptr) *out_restricted = restricted;
+  return 0;
+}
 }  // namespace nirq::platform_security
 
 extern "C" {
+
 int32_t nrq_platform_security_available(void) { return 1; }
 
 int32_t nrq_platform_security_platform(void) { return NRQ_PLATFORM_WINDOWS; }
@@ -306,6 +443,7 @@ const char* nrq_platform_feature_name(uint32_t bit) {
     default: return "unknown";
   }
 }
+
 int32_t nrq_platform_identity_self(NrqPlatformIdentity* out_identity) {
   if (out_identity == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
   if (!fill_identity(GetCurrentProcess(), GetCurrentProcessId(),
@@ -404,4 +542,226 @@ int32_t nrq_platform_identity_equal(const NrqPlatformIdentity* a,
   }
   return identity_fields_equal(*a, *b) ? 1 : 0;
 }
+
+int32_t nrq_platform_token_current(void** out_token) {
+  if (out_token == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
+  *out_token = nullptr;
+  HANDLE token = nullptr;
+  if (!OpenProcessToken(GetCurrentProcess(),
+                        TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ADJUST_PRIVILEGES |
+                            TOKEN_ADJUST_DEFAULT,
+                        &token)) {
+    return win_error(GetLastError());
+  }
+  const int32_t rc = register_token(token, 0, out_token);
+  if (rc != 0) {
+    CloseHandle(token);
+    return rc;
+  }
+  const int32_t emit = nirq::platform_security::emit_event(
+      "runtime.platform_token_created", "success", "opened",
+      "platform.token", "platform-token", "platform", 0);
+  if (nirq::platform_security::audit_blocks(emit)) {
+    nrq_platform_token_free(*out_token);
+    *out_token = nullptr;
+    return -NRQ_PLATFORM_ERR_AUDIT;
+  }
+  return 0;
+}
+
+int32_t nrq_platform_token_duplicate(void* handle, uint32_t desired_access,
+                                     void** out_token) {
+  if (out_token == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
+  *out_token = nullptr;
+  auto source = lookup_token(handle);
+  if (!source) return -NRQ_PLATFORM_ERR_DENIED;
+  const DWORD access =
+      desired_access == 0
+          ? (TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY |
+             TOKEN_ADJUST_PRIVILEGES | TOKEN_ADJUST_DEFAULT | TOKEN_ADJUST_GROUPS)
+          : static_cast<DWORD>(desired_access);
+  HANDLE duplicate = nullptr;
+  if (!DuplicateTokenEx(source->handle, access, nullptr, SecurityImpersonation,
+                        TokenPrimary, &duplicate)) {
+    return -NRQ_PLATFORM_ERR_DENIED;
+  }
+  uint32_t flags = 0;
+  if (IsTokenRestricted(duplicate)) flags |= NRQ_PLATFORM_TOKEN_RESTRICTED;
+  const int32_t rc = register_token(duplicate, flags, out_token);
+  if (rc != 0) {
+    CloseHandle(duplicate);
+    return rc;
+  }
+  const int32_t emit = nirq::platform_security::emit_event(
+      "runtime.platform_token_created", "success", "duplicated",
+      "platform.token", "platform-token", "platform", 0);
+  if (nirq::platform_security::audit_blocks(emit)) {
+    nrq_platform_token_free(*out_token);
+    *out_token = nullptr;
+    return -NRQ_PLATFORM_ERR_AUDIT;
+  }
+  return 0;
+}
+
+int32_t nrq_platform_token_restrict(void* handle, uint32_t features,
+                                    void** out_restricted) {
+  if (out_restricted == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
+  *out_restricted = nullptr;
+  if ((features &
+       ~(NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN |
+         NRQ_PLATFORM_FEATURE_LOW_INTEGRITY)) != 0) {
+    return -NRQ_PLATFORM_ERR_INVALID;
+  }
+  auto source = lookup_token(handle);
+  if (!source) return -NRQ_PLATFORM_ERR_DENIED;
+  HANDLE restricted = nullptr;
+  if (!create_restricted_native(source->handle, &restricted)) {
+    const DWORD error = GetLastError();
+    (void)nirq::platform_security::emit_event(
+        "runtime.platform_policy_denied", "denied", "token_restriction_failed",
+        "platform.token", "platform-token", "platform");
+    return win_error(error);
+  }
+  uint32_t applied = NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN;
+  if ((features & NRQ_PLATFORM_FEATURE_LOW_INTEGRITY) != 0) {
+    if (!set_low_integrity(restricted)) {
+      const DWORD error = GetLastError();
+      CloseHandle(restricted);
+      return win_error(error);
+    }
+    applied |= NRQ_PLATFORM_FEATURE_LOW_INTEGRITY;
+  }
+  const int32_t rc = register_token(restricted, applied, out_restricted);
+  if (rc != 0) CloseHandle(restricted);
+  if (rc == 0) {
+    const int32_t emit = nirq::platform_security::emit_event(
+        "runtime.platform_token_restricted", "success", "restricted",
+        "platform.token", "platform-token", "platform",
+        static_cast<int64_t>(applied));
+    if (nirq::platform_security::audit_blocks(emit)) {
+      nrq_platform_token_free(*out_restricted);
+      *out_restricted = nullptr;
+      return -NRQ_PLATFORM_ERR_AUDIT;
+    }
+  }
+  return rc;
+}
+
+int32_t nrq_platform_token_query(void* handle, uint32_t* out_flags,
+                                 uint32_t* out_integrity,
+                                 uint32_t* out_privilege_count,
+                                 uint32_t* out_group_count) {
+  auto token = lookup_token(handle);
+  if (!token) return -NRQ_PLATFORM_ERR_DENIED;
+  uint32_t flags = 0;
+  if (IsTokenRestricted(token->handle)) flags |= NRQ_PLATFORM_TOKEN_RESTRICTED;
+  TOKEN_ELEVATION elevation{};
+  DWORD elevation_len = sizeof(elevation);
+  if (GetTokenInformation(token->handle, TokenElevation, &elevation,
+                          sizeof(elevation), &elevation_len) &&
+      elevation.TokenIsElevated != 0) {
+    flags |= NRQ_PLATFORM_TOKEN_ELEVATED;
+  }
+  const uint32_t integrity = token_integrity(token->handle);
+  if (integrity == NRQ_PLATFORM_INTEGRITY_LOW ||
+      integrity == NRQ_PLATFORM_INTEGRITY_UNTRUSTED) {
+    flags |= NRQ_PLATFORM_TOKEN_LOW_INTEGRITY;
+  }
+  DWORD privilege_count = 0;
+  DWORD needed = 0;
+  GetTokenInformation(token->handle, TokenPrivileges, nullptr, 0, &needed);
+  if (needed > 0) {
+    std::vector<uint8_t> buffer(needed);
+    if (GetTokenInformation(token->handle, TokenPrivileges, buffer.data(),
+                            needed, &needed)) {
+      privilege_count =
+          reinterpret_cast<const TOKEN_PRIVILEGES*>(buffer.data())->PrivilegeCount;
+    }
+  }
+  DWORD group_count = 0;
+  needed = 0;
+  GetTokenInformation(token->handle, TokenGroups, nullptr, 0, &needed);
+  if (needed > 0) {
+    std::vector<uint8_t> buffer(needed);
+    if (GetTokenInformation(token->handle, TokenGroups, buffer.data(), needed,
+                            &needed)) {
+      group_count = reinterpret_cast<const TOKEN_GROUPS*>(buffer.data())->GroupCount;
+    }
+  }
+  if (out_flags != nullptr) *out_flags = flags;
+  if (out_integrity != nullptr) *out_integrity = integrity;
+  if (out_privilege_count != nullptr) {
+    *out_privilege_count = privilege_count;
+  }
+  if (out_group_count != nullptr) *out_group_count = group_count;
+  return 0;
+}
+
+int32_t nrq_platform_token_remove_privilege(void* handle, const char* name,
+                                            int32_t* out_changed) {
+  if (out_changed != nullptr) *out_changed = 0;
+  if (name == nullptr || *name == '\0') return -NRQ_PLATFORM_ERR_INVALID;
+  auto token = lookup_token(handle);
+  if (!token) return -NRQ_PLATFORM_ERR_DENIED;
+  const std::wstring wide_name = utf8_to_wide(name);
+  if (wide_name.empty()) return -NRQ_PLATFORM_ERR_INVALID;
+  LUID luid{};
+  if (!LookupPrivilegeValueW(nullptr, wide_name.c_str(), &luid)) {
+    return -NRQ_PLATFORM_ERR_INVALID;
+  }
+  // Check current privileges first so an absent privilege is reported as
+  // unchanged rather than as an adjustment failure.
+  DWORD needed = 0;
+  GetTokenInformation(token->handle, TokenPrivileges, nullptr, 0, &needed);
+  bool present = false;
+  if (needed > 0) {
+    std::vector<uint8_t> buffer(needed);
+    if (GetTokenInformation(token->handle, TokenPrivileges, buffer.data(),
+                            needed, &needed)) {
+      const auto* privileges =
+          reinterpret_cast<const TOKEN_PRIVILEGES*>(buffer.data());
+      for (DWORD i = 0; i < privileges->PrivilegeCount; ++i) {
+        if (privileges->Privileges[i].Luid.LowPart == luid.LowPart &&
+            privileges->Privileges[i].Luid.HighPart == luid.HighPart) {
+          present = true;
+          break;
+        }
+      }
+    }
+  }
+  if (!present) return 0;
+  TOKEN_PRIVILEGES change{};
+  change.PrivilegeCount = 1;
+  change.Privileges[0].Luid = luid;
+  change.Privileges[0].Attributes = SE_PRIVILEGE_REMOVED;
+  if (!AdjustTokenPrivileges(token->handle, FALSE, &change, 0, nullptr,
+                             nullptr)) {
+    return win_error(GetLastError());
+  }
+  const DWORD error = GetLastError();
+  if (error == ERROR_NOT_ALL_ASSIGNED) return 0;
+  if (out_changed != nullptr) *out_changed = 1;
+  (void)nirq::platform_security::emit_event(
+      "runtime.platform_privilege_removed", "success", "privilege_removed",
+      "platform.token", "platform-token", "platform", 0);
+  return 0;
+}
+
+int32_t nrq_platform_token_free(void* handle) {
+  if (handle == nullptr) return 0;
+  std::shared_ptr<TokenHandle> token;
+  {
+    std::lock_guard<std::mutex> lock(token_registry_mutex());
+    auto it = token_registry().find(handle);
+    if (it == token_registry().end()) return 0;  // Idempotent free.
+    token = it->second;
+    token_registry().erase(it);
+  }
+  if (token && token->handle != nullptr) {
+    CloseHandle(token->handle);
+    token->handle = nullptr;
+  }
+  return 0;
+}
+
 }  // extern "C"
