@@ -2194,3 +2194,84 @@ scheduler-side task deadline/cancellation integration in `runtime/src/scheduler.
   S9 does not add update/deployment, authorization redesign, application-state
   recovery, distributed orchestration or S7/S8 replacements.
 
+
+
+## S10: Platform security and privilege boundaries (`1.283-beta`)
+
+S10 adds an explicit, fail-closed platform-security layer behind
+`runtime/include/nirqoba/runtime/platform_security.h`, implemented with
+Windows-native calls in `runtime/src/platform_security_{common,windows,file_windows}.cpp`
+and integrated into `runtime/src/process_windows.cpp`. It complements S2/S5/S7/S8/S9
+rather than replacing them.
+
+- **Platform and guarantees:** `nrq_platform_security_available()` is `1` on
+  Windows x64 (qualified) and `0` elsewhere; guarantees report the OS-enforced
+  mechanisms actually used (process identity, token duplication, restricted
+  token, low integrity, explicit image path, handle inheritance, environment
+  filtering, file identity, reparse rejection, secure temp files and restricted
+  privileges). The non-Windows backend
+  (`runtime/src/platform_security_unsupported.cpp`) is compiled into the Linux
+  build list and returns `-NRQ_PLATFORM_ERR_UNSUPPORTED` for every operation
+  with zero guarantees and platform name `linux-unsupported`; Linux is not
+  compiled or tested for S10 and is unqualified.
+- **Policy and fail-closed features:** opaque `NrqPlatformPolicy` with
+  `enabled` and `required` masks for restricted token, low integrity, sensitive
+  environment stripping, environment clearing, absolute image requirement and
+  strict handle list. Effective features are `requested & supported`; unknown
+  bits fail with `-POLICY` and required-but-unavailable features fail closed
+  with `-UNSUPPORTED` before any child is created.
+- **Durable process identity:** PID + creation time + executable path hash +
+  image volume/file index/size/content hash + user SID + integrity/elevation
+  classification. `nrq_platform_identity_from_process` resolves runtime-owned
+  handles through a live registry and rejects exited/unknown/freed handles;
+  `nrq_platform_identity_revalidate` rejects PID reuse, image replacement and
+  termination without caching decisions.
+- **Tokens and privileges:** duplicated owned tokens, restricted-token creation
+  with `DISABLE_MAX_PRIVILEGE | LUA_TOKEN` and current-user restricting SID,
+  optional low mandatory integrity, query flags/counts, named privilege removal,
+  idempotent free that never closes the process's original token.
+- **Secure process creation:** `nrq_platform_process_spawn` applies the policy
+  over the existing command/stdio/pipe machinery with absolute image
+  resolution, reparse/non-regular rejection, environment filtering/clearing,
+  explicit handle-list inheritance, optional restricted/low-integrity token and
+  applied-feature reporting; failures leave no child.
+  `nrq_platform_process_spawn_isolated` combines validated S7 and S10 policies
+  in one launch. Ordinary `nrq_process_*` launches are unchanged.
+- **Environment and filesystem boundaries:**
+  `nrq_platform_environment_name_is_sensitive`/`is_loader` classify names
+  without revealing values; `nrq_platform_file_open_secure` rejects traversal,
+  device paths, reparse components, directories and non-regular files, opens
+  with `FILE_FLAG_OPEN_REPARSE_POINT` and read-only sharing, and returns
+  handle-based identity; `nrq_platform_file_open_verified` enforces expected
+  identity; temporary files use `CREATE_NEW` and delete-pending
+  (`FileDispositionInfo`) so the path cannot be reopened while any handle is
+  open and the file is removed when the last handle closes or the process exits;
+  `nrq_platform_path_validate` is advisory lexical validation.
+- **S2 integration:** operation `process.run.secure` (capability
+  `process.exec`) with `nrq_cap_process_run_secure`; mandatory platform policy,
+  optional S7 isolation policy, exact-program binding, live lease polling and
+  runtime-owned tree termination on revoke/release/expiry. The compiler runtime
+  operation catalog recognizes `process.run.isolated` and
+  `process.run.secure`.
+- **Audit integration:** `runtime/src/audit_schema.cpp` adds 16
+  `runtime.platform_*` names. Fourteen are emitted through the trusted S5 path
+  with fixed labels/counts/hashed resources and no secrets, SIDs, token contents
+  or environment values; `runtime.platform_cleanup` and
+  `runtime.platform_corruption_detected` are reserved catalog-only names
+  verified not emitted. Required-mode delivery failure blocks token creation,
+  secure launch, file open and identity capture with `-AUDIT`.
+- **Validation (Windows x64 `RelWithDebInfo`):** `PlatformSecurityTest`
+  16/16 (including identity mutation/PID-reuse/exited/freed-handle,
+  restricted/low-integrity launch, environment clearing/stripping, combined
+  S7+S10 launch, file identity/verified open/reparse rejection, temp-file
+  delete-pending and audit/required-audit tests), `CapabilityRuntimeTest`
+  31/31 (including two `ProcessRunSecure` tests), `AuditSchemaTest` 8/8,
+  `AuditComponentsTest` 11/11, `IsolationTest` 19/19, full unit suite
+  1730/1730 and auxiliary CTest targets 6/6. See
+  `reports/nve-1.283-beta.md` for exact results, limits and non-claims.
+- **Limits and non-claims:** Windows x64 `RelWithDebInfo` only is qualified;
+  non-Windows returns unsupported and Linux is not compiled/tested. S10 is not
+  a complete sandbox, filesystem jail, network policy or protection against
+  administrators, `LocalSystem`, a compromised host/runtime or same-user
+  process-memory access. No new S10 benchmark was added. See
+  `docs/runtime/platform-security.md` and `reports/nve-1.283-beta.md`.
