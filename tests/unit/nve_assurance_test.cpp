@@ -335,3 +335,22 @@ TEST(NveAssurance, ValidatesAllRecordsAndReportsEveryViolation) {
                         VerificationInvariantViolation::Field::SourceText));
 }
 
+TEST(NveAssurance, ManifestRoundTripRemainsLosslessForUnusualRecords) {
+  FunctionVerification record = make_record();
+  record.obligations[0].contract_id.clear();
+  record.obligations[0].contract_scope.clear();
+  const std::string manifest = encode_manifest({record});
+  std::vector<Obligation> decoded;
+  ASSERT_TRUE(decode_manifest(manifest, decoded));
+  ASSERT_EQ(decoded.size(), 1u);
+  ASSERT_TRUE(decoded[0].contract_id.empty());
+  ASSERT_TRUE(decoded[0].contract_scope.empty());
+
+  // The codec preserves the record; explicit validation is what rejects it.
+  std::vector<VerificationInvariantViolation> violations;
+  ASSERT_FALSE(validate_verification_records({record}, violations));
+  ASSERT_EQ(violations.size(), 2u);
+}
+
+// --------------------------------------------------------- engine wiring
+
