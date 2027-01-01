@@ -489,3 +489,37 @@ TEST(AuditComponentsTest, ResilienceAdmissionEmitsStateAndRejectionEvents) {
   ASSERT_EQ(nrq_admission_release(admission), int32_t{0});
   ASSERT_EQ(nrq_admission_destroy(admission), int32_t{0});
 }
+
+TEST(AuditComponentsTest, ResilienceQueueBackpressureEmitsRejectionWithoutItems) {
+  ComponentAuditSink sink("resilience_queue");
+  ASSERT_EQ(sink.configure(), NRQ_AUDIT_OK);
+  void* queue = nullptr;
+  ASSERT_EQ(nrq_resilience_queue_create(1, &queue), int32_t{0});
+  constexpr uint64_t kOpaqueItem = 9007199254740993ull;
+  ASSERT_EQ(nrq_resilience_queue_push(queue, kOpaqueItem, 0, nullptr),
+            int32_t{0});
+  ASSERT_TRUE(sink.read_log().find("runtime.resilience_") ==
+              std::string::npos);
+  ASSERT_EQ(nrq_resilience_queue_push(queue, 7, 25, nullptr),
+            -NRQ_RESILIENCE_ERR_DEADLINE);
+
+  const std::string log = sink.read_log();
+  ASSERT_TRUE(log.find("runtime.resilience_queue_rejected") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"reason\":\"backpressure\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"operation\":\"queue.push\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"component\":\"runtime\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"resource\":\"sha256:") != std::string::npos);
+  ASSERT_TRUE(log.find("9007199254740993") == std::string::npos);
+  NrqAuditVerification verification{};
+  ASSERT_EQ(nrq_audit_verify(&verification), NRQ_AUDIT_OK);
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+
+  uint64_t item = 0;
+  ASSERT_EQ(nrq_resilience_queue_pop(queue, &item, 0, nullptr), int32_t{0});
+  ASSERT_EQ(item, kOpaqueItem);
+  ASSERT_EQ(nrq_resilience_queue_destroy(queue), int32_t{0});
+}
