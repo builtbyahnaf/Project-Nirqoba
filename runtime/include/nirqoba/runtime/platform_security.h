@@ -193,6 +193,12 @@ const char* nrq_platform_policy_describe(const void* policy);
 // -NRQ_PLATFORM_ERR_* policy failure. On failure no child remains.
 int32_t nrq_platform_process_spawn(void* command, const void* policy,
                                    void** out_process);
+// Combines S7 isolation and S10 platform policy in one launch. Both policies are
+// validated before any child or job is created; either failure leaves no child.
+int32_t nrq_platform_process_spawn_isolated(void* command,
+                                            const void* platform_policy,
+                                            const void* isolation_policy,
+                                            void** out_process);
 int32_t nrq_platform_process_applied_features(void* process,
                                               uint32_t* out_features);
 // Returns 1 when the launch used a restricted token, 0 otherwise.
