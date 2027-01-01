@@ -3922,7 +3922,8 @@ Provenance ProvenanceEngine::Impl::Analyzer::apply_contract(
               operation +
               "'; expected one of fs.read_text, fs.write_text, env.var, "
               "env.exists, env.set, env.remove, net.tcp_connect, tls.connect, "
-              "process.run, audit.configure, audit.read, audit.status, "
+              "process.run, process.run.isolated, process.run.secure, "
+              "audit.configure, audit.read, audit.status, "
               "ipc.listen, ipc.connect");
       return false;
     }
