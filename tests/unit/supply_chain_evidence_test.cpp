@@ -471,6 +471,100 @@ TEST(SupplyChainEvidenceIO, LoadsValidDocumentsAndRejectsUnsafeInput) {
   std::filesystem::remove_all(dir, ec);
 }
 
+TEST(SupplyChainProvenance, S13ProvenanceMutationAndTruncationFuzz) {
+  BuildProvenance p = sample_provenance();
+  std::string text;
+  std::string error;
+  ASSERT_TRUE(p.to_text(text, error));
+  BuildProvenance parsed;
+  ASSERT_TRUE(BuildProvenance::parse(text, parsed, error));
+
+  for (std::size_t len = 0; len < text.size(); ++len) {
+    BuildProvenance out;
+    std::string e;
+    EXPECT_FALSE(BuildProvenance::parse(text.substr(0, len), out, e));
+  }
+  // NUL/CR injection anywhere fails closed; accepted mutations must remain
+  // canonical on re-serialization.
+  for (std::size_t pos = 0; pos < text.size(); pos += 13) {
+    BuildProvenance out;
+    std::string e;
+    std::string with_cr = text;
+    with_cr.insert(pos, 1, '\r');
+    EXPECT_FALSE(BuildProvenance::parse(with_cr, out, e));
+    std::string with_nul = text;
+    with_nul.insert(pos, 1, '\0');
+    EXPECT_FALSE(BuildProvenance::parse(with_nul, out, e));
+    std::string mutated = text;
+    mutated[pos] = mutated[pos] == 'X' ? 'Y' : 'X';
+    if (BuildProvenance::parse(mutated, out, e)) {
+      std::string reserialized;
+      std::string re_error;
+      ASSERT_TRUE(out.to_text(reserialized, re_error));
+      EXPECT_EQ(reserialized, mutated);
+    }
+  }
+}
+
+TEST(SupplyChainArtifactManifest, S13PathMatrixAndManifestMutationFuzz) {
+  const char* rejected[] = {
+      "", ".", "..", "../a", "a/../b", "/abs", "a\\b", "C:foo",
+      "C:/foo", "a//b", "a/./b", "a/b/", "a/b.", "a/b ", "CON", "con.txt",
+      "aux", "NUL.txt", "COM1", "LPT9.log", "a/\nb", "a/\rb"};
+  for (const char* path : rejected) {
+    EXPECT_FALSE(is_safe_relative_path(path));
+  }
+  for (const char* path : {"a\\b", "a/../b", "a/\0/"}) {
+    EXPECT_FALSE(is_safe_relative_path(path));
+  }
+  const std::string embedded_nul = std::string("a/") + '\0' + "b";
+  EXPECT_FALSE(is_safe_relative_path(embedded_nul));
+  const char* accepted[] = {"a", "a.txt", "dir/file.bin",
+                            "dir/sub-dir/x_1.obj", "a/b/c"};
+  for (const char* path : accepted) {
+    EXPECT_TRUE(is_safe_relative_path(path));
+  }
+
+  ArtifactManifest manifest;
+  manifest.format_version = "1";
+  manifest.entries.push_back(
+      {"primary", "bin/app.exe", {std::string(64, 'a'), 42}});
+  manifest.entries.push_back(
+      {"runtime-library", "lib/runtime.dll", {std::string(64, 'b'), 7}});
+  std::string text;
+  std::string error;
+  ASSERT_TRUE(manifest.to_text(text, error));
+  ArtifactManifest parsed;
+  ASSERT_TRUE(ArtifactManifest::parse(text, parsed, error));
+  ASSERT_EQ(parsed.entries.size(), std::size_t{2});
+  EXPECT_EQ(parsed.entries[0].digest.sha256, manifest.entries[0].digest.sha256);
+
+  for (std::size_t len = 0; len < text.size(); ++len) {
+    ArtifactManifest out;
+    std::string e;
+    EXPECT_FALSE(ArtifactManifest::parse(text.substr(0, len), out, e));
+  }
+  for (std::size_t pos = 0; pos < text.size(); pos += 9) {
+    ArtifactManifest out;
+    std::string e;
+    std::string nul = text;
+    nul.insert(pos, 1, '\0');
+    EXPECT_FALSE(ArtifactManifest::parse(nul, out, e));
+    std::string mutated = text;
+    mutated[pos] = mutated[pos] == 'X' ? 'Y' : 'X';
+    if (ArtifactManifest::parse(mutated, out, e)) {
+      std::string reserialized;
+      std::string re;
+      ASSERT_TRUE(out.to_text(reserialized, re));
+      EXPECT_EQ(reserialized, mutated);
+    }
+  }
+  ArtifactManifest bad;
+  bad.entries.push_back({"primary", "../escape", {std::string(64, 'a'), 1}});
+  std::string ignored;
+  EXPECT_FALSE(bad.to_text(ignored, error));
+}
+
 TEST(SupplyChainAuditEmitter, EnforcesDeliveryRulesAndRejectsInvalidEvents) {
   std::string error;
   AuditOutcome recorded;
