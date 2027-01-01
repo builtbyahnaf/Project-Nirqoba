@@ -102,3 +102,15 @@ without `--ignore-warnings` shows warnings again.
 | `--nve-policy=<mode>` | Reporting/enforcement policy; unaffected. Enforce errors remain visible. |
 | `--message-format=json` | Machine-readable output; `--ignore-warnings` has no effect on JSON records or JSON-mode prompts. |
 | `--verbose` | Still reports `nve-policy:` and `nve:` counts, which proves analysis ran while warnings stay hidden. |
+
+## NVE assurance reporting and invariant errors (`1.287-beta`)
+
+- `--ignore-warnings` never suppresses `NRQ3078` NVE verification-record
+  invariant errors, rejected verification diagnostics, runtime guard failures or
+  `NRQ3053` integrity failures. These are errors, not Warning-severity output.
+- `--verbose` also emits the `assurance:` classification inventory line after
+  `nve:`; like `nve-policy:` and `nve:`, it proves analysis ran while warning
+  text stays hidden.
+- Warnings remain advisory and are never enforcement; suppression changes
+  presentation only and does not change proof, rejection or runtime-enforced
+  classification.
