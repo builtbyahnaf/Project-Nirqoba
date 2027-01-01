@@ -137,6 +137,32 @@ TEST(NvePolicy, ManifestWithoutNveSectionKeepsDefault) {
   ASSERT_TRUE(manifest.nve_policy == NvePolicyMode::Advisory);
 }
 
+TEST(NvePolicy, S13ManifestPolicyCaseInsensitiveAndFlagWhitespaceStrict) {
+  TempProject project;
+  project.write_manifest(std::string(kBaseManifest) +
+                         "\n[nve]\npolicy = \"EnFoRcE\"\n");
+  DiagnosticEngine diag;
+  Manifest manifest;
+  ASSERT_TRUE(load_manifest(project.root, manifest, diag));
+  ASSERT_FALSE(diag.has_errors());
+  ASSERT_TRUE(manifest.has_nve_policy);
+  ASSERT_TRUE(manifest.nve_policy == NvePolicyMode::Enforce);
+
+  NvePolicy flag;
+  std::string error;
+  ASSERT_TRUE(parse_nve_policy_flag("AdViSoRy", flag, error));
+  ASSERT_TRUE(flag.mode == NvePolicyMode::Advisory);
+  ASSERT_TRUE(flag.source == NvePolicySource::CommandLine);
+  ASSERT_TRUE(error.empty());
+  NvePolicy untouched;
+  ASSERT_TRUE(!parse_nve_policy_flag(" enforce", untouched, error));
+  ASSERT_EQ(error,
+            std::string("invalid NVE policy ' enforce'; expected advisory or "
+                        "enforce"));
+  ASSERT_TRUE(untouched.mode == NvePolicyMode::Advisory);
+  ASSERT_TRUE(untouched.source == NvePolicySource::Default);
+}
+
 TEST(NvePolicy, ManifestInvalidPolicyReportsNRQ5011) {
   TempProject project;
   project.write_manifest(std::string(kBaseManifest) +
