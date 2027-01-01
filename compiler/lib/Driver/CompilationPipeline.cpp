@@ -33,6 +33,7 @@
 #include "nirqoba/Backend/TargetInfo.h"
 #include "nirqoba/Diagnostics/Diagnostic.h"
 #include "nirqoba/Lowering/DataLayout.h"
+#include "nirqoba/NVE/Assurance.h"
 #include "nirqoba/NVE/VerificationIR.h"
 #include "nirqoba/Diagnostics/DiagnosticRenderer.h"
 #include "nirqoba/Driver/LinkerEnvironment.h"
@@ -737,6 +738,12 @@ int run_pipeline(const PipelineOptions& options,
          << " runtime_enforced=" << nve_summary.runtime_enforced
          << " verified_functions=" << expected_nve_verifications.size()
          << "\n";
+    // S11 assurance classification inventory over the same verification
+    // records. Verbose reporting only; it adds no analysis pass and does not
+    // change code generation or the manifest.
+    const nve::AssuranceInventory assurance_inventory =
+        nve::build_assurance_inventory(expected_nve_verifications);
+    cerr << nve::format_assurance_inventory(assurance_inventory) << "\n";
   }
 
   // Step 4: lower each module into one TIR module. Non-root modules qualify
