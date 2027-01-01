@@ -393,3 +393,144 @@ TEST(PlatformSecurityTest, TokenCurrentDuplicateRestrictAndFree) {
 #endif
 }
 
+TEST(PlatformSecurityTest, EnvironmentNameClassification) {
+#if defined(_WIN32)
+  ASSERT_EQ(nrq_platform_environment_name_is_sensitive("PASSWORD"), int32_t{1});
+  ASSERT_EQ(nrq_platform_environment_name_is_sensitive(
+                "my_github_TOKEN"),
+            int32_t{1});
+  ASSERT_EQ(nrq_platform_environment_name_is_sensitive("OPENAI_API_KEY"),
+            int32_t{1});
+  ASSERT_EQ(nrq_platform_environment_name_is_sensitive("PATH"), int32_t{0});
+  ASSERT_EQ(nrq_platform_environment_name_is_sensitive(""), 
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_environment_name_is_sensitive(nullptr),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_environment_name_is_loader("path"), int32_t{1});
+  ASSERT_EQ(nrq_platform_environment_name_is_loader("LD_PRELOAD"), int32_t{1});
+  ASSERT_EQ(nrq_platform_environment_name_is_loader("NODE_OPTIONS"), int32_t{1});
+  ASSERT_EQ(nrq_platform_environment_name_is_loader("SAFE_VAR"), int32_t{0});
+#endif
+}
+
+TEST(PlatformSecurityTest, SecureSpawnAppliesPolicyAndRecordsFeatures) {
+#if defined(_WIN32)
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_platform_policy_create(&policy), int32_t{0});
+  const uint32_t mask =
+      NRQ_PLATFORM_FEATURE_STRIP_SENSITIVE_ENV |
+      NRQ_PLATFORM_FEATURE_REQUIRE_ABS_IMAGE |
+      NRQ_PLATFORM_FEATURE_STRICT_HANDLE_LIST;
+  ASSERT_EQ(nrq_platform_policy_set_feature(
+                policy, NRQ_PLATFORM_FEATURE_STRIP_SENSITIVE_ENV, 1),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_set_feature(
+                policy, NRQ_PLATFORM_FEATURE_REQUIRE_ABS_IMAGE, 1),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_set_feature(
+                policy, NRQ_PLATFORM_FEATURE_STRICT_HANDLE_LIST, 1),
+            int32_t{0});
+
+  void* command = make_shell_command("exit 0");
+  set_captured_stdio(command);
+  ASSERT_EQ(nrq_process_command_set_env(command, "NRQ_TEST_PASSWORD", "secret"),
+            int32_t{0});
+  void* process = nullptr;
+  ASSERT_EQ(nrq_platform_process_spawn(command, policy, &process), int32_t{0});
+  ASSERT_NE(process, nullptr);
+
+  uint32_t applied = 0;
+  ASSERT_EQ(nrq_platform_process_applied_features(process, &applied),
+            int32_t{0});
+  ASSERT_EQ(applied, mask);
+  ASSERT_EQ(nrq_platform_process_is_restricted(process), int32_t{0});
+  NrqPlatformIdentity identity{};
+  ASSERT_EQ(nrq_platform_identity_from_process(process, &identity),
+            int32_t{0});
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+
+  // Missing image returns a launch failure and leaves no process handle.
+  void* missing = nullptr;
+  ASSERT_EQ(nrq_process_command_create(
+                "C:\\definitely-not-a-nirqoba-image-9f2c.exe", &missing),
+            int32_t{0});
+  void* no_process = reinterpret_cast<void*>(0x1);
+  const int32_t missing_status =
+      nrq_platform_process_spawn(missing, policy, &no_process);
+  ASSERT_NE(missing_status, int32_t{0});
+  ASSERT_EQ(no_process, static_cast<void*>(nullptr));
+  nrq_process_command_free(missing);
+  nrq_platform_policy_free(policy);
+#endif
+}
+
+TEST(PlatformSecurityTest, SecureSpawnRestrictedLowIntegrityToken) {
+#if defined(_WIN32)
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_platform_policy_create(&policy), int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_require_feature(
+                policy, NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN, 1),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_require_feature(
+                policy, NRQ_PLATFORM_FEATURE_LOW_INTEGRITY, 1),
+            int32_t{0});
+  void* command = make_live_shell_command();
+  set_captured_stdio(command);
+  void* process = nullptr;
+  const int32_t status = nrq_platform_process_spawn(command, policy, &process);
+  ASSERT_EQ(status, int32_t{0});
+  ASSERT_NE(process, nullptr);
+  ASSERT_EQ(nrq_platform_process_is_restricted(process), int32_t{1});
+  uint32_t applied = 0;
+  ASSERT_EQ(nrq_platform_process_applied_features(process, &applied),
+            int32_t{0});
+  ASSERT_EQ(applied, NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN |
+                         NRQ_PLATFORM_FEATURE_LOW_INTEGRITY);
+  NrqPlatformIdentity identity{};
+  ASSERT_EQ(nrq_platform_identity_from_process(process, &identity),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_identity_revalidate(&identity), int32_t{0});
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_platform_policy_free(policy);
+#endif
+}
+
+TEST(PlatformSecurityTest, SecureSpawnClearsAndStripsSensitiveEnvironment) {
+#if defined(_WIN32)
+  const char* marker = "NRQ_PLATFORM_ENV_SECRET_4197";
+  ASSERT_EQ(nrq_env_set("NRQ_PARENT_TEST_PASSWORD", marker), int32_t{0});
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_platform_policy_create(&policy), int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_set_feature(
+                policy, NRQ_PLATFORM_FEATURE_CLEAR_ENV, 1),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_set_feature(
+                policy, NRQ_PLATFORM_FEATURE_STRIP_SENSITIVE_ENV, 1),
+            int32_t{0});
+
+  void* command = make_shell_command("set");
+  set_captured_stdio(command);
+  ASSERT_EQ(nrq_process_command_set_env(command, "NRQ_SAFE_VAR", "safe-value"),
+            int32_t{0});
+  ASSERT_EQ(nrq_process_command_set_env(command, "NRQ_TEST_API_TOKEN", marker),
+            int32_t{0});
+  void* process = nullptr;
+  ASSERT_EQ(nrq_platform_process_spawn(command, policy, &process), int32_t{0});
+  ASSERT_NE(process, nullptr);
+  ASSERT_EQ(nrq_process_wait(process), int32_t{0});
+  const std::string output = process_text(process);
+  ASSERT_TRUE(output.find("NRQ_SAFE_VAR=safe-value") != std::string::npos);
+  ASSERT_TRUE(output.find("NRQ_TEST_API_TOKEN") == std::string::npos);
+  ASSERT_TRUE(output.find(marker) == std::string::npos);
+  ASSERT_TRUE(output.find("NRQ_PARENT_TEST_PASSWORD") == std::string::npos);
+  nrq_process_free(process);
+  nrq_process_command_free(command);
+  nrq_platform_policy_free(policy);
+  ASSERT_EQ(nrq_env_remove("NRQ_PARENT_TEST_PASSWORD"), int32_t{0});
+#endif
+}
+
