@@ -403,3 +403,37 @@ TEST(NveAssurance, NRQ3078KeepsHelpAndIsNeverSuppressedAsWarning) {
   ASSERT_TRUE(human.find("= suggestion:") != std::string::npos);
 }
 
+TEST(NveAssurance, TirVerifierEmitsNRQ3078ForRecordInvariantViolation) {
+  DiagnosticEngine diag;
+  auto program = parse_source(
+      wrap_main("  int x = 5;\n  verify { assert x == 5; }"), diag);
+  ASSERT_FALSE(diag.has_errors());
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*program));
+  ASSERT_FALSE(diag.has_errors());
+
+  TirBuilder builder(diag);
+  auto module = builder.lower(*program);
+  ASSERT_TRUE(module != nullptr);
+  ASSERT_FALSE(diag.has_errors());
+
+  tir::Function* main_function = nullptr;
+  for (auto& function : module->functions()) {
+    if (function && function->name() == "main") main_function = function.get();
+  }
+  ASSERT_TRUE(main_function != nullptr);
+  ASSERT_TRUE(main_function->verification() != nullptr);
+  FunctionVerification altered = *main_function->verification();
+  ASSERT_FALSE(altered.obligations.empty());
+  altered.obligations[0].failure_category = "insufficient_information";
+  main_function->set_verification(altered);
+
+  DiagnosticEngine verify_diag;
+  ASSERT_FALSE(verify_tir_module(*module, verify_diag));
+  const Diagnostic* diagnostic =
+      find_diagnostic(verify_diag, diag::kVerificationInvariantViolation);
+  ASSERT_TRUE(diagnostic != nullptr);
+  ASSERT_TRUE(diagnostic->message.find("failure_category") !=
+              std::string::npos);
+  ASSERT_TRUE(diagnostic->message.find("main") != std::string::npos);
+}
