@@ -201,3 +201,60 @@ before opening; it rejects NUL, traversal components and, when requested,
 reparse points in existing components. It is advisory for path strings; the
 handle-based opens are the actual boundary.
 
+## 9. Integration with existing layers
+
+- **S2 capabilities:** `process.run.secure` maps to capability
+  `process.exec` and adds
+  `nrq_cap_process_run_secure(handle, program, platform_policy,
+  isolation_policy, out_exit_code, out_stdout, out_stderr)`. The platform
+  policy is mandatory, the isolation policy is optional, the authority is bound
+  to the exact program string, and the live lease is polled while the child
+  runs. Revocation, release or expiry terminates the runtime-owned process
+  tree and returns the negative authority code without exposing output. The
+  compiler runtime-operation catalog recognizes `process.run.secure` and
+  `process.run.isolated`.
+- **S5 audit:** sixteen `runtime.platform_*` catalog names are registered.
+  Fourteen are emitted through the trusted runtime path with stable operation
+  names, hashed or fixed resources and no secrets; `runtime.platform_cleanup`
+  and `runtime.platform_corruption_detected` are reserved catalog-only names
+  without emitters. Required audit mode fails closed for protected operations
+  (token creation, secure launch, file open and identity capture) with
+  `-NRQ_PLATFORM_ERR_AUDIT`.
+- **S7 isolation:** combined launch through
+  `nrq_platform_process_spawn_isolated`; neither layer is weakened by the
+  other, and both validate before any child exists.
+- **S8 secure IPC:** S10 provides the OS identity/privilege primitives used for
+  process boundaries; S8 transport, session and delegation guarantees are
+  unchanged.
+- **S9 resilience:** platform denials return stable negative codes that can be
+  classified by S9 recovery/authority gates; S10 adds no automatic retry or
+  recovery of privileged operations.
+
+## 10. Platform qualification and limits
+
+- **Qualified:** Windows x86_64 `RelWithDebInfo` only.
+- **Unqualified/non-Windows:** every S10 operation returns
+  `-NRQ_PLATFORM_ERR_UNSUPPORTED`; `available() == 0` and guarantees are
+  zero. No partial Linux/macOS emulation exists.
+- **Not a sandbox:** S10 applies specific OS mechanisms (restricted or
+  low-integrity tokens, explicit image and handle lists, environment filtering,
+  reparse-safe handle opens, delete-pending temp files). It does not create a
+  complete filesystem, network or kernel sandbox, and it makes no claim against
+  administrators, `LocalSystem`, a compromised host, same-user process-memory
+  access or a malicious image the user explicitly launches.
+- **Identity limits:** revalidation is a point-in-time check; a process that
+  exits or is replaced after a successful check is not prevented by identity
+  alone. Identity hashes are computed at capture/revalidation time.
+- **Filesystem limits:** reparse rejection is based on the components observed
+  during the call; it is not a general-purpose path jail. Delete-pending
+  temporary files remain inaccessible by name but still consume storage until
+  the last handle closes.
+- **Token limits:** privilege removal is limited to named privileges present
+  on a duplicated token; integrity levels use Windows mandatory labels. S10
+  does not add a policy engine, privilege escalation prevention for
+  administrator callers, or protection from a compromised runtime binary.
+- **Performance:** ordinary `nrq_process_*` launches do not run S10 checks.
+  S10 checks run only when a platform policy is explicitly supplied, and
+  identity verification is not repeated in the background or cached beyond the
+  operation. No new S10 benchmark was added for `1.283-beta`; see
+  `reports/nve-1.283-beta.md` for the validation record.
