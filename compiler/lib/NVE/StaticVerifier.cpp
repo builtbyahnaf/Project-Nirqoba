@@ -5409,6 +5409,22 @@ VerificationSummary StaticVerifier::run(std::vector<Program*> programs) {
                                    return entry.obligations.empty();
                                  }),
                   records.end());
+    // Every record the engine produces must satisfy the same structural and
+    // classification invariants the TIR verifier checks later. Report a
+    // violation immediately (fail closed) instead of carrying a malformed
+    // record into lowering.
+    std::vector<VerificationInvariantViolation> violations;
+    validate_verification_records(records, violations);
+    for (const VerificationInvariantViolation& violation : violations) {
+      impl_->diagnostics.error(
+          diag::kVerificationInvariantViolation, SourceLocation{},
+          "NVE verification invariant violation in '" +
+              (violation.function_symbol.empty()
+                   ? std::string("<unknown>")
+                   : violation.function_symbol) +
+              "' (" + invariant_field_name(violation.field) + "): " +
+              violation.message);
+    }
   }
   VerificationSummary summary;
   for (Program* program : programs) {
