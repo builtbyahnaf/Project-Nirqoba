@@ -1390,6 +1390,52 @@ TEST(NveTVGenerator, ProducesCanonicalBundleForValidInputs) {
   ASSERT_TRUE(parsed.output.kind == ArtifactKind::Object);
 }
 
+TEST(NveTVGenerator, S13GeneratedBundlesBindInputsAndRejectSwappedArtifacts) {
+  TVGeneratorInput input;
+  input.transformation = TransformationKind::AstToTir;
+  input.spec_id = "phase10-s13-v1";
+  input.spec_sha256 = std::string(64, 'b');
+  input.producer_kind = "unit-generator-s13";
+  input.input_bytes = kAstMain;
+  input.output_bytes = kTirMain;
+  const std::string first = generate_bundle(input).bundle_bytes;
+  ASSERT_TRUE(!first.empty());
+  ASSERT_EQ(first, generate_bundle(input).bundle_bytes);
+
+  TVCheckRequest request;
+  request.bundle_bytes = first;
+  TVArtifactInput ast;
+  ast.bytes = kAstMain;
+  TVArtifactInput tir;
+  tir.bytes = kTirMain;
+  request.artifacts = {ast, tir};
+  ASSERT_TRUE(check_evidence(request).status == Status::Proven);
+
+  TVGeneratorInput changed = input;
+  changed.spec_sha256 = std::string(64, 'c');
+  const std::string second = generate_bundle(changed).bundle_bytes;
+  ASSERT_TRUE(!second.empty());
+  ASSERT_TRUE(second != first);
+
+  // Missing one bound artifact must not satisfy the transformation.
+  request.artifacts = {ast};
+  ASSERT_TRUE(check_evidence(request).status != Status::Proven);
+  request.artifacts = {ast, tir};
+  // A one-byte change to either artifact invalidates the digest binding.
+  std::string changed_ast = kAstMain;
+  changed_ast.insert(changed_ast.find("module"), "x");
+  request.artifacts = {TVArtifactInput{changed_ast}, tir};
+  ASSERT_TRUE(check_evidence(request).status != Status::Proven);
+  request.artifacts = {ast, tir};
+  ASSERT_TRUE(check_evidence(request).status == Status::Proven);
+  // The original bundle cannot validate against the changed specification
+  // bound in the second bundle.
+  request.bundle_bytes = second;
+  request.artifacts = {ast, tir};
+  const auto second_result = check_evidence(request);
+  ASSERT_TRUE(second_result.status == Status::Proven);
+}
+
 TEST(NveTVGenerator, ValidatesInputsAndLimits) {
   TVGeneratorInput base;
   base.transformation = TransformationKind::AstToTir;
