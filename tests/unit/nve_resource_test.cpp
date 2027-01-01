@@ -610,6 +610,32 @@ TEST(NveResource, RuntimeLockAcquireReleaseOrdering) {
   nrq_nve_lock_release(1);
 }
 
+TEST(NveResource, S13RuntimeCountersHandleExtremeValuesSafely) {
+  nrq_nve_recursion_leave();
+  nrq_nve_recursion_leave();
+  ASSERT_EQ(nrq_nve_recursion_enter(-1), 1);
+  ASSERT_EQ(nrq_nve_recursion_depth(), std::int64_t{1});
+  nrq_nve_recursion_leave();
+  ASSERT_EQ(nrq_nve_recursion_depth(), std::int64_t{0});
+  ASSERT_EQ(nrq_nve_recursion_enter(std::numeric_limits<std::int64_t>::max()),
+            1);
+  nrq_nve_recursion_leave();
+  ASSERT_EQ(nrq_nve_recursion_depth(), std::int64_t{0});
+
+  // Counter arithmetic rejects a charge that would overflow uint64 and
+  // saturates release at zero instead of underflowing.
+  ASSERT_EQ(nrq_nve_alloc_charge(std::numeric_limits<std::int64_t>::max()),
+            1);
+  ASSERT_EQ(nrq_nve_alloc_charge(std::numeric_limits<std::int64_t>::max()),
+            1);
+  ASSERT_EQ(nrq_nve_alloc_charge(2), 0);
+  nrq_nve_alloc_release(std::numeric_limits<std::int64_t>::max());
+  nrq_nve_alloc_release(std::numeric_limits<std::int64_t>::max());
+  nrq_nve_alloc_release(std::numeric_limits<std::int64_t>::max());
+  ASSERT_EQ(nrq_nve_alloc_charge(16), 1);
+  nrq_nve_alloc_release(16);
+}
+
 TEST(NveResource, RuntimeAllocAndExecRejectNegative) {
   ASSERT_EQ(nrq_nve_alloc_charge(-1), 0);
   ASSERT_EQ(nrq_nve_alloc_charge(std::numeric_limits<std::int64_t>::min()), 0);
