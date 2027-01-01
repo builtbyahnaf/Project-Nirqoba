@@ -816,8 +816,27 @@ int run_pipeline(const PipelineOptions& options,
       return attribute.getValue().str();
     return {};
   };
+  const auto check_mlir_per_function_obligations =
+      [&](const char* stage) -> bool {
+    std::string difference;
+    if (compare_mlir_nve_obligations(*mlir_module, expected_nve_verifications,
+                                     difference)) {
+      return true;
+    }
+    diagnostics.error(
+        diag::kVerifyPipelineIntegrity, SourceLocation{},
+        std::string("NVE verification integrity failure at ") + stage + ": " +
+            (difference.empty()
+                 ? "per-function verification attributes do not match the "
+                   "static engine result"
+                 : difference));
+    return false;
+  };
   if (!check_nve_manifest("MLIR translation", expected_nve_manifest,
                           mlir_nve_manifest(), diagnostics)) {
+    return fail_with(diagnostics, sources, options);
+  }
+  if (!check_mlir_per_function_obligations("MLIR translation")) {
     return fail_with(diagnostics, sources, options);
   }
 
