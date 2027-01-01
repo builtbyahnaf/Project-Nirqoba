@@ -63,44 +63,67 @@ int32_t nrq_env_read(const char* name, void** out_value) {
         return remember_env_error(ERROR_INVALID_PARAMETER);
     }
 
-    SetLastError(ERROR_SUCCESS);
-    const DWORD needed = GetEnvironmentVariableW(wide_name.c_str(), nullptr, 0);
-    if (needed == 0) {
-        const DWORD error = GetLastError();
-        if (error == ERROR_ENVVAR_NOT_FOUND) {
-            return remember_env_error(ERROR_ENVVAR_NOT_FOUND);
+    // The process environment can change between measuring the value and
+    // copying it. Retry a bounded number of times when the second call reports
+    // a larger value or the value vanishes, instead of copying past the
+    // buffer. An already-empty value is returned as an owned empty string.
+    for (int attempt = 0; attempt < 8; ++attempt) {
+        SetLastError(ERROR_SUCCESS);
+        const DWORD needed =
+            GetEnvironmentVariableW(wide_name.c_str(), nullptr, 0);
+        if (needed == 0) {
+            const DWORD error = GetLastError();
+            if (error == ERROR_ENVVAR_NOT_FOUND) {
+                return remember_env_error(ERROR_ENVVAR_NOT_FOUND);
+            }
+            if (error != ERROR_SUCCESS) {
+                return remember_env_error(static_cast<int32_t>(error));
+            }
+            // The variable exists and holds the empty string.
+            char* empty = nirq::win32::duplicate_utf8(std::string());
+            if (empty == nullptr) {
+                return remember_env_error(ERROR_NOT_ENOUGH_MEMORY);
+            }
+            *out_value = empty;
+            return 0;
         }
-        if (error != ERROR_SUCCESS) {
-            return remember_env_error(static_cast<int32_t>(error));
+        if (needed >= 0x7fffffffu) {
+            return remember_env_error(ERROR_INSUFFICIENT_BUFFER);
         }
-        // The variable exists and holds the empty string.
-        char* empty = nirq::win32::duplicate_utf8(std::string());
-        if (empty == nullptr) {
-            return remember_env_error(ERROR_NOT_ENOUGH_MEMORY);
+
+        std::vector<wchar_t> buffer(static_cast<size_t>(needed) + 1, L'\0');
+        SetLastError(ERROR_SUCCESS);
+        const DWORD copied = GetEnvironmentVariableW(
+            wide_name.c_str(), buffer.data(), needed + 1);
+        if (copied == 0) {
+            const DWORD error = GetLastError();
+            if (error == ERROR_ENVVAR_NOT_FOUND) {
+                return remember_env_error(ERROR_ENVVAR_NOT_FOUND);
+            }
+            if (error != ERROR_SUCCESS) {
+                return remember_env_error(static_cast<int32_t>(error));
+            }
+            // The variable exists and its value is empty (an empty value
+            // measures as one code unit including the terminator).
+            char* empty = nirq::win32::duplicate_utf8(std::string());
+            if (empty == nullptr) {
+                return remember_env_error(ERROR_NOT_ENOUGH_MEMORY);
+            }
+            *out_value = empty;
+            return 0;
         }
-        *out_value = empty;
+        if (copied >= buffer.size()) {
+            // The value grew between calls; measure and copy again.
+            continue;
+        }
+        const std::string value = nirq::win32::wide_to_utf8(
+            buffer.data(), static_cast<int>(copied));
+        char* copy = nirq::win32::duplicate_utf8(value);
+        if (copy == nullptr) return remember_env_error(ERROR_NOT_ENOUGH_MEMORY);
+        *out_value = copy;
         return 0;
     }
-
-    std::vector<wchar_t> buffer(static_cast<size_t>(needed) + 1, L'\0');
-    SetLastError(ERROR_SUCCESS);
-    const DWORD copied =
-        GetEnvironmentVariableW(wide_name.c_str(), buffer.data(), needed + 1);
-    if (copied == 0) {
-        const DWORD error = GetLastError();
-        if (error != ERROR_SUCCESS && error != ERROR_ENVVAR_NOT_FOUND) {
-            return remember_env_error(static_cast<int32_t>(error));
-        }
-        if (error == ERROR_ENVVAR_NOT_FOUND) {
-            return remember_env_error(ERROR_ENVVAR_NOT_FOUND);
-        }
-    }
-    const std::string value = nirq::win32::wide_to_utf8(
-        buffer.data(), static_cast<int>(copied));
-    char* copy = nirq::win32::duplicate_utf8(value);
-    if (copy == nullptr) return remember_env_error(ERROR_NOT_ENOUGH_MEMORY);
-    *out_value = copy;
-    return 0;
+    return remember_env_error(ERROR_MORE_DATA);
 }
 
 int32_t nrq_env_has(const char* name) {
