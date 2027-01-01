@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <functional>
 #include <limits>
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -13499,6 +13500,115 @@ mlir::OwningOpRef<mlir::ModuleOp> translate_tir_to_mlir(
                                     builder.getArrayAttr(report));
   }
   return module;
+}
+
+namespace {
+
+constexpr const char* kNveObligationAttr = "nirqoba.nve_obligations";
+
+bool collect_mlir_obligation_map(
+    mlir::ModuleOp module,
+    std::map<std::string, std::string>& manifests,
+    std::string& difference) {
+  bool ok = true;
+  module.walk([&](mlir::Operation* op) {
+    if (!ok) return;
+    auto attribute = op->getAttrOfType<mlir::StringAttr>(kNveObligationAttr);
+    if (!attribute) return;
+    std::vector<nve::Obligation> decoded;
+    if (!nve::decode_manifest(attribute.getValue().str(), decoded)) {
+      difference =
+          "a per-function MLIR NVE obligation attribute is malformed or fails "
+          "its digest";
+      ok = false;
+      return;
+    }
+    if (decoded.empty()) {
+      difference = "a per-function MLIR NVE obligation attribute is empty";
+      ok = false;
+      return;
+    }
+    const std::string& symbol = decoded.front().function_symbol;
+    nve::FunctionVerification record;
+    record.function_symbol = symbol;
+    record.function_name = decoded.front().function_name;
+    for (const nve::Obligation& obligation : decoded) {
+      if (obligation.function_symbol != symbol) {
+        difference =
+            "a per-function MLIR NVE obligation attribute mixes obligations "
+            "from different functions";
+        ok = false;
+        return;
+      }
+      record.obligations.push_back(obligation);
+    }
+    if (manifests.count(symbol) != 0) {
+      difference = "duplicate per-function MLIR NVE obligation attributes for '" +
+                   symbol + "'";
+      ok = false;
+      return;
+    }
+    manifests.emplace(symbol, nve::encode_manifest({record}));
+  });
+  return ok;
+}
+
+}  // namespace
+
+std::vector<nve::FunctionVerification> collect_mlir_nve_obligations(
+    mlir::ModuleOp module) {
+  std::vector<nve::FunctionVerification> result;
+  std::map<std::string, std::string> manifests;
+  std::string ignored;
+  if (!collect_mlir_obligation_map(module, manifests, ignored)) return result;
+  for (const auto& entry : manifests) {
+    std::vector<nve::Obligation> decoded;
+    if (!nve::decode_manifest(entry.second, decoded)) continue;
+    nve::FunctionVerification record;
+    record.function_symbol = entry.first;
+    record.obligations = std::move(decoded);
+    if (!record.obligations.empty())
+      record.function_name = record.obligations.front().function_name;
+    result.push_back(std::move(record));
+  }
+  return result;
+}
+
+bool compare_mlir_nve_obligations(
+    mlir::ModuleOp module,
+    const std::vector<nve::FunctionVerification>& expected,
+    std::string& difference) {
+  difference.clear();
+  std::map<std::string, std::string> actual_manifests;
+  if (!collect_mlir_obligation_map(module, actual_manifests, difference))
+    return false;
+  std::map<std::string, std::string> expected_manifests;
+  for (const nve::FunctionVerification& record : expected) {
+    if (record.obligations.empty()) continue;
+    expected_manifests.emplace(record.function_symbol,
+                               nve::encode_manifest({record}));
+  }
+  for (const auto& entry : expected_manifests) {
+    const auto found = actual_manifests.find(entry.first);
+    if (found == actual_manifests.end()) {
+      difference = "per-function NVE obligations for '" + entry.first +
+                   "' are missing from MLIR";
+      return false;
+    }
+    if (found->second != entry.second) {
+      difference = "per-function NVE obligations for '" + entry.first +
+                   "' changed during MLIR lowering";
+      return false;
+    }
+  }
+  for (const auto& entry : actual_manifests) {
+    if (expected_manifests.count(entry.first) == 0) {
+      difference = "unexpected per-function NVE obligations for '" +
+                   entry.first + "' in MLIR";
+      return false;
+    }
+  }
+  return true;
 }
 
 }  // namespace nirq
