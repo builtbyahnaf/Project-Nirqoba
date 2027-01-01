@@ -66,6 +66,70 @@ TEST(SupplyChainRollback, SignVerifyAndTamperRejection) {
   ASSERT_FALSE(RollbackState::parse(tampered, parse_bad, error));
 }
 
+TEST(SupplyChainRollback, S13MalformedStateAndVersionBoundaryFuzz) {
+  const auto key = rollback_key(13);
+  RollbackState state = signed_state(key, "1.262-beta", std::string(64, 'd'));
+  std::string text;
+  std::string error;
+  ASSERT_TRUE(state.to_text(text, error));
+
+  for (std::size_t len = 0; len < text.size(); ++len) {
+    RollbackState parsed;
+    std::string e;
+    EXPECT_FALSE(RollbackState::parse(text.substr(0, len), parsed, e));
+  }
+  for (std::size_t pos = 0; pos < text.size(); pos += 9) {
+    RollbackState parsed;
+    std::string e;
+    std::string nul = text;
+    nul.insert(pos, 1, '\0');
+    EXPECT_FALSE(RollbackState::parse(nul, parsed, e));
+    std::string cr = text;
+    cr.insert(pos, 1, '\r');
+    EXPECT_FALSE(RollbackState::parse(cr, parsed, e));
+    std::string mutated = text;
+    mutated[pos] = mutated[pos] == 'X' ? 'Y' : 'X';
+    if (RollbackState::parse(mutated, parsed, e)) {
+      EXPECT_TRUE(verify_rollback_state(key, parsed, e));
+    }
+  }
+
+  for (std::size_t key_len : {std::size_t{0}, std::size_t{15}, std::size_t{65}}) {
+    std::vector<std::uint8_t> bad_key(key_len, 1);
+    EXPECT_FALSE(sign_rollback_state(bad_key, state, error));
+  }
+  const char* bad_versions[] = {"", "01.0.0", "1..0", "1.0.0.0.0",
+                                "1.0.0-", "a.b.c",
+                                "1.0.0.184467440737095516160"};
+  for (const char* version : bad_versions) {
+    std::vector<std::uint64_t> parts;
+    std::string e;
+    EXPECT_FALSE(parse_version(version, parts, e));
+    if (version[0] != '\0') {
+      int cmp = 0;
+      EXPECT_FALSE(compare_versions(version, "1.0.0", cmp, e));
+    }
+  }
+  std::vector<std::uint64_t> parts;
+  ASSERT_TRUE(parse_version("1.262-beta", parts, error));
+  ASSERT_EQ(parts.size(), std::size_t{2});
+  int cmp = 0;
+  ASSERT_TRUE(compare_versions("1.262", "1.262.0", cmp, error));
+  EXPECT_EQ(cmp, 0);
+  ASSERT_TRUE(compare_versions("1.10.0", "1.9.9", cmp, error));
+  EXPECT_EQ(cmp, 1);
+  ASSERT_TRUE(compare_versions("1.2.0", "1.10.0", cmp, error));
+  EXPECT_EQ(cmp, -1);
+
+  RollbackDecision decision = RollbackDecision::Allow;
+  EXPECT_FALSE(check_rollback(state, "other-product", "2.0.0",
+                              std::string(64, 'd'), decision, error));
+  EXPECT_TRUE(decision == RollbackDecision::RejectState);
+  EXPECT_FALSE(check_rollback(state, "nirqoba", "1.262-beta",
+                              std::string(63, 'd'), decision, error));
+  EXPECT_TRUE(decision == RollbackDecision::RejectState);
+}
+
 TEST(SupplyChainRollback, RejectsDowngradeAndSameVersionReplacement) {
   const auto key = rollback_key(11);
   const std::string digest = std::string(64, 'b');
