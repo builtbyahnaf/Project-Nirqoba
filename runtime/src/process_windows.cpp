@@ -1831,6 +1831,32 @@ int32_t nrq_process_spawn_isolated(void* handle, void* policy, void** out_proces
                          nullptr, out_process);
 }
 
+int32_t nrq_platform_process_spawn(void* command, const void* policy,
+                                   void** out_process) {
+    if (command == nullptr || policy == nullptr) {
+        return -NRQ_PLATFORM_ERR_INVALID;
+    }
+    return spawn_command(
+        static_cast<const Command*>(command), nullptr,
+        static_cast<const nirq::platform_security::Policy*>(policy),
+        out_process);
+}
+
+int32_t nrq_platform_process_spawn_isolated(void* command,
+                                            const void* platform_policy,
+                                            const void* isolation_policy,
+                                            void** out_process) {
+    if (command == nullptr || platform_policy == nullptr ||
+        isolation_policy == nullptr) {
+        return -NRQ_PLATFORM_ERR_INVALID;
+    }
+    return spawn_command(
+        static_cast<const Command*>(command),
+        static_cast<const nirq::isolation::Policy*>(isolation_policy),
+        static_cast<const nirq::platform_security::Policy*>(platform_policy),
+        out_process);
+}
+
 int32_t nrq_process_wait_timeout(void* handle, int64_t timeout_ms,
                                  int32_t* out_timed_out) {
     if (out_timed_out != nullptr) *out_timed_out = 0;
