@@ -174,6 +174,26 @@ TEST(IsolationTest, PolicyDefaultsAndValidationRejectUnsafeShapes) {
   ASSERT_EQ(nrq_isolation_policy_add_fs_root(policy, "C:/tmp/../escape",
                                              NRQ_ISO_FS_READ),
             -NRQ_ISO_ERR_POLICY);
+  // Device namespaces, UNC roots, drive-relative and relative paths are not
+  // acceptable filesystem roots.
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, "\\\\.\\pipe\\nrqba", NRQ_ISO_FS_READ),
+            -NRQ_ISO_ERR_POLICY);
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, "\\\\?\\C:\\tmp", NRQ_ISO_FS_READ),
+            -NRQ_ISO_ERR_POLICY);
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, "//?/C:/tmp", NRQ_ISO_FS_READ),
+            -NRQ_ISO_ERR_POLICY);
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, "\\\\server\\share", NRQ_ISO_FS_READ),
+            -NRQ_ISO_ERR_POLICY);
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, "relative/path", NRQ_ISO_FS_READ),
+            -NRQ_ISO_ERR_POLICY);
+  ASSERT_EQ(nrq_isolation_policy_add_fs_root(
+                policy, "C:relative", NRQ_ISO_FS_READ),
+            -NRQ_ISO_ERR_POLICY);
   ASSERT_EQ(nrq_isolation_policy_add_fs_root(policy, "C:/tmp", 0),
             -NRQ_ISO_ERR_INVALID);
   ASSERT_EQ(nrq_isolation_policy_add_fs_root(policy, "C:/tmp", 8),

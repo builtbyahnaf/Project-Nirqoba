@@ -30,6 +30,27 @@ const Policy* policy_from_handle(const void* handle) {
 bool valid_fs_root_path(const std::string& path) {
   if (path.empty() || path.size() > 4096) return false;
   if (path.find('\0') != std::string::npos) return false;
+  const auto is_sep = [](char c) { return c == '\\' || c == '/'; };
+  // Reject Win32 device and extended namespaces regardless of separator form.
+  if (path.size() >= 4 && is_sep(path[0]) && is_sep(path[1]) &&
+      (path[2] == '.' || path[2] == '?')) {
+    return false;
+  }
+  // Reject UNC and any other leading double-separator path.
+  if (path.size() >= 2 && is_sep(path[0]) && is_sep(path[1])) return false;
+  bool absolute = false;
+  if (path.size() >= 3 &&
+      ((path[0] >= 'A' && path[0] <= 'Z') ||
+       (path[0] >= 'a' && path[0] <= 'z')) &&
+      path[1] == ':' && is_sep(path[2])) {
+    absolute = true;
+  }
+#if defined(_WIN32)
+  if (path[0] == '/') absolute = false;
+#else
+  if (path[0] == '/') absolute = true;
+#endif
+  if (!absolute) return false;
   size_t start = 0;
   while (start <= path.size()) {
     size_t end = path.size();
