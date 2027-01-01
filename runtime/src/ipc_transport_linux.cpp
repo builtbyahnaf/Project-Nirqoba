@@ -56,7 +56,24 @@ int poll_timeout_value(int64_t ms) {
   return static_cast<int>(ms);
 }
 
+bool valid_endpoint_name_local(const std::string& endpoint_name) {
+  if (endpoint_name.size() < 8 ||
+      endpoint_name.size() > NRQ_IPC_MAX_ENDPOINT_NAME_BYTES) {
+    return false;
+  }
+  if (endpoint_name.compare(0, 8, "nirqoba-") != 0) return false;
+  for (size_t i = 8; i < endpoint_name.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(endpoint_name[i]);
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                    (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+                    c == '.';
+    if (!ok) return false;
+  }
+  return true;
+}
+
 std::string socket_path_for(const std::string& endpoint_name) {
+  if (!valid_endpoint_name_local(endpoint_name)) return std::string();
   uid_t uid = getuid();
   std::string dir = "/tmp/nirqoba-ipc-" + std::to_string(static_cast<unsigned long>(uid));
   struct stat st {};
@@ -161,6 +178,9 @@ int32_t listen_endpoint(const std::string& endpoint_name, uint32_t max_instances
   (void)max_instances;
   if (out_listener == nullptr) return -NRQ_IPC_ERR_INVALID;
   *out_listener = nullptr;
+  if (!valid_endpoint_name_local(endpoint_name)) {
+    return -NRQ_IPC_ERR_INVALID;
+  }
   std::string path = socket_path_for(endpoint_name);
   if (path.empty() || path.size() + 1 > sizeof(sockaddr_un::sun_path))
     return -NRQ_IPC_ERR_STORAGE;
@@ -245,6 +265,9 @@ int32_t connect_endpoint(const std::string& endpoint_name, int64_t timeout_ms,
                          void** out_conn) {
   if (out_conn == nullptr) return -NRQ_IPC_ERR_INVALID;
   *out_conn = nullptr;
+  if (!valid_endpoint_name_local(endpoint_name)) {
+    return -NRQ_IPC_ERR_INVALID;
+  }
   std::string path = socket_path_for(endpoint_name);
   if (path.empty() || path.size() + 1 > sizeof(sockaddr_un::sun_path))
     return -NRQ_IPC_ERR_STORAGE;
