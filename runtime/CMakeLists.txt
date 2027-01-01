@@ -152,6 +152,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     src/glob_linux.cpp
     src/process_linux.cpp
     src/isolation_common.cpp
+    src/platform_security_unsupported.cpp
     src/ipc_protocol.cpp
     src/ipc_runtime.cpp
     src/ipc_transport_linux.cpp
