@@ -105,6 +105,51 @@ TEST(AuditSchemaTest, ComponentCategoriesAndCatalog) {
   ASSERT_FALSE(catalog_allows("runtime", "runtime", "app.smoke"));
 }
 
+TEST(AuditSchemaTest, CatalogRecognizesAllResilienceEvents) {
+  using namespace nirq::audit;
+  static constexpr const char* kResilienceEvents[] = {
+      "runtime.resilience_task_cancelled",
+      "runtime.resilience_task_timed_out",
+      "runtime.resilience_deadline_set",
+      "runtime.resilience_scope_cancelled",
+      "runtime.resilience_supervisor_restart",
+      "runtime.resilience_supervisor_gave_up",
+      "runtime.resilience_supervisor_cancelled",
+      "runtime.resilience_supervisor_shutdown",
+      "runtime.resilience_admission_rejected",
+      "runtime.resilience_degraded",
+      "runtime.resilience_recovering",
+      "runtime.resilience_recovered",
+      "runtime.resilience_queue_rejected",
+      "runtime.resilience_authority_rejected",
+      "runtime.resilience_corruption_detected",
+      "runtime.resilience_cleanup",
+  };
+  for (const char* name : kResilienceEvents) {
+    ASSERT_TRUE(catalog_allows("runtime", "runtime", name));
+    ASSERT_FALSE(catalog_allows("runtime", "runtime", nullptr));
+  }
+  ASSERT_FALSE(catalog_allows("runtime", "runtime",
+                              "runtime.resilience_unknown"));
+  ASSERT_FALSE(catalog_allows("capability", "capability",
+                              "runtime.resilience_cleanup"));
+  ASSERT_FALSE(catalog_allows("application", "application",
+                              "runtime.resilience_degraded"));
+
+  // Every catalogued resilience name is accepted as a trusted runtime event;
+  // reserved names are schema-valid even though S9 has no emitter for them.
+  for (const char* name : kResilienceEvents) {
+    Event event = valid_runtime_event();
+    event.component = "runtime";
+    event.category = "runtime";
+    event.event = name;
+    event.outcome = "transition";
+    event.reason = "test";
+    event.operation = "test";
+    ASSERT_TRUE(validate_event(event, nullptr));
+  }
+}
+
 TEST(AuditSchemaTest, OutcomesAndSafeTextBoundaries) {
   using namespace nirq::audit;
   ASSERT_TRUE(valid_outcome("success"));
