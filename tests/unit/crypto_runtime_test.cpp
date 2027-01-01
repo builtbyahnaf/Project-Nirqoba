@@ -946,4 +946,27 @@ TEST(CryptoRuntimeTest, VerificationRejectsMalformedAndWeakParameters) {
   ASSERT_EQ(nrq_crypto_verify_certificate(nullptr, 10, ca.data(), ca.size(),
                                            "localhost"),
             int32_t{NRQ_CRYPTO_ERR_INVALID});
+
+  // Hostile declared lengths and oversized hostnames fail closed before any
+  // provider parsing or narrowing.
+  ASSERT_EQ(nrq_crypto_verify_certificate(
+                server.data(), std::numeric_limits<size_t>::max(), ca.data(),
+                ca.size(), "localhost"),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_verify_certificate(
+                server.data(), server.size(), ca.data(),
+                std::numeric_limits<size_t>::max(), "localhost"),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_verify_certificate(server.data(), server.size(),
+                                           ca.data(), ca.size(),
+                                           std::string(2048, 'a').c_str()),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_verify_rsa_pss_sha256(
+                spki.data(), std::numeric_limits<size_t>::max(), message_bytes,
+                message_len, signature.data(), signature.size()),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
+  ASSERT_EQ(nrq_crypto_verify_rsa_pss_sha256(
+                spki.data(), spki.size(), message_bytes, message_len,
+                signature.data(), std::numeric_limits<size_t>::max()),
+            int32_t{NRQ_CRYPTO_ERR_INVALID});
 }

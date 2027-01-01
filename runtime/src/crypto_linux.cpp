@@ -19,9 +19,12 @@
 #include <openssl/x509.h>
 #include <openssl/x509_vfy.h>
 
+#include <atomic>
+#include <climits>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -38,8 +41,25 @@ using X509Ptr = std::unique_ptr<X509, decltype(&X509_free)>;
 using StorePtr = std::unique_ptr<X509_STORE, decltype(&X509_STORE_free)>;
 using PkeyPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
 
+constexpr std::size_t kMaxPemBytes = 16u * 1024u * 1024u;
+constexpr std::size_t kMaxHostnameBytes = 1024u;
+constexpr std::size_t kMaxSpkiBytes = 64u * 1024u;
+constexpr std::size_t kMaxSignatureBytes = 16u * 1024u;
+
 bool valid_buffer(const uint8_t* data, std::size_t len) {
   return len == 0 || data != nullptr;
+}
+
+void secure_clear(void* destination, std::size_t bytes) {
+  if (destination == nullptr || bytes == 0) return;
+  volatile uint8_t* out = static_cast<volatile uint8_t*>(destination);
+  for (std::size_t i = 0; i < bytes; ++i) out[i] = 0;
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+bool hostname_within_limit(const char* hostname) {
+  if (hostname == nullptr) return false;
+  return std::memchr(hostname, '\0', kMaxHostnameBytes + 1) != nullptr;
 }
 
 int32_t hash_evp(const EVP_MD* md, const uint8_t* data, std::size_t len,
@@ -119,10 +139,8 @@ int32_t aead_seal_impl(const uint8_t key[32], const uint8_t nonce[12],
     return NRQ_CRYPTO_ERR_PROVIDER;
   }
   int final_written = 0;
-  if (EVP_EncryptFinal_ex(ctx.get(),
-                          plain_len != 0 ? cipher + plain_len
-                                         : reinterpret_cast<uint8_t*>(&final_written),
-                          &final_written) != 1 ||
+  uint8_t final_block[EVP_MAX_BLOCK_LENGTH];
+  if (EVP_EncryptFinal_ex(ctx.get(), final_block, &final_written) != 1 ||
       final_written != 0 ||
       EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, 16, tag) != 1) {
     ERR_clear_error();
@@ -164,8 +182,21 @@ int32_t aead_open_impl(const uint8_t key[32], const uint8_t nonce[12],
     ERR_clear_error();
     return NRQ_CRYPTO_ERR_PROVIDER;
   }
+  // Decrypt into a wiped staging buffer so a failed tag check never exposes
+  // unauthenticated plaintext to the caller.
+  std::vector<uint8_t> temporary;
+  try {
+    temporary.resize(cipher_len);
+  } catch (const std::bad_alloc&) {
+    ERR_clear_error();
+    return NRQ_CRYPTO_ERR_CONFIG;
+  }
+  struct TemporaryWipe {
+    std::vector<uint8_t>& bytes;
+    ~TemporaryWipe() { secure_clear(bytes.data(), bytes.size()); }
+  } wipe{temporary};
   if (cipher_len != 0 &&
-      EVP_DecryptUpdate(ctx.get(), plain, &written, cipher,
+      EVP_DecryptUpdate(ctx.get(), temporary.data(), &written, cipher,
                         static_cast<int>(cipher_len)) != 1) {
     ERR_clear_error();
     return NRQ_CRYPTO_ERR_PROVIDER;
@@ -176,14 +207,14 @@ int32_t aead_open_impl(const uint8_t key[32], const uint8_t nonce[12],
     return NRQ_CRYPTO_ERR_PROVIDER;
   }
   int final_written = 0;
-  if (EVP_DecryptFinal_ex(ctx.get(),
-                          cipher_len != 0
-                              ? plain + cipher_len
-                              : reinterpret_cast<uint8_t*>(&final_written),
-                          &final_written) != 1 ||
+  uint8_t final_block[EVP_MAX_BLOCK_LENGTH];
+  if (EVP_DecryptFinal_ex(ctx.get(), final_block, &final_written) != 1 ||
       final_written != 0) {
     ERR_clear_error();
     return NRQ_CRYPTO_ERR_AUTH;
+  }
+  if (!temporary.empty()) {
+    std::memcpy(plain, temporary.data(), temporary.size());
   }
   *out_plain_len = cipher_len;
   return NRQ_CRYPTO_OK;
@@ -194,6 +225,12 @@ int32_t verify_certificate_impl(const char* chain_pem, std::size_t chain_len,
                                 const char* hostname) {
   if (chain_pem == nullptr || chain_len == 0 || roots_pem == nullptr ||
       roots_len == 0 || hostname == nullptr || hostname[0] == '\0') {
+    return NRQ_CRYPTO_ERR_INVALID;
+  }
+  if (chain_len > kMaxPemBytes || roots_len > kMaxPemBytes ||
+      chain_len > static_cast<std::size_t>(INT_MAX) ||
+      roots_len > static_cast<std::size_t>(INT_MAX) ||
+      !hostname_within_limit(hostname)) {
     return NRQ_CRYPTO_ERR_INVALID;
   }
   BioPtr chain_bio(BIO_new_mem_buf(chain_pem, static_cast<int>(chain_len)),
@@ -271,7 +308,8 @@ int32_t verify_rsa_pss_impl(const uint8_t* spki_der, std::size_t spki_len,
       signature_len == 0 || !valid_buffer(data, data_len)) {
     return NRQ_CRYPTO_ERR_INVALID;
   }
-  if (spki_len > static_cast<std::size_t>(LONG_MAX) ||
+  if (spki_len > kMaxSpkiBytes || signature_len > kMaxSignatureBytes ||
+      spki_len > static_cast<std::size_t>(LONG_MAX) ||
       signature_len > static_cast<std::size_t>(LONG_MAX)) {
     return NRQ_CRYPTO_ERR_INVALID;
   }
@@ -373,16 +411,32 @@ int32_t aead_aes256_gcm_open(const uint8_t key[32], const uint8_t nonce[12],
 int32_t verify_certificate(const char* chain_pem, std::size_t chain_len,
                            const char* roots_pem, std::size_t roots_len,
                            const char* hostname) {
-  return verify_certificate_impl(chain_pem, chain_len, roots_pem, roots_len,
-                                 hostname);
+  try {
+    return verify_certificate_impl(chain_pem, chain_len, roots_pem, roots_len,
+                                   hostname);
+  } catch (const std::bad_alloc&) {
+    ERR_clear_error();
+    return NRQ_CRYPTO_ERR_CONFIG;
+  } catch (...) {
+    ERR_clear_error();
+    return NRQ_CRYPTO_ERR_CONFIG;
+  }
 }
 
 int32_t verify_rsa_pss_sha256(const uint8_t* spki_der, std::size_t spki_len,
                               const uint8_t* data, std::size_t data_len,
                               const uint8_t* signature,
                               std::size_t signature_len) {
-  return verify_rsa_pss_impl(spki_der, spki_len, data, data_len, signature,
-                             signature_len);
+  try {
+    return verify_rsa_pss_impl(spki_der, spki_len, data, data_len, signature,
+                               signature_len);
+  } catch (const std::bad_alloc&) {
+    ERR_clear_error();
+    return NRQ_CRYPTO_ERR_CONFIG;
+  } catch (...) {
+    ERR_clear_error();
+    return NRQ_CRYPTO_ERR_CONFIG;
+  }
 }
 
 }  // namespace nirq::crypto
