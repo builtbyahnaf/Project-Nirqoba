@@ -467,6 +467,63 @@ TEST(ipc_protocol, s13_header_and_delegation_mutation_properties) {
             -NRQ_IPC_ERR_LIMIT);
 }
 
+TEST(ipc_protocol, s13_handshake_transcript_mutations_change_session_material) {
+  uint8_t key[32];
+  for (int i = 0; i < 32; ++i) key[i] = static_cast<uint8_t>(0x40 + i);
+  HandshakeData base = sample_handshake();
+  ASSERT_EQ(derive_session_material(key, base), 0);
+  uint8_t base_c2s[32], base_s2c[32], base_sid[16];
+  std::memcpy(base_c2s, base.c2s_key, 32);
+  std::memcpy(base_s2c, base.s2c_key, 32);
+  std::memcpy(base_sid, base.session_id, 16);
+  ASSERT_TRUE(std::memcmp(base_c2s, base_s2c, 32) != 0);
+
+  const auto changed = [&](HandshakeData mutated) {
+    ASSERT_EQ(derive_session_material(key, mutated), 0);
+    ASSERT_TRUE(std::memcmp(mutated.c2s_key, base_c2s, 32) != 0);
+    ASSERT_TRUE(std::memcmp(mutated.s2c_key, base_s2c, 32) != 0);
+    ASSERT_TRUE(std::memcmp(mutated.session_id, base_sid, 16) != 0);
+  };
+  HandshakeData h = base;
+  h.endpoint = "nirqoba-test-other";
+  changed(h);
+  h = base;
+  h.client_nonce[0] ^= 1;
+  changed(h);
+  h = base;
+  h.server_nonce[0] ^= 1;
+  changed(h);
+  h = base;
+  h.client.pid += 1;
+  changed(h);
+  h = base;
+  h.server.pid += 1;
+  changed(h);
+  h = base;
+  h.client.user_id += "-x";
+  changed(h);
+  h = base;
+  h.server.image_hash[0] = h.server.image_hash[0] == '0' ? '1' : '0';
+  changed(h);
+  h = base;
+  h.timeout_ms += 1;
+  changed(h);
+  h = base;
+  h.max_payload += 1;
+  changed(h);
+
+  // A different channel key changes both directions but not the public
+  // transcript-derived session identifier.
+  uint8_t other_key[32];
+  std::memcpy(other_key, key, 32);
+  other_key[0] ^= 1;
+  HandshakeData other = base;
+  ASSERT_EQ(derive_session_material(other_key, other), 0);
+  ASSERT_TRUE(std::memcmp(other.session_id, base_sid, 16) == 0);
+  ASSERT_TRUE(std::memcmp(other.c2s_key, base_c2s, 32) != 0);
+  ASSERT_TRUE(std::memcmp(other.s2c_key, base_s2c, 32) != 0);
+}
+
 TEST(ipc_protocol, delegation_and_identity_codecs_enforce_bounds) {
   std::vector<uint8_t> payload;
   const std::string path = "C:/tmp/nirqoba-delegation-test.txt";
