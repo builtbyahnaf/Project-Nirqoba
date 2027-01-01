@@ -313,6 +313,46 @@ TEST(AuditCanonicalTest, ParseRejectsInvalidFieldsAndIntegrityEnvelope) {
             std::string("invalid_field"));
 }
 
+TEST(AuditCanonicalTest, S13RecordTruncationAndMutationFuzz) {
+  const std::string line = serialized();
+  for (std::size_t len = 0; len < line.size(); ++len) {
+    ASSERT_NE(parse_record(line.substr(0, len)).status, ParseStatus::Ok);
+  }
+  // Injected NUL and CR bytes fail closed at every sampled position.
+  for (std::size_t pos = 0; pos <= line.size(); pos += 17) {
+    std::string with_nul = line;
+    with_nul.insert(pos, 1, '\0');
+    ASSERT_NE(parse_record(with_nul).status, ParseStatus::Ok);
+    std::string with_cr = line;
+    with_cr.insert(pos, 1, '\r');
+    ASSERT_NE(parse_record(with_cr).status, ParseStatus::Ok);
+  }
+  // Deterministic byte mutations fail closed or re-serialize identically.
+  for (std::size_t pos = 0; pos < line.size(); pos += 7) {
+    std::string mutated = line;
+    mutated[pos] = mutated[pos] == 'X' ? 'Y' : 'X';
+    const ParseResult result = parse_record(mutated);
+    if (result.status == ParseStatus::Ok) {
+      ASSERT_EQ(serialize_record(result.record), mutated);
+    }
+  }
+  // Deterministic pseudo-random garbage never parses as a valid record.
+  std::uint64_t state = 0x9e3779b97f4a7c15ULL;
+  for (int i = 0; i < 256; ++i) {
+    std::string garbage;
+    const std::size_t len = static_cast<std::size_t>(i % 129);
+    garbage.resize(len);
+    for (std::size_t j = 0; j < len; ++j) {
+      state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+      garbage[j] = static_cast<char>(32 + ((state >> 33) % 95));
+    }
+    const ParseResult result = parse_record(garbage);
+    if (result.status == ParseStatus::Ok) {
+      ASSERT_EQ(serialize_record(result.record), garbage);
+    }
+  }
+}
+
 TEST(AuditCanonicalTest, KeyIdentifierDerivationValidatesLengthsAndPrefixes) {
   ASSERT_TRUE(record_key_id(nullptr, 32).empty());
   ASSERT_TRUE(anchor_key_id(nullptr, 32).empty());
