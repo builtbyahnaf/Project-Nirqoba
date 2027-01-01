@@ -97,6 +97,27 @@ rejections, admission transitions and supervisor restarts with
 best-effort. Successful authority checks and normal successful acquire/release
 paths emit no resilience audit event.
 
+The S10 platform-security events are emitted through the same trusted runtime
+path when an audit sink is configured: `runtime.platform_policy_denied`,
+`runtime.platform_policy_required_unavailable`,
+`runtime.platform_identity_verified`, `runtime.platform_identity_rejected`,
+`runtime.platform_token_created`, `runtime.platform_token_restricted`,
+`runtime.platform_privilege_removed`, `runtime.platform_process_launch`,
+`runtime.platform_process_launch_failed`, `runtime.platform_handle_denied`,
+`runtime.platform_file_opened`, `runtime.platform_file_denied`,
+`runtime.platform_environment_filtered` and
+`runtime.platform_environment_denied`. Fourteen of the sixteen
+`runtime.platform_*` catalog names have an emitter in `1.283-beta`;
+`runtime.platform_cleanup` and `runtime.platform_corruption_detected` are
+reserved catalog-only names without a current emitter (S10 has no separate
+cleanup or durable corruption-detection subsystem, and tests verify these names
+are not emitted). Resources are fixed labels, counts or hashed values; records
+never include tokens, SIDs, environment variable values, raw paths or secrets.
+Required-mode delivery failure on protected platform operations (token
+creation, secure launch, file open and identity capture) fails closed with
+`-NRQ_PLATFORM_ERR_AUDIT`. Ordinary non-privileged process execution and
+memory-only policy/path queries emit no platform audit event.
+
 In particular, the compiler emits the S6 supply-chain `compiler.*` events
 through `nrq_audit_emit_compiler_event` when an audit sink is configured. That
 API fixes the origin, component and category to `compiler`, accepts only exact
