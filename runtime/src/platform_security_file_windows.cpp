@@ -93,12 +93,10 @@ bool has_dotdot_component(const std::wstring& path) {
 bool has_device_prefix(const std::wstring& path) {
   if (path.size() < 4) return false;
   if (path[0] != L'\\' || path[1] != L'\\') return false;
-  if (path[2] == L'.') return true;
-  if (path[2] == L'?' && path.size() >= 13 &&
-      _wcsnicmp(path.c_str() + 4, L"GLOBALROOT", 10) == 0) {
-    return true;
-  }
-  return false;
+  // Reject every Win32 device and extended namespace (\\.\ and \\?\),
+  // including pipe, UNC and GLOBALROOT forms, before normalization.
+  return (path[2] == L'.' || path[2] == L'?') &&
+         (path[3] == L'\\' || path[3] == L'/');
 }
 
 bool path_has_reparse_component(const std::wstring& full) {
@@ -167,7 +165,8 @@ int32_t identity_from_handle(HANDLE handle, NrqPlatformFileIdentity* out) {
 
 bool identities_equal(const NrqPlatformFileIdentity& a,
                       const NrqPlatformFileIdentity& b) {
-  return a.volume_serial == b.volume_serial &&
+  return a.attributes == b.attributes &&
+         a.volume_serial == b.volume_serial &&
          a.file_index == b.file_index && a.size == b.size &&
          a.last_write_100ns == b.last_write_100ns;
 }

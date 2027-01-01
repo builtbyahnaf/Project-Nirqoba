@@ -272,6 +272,19 @@ TEST(PlatformSecurityTest, IdentityRoundTripAndMutationDetection) {
   ASSERT_EQ(nrq_platform_identity_revalidate(&wrong_time),
             -NRQ_PLATFORM_ERR_STALE);
 
+  NrqPlatformIdentity mutated_flags = self;
+  mutated_flags.flags ^= 1u;
+  ASSERT_EQ(nrq_platform_identity_equal(&self, &mutated_flags), int32_t{0});
+  ASSERT_EQ(nrq_platform_identity_revalidate(&mutated_flags),
+            -NRQ_PLATFORM_ERR_STALE);
+
+  NrqPlatformIdentity mutated_integrity = self;
+  mutated_integrity.integrity_level ^= 1u;
+  ASSERT_EQ(nrq_platform_identity_equal(&self, &mutated_integrity),
+            int32_t{0});
+  ASSERT_EQ(nrq_platform_identity_revalidate(&mutated_integrity),
+            -NRQ_PLATFORM_ERR_STALE);
+
   ASSERT_EQ(nrq_platform_identity_query(0, &queried),
             -NRQ_PLATFORM_ERR_INVALID);
   ASSERT_EQ(nrq_platform_identity_query(self.pid, nullptr),
@@ -659,6 +672,22 @@ TEST(PlatformSecurityTest, SecureFileIdentityReadWriteAndVerifiedOpen) {
   ASSERT_NE(verified, nullptr);
   ASSERT_EQ(nrq_platform_file_free(verified), int32_t{0});
 
+  // An attribute-only change is also a stale identity.
+  NrqPlatformFileIdentity attribute_identity{};
+  ASSERT_EQ(nrq_platform_file_identity_path(path_utf8.c_str(),
+                                            &attribute_identity),
+            int32_t{0});
+  ASSERT_TRUE(SetFileAttributesW(path.wstring().c_str(),
+                                 FILE_ATTRIBUTE_READONLY) != 0);
+  void* attribute_stale = nullptr;
+  ASSERT_EQ(nrq_platform_file_open_verified(path_utf8.c_str(),
+                                            &attribute_identity,
+                                            &attribute_stale),
+            -NRQ_PLATFORM_ERR_STALE);
+  ASSERT_EQ(attribute_stale, static_cast<void*>(nullptr));
+  ASSERT_TRUE(SetFileAttributesW(path.wstring().c_str(),
+                                 FILE_ATTRIBUTE_NORMAL) != 0);
+
   {
     std::ofstream out(path, std::ios::binary | std::ios::trunc);
     out << "replaced-with-longer-payload";
@@ -726,6 +755,12 @@ TEST(PlatformSecurityTest, SecureFileCreateNewWriteAndTraversalRejection) {
   ASSERT_EQ(nrq_platform_path_validate("\\\\.\\pipe\\nope", 0),
             -NRQ_PLATFORM_ERR_INVALID);
   ASSERT_EQ(nrq_platform_path_validate("\\\\?\\GLOBALROOT\\Device\\nope", 0),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_path_validate("\\\\?\\pipe\\nope", 0),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_path_validate("\\\\?\\UNC\\server\\share\\nope", 0),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_path_validate("\\\\?\\C:\\temp\\nope", 0),
             -NRQ_PLATFORM_ERR_INVALID);
   ASSERT_EQ(nrq_platform_path_validate("", 0), -NRQ_PLATFORM_ERR_INVALID);
   ASSERT_EQ(nrq_platform_path_validate(path.string().c_str(), 0), int32_t{0});

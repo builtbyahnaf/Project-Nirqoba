@@ -227,6 +227,8 @@ bool identity_fields_equal(const NrqPlatformIdentity& a,
          a.image_volume_serial == b.image_volume_serial &&
          a.image_file_index == b.image_file_index &&
          a.image_size == b.image_size &&
+         a.integrity_level == b.integrity_level &&
+         a.flags == b.flags &&
          std::strcmp(a.user_id, b.user_id) == 0 &&
          std::strcmp(a.executable_hash, b.executable_hash) == 0 &&
          std::strcmp(a.image_hash, b.image_hash) == 0;
@@ -261,14 +263,19 @@ std::shared_ptr<TokenHandle> lookup_token(void* handle) {
 
 int32_t register_token(HANDLE native, uint32_t features, void** out) {
   if (native == nullptr || out == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
-  auto entry = std::make_shared<TokenHandle>();
-  entry->handle = native;
-  entry->features = features;
-  void* key = entry.get();
-  std::lock_guard<std::mutex> lock(token_registry_mutex());
-  token_registry().emplace(key, entry);
-  *out = key;
-  return 0;
+  try {
+    auto entry = std::make_shared<TokenHandle>();
+    entry->handle = native;
+    entry->features = features;
+    void* key = entry.get();
+    std::lock_guard<std::mutex> lock(token_registry_mutex());
+    const auto inserted = token_registry().emplace(key, std::move(entry));
+    if (!inserted.second) return -NRQ_PLATFORM_ERR_STATE;
+    *out = key;
+    return 0;
+  } catch (const std::bad_alloc&) {
+    return -NRQ_PLATFORM_ERR_STATE;
+  }
 }
 
 // Builds a restricted primary token from an open token handle. The caller's
