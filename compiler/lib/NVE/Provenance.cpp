@@ -841,6 +841,8 @@ const char* capability_for_runtime_operation(const std::string& operation) {
       {"net.tcp_connect", "net.connect"},
       {"tls.connect", "net.connect"},
       {"process.run", "process.exec"},
+      {"process.run.isolated", "process.exec"},
+      {"process.run.secure", "process.exec"},
       {"audit.configure", "audit.admin"},
       {"audit.read", "audit.read"},
       {"audit.status", "audit.read"},
