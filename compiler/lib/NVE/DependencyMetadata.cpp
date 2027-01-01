@@ -283,6 +283,12 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
   bool has_contract_count = false;
   bool has_evidence_count = false;
   bool has_transitive_count = false;
+  std::uint32_t seen = 0;
+  auto mark = [&](unsigned bit) {
+    if ((seen & (1u << bit)) != 0) return false;
+    seen |= (1u << bit);
+    return true;
+  };
 
   std::size_t pos = 0;
   while (pos < body.size()) {
@@ -302,6 +308,10 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
     const std::string_view val = line.substr(eq + 1);
 
     if (key == "format_version") {
+      if (!mark(0)) {
+        error = "duplicate format_version field";
+        return false;
+      }
       if (val != kDependencyMetadataFormatVersion) {
         error = "unsupported dependency metadata format_version";
         return false;
@@ -309,6 +319,10 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
       out.format_version = std::string(val);
       has_format = true;
     } else if (key == "dependency_id") {
+      if (!mark(1)) {
+        error = "duplicate dependency_id field";
+        return false;
+      }
       if (!percent_decode_canonical(val, out.dependency_id) ||
           out.dependency_id.empty()) {
         error = "invalid canonical dependency_id";
@@ -316,12 +330,20 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
       }
       has_id = true;
     } else if (key == "version") {
+      if (!mark(2)) {
+        error = "duplicate version field";
+        return false;
+      }
       if (!percent_decode_canonical(val, out.version) || out.version.empty()) {
         error = "invalid canonical version";
         return false;
       }
       has_version = true;
     } else if (key == "content_sha256") {
+      if (!mark(3)) {
+        error = "duplicate content_sha256 field";
+        return false;
+      }
       if (!is_lower_hex_sha256(val)) {
         error = "invalid content_sha256";
         return false;
@@ -329,22 +351,38 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
       out.content_sha256 = std::string(val);
       has_sha = true;
     } else if (key == "content_size") {
+      if (!mark(4)) {
+        error = "duplicate content_size field";
+        return false;
+      }
       if (!parse_u64_strict(val, out.content_size)) {
         error = "invalid content_size";
         return false;
       }
     } else if (key == "contract_version") {
+      if (!mark(5)) {
+        error = "duplicate contract_version field";
+        return false;
+      }
       if (!percent_decode_canonical(val, out.contract_version) ||
           out.contract_version.empty()) {
         error = "invalid canonical contract_version";
         return false;
       }
     } else if (key == "abi_triple") {
+      if (!mark(6)) {
+        error = "duplicate abi_triple field";
+        return false;
+      }
       if (!percent_decode_canonical(val, out.abi_triple)) {
         error = "invalid canonical abi_triple";
         return false;
       }
     } else if (key == "pointer_size") {
+      if (!mark(7)) {
+        error = "duplicate pointer_size field";
+        return false;
+      }
       std::uint64_t ps = 0;
       if (!parse_u64_strict(val, ps) || (ps != 4 && ps != 8)) {
         error = "invalid pointer_size";
@@ -352,11 +390,19 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
       }
       out.pointer_size = static_cast<std::uint32_t>(ps);
     } else if (key == "calling_convention") {
+      if (!mark(8)) {
+        error = "duplicate calling_convention field";
+        return false;
+      }
       if (!parse_calling_convention(val, out.calling_convention)) {
         error = "unknown calling_convention";
         return false;
       }
     } else if (key == "requested_trust") {
+      if (!mark(9)) {
+        error = "duplicate requested_trust field";
+        return false;
+      }
       if (val == "unspecified") {
         out.requested_trust_level = TrustLevel::Unspecified;
       } else if (!parse_trust_level(val, out.requested_trust_level)) {
@@ -364,6 +410,10 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
         return false;
       }
     } else if (key == "contract_count") {
+      if (!mark(10)) {
+        error = "duplicate contract_count field";
+        return false;
+      }
       std::uint64_t n = 0;
       if (!parse_u64_strict(val, n)) {
         error = "invalid contract_count";
@@ -393,6 +443,10 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
       }
       out.exported_contracts.push_back(std::move(ref));
     } else if (key == "evidence_count") {
+      if (!mark(11)) {
+        error = "duplicate evidence_count field";
+        return false;
+      }
       std::uint64_t n = 0;
       if (!parse_u64_strict(val, n)) {
         error = "invalid evidence_count";
@@ -423,6 +477,10 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
       }
       out.evidence.push_back(std::move(ev));
     } else if (key == "transitive_count") {
+      if (!mark(12)) {
+        error = "duplicate transitive_count field";
+        return false;
+      }
       std::uint64_t n = 0;
       if (!parse_u64_strict(val, n)) {
         error = "invalid transitive_count";

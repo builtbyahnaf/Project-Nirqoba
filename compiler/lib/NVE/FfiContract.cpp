@@ -327,6 +327,12 @@ bool parse_ffi_contract(std::string_view text, FfiContract& out,
   bool has_cap_count = false;
   bool has_param_count = false;
   bool has_cb_count = false;
+  std::uint32_t seen = 0;
+  auto mark = [&](unsigned bit) {
+    if ((seen & (1u << bit)) != 0) return false;
+    seen |= (1u << bit);
+    return true;
+  };
 
   std::size_t pos = 0;
   while (pos < body.size()) {
@@ -346,6 +352,10 @@ bool parse_ffi_contract(std::string_view text, FfiContract& out,
     const std::string_view val = line.substr(eq + 1);
 
     if (key == "format_version") {
+      if (!mark(0)) {
+        error = "duplicate format_version field";
+        return false;
+      }
       if (val != kFfiContractFormatVersion) {
         error = "unsupported FFI contract format_version";
         return false;
@@ -353,43 +363,75 @@ bool parse_ffi_contract(std::string_view text, FfiContract& out,
       out.format_version = std::string(val);
       has_format = true;
     } else if (key == "contract_version") {
+      if (!mark(1)) {
+        error = "duplicate contract_version field";
+        return false;
+      }
       if (!percent_decode_canonical(val, out.contract_version) ||
           out.contract_version.empty()) {
         error = "invalid canonical contract_version";
         return false;
       }
     } else if (key == "symbol") {
+      if (!mark(2)) {
+        error = "duplicate symbol field";
+        return false;
+      }
       if (!percent_decode_canonical(val, out.symbol) || out.symbol.empty()) {
         error = "invalid canonical symbol";
         return false;
       }
       has_symbol = true;
     } else if (key == "dependency") {
+      if (!mark(3)) {
+        error = "duplicate dependency field";
+        return false;
+      }
       if (!percent_decode_canonical(val, out.dependency_name)) {
         error = "invalid canonical dependency";
         return false;
       }
     } else if (key == "abi") {
+      if (!mark(4)) {
+        error = "duplicate abi field";
+        return false;
+      }
       if (!percent_decode_canonical(val, out.abi)) {
         error = "invalid canonical abi";
         return false;
       }
     } else if (key == "calling_convention") {
+      if (!mark(5)) {
+        error = "duplicate calling_convention field";
+        return false;
+      }
       if (!parse_calling_convention(val, out.calling_convention)) {
         error = "unknown calling_convention";
         return false;
       }
     } else if (key == "platform") {
+      if (!mark(6)) {
+        error = "duplicate platform field";
+        return false;
+      }
       if (!percent_decode_canonical(val, out.platform_constraint)) {
         error = "invalid canonical platform";
         return false;
       }
     } else if (key == "variadic") {
+      if (!mark(7)) {
+        error = "duplicate variadic field";
+        return false;
+      }
       if (!parse_bool_strict(val, out.variadic)) {
         error = "invalid variadic flag";
         return false;
       }
     } else if (key == "fixed_param_count") {
+      if (!mark(8)) {
+        error = "duplicate fixed_param_count field";
+        return false;
+      }
       std::uint64_t n = 0;
       if (!parse_u64_strict(val, n)) {
         error = "invalid fixed_param_count";
@@ -397,11 +439,19 @@ bool parse_ffi_contract(std::string_view text, FfiContract& out,
       }
       out.fixed_param_count = static_cast<std::size_t>(n);
     } else if (key == "effects") {
+      if (!mark(9)) {
+        error = "duplicate effects field";
+        return false;
+      }
       if (!parse_effect_list(val, out.effects)) {
         error = "invalid effects list";
         return false;
       }
     } else if (key == "capability_count") {
+      if (!mark(10)) {
+        error = "duplicate capability_count field";
+        return false;
+      }
       std::uint64_t n = 0;
       if (!parse_u64_strict(val, n)) {
         error = "invalid capability_count";
@@ -422,6 +472,10 @@ bool parse_ffi_contract(std::string_view text, FfiContract& out,
       }
       out.capabilities_required.push_back(std::move(cap));
     } else if (key == "declared_trust") {
+      if (!mark(11)) {
+        error = "duplicate declared_trust field";
+        return false;
+      }
       if (val == "unspecified") {
         out.declared_trust_level = TrustLevel::Unspecified;
       } else if (!parse_trust_level(val, out.declared_trust_level)) {
@@ -429,12 +483,20 @@ bool parse_ffi_contract(std::string_view text, FfiContract& out,
         return false;
       }
     } else if (key == "evidence_sha256") {
+      if (!mark(12)) {
+        error = "duplicate evidence_sha256 field";
+        return false;
+      }
       if (!val.empty() && !is_lower_hex_sha256(val)) {
         error = "invalid evidence_sha256";
         return false;
       }
       out.evidence_sha256 = std::string(val);
     } else if (key == "return") {
+      if (!mark(13)) {
+        error = "duplicate return field";
+        return false;
+      }
       auto parts = split_fields(val, ':');
       if (parts.size() != 10) {
         error = "malformed return field";
@@ -455,8 +517,16 @@ bool parse_ffi_contract(std::string_view text, FfiContract& out,
         error = "invalid return contract value";
         return false;
       }
+      if (align64 > std::numeric_limits<std::uint32_t>::max()) {
+        error = "return contract alignment is out of range";
+        return false;
+      }
       out.return_contract.align_bytes = static_cast<std::uint32_t>(align64);
     } else if (key == "param_count") {
+      if (!mark(14)) {
+        error = "duplicate param_count field";
+        return false;
+      }
       std::uint64_t n = 0;
       if (!parse_u64_strict(val, n)) {
         error = "invalid param_count";
@@ -493,10 +563,18 @@ bool parse_ffi_contract(std::string_view text, FfiContract& out,
         error = "invalid param contract value";
         return false;
       }
+      if (align64 > std::numeric_limits<std::uint32_t>::max()) {
+        error = "param contract alignment is out of range";
+        return false;
+      }
       p.index = static_cast<std::size_t>(idx64);
       p.align_bytes = static_cast<std::uint32_t>(align64);
       out.params.push_back(std::move(p));
     } else if (key == "callback_count") {
+      if (!mark(15)) {
+        error = "duplicate callback_count field";
+        return false;
+      }
       std::uint64_t n = 0;
       if (!parse_u64_strict(val, n)) {
         error = "invalid callback_count";

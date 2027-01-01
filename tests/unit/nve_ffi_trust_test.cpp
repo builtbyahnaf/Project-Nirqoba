@@ -265,6 +265,36 @@ TEST(NveFfiContract, RejectsEmbeddedFooterMarker) {
   EXPECT_FALSE(err.empty());
 }
 
+TEST(NveFfiContract, RejectsDuplicateFieldsAndOutOfRangeAlignment) {
+  const FfiContract c = make_complete_contract();
+  const std::string valid = serialize_ffi_contract(c);
+  const std::size_t footer = valid.rfind("integrity_sha256=");
+  ASSERT_NE(footer, std::string::npos);
+  const std::string base_body = valid.substr(0, footer);
+
+  FfiContract out;
+  std::string err;
+  // A duplicate scalar field with a recomputed footer is not canonical.
+  const std::string duplicate_body = base_body + "symbol=other\n";
+  const std::string duplicate =
+      duplicate_body + "integrity_sha256=" + proof::sha256_hex(duplicate_body) +
+      "\n";
+  EXPECT_FALSE(parse_ffi_contract(duplicate, out, err));
+  EXPECT_NE(err.find("duplicate"), std::string::npos);
+
+  // Alignment wider than 32 bits is rejected instead of wrapping to zero.
+  std::string wide_body = base_body;
+  const std::string needle = ":ptr%3Cbyte%3E:8:8:";
+  const std::size_t at = wide_body.find(needle);
+  ASSERT_NE(at, std::string::npos);
+  wide_body.replace(at, needle.size(), ":ptr%3Cbyte%3E:8:4294967296:");
+  const std::string wide =
+      wide_body + "integrity_sha256=" + proof::sha256_hex(wide_body) + "\n";
+  err.clear();
+  EXPECT_FALSE(parse_ffi_contract(wide, out, err));
+  EXPECT_NE(err.find("alignment"), std::string::npos);
+}
+
 TEST(NveFfiContract, AbiValidationDetectsMismatches) {
   FfiContract c = make_complete_contract();
   const auto target = AbiTargetSpec::host_default();
@@ -355,6 +385,21 @@ TEST(NveDependencyMetadata, CanonicalRoundTripAndDeterminism) {
   EXPECT_EQ(parsed.version, m.version);
   EXPECT_EQ(parsed.content_sha256, m.content_sha256);
   EXPECT_EQ(parsed.body_sha256(), m.body_sha256());
+}
+
+TEST(NveDependencyMetadata, RejectsDuplicateScalarFields) {
+  const DependencyMetadata m = make_dep_meta();
+  const std::string valid = serialize_dependency_metadata(m);
+  const std::size_t footer = valid.rfind("integrity_sha256=");
+  ASSERT_NE(footer, std::string::npos);
+  std::string body = valid.substr(0, footer);
+  body += "dependency_id=other\n";
+  const std::string duplicate =
+      body + "integrity_sha256=" + proof::sha256_hex(body) + "\n";
+  DependencyMetadata out;
+  std::string err;
+  EXPECT_FALSE(parse_dependency_metadata(duplicate, out, err));
+  EXPECT_NE(err.find("duplicate"), std::string::npos);
 }
 
 TEST(NveDependencyMetadata, RejectsForgedKernelVerificationOnChecksum) {
