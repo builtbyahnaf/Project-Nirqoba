@@ -19,6 +19,7 @@
 #include "nirqoba/NVE/FfiTrust.h"
 #include "nirqoba/NVE/FfiTrustVerifier.h"
 #include "nirqoba/NVE/ProofCrypto.h"
+#include "nirqoba/Sema/TypeChecker.h"
 
 using namespace nirq;
 using namespace nirq::nve;
@@ -578,6 +579,29 @@ TEST(NveFfiTrustVerifier, StrictPolicyRejectsUnclassifiedExtern) {
   verifier.set_trust_policy(tp);
   verifier.run({prog.get()});
   EXPECT_TRUE(has_diag_code(diag, diag::kTrustBoundaryViolation));
+}
+
+TEST(NveFfiTrustVerifier, ChecksExternalCallsNestedInAggregates) {
+  DiagnosticEngine diag;
+  auto prog = parse_source("extern int function ext_hash(int x);\n"
+                           "int function main() {\n"
+                           "  let int[1] vals = [ext_hash(1)];\n"
+                           "  return vals[0];\n"
+                           "}\n",
+                           diag);
+  ASSERT_TRUE(prog != nullptr);
+  TypeChecker checker(diag);
+  ASSERT_TRUE(checker.check(*prog));
+
+  FfiContract c = make_complete_contract("ext_hash");
+  TrustPolicy tp;
+  tp.mode = TrustPolicyMode::Advisory;
+
+  FfiTrustVerifier verifier(diag, {}, {});
+  verifier.set_trust_policy(tp);
+  verifier.register_contract(c);
+  verifier.run({prog.get()});
+  EXPECT_EQ(verifier.extern_calls_checked(), 1u);
 }
 
 TEST(NveFfiTrustVerifier, EscalationWithoutKernelEvidenceFailsClosed) {

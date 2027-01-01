@@ -1,5 +1,6 @@
 #include "nirqoba/NVE/FfiTrustVerifier.h"
 
+#include <array>
 #include <chrono>
 #include <fstream>
 #include <sstream>
@@ -11,16 +12,29 @@ namespace nirq::nve {
 
 namespace {
 
+// Matches the parser's document limit so a metadata file cannot be read into
+// memory in full only to be rejected afterwards.
+constexpr std::size_t kMaxMetadataFileBytes = 4u * 1024u * 1024u;
+
 std::string read_file_bytes(const std::string& path, bool& ok) {
+  ok = false;
   std::ifstream in(path, std::ios::binary);
-  if (!in.is_open()) {
-    ok = false;
-    return {};
+  if (!in.is_open()) return {};
+  std::string content;
+  std::array<char, 64u * 1024u> chunk{};
+  while (in) {
+    in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+    const std::streamsize got = in.gcount();
+    if (got <= 0) break;
+    if (content.size() + static_cast<std::size_t>(got) >
+        kMaxMetadataFileBytes) {
+      return {};
+    }
+    content.append(chunk.data(), static_cast<std::size_t>(got));
   }
-  std::ostringstream ss;
-  ss << in.rdbuf();
+  if (in.bad()) return {};
   ok = true;
-  return ss.str();
+  return content;
 }
 
 }  // namespace
@@ -106,7 +120,7 @@ struct FfiTrustVerifier::Impl {
       if (!ok) {
         emit_meta_error(SourceLocation{},
                         "cannot read FFI/dependency metadata file '" + path +
-                            "'",
+                            "' (missing, unreadable, or larger than 4 MiB)",
                         "check --nve-ffi-metadata or [nve.trust].metadata path");
         continue;
       }
@@ -290,43 +304,79 @@ struct FfiTrustVerifier::Impl {
     }
   }
 
+  void check_external_call(const CallExpr& call) {
+    if (!call.is_external_call()) return;
+    ++extern_calls;
+    std::string sym = call.callee();
+    if (sym.empty() && call.callee_expr() &&
+        call.callee_expr()->kind() == Expr::Kind::Name) {
+      sym = static_cast<const NameExpr&>(*call.callee_expr()).name();
+    }
+    if (sym.empty()) return;
+    auto it = contracts.find(sym);
+    if (it == contracts.end()) return;
+    const auto abi_check = ffi::validate_abi_compatibility(
+        it->second, target_spec, call.arguments().size(),
+        call.is_external_variadic(), call.external_calling_convention());
+    if (!abi_check.ok) {
+      for (const auto& issue : abi_check.issues) {
+        emit_abi_error(
+            call.location(),
+            "FFI call ABI mismatch for '" + sym + "' (" +
+                ffi::contract_issue_kind_name(issue.kind) + "): " +
+                issue.message,
+            issue.remediation);
+      }
+    }
+  }
+
+  void scan_call(const CallExpr& call) {
+    check_external_call(call);
+    scan_expr(call.callee_expr());
+    scan_expr(call.receiver());
+    for (const auto& arg : call.arguments()) scan_expr(arg.get());
+    for (const auto& value_arg : call.value_arguments()) {
+      scan_expr(value_arg.get());
+    }
+  }
+
+  void scan_pattern(const Pattern& pattern) {
+    scan_expr(pattern.literal_expr.get());
+    if (pattern.subpattern) scan_pattern(*pattern.subpattern);
+    for (const auto& element : pattern.elements) {
+      if (element) scan_pattern(*element);
+    }
+    for (const auto& field : pattern.fields) {
+      if (field.pattern) scan_pattern(*field.pattern);
+    }
+    if (pattern.range_lower) scan_pattern(*pattern.range_lower);
+    if (pattern.range_upper) scan_pattern(*pattern.range_upper);
+  }
+
   void scan_expr(const Expr* expr) {
     if (!expr) return;
     switch (expr->kind()) {
-      case Expr::Kind::Call: {
-        const auto& call = static_cast<const CallExpr&>(*expr);
-        if (call.is_external_call()) {
-          ++extern_calls;
-          std::string sym = call.callee();
-          if (sym.empty() && call.callee_expr() &&
-              call.callee_expr()->kind() == Expr::Kind::Name) {
-            sym = static_cast<const NameExpr&>(*call.callee_expr()).name();
-          }
-          if (!sym.empty()) {
-            auto it = contracts.find(sym);
-            const ffi::FfiContract* contract =
-                it != contracts.end() ? &it->second : nullptr;
-            if (contract != nullptr) {
-              const auto abi_check = ffi::validate_abi_compatibility(
-                  *contract, target_spec, call.arguments().size(),
-                  call.is_external_variadic(),
-                  call.external_calling_convention());
-              if (!abi_check.ok) {
-                for (const auto& issue : abi_check.issues) {
-                  emit_abi_error(
-                      call.location(),
-                      "FFI call ABI mismatch for '" + sym + "' (" +
-                          ffi::contract_issue_kind_name(issue.kind) + "): " +
-                          issue.message,
-                      issue.remediation);
-                }
-              }
-            }
-          }
+      case Expr::Kind::Call:
+        scan_call(static_cast<const CallExpr&>(*expr));
+        return;
+      case Expr::Kind::ArrayLiteral: {
+        const auto& arr = static_cast<const ArrayLiteralExpr&>(*expr);
+        for (const auto& element : arr.elements()) scan_expr(element.get());
+        return;
+      }
+      case Expr::Kind::TupleLiteral: {
+        const auto& tuple = static_cast<const TupleLiteralExpr&>(*expr);
+        for (const auto& element : tuple.elements()) scan_expr(element.get());
+        return;
+      }
+      case Expr::Kind::StructInit: {
+        const auto& init = static_cast<const StructInitExpr&>(*expr);
+        for (const auto& field : init.field_inits()) {
+          scan_expr(field.second.get());
         }
-        scan_expr(call.callee_expr());
-        scan_expr(call.receiver());
-        for (const auto& arg : call.arguments()) scan_expr(arg.get());
+        for (const auto& positional : init.positional_inits()) {
+          scan_expr(positional.get());
+        }
         return;
       }
       case Expr::Kind::Unary:
@@ -363,10 +413,52 @@ struct FfiTrustVerifier::Impl {
       case Expr::Kind::Propagate:
         scan_expr(&static_cast<const PropagateExpr&>(*expr).operand());
         return;
+      case Expr::Kind::Readonly:
+        scan_expr(&static_cast<const ReadonlyExpr&>(*expr).operand());
+        return;
+      case Expr::Kind::Old:
+        scan_expr(&static_cast<const OldExpr&>(*expr).operand());
+        return;
+      case Expr::Kind::Launch:
+        scan_call(static_cast<const LaunchExpr&>(*expr).call());
+        return;
       case Expr::Kind::Closure:
         scan_block(static_cast<const ClosureExpr&>(*expr).body());
         return;
-      default:
+      case Expr::Kind::Is: {
+        const auto& test = static_cast<const IsExpr&>(*expr);
+        scan_expr(&test.subject());
+        if (test.pattern()) scan_pattern(*test.pattern());
+        return;
+      }
+      case Expr::Kind::Match: {
+        const auto& match = static_cast<const MatchExpr&>(*expr);
+        scan_expr(&match.subject());
+        for (const auto& arm : match.arms()) {
+          if (arm.pattern) scan_pattern(*arm.pattern);
+          scan_expr(arm.label.get());
+          scan_expr(arm.guard.get());
+          scan_expr(arm.body.get());
+        }
+        return;
+      }
+      case Expr::Kind::Attempt: {
+        const auto& attempt = static_cast<const AttemptExpr&>(*expr);
+        if (attempt.form() == AttemptForm::Grouped) {
+          scan_block(attempt.body());
+        } else {
+          scan_expr(&attempt.subject());
+        }
+        for (const auto& arm : attempt.arms()) scan_stmt(arm.body.get());
+        return;
+      }
+      case Expr::Kind::IntegerLiteral:
+      case Expr::Kind::FloatLiteral:
+      case Expr::Kind::CharLiteral:
+      case Expr::Kind::StringLiteral:
+      case Expr::Kind::BoolLiteral:
+      case Expr::Kind::Name:
+      case Expr::Kind::Result:
         return;
     }
   }
@@ -387,15 +479,26 @@ struct FfiTrustVerifier::Impl {
       case Stmt::Kind::Return:
         scan_expr(static_cast<const ReturnStmt&>(*stmt).value());
         return;
-      case Stmt::Kind::VariableDeclaration: {
-        const auto& v = static_cast<const VariableDeclarationStmt&>(*stmt);
-        scan_expr(&v.initializer());
+      case Stmt::Kind::VariableDeclaration:
+        scan_expr(
+            &static_cast<const VariableDeclarationStmt&>(*stmt).initializer());
         return;
-      }
       case Stmt::Kind::Assignment: {
         const auto& a = static_cast<const AssignmentStmt&>(*stmt);
         scan_expr(&a.target());
         scan_expr(&a.value());
+        return;
+      }
+      case Stmt::Kind::CompoundAssignment: {
+        const auto& a = static_cast<const CompoundAssignmentStmt&>(*stmt);
+        scan_expr(&a.target());
+        scan_expr(&a.value());
+        return;
+      }
+      case Stmt::Kind::Destructuring: {
+        const auto& d = static_cast<const DestructuringStmt&>(*stmt);
+        if (d.pattern_ptr()) scan_pattern(*d.pattern_ptr());
+        scan_expr(&d.value());
         return;
       }
       case Stmt::Kind::If: {
@@ -419,7 +522,72 @@ struct FfiTrustVerifier::Impl {
         scan_block(f.body());
         return;
       }
-      default:
+      case Stmt::Kind::ForIn: {
+        const auto& f = static_cast<const ForInStmt&>(*stmt);
+        scan_expr(&f.container());
+        scan_block(f.body());
+        return;
+      }
+      case Stmt::Kind::DoWhile: {
+        const auto& d = static_cast<const DoWhileStmt&>(*stmt);
+        scan_block(d.body());
+        scan_expr(&d.condition());
+        return;
+      }
+      case Stmt::Kind::Switch: {
+        const auto& sw = static_cast<const SwitchStmt&>(*stmt);
+        scan_expr(&sw.subject());
+        for (const auto& arm : sw.cases()) {
+          if (arm.pattern) scan_pattern(*arm.pattern);
+          scan_expr(arm.label.get());
+          scan_expr(arm.guard.get());
+          if (arm.body) scan_block(*arm.body);
+        }
+        return;
+      }
+      case Stmt::Kind::Match: {
+        const auto& m = static_cast<const MatchStmt&>(*stmt);
+        scan_expr(&m.subject());
+        for (const auto& arm : m.arms()) {
+          if (arm.pattern) scan_pattern(*arm.pattern);
+          scan_expr(arm.guard.get());
+          if (arm.body) scan_block(*arm.body);
+        }
+        return;
+      }
+      case Stmt::Kind::Label:
+        scan_stmt(static_cast<const LabelStmt&>(*stmt).body());
+        return;
+      case Stmt::Kind::Timeout: {
+        const auto& t = static_cast<const TimeoutStmt&>(*stmt);
+        scan_expr(&t.duration());
+        scan_block(t.body());
+        return;
+      }
+      case Stmt::Kind::TaskScope:
+        scan_block(static_cast<const TaskScopeStmt&>(*stmt).body());
+        return;
+      case Stmt::Kind::StreamFor:
+        scan_block(static_cast<const StreamForStmt&>(*stmt).body());
+        return;
+      case Stmt::Kind::Verify: {
+        const auto& v = static_cast<const VerifyStmt&>(*stmt);
+        for (const auto& clause : v.clauses()) scan_expr(clause.condition.get());
+        return;
+      }
+      case Stmt::Kind::DeferredCleanup:
+        scan_expr(&static_cast<const DeferredCleanupStmt&>(*stmt).expression());
+        return;
+      case Stmt::Kind::Fallback:
+        scan_expr(&static_cast<const FallbackStmt&>(*stmt).value());
+        return;
+      case Stmt::Kind::Resolve:
+        scan_expr(&static_cast<const ResolveStmt&>(*stmt).value());
+        return;
+      case Stmt::Kind::Break:
+      case Stmt::Kind::Continue:
+      case Stmt::Kind::Goto:
+      case Stmt::Kind::Seal:
         return;
     }
   }
