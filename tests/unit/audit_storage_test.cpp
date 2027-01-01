@@ -177,6 +177,44 @@ TEST(AuditStorageTest, SymlinkAndDirectoryTargetsRejected) {
             NRQ_AUDIT_ERR_STORAGE);
 }
 
+TEST(AuditStorageTest, S13InvalidInputsAndMissingParentFailExplicitly) {
+  using namespace nirq::audit;
+  StorageDir dir("boundaries");
+  std::string contents;
+  void* handle = nullptr;
+  ASSERT_EQ(storage::read_file("", contents), NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(storage::open_append("", &handle), NRQ_AUDIT_ERR_INVALID);
+  ASSERT_TRUE(handle == nullptr);
+  ASSERT_EQ(storage::atomic_write_file("", "x", true),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(storage::truncate_file("", 0), NRQ_AUDIT_ERR_INVALID);
+  ASSERT_EQ(storage::rename_replace("", dir.file("x")),
+            NRQ_AUDIT_ERR_INVALID);
+  ASSERT_TRUE(handle == nullptr);
+
+  const std::string missing_parent =
+      (dir.path() / "absent_dir" / "file.log").string();
+  ASSERT_EQ(storage::open_append(missing_parent, &handle),
+            NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_TRUE(handle == nullptr);
+  ASSERT_EQ(storage::atomic_write_file(missing_parent, "x", true),
+            NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_EQ(storage::read_file(missing_parent, contents),
+            NRQ_AUDIT_ERR_STORAGE);
+  ASSERT_TRUE(contents.empty());
+  ASSERT_EQ(storage::remove_file(missing_parent), NRQ_AUDIT_ERR_STORAGE);
+
+  // Empty writes and zero-byte truncation are valid explicit operations.
+  const std::string path = dir.file("empty.log");
+  ASSERT_EQ(storage::open_append(path, &handle), NRQ_AUDIT_OK);
+  ASSERT_TRUE(handle != nullptr);
+  ASSERT_EQ(storage::write_all(handle, nullptr, 0), NRQ_AUDIT_OK);
+  ASSERT_EQ(storage::close_file(handle), NRQ_AUDIT_OK);
+  ASSERT_EQ(storage::truncate_file(path, 0), NRQ_AUDIT_OK);
+  ASSERT_EQ(storage::read_file(path, contents), NRQ_AUDIT_OK);
+  ASSERT_TRUE(contents.empty());
+}
+
 TEST(AuditStorageTest, ExistsTruncateRemoveAndRenameSemantics) {
   using namespace nirq::audit;
   StorageDir dir("lifecycle");
