@@ -126,6 +126,45 @@ struct VerificationSummary {
 VerificationSummary summarize_verifications(
     const std::vector<FunctionVerification>& functions);
 
+// Structural or classification invariant violated by a verification record.
+// This is explicit validation over the durable record; encode_manifest and
+// decode_manifest remain lossless round-trip codecs and do not reject unusual
+// field combinations on their own.
+struct VerificationInvariantViolation {
+  enum class Field {
+    Record,
+    ObligationId,
+    FunctionSymbol,
+    SourceText,
+    ContractIdentity,
+    ContractScope,
+    FailureCategory,
+  };
+  Field field = Field::Record;
+  std::string function_symbol;
+  std::uint64_t obligation_id = 0;
+  std::string message;
+};
+
+// Stable lowercase name for the violated field, used in diagnostics and
+// assurance inventory reports.
+std::string invariant_field_name(
+    VerificationInvariantViolation::Field field);
+
+// Validates one function record: non-zero unique obligation ids, function
+// symbol agreement, non-empty source expression and contract identity, and
+// proof-state/failure-category agreement (Proven records carry no failure
+// category; every non-Proven record names one).
+bool validate_verification_record(
+    const FunctionVerification& verification,
+    std::vector<VerificationInvariantViolation>& violations);
+
+// Validates every record in a verification set with the same rules as
+// validate_verification_record.
+bool validate_verification_records(
+    const std::vector<FunctionVerification>& verifications,
+    std::vector<VerificationInvariantViolation>& violations);
+
 std::string proof_state_name(ProofState state);
 std::string obligation_kind_name(ObligationKind kind);
 std::string trust_classification_name(TrustClassification trust);
