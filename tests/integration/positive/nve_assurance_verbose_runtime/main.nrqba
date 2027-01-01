@@ -1,0 +1,8 @@
+int function check(int x) {
+    verify runtime { assert x > 0; }
+    return x;
+}
+
+int function main() {
+    return check(3);
+}
