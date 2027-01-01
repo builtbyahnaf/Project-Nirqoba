@@ -299,3 +299,24 @@ TEST(NveAssurance, RejectsMissingSourceContractIdentityAndScope) {
             "contract_identity");
 }
 
+TEST(NveAssurance, RejectsFailureCategoryStateMismatch) {
+  FunctionVerification record = make_record();
+  record.obligations[0].failure_category = "insufficient_information";
+  Obligation missing = make_obligation(2, ProofState::Unproven);
+  missing.failure_category.clear();
+  record.obligations.push_back(missing);
+  std::vector<VerificationInvariantViolation> violations;
+  ASSERT_FALSE(validate_verification_record(record, violations));
+  ASSERT_EQ(violations.size(), 2u);
+  ASSERT_TRUE(has_field(
+      violations, VerificationInvariantViolation::Field::FailureCategory));
+  ASSERT_TRUE(violations[0].message.find("proven obligation carries failure "
+                                        "category") != std::string::npos);
+  ASSERT_TRUE(violations[1].message.find("non-proven obligation (unproven) "
+                                        "has no failure category") !=
+              std::string::npos);
+  ASSERT_EQ(invariant_field_name(
+                VerificationInvariantViolation::Field::FailureCategory),
+            "failure_category");
+}
+
