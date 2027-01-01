@@ -99,3 +99,33 @@ void set_obligation_attribute(mlir::Operation* op, const std::string& value) {
 }
 
 }  // namespace
+
+TEST(NveMlirObligations, CollectsAndMatchesPerFunctionAttributes) {
+  mlir::DialectRegistry registry;
+  register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  DiagnosticEngine diagnostics;
+  std::vector<FunctionVerification> expected;
+  auto module = lower_to_mlir(kTwoFunctions, context, diagnostics, expected);
+  ASSERT_TRUE(static_cast<bool>(module));
+  ASSERT_FALSE(diagnostics.has_errors());
+  ASSERT_EQ(expected.size(), 2u);
+
+  const std::vector<FunctionVerification> collected =
+      collect_mlir_nve_obligations(*module);
+  ASSERT_EQ(collected.size(), 2u);
+  ASSERT_EQ(collected[0].function_symbol, expected[0].function_symbol);
+  ASSERT_EQ(collected[1].function_symbol, expected[1].function_symbol);
+  for (const FunctionVerification& record : collected) {
+    ASSERT_FALSE(record.obligations.empty());
+    ASSERT_EQ(record.obligations.front().function_symbol,
+              record.function_symbol);
+    ASSERT_FALSE(record.obligations.front().contract_id.empty());
+  }
+
+  std::string difference = "stale";
+  ASSERT_TRUE(compare_mlir_nve_obligations(*module, expected, difference));
+  ASSERT_TRUE(difference.empty());
+}
+
