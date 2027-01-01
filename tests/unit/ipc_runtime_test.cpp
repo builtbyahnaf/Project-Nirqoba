@@ -2125,6 +2125,67 @@ TEST(ipc_runtime, huge_timeouts_saturate_and_do_not_abort_sessions) {
   DeleteFileA(path.c_str());
 }
 
+TEST(ipc_runtime, s13_delegated_invalid_inputs_leave_session_and_delegation_active) {
+  const std::string path = temp_file_path("s13_invalid");
+  write_text_file(path, "s13-data");
+  const std::string endpoint = unique_endpoint("delegS13");
+  Pair pair;
+  login_pair(endpoint, pair);
+  void* cap = nullptr;
+  ASSERT_EQ(nrq_cap_bind("fs.read_text", path.c_str(), -1, &cap), 0);
+  uint64_t id = 0;
+  ASSERT_EQ(nrq_ipc_session_delegate(pair.server_session, cap, "fs.read_text",
+                                     path.c_str(), 5000, &id),
+            0);
+  ASSERT_NE(id, 0);
+
+  uint8_t* data = nullptr;
+  size_t len = 0;
+  int rc = run_delegation_client_op(pair.server_session, pair.client_session,
+                                    [&] {
+                                      return nrq_ipc_session_delegated_read(
+                                          pair.client_session, id, "", &data,
+                                          &len, 5000);
+                                    });
+  ASSERT_EQ(rc, -NRQ_IPC_ERR_INVALID);
+  ASSERT_TRUE(data == nullptr);
+  ASSERT_EQ(len, size_t{0});
+
+  std::string huge_path(4097, 'a');
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_read(pair.client_session, id,
+                                          huge_path.c_str(), &data, &len,
+                                          5000);
+  });
+  ASSERT_EQ(rc, -NRQ_IPC_ERR_INVALID);
+
+  std::vector<uint8_t> big_body(NRQ_IPC_MAX_PAYLOAD_BYTES + 1, 0x41);
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_write(pair.client_session, id,
+                                           path.c_str(), big_body.data(),
+                                           big_body.size(), 5000);
+  });
+  ASSERT_EQ(rc, -NRQ_IPC_ERR_OVERSIZED);
+
+  // None of the rejected inputs consumed the delegation or damaged the
+  // session: the same identifier still performs an authorized read.
+  ASSERT_EQ(nrq_ipc_session_delegation_status(pair.server_session, id), 0);
+  data = nullptr;
+  len = 0;
+  rc = run_delegation_client_op(pair.server_session, pair.client_session, [&] {
+    return nrq_ipc_session_delegated_read(pair.client_session, id,
+                                          path.c_str(), &data, &len, 5000);
+  });
+  ASSERT_EQ(rc, 0);
+  ASSERT_TRUE(std::string(reinterpret_cast<char*>(data), len) == "s13-data");
+  nrq_ipc_free(data);
+  ASSERT_EQ(nrq_ipc_session_delegation_status(pair.server_session, id), 0);
+
+  ASSERT_EQ(nrq_cap_release(cap), 0);
+  close_pair(pair);
+  DeleteFileA(path.c_str());
+}
+
 TEST(ipc_runtime, zz_audit_events_present_and_secrets_redacted) {
   std::ifstream input(g_audit_path, std::ios::binary);
   ASSERT_TRUE(input.good());
