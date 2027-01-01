@@ -247,3 +247,36 @@ TEST(NveAssurance, RejectsZeroAndDuplicateObligationIds) {
             "obligation_id");
 }
 
+TEST(NveAssurance, RejectsSymbolMismatchEmptySymbolAndEmptyRecordSymbol) {
+  FunctionVerification record = make_record();
+  Obligation empty_symbol = make_obligation(2);
+  empty_symbol.function_symbol.clear();
+  record.obligations.push_back(empty_symbol);
+  Obligation mismatched = make_obligation(3);
+  mismatched.function_symbol = "g";
+  record.obligations.push_back(mismatched);
+  std::vector<VerificationInvariantViolation> violations;
+  ASSERT_FALSE(validate_verification_record(record, violations));
+  ASSERT_EQ(violations.size(), 2u);
+  ASSERT_TRUE(has_field(violations,
+                        VerificationInvariantViolation::Field::FunctionSymbol));
+  ASSERT_TRUE(violations[0].message.find("empty function symbol") !=
+              std::string::npos);
+  ASSERT_TRUE(violations[1].message.find("does not match record symbol") !=
+              std::string::npos);
+
+  FunctionVerification nameless = make_record();
+  nameless.function_symbol.clear();
+  std::vector<VerificationInvariantViolation> nameless_violations;
+  ASSERT_FALSE(
+      validate_verification_record(nameless, nameless_violations));
+  ASSERT_EQ(nameless_violations.size(), 2u);
+  ASSERT_TRUE(has_field(nameless_violations,
+                        VerificationInvariantViolation::Field::Record));
+  ASSERT_TRUE(has_field(nameless_violations,
+                        VerificationInvariantViolation::Field::FunctionSymbol));
+  ASSERT_EQ(invariant_field_name(
+                VerificationInvariantViolation::Field::FunctionSymbol),
+            "function_symbol");
+}
+
