@@ -320,3 +320,18 @@ TEST(NveAssurance, RejectsFailureCategoryStateMismatch) {
             "failure_category");
 }
 
+TEST(NveAssurance, ValidatesAllRecordsAndReportsEveryViolation) {
+  FunctionVerification valid = make_record();
+  FunctionVerification invalid = make_record();
+  invalid.obligations[0].id = 0;
+  invalid.obligations[0].source_text.clear();
+  std::vector<VerificationInvariantViolation> violations;
+  ASSERT_FALSE(
+      validate_verification_records({valid, invalid}, violations));
+  ASSERT_EQ(violations.size(), 2u);
+  ASSERT_TRUE(has_field(violations,
+                        VerificationInvariantViolation::Field::ObligationId));
+  ASSERT_TRUE(has_field(violations,
+                        VerificationInvariantViolation::Field::SourceText));
+}
+
