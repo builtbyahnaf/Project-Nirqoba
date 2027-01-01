@@ -14,6 +14,9 @@ namespace nirq::nve::ffi {
 
 namespace {
 
+constexpr std::size_t kMaxDependencyMetadataBytes = 4u * 1024u * 1024u;
+constexpr std::size_t kMaxDependencyMetadataLineBytes = 64u * 1024u;
+
 bool parse_u64_strict(std::string_view text, std::uint64_t& out) {
   if (text.empty()) return false;
   if (text.size() > 1 && text[0] == '0') return false;
@@ -232,6 +235,10 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
     error = "empty dependency metadata";
     return false;
   }
+  if (text.size() > kMaxDependencyMetadataBytes) {
+    error = "dependency metadata exceeds the size limit";
+    return false;
+  }
   if (text.find('\0') != std::string_view::npos) {
     error = "dependency metadata contains NUL byte";
     return false;
@@ -299,6 +306,10 @@ bool parse_dependency_metadata(std::string_view text, DependencyMetadata& out,
     }
     const std::string_view line = body.substr(pos, nl - pos);
     pos = nl + 1;
+    if (line.size() > kMaxDependencyMetadataLineBytes) {
+      error = "dependency metadata line exceeds the length limit";
+      return false;
+    }
     const std::size_t eq = line.find('=');
     if (eq == std::string_view::npos) {
       error = "malformed metadata line (expected key=value)";

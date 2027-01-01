@@ -11,6 +11,9 @@ namespace nirq::nve::ffi {
 
 namespace {
 
+constexpr std::size_t kMaxFfiContractBytes = 4u * 1024u * 1024u;
+constexpr std::size_t kMaxFfiContractLineBytes = 64u * 1024u;
+
 bool is_power_of_two(std::uint32_t v) {
   return v != 0 && (v & (v - 1)) == 0;
 }
@@ -277,6 +280,10 @@ bool parse_ffi_contract(std::string_view text, FfiContract& out,
     error = "empty FFI contract";
     return false;
   }
+  if (text.size() > kMaxFfiContractBytes) {
+    error = "FFI contract exceeds the size limit";
+    return false;
+  }
   if (text.find('\0') != std::string_view::npos) {
     error = "FFI contract contains NUL byte";
     return false;
@@ -343,6 +350,10 @@ bool parse_ffi_contract(std::string_view text, FfiContract& out,
     }
     const std::string_view line = body.substr(pos, nl - pos);
     pos = nl + 1;
+    if (line.size() > kMaxFfiContractLineBytes) {
+      error = "FFI contract line exceeds the length limit";
+      return false;
+    }
     const std::size_t eq = line.find('=');
     if (eq == std::string_view::npos) {
       error = "malformed contract line (expected key=value)";

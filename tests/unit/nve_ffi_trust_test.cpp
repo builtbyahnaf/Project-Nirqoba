@@ -295,6 +295,34 @@ TEST(NveFfiContract, RejectsDuplicateFieldsAndOutOfRangeAlignment) {
   EXPECT_NE(err.find("alignment"), std::string::npos);
 }
 
+TEST(NveFfiContract, RejectsOversizedMetadataAndLines) {
+  std::string body = "format_version=NVE-FFI-CONTRACT-V1\n";
+  body += "symbol=" + std::string(70u * 1024u, 'a') + "\n";
+  const std::string long_line =
+      body + "integrity_sha256=" + proof::sha256_hex(body) + "\n";
+  FfiContract c;
+  std::string err;
+  EXPECT_FALSE(parse_ffi_contract(long_line, c, err));
+  EXPECT_NE(err.find("line exceeds"), std::string::npos);
+
+  const std::string huge(4u * 1024u * 1024u + 1u, 'a');
+  err.clear();
+  EXPECT_FALSE(parse_ffi_contract(huge, c, err));
+  EXPECT_NE(err.find("size limit"), std::string::npos);
+
+  std::string dep_body = "format_version=NVE-DEP-META-V1\n";
+  dep_body += "dependency_id=" + std::string(70u * 1024u, 'a') + "\n";
+  const std::string dep_long =
+      dep_body + "integrity_sha256=" + proof::sha256_hex(dep_body) + "\n";
+  DependencyMetadata dm;
+  err.clear();
+  EXPECT_FALSE(parse_dependency_metadata(dep_long, dm, err));
+  EXPECT_NE(err.find("line exceeds"), std::string::npos);
+  err.clear();
+  EXPECT_FALSE(parse_dependency_metadata(huge, dm, err));
+  EXPECT_NE(err.find("size limit"), std::string::npos);
+}
+
 TEST(NveFfiContract, AbiValidationDetectsMismatches) {
   FfiContract c = make_complete_contract();
   const auto target = AbiTargetSpec::host_default();
