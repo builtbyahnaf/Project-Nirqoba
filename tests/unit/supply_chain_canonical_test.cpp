@@ -204,6 +204,14 @@ TEST(SupplyChainDigest, FileDigestAtomicWriteAndBoundedRead) {
   ASSERT_TRUE(read_bounded_file(file, 100, content, error));
   ASSERT_EQ(content, std::string("replacement"));
   ASSERT_FALSE(digest_file(dir / "missing.bin", digest, error));
+
+  // Exclusive creation must fail on an existing path without modifying it.
+  const auto exclusive = dir / "exclusive.bin";
+  ASSERT_TRUE(write_file_exclusive(exclusive, "first", error));
+  ASSERT_FALSE(write_file_exclusive(exclusive, "second", error));
+  ASSERT_TRUE(read_bounded_file(exclusive, 100, content, error));
+  ASSERT_EQ(content, std::string("first"));
+
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 }

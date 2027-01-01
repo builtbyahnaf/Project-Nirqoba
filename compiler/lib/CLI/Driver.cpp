@@ -1505,20 +1505,12 @@ static bool stage_evidence_file(ArtifactTransaction& transaction,
     }
   }
   const fs::path staged = TemporaryArtifact::make_staged_path(final_path);
-  {
-    ofstream out(staged, ios::binary | ios::trunc);
-    if (!out) {
-      error = "cannot open staging file for '" + final_path.string() + "'";
-      return false;
-    }
-    out.write(content.data(), static_cast<streamsize>(content.size()));
-    out.flush();
-    if (!out) {
-      out.close();
-      fs::remove(staged, ec);
-      error = "cannot write staging file for '" + final_path.string() + "'";
-      return false;
-    }
+  string write_error;
+  if (!supplychain::write_file_exclusive(staged, content, write_error)) {
+    fs::remove(staged, ec);
+    error = "cannot write staging file for '" + final_path.string() +
+            "': " + write_error;
+    return false;
   }
   transaction.add(TemporaryArtifact(staged, final_path));
   return true;

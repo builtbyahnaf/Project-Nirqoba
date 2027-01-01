@@ -32,6 +32,12 @@ bool read_bounded_file(const std::filesystem::path& path, std::size_t max_bytes,
 bool write_file_atomic(const std::filesystem::path& path,
                        std::string_view content, std::string& error);
 
+// Creates the path exclusively (failing if it already exists, and never
+// following symbolic links or reparse points) and writes content to it. For
+// fresh staging names chosen by the caller.
+bool write_file_exclusive(const std::filesystem::path& path,
+                          std::string_view content, std::string& error);
+
 // Returns true when the path names a regular file that is not a symbolic link
 // or reparse point.
 bool is_plain_regular_file(const std::filesystem::path& path);

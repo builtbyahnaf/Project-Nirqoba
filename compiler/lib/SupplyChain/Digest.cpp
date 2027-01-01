@@ -128,9 +128,9 @@ bool read_chunk(NativeFile file, char* buffer, std::size_t capacity,
 
 bool create_staged_file(const fs::path& staged, NativeFile& out) {
 #ifdef _WIN32
-  HANDLE handle = CreateFileW(staged.wstring().c_str(), GENERIC_WRITE, 0,
-                              nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL,
-                              nullptr);
+  HANDLE handle = CreateFileW(
+      staged.wstring().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+      FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
   if (handle == INVALID_HANDLE_VALUE || handle == nullptr) return false;
   out = handle;
   return true;
@@ -300,6 +300,28 @@ bool read_bounded_file(const std::filesystem::path& path,
     return false;
   }
   out.swap(data);
+  return true;
+}
+
+bool write_file_exclusive(const std::filesystem::path& path,
+                          std::string_view content, std::string& error) {
+  if (path.empty()) {
+    error = "empty output path";
+    return false;
+  }
+  NativeFile file = kInvalidFile;
+  if (!create_staged_file(path, file)) {
+    error = "cannot create '" + path.generic_string() + "' exclusively";
+    return false;
+  }
+  if (!write_all_native(file, content.data(), content.size())) {
+    close_native(file);
+    std::error_code remove_ec;
+    fs::remove(path, remove_ec);
+    error = "cannot write '" + path.generic_string() + "'";
+    return false;
+  }
+  close_native(file);
   return true;
 }
 
