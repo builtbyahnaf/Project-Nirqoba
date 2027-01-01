@@ -11,8 +11,9 @@ marked `1.178-beta`, Phase 6.1 rows `1.181-beta`, Phase 7 rows
 `1.185-beta`, Phase 8.1 memory-safety rows `1.189-beta`, and opt-in policy,
 security advisory and runtime rejection rows `1.193-beta`, per-invocation
 advisory warning suppression rows `1.195-beta`, secret-handling rows
-`1.197-beta`, capability-security rows `1.202-beta`, and S11
-security-assurance rows `1.287-beta`.
+`1.197-beta`, capability-security rows `1.202-beta`, S11
+security-assurance rows `1.287-beta`, and S12 deep-hardening rows
+`1.289-beta`.
 
 ## Requirements traceability
 
@@ -568,3 +569,20 @@ security-assurance rows `1.287-beta`.
 | `--ignore-warnings` boundary | Presentation-only suppression leaves `NRQ3078`, rejected verification, runtime guard errors and verbose assurance/policy reporting untouched | Implemented/tested | `nve_assurance_verbose_ignore_warnings`, existing `nve_ignore_warnings_*` negative fixtures, `NveAssurance.NRQ3078KeepsHelpAndIsNeverSuppressedAsWarning` |
 | S2-S10 interaction boundaries | S11 classifies existing obligations without replacing S2 capability, S3 secret, S4 key, S5 audit, S7 isolation, S8 IPC, S9 resilience or S10 platform layers; audit remains evidence, warnings remain advisory | Documented/tested | `docs/nve/SECURITY_ASSURANCE_ARCHITECTURE.md`; existing S2-S10 suites re-run in regression |
 | Platform qualification, performance and limits | Windows x64 `RelWithDebInfo` qualified; Linux/macOS unqualified; no runtime instrumentation, monitoring subsystem, new benchmark or universal-proof claim; malformed input handling limited to checked metadata boundaries | Documented/tested | `reports/nve-1.287-beta.md`, `docs/nve/SECURITY_ASSURANCE_ARCHITECTURE.md` |
+
+## S12 deep security hardening and boundary closure (`1.289-beta`)
+
+| Area | Requirement | Status | Evidence |
+|---|---|---|---|
+| Required audit configuration fail-closed | Missing required fields in required audit configuration fail closed; no required policy becomes advisory through malformed or incomplete configuration | Fixed/tested | `runtime/src/audit_runtime.cpp`, `tests/unit/audit_env_test.cpp`, `nirqoba_audit_env_test` |
+| Audit anchor status and storage integrity | Verification failure clears stale anchor status; audit storage rejects reparse targets and bounds read allocation failures; key API allocation failures are contained and transient keys wiped; local tamper evidence is not claimed as independently anchored integrity | Fixed/tested | `runtime/src/audit_runtime.cpp`, `runtime/src/audit_storage_{windows,linux}.cpp`, `AuditRuntimeTest`, `AuditStorageTest`, `nirqoba_audit_env_test` |
+| Platform handle lifecycle and SID safety | Per-handle file operations and token handles are serialized against close/free; null SID pointer results are guarded; identity/path namespace gaps closed | Fixed/tested | `runtime/src/platform_security_{windows,file_windows}.cpp`, `PlatformSecurityTest` |
+| Capability and crypto failure/lifecycle boundaries | Resource copy and ABI allocation failures contained; overflowing leases rejected; key rotation inserts replacement before revoking old key; HKDF/key generation allocation failures contained; provider inputs bounded; authenticated plaintext staged separately | Fixed/tested | `runtime/src/{capability_runtime,crypto_runtime}.cpp`, `CryptoRuntimeTest`, `CapabilityRuntimeTest` |
+| Filesystem isolation root validation | Filesystem isolation requires absolute roots, rejects namespaces and bounds filesystem launch-root lists | Fixed/tested | `runtime/src/isolation_common.cpp`, `IsolationTest` |
+| IPC protocol, trust and connection lifecycle | Zero nonces and session identifiers rejected; trust material, HMAC key lifetime and connection close hardened; S8 integrity/authenticity is not claimed as confidentiality; Linux endpoint-name validation is source-only and unqualified | Fixed/tested (Windows); source-only Linux | `runtime/src/{ipc_protocol,ipc_runtime,ipc_transport_windows,ipc_transport_linux}.cpp`, `ipc_protocol`, `nirqoba_ipc_runtime_test` |
+| Resilience and environment concurrency | Concurrent supervisor poll/wait schedules one restart and cannot leak a replacement handle; environment reads retry bounded when a value changes between measurement and copy | Fixed/tested | `runtime/src/{resilience_supervisor,env_windows}.cpp`, `ResilienceSupervisorTest`, `EnvRuntimeTest` |
+| Driver staging, handle inheritance and linking | Evidence/scaffold/staging paths use exclusive no-follow creation; dependency info and artifacts written atomically; trailing separators normalized; Windows child inherits only standard handles with fail-closed attribute setup; OpenSSL versioned sonames handled | Fixed/tested | `compiler/lib/CLI/Driver.cpp`, `compiler/lib/Driver/{CompilationPipeline,ProcessRunner,TemporaryArtifact}.cpp`, `CliTest.ProcessRunnerRestrictsInheritedHandles`, `TemporaryArtifactTest`, `SupplyChainCanonicalTest` |
+| NVE manifests, TV artifacts and FFI/dependency metadata | Non-canonical verification manifests rejected; malformed TV counts/widths and overflow-prone bounds arithmetic rejected; duplicate metadata fields/definitions, embedded footers, truncating alignment, oversized input/long lines rejected; every AST form walked; file reads bounded | Fixed/tested | `compiler/lib/NVE/*`, `NveTVManifest`, `NveTVArtifacts`, `NveFfi`, `NveDependencyMetadata`, `NveFfiTrustVerifier` |
+| Supply-chain canonicalization, rollback and staging | Canonical writer enforces size bounds; rollback version suffixes strict; handle-based reads reject device aliases and reparse source roots; temporary/partial HMAC key buffers wiped | Fixed/tested | `compiler/lib/SupplyChain/{Digest,EvidenceIO}.cpp`, `SupplyChainCanonical`, `SupplyChainRollback`, `SupplyChain` |
+| S11 classification continuity | S11 guarantee classes and precedence are unchanged; runtime/platform checks remain runtime/OS enforced, audit remains evidence, warnings remain advisory; no compile-time proof promotion | Documented/tested | `docs/nve/SECURITY_ASSURANCE_ARCHITECTURE.md`, `NveAssurance`, full unit and integration regression |
+| Platform qualification and performance | Windows x64 `RelWithDebInfo` only qualified; Linux/macOS source-only/unqualified; no new monitoring, instrumentation, universal-hardening claim or new benchmark; no security property weakened for performance | Documented/tested | `reports/nve-1.289-beta.md`, `docs/nve/SECURITY_ASSURANCE_ARCHITECTURE.md` |

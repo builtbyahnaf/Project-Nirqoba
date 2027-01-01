@@ -177,6 +177,51 @@ The S11 evidence set is recorded in `docs/nve/VERIFICATION_MATRIX.md` and
   no claim that arbitrary host memory corruption or tampered build artefacts
   outside the checked pipeline boundaries are detected.
 
+## Phase S12 boundary closure (`1.289-beta`)
+
+S12 hardens enforcement, lifecycle and hostile-input behavior behind the
+existing S2-S11 boundaries. It adds no guarantee class and does not change the
+S11 classification vocabulary, precedence or results; existing runtime,
+platform and audit guarantees remain at their own enforcement loci.
+
+- **Defaults and failure paths:** required audit configuration with missing
+  required fields fails closed instead of becoming advisory; verification
+  failure clears stale anchor status; allocation and ABI failures in audit,
+  capability and crypto paths are contained; key rotation inserts the
+  replacement before revoking the old key; overflowing leases are rejected.
+- **Concurrency and lifecycle:** platform file and token handles are
+  serialized against close/free; concurrent resilience supervisor poll/wait
+  schedules one restart and cannot leak a replacement handle; environment
+  reads retry bounded when a value changes between measurement and copy.
+- **Boundary validation:** filesystem isolation requires absolute roots,
+  rejects namespaces and bounds launch-root lists; IPC rejects zero nonces and
+  session identifiers and hardens trust material, HMAC key lifetime and
+  connection close; Linux transport endpoint validation is source-only and
+  unqualified. S8 integrity/authenticity is not promoted to confidentiality.
+- **Compiler, NVE and supply chain:** manifests, TV artifacts and FFI/
+  dependency metadata are validated for canonical form, duplicate fields and
+  definitions, embedded footers, truncating alignment, conservative bounds and
+  bounded reads; every AST form is walked. Driver evidence, scaffold and
+  staging outputs use exclusive no-follow creation and atomic replacement;
+  Windows children inherit only standard handles with fail-closed attribute
+  setup. Supply-chain reads are handle-based and reject device aliases and
+  reparse roots.
+- **Audit boundary:** local audit files remain tamper-evident, not anchored
+  integrity or tamper-proof storage; audit records remain evidence, not
+  authorization or prevention. Repairing a gap or clearing a stale status does
+  not make audit enforcement.
+- **Non-promotion:** compile-time checks, static guarantees, assumptions,
+  external trust, runtime enforcement and unsupported subsets keep the S11
+  classifications. Hardening tests are evidence of tested behavior, not a
+  universal proof, complete sandbox or replacement for S2-S11 guarantees.
+- **Evidence and qualification:** Windows x64 `RelWithDebInfo` qualified;
+  full unit suite 1768/1768, auxiliary CTest 6/6, integration `nve_assurance_`
+  5/5 and existing `nve_` regression 508/509 (one pre-existing unrelated
+  `positive/nve_capability_runtime_process` `NRQ4001` failure from unmodified
+  `lib/std/process.nrqba:992`). S12 adds no monitoring subsystem, runtime
+  instrumentation, new benchmark or language semantics change. See
+  `reports/nve-1.289-beta.md` and `docs/nve/VERIFICATION_MATRIX.md`.
+
 ## References
 
 - `docs/nve/ARCHITECTURE.md` - compiler/NVE architecture and pipeline.

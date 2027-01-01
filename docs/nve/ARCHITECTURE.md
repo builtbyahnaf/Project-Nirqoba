@@ -1054,3 +1054,27 @@ monitoring or instrumentation, no new runtime cost and no replacement for
 S2-S10 runtime/platform guarantees. See
 `docs/nve/SECURITY_ASSURANCE_ARCHITECTURE.md` and
 `reports/nve-1.287-beta.md`.
+
+## Phase S12 deep security hardening and boundary closure (`1.289-beta`)
+
+S12 closes enforcement, lifecycle, concurrency and hostile-input gaps across
+the existing compiler, NVE, runtime, platform, audit and supply-chain
+boundaries. It adds no parallel verifier, runtime monitor, new security
+framework, replacement crypto provider or language semantics change, and it
+leaves S11 guarantee classifications unchanged. Driver evidence, scaffold and
+staging outputs use exclusive no-follow creation and atomic replacement;
+Windows children inherit only the standard handles through
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST` with fail-closed setup; verification/TV
+manifests and FFI/dependency metadata are validated for canonical form,
+duplicates, embedded footers, truncating alignment and overflow-safe bounds
+with bounded reads and complete AST coverage. Runtime/platform work serializes
+file and token handles against close/free, guards SID pointers, contains
+allocation failures, orders key rotation before revocation, rejects zero
+nonces/session identifiers, requires absolute isolation roots and rejects
+namespaces, bounds launch-root lists and environment-read races, and prevents
+duplicate concurrent supervisor restarts. Audit keeps local tamper evidence
+only (not independently anchored integrity) and remains evidence, not
+enforcement. Qualification: Windows x64 `RelWithDebInfo` only; Linux/macOS
+source mirrors are unqualified. See
+`docs/nve/SECURITY_ASSURANCE_ARCHITECTURE.md` and
+`reports/nve-1.289-beta.md`.

@@ -1,4 +1,4 @@
-# NVE Implementation Status (through `1.287-beta`)
+# NVE Implementation Status (through `1.289-beta`)
 
 **Reconciliation note (`1.242-beta`, S3):** Earlier revisions of this
 heading stopped at `1.212-beta` while later Phase 10-12 sections were appended
@@ -13,7 +13,7 @@ on the existing HMMM/CDMM ownership model and secure-allocation family.
 Historical milestone text and tables below are retained as historical evidence
 and are not rewritten.
 
-Latest milestone in this document: **1.287-beta - S11 Security Verification and Assurance** (see the S11 section at the end). Previous milestone: **1.283-beta - S10 Platform Security and Privilege Boundaries** (see the S10 section at the end); before that, **1.279-beta - S9 Runtime Resilience
+Latest milestone in this document: **1.289-beta - S12 Deep Security Hardening and Boundary Closure** (see the S12 section at the end). Previous milestone: **1.287-beta - S11 Security Verification and Assurance** (see the S11 section at the end); before that, **1.283-beta - S10 Platform Security and Privilege Boundaries** (see the S10 section at the end), and **1.279-beta - S9 Runtime Resilience
 and Fault Tolerance**. Prior NVE milestone
 sections remain as recorded: 1.212-beta Phase 9, 1.221-beta Phase 11,
 1.226-beta Phase 12, 1.231-beta S0/S1, 1.234-beta S2, 1.242-beta S3, 1.247-beta
@@ -2325,3 +2325,56 @@ new security framework, no runtime monitor and no duplicate analysis pass.
   for S2-S10 runtime/platform guarantees. See
   `docs/nve/SECURITY_ASSURANCE_ARCHITECTURE.md` and
   `reports/nve-1.287-beta.md`.
+
+## S12: Deep security hardening and boundary closure (`1.289-beta`)
+
+S12 closes enforcement, lifecycle and hostile-input gaps across existing
+S2-S11 boundaries. It adds no new security framework, runtime monitor,
+parallel verifier, replacement crypto provider or universal-hardening claim,
+and does not change S11 guarantee classifications.
+
+- **Defaults, policy and audit:** required audit configuration with missing
+  required fields fails closed; verification failure clears stale anchor
+  status; audit storage rejects reparse targets and bounds read allocation
+  failures; key API allocation failures are contained and transient keys are
+  wiped. Local audit remains tamper-evident, not independently anchored or
+  tamper-proof, and audit events remain evidence rather than enforcement.
+- **Platform, capability, crypto and isolation:** per-handle platform file
+  operations and token handles are serialized against close/free; null SID
+  pointers are guarded; identity and path namespace gaps are closed.
+  Capability resource copies and ABI failures are contained and overflowing
+  leases are rejected; key rotation inserts the replacement before revoking
+  the old key; HKDF/key generation allocation failures are contained; provider
+  inputs are bounded and authenticated plaintext is staged separately;
+  filesystem isolation requires absolute roots, rejects namespaces and bounds
+  launch-root lists.
+- **IPC, resilience and runtime:** IPC rejects zero nonces and session
+  identifiers, hardens trust material/HMAC key lifetime and connection close,
+  and the Linux transport mirror validates endpoint names (source-only,
+  unqualified). Concurrent supervisor poll/wait schedules one restart without
+  leaking a replacement handle; environment reads retry a bounded number of
+  times when a value changes between measurement and copy.
+- **Compiler, NVE and supply chain:** non-canonical verification manifests are
+  rejected; TV manifests and artifacts reject malformed counts, record widths
+  and overflow-prone bounds arithmetic; canonical-writer size bounds are
+  enforced and rollback version suffixes are strict; FFI/dependency metadata
+  rejects embedded footers, duplicate fields and definitions, truncating
+  alignment, oversized input and long lines, bounds file reads and walks every
+  AST form. Evidence, scaffold and staging paths use exclusive no-follow
+  creation; dependency info and artifacts are written atomically; trailing
+  separators are normalized; Windows children inherit only standard handles.
+  Supply-chain reads are handle-based and reject device aliases and reparse
+  source roots; temporary HMAC key buffers are wiped.
+- **Tests (Windows x64 `RelWithDebInfo`):** full unit suite 1768/1768,
+  auxiliary CTest 6/6, integration `nve_assurance_` 5/5, existing `nve_`
+  regression 508/509 with the one pre-existing unrelated
+  `positive/nve_capability_runtime_process` failure from unmodified
+  `lib/std/process.nrqba:992` `warning[NRQ4001]`. Exact results are in
+  `reports/nve-1.289-beta.md`.
+- **Limits and non-claims:** Windows x64 `RelWithDebInfo` only is qualified;
+  Linux/macOS sources are uncompiled and unqualified except as noted. S12 is
+  not a complete sandbox, filesystem jail, network policy or protection
+  against administrators, a compromised host/runtime or same-user process
+  memory. No new benchmark was added; S11 classifications remain accurate.
+  See `docs/nve/SECURITY_ASSURANCE_ARCHITECTURE.md` and
+  `reports/nve-1.289-beta.md`.
