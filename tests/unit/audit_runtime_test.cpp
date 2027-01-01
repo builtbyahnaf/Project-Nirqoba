@@ -1494,6 +1494,39 @@ TEST(AuditRuntimeTest, CompilerEventsAreChainedHashedAndDoNotLeakResource) {
   ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
 }
 
+TEST(AuditRuntimeTest, S13EverySampledLogByteTamperDetected) {
+  AuditDir dir("s13_tamper");
+  ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.one"), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.two"), NRQ_AUDIT_OK);
+  ASSERT_EQ(emit("app.three"), NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+  const std::string original = read_text(dir.log());
+  ASSERT_TRUE(original.size() > 40u);
+  ASSERT_EQ(verify().status, NRQ_AUDIT_OK);
+  size_t sampled = 0;
+  for (size_t pos = 0; pos < original.size(); pos += 13) {
+    std::string tampered = original;
+    tampered[pos] = static_cast<char>(
+        static_cast<unsigned char>(tampered[pos]) ^ 0x01u);
+    write_text(dir.log(), tampered);
+    const NrqAuditVerification bad = verify();
+    ASSERT_TRUE(bad.status != NRQ_AUDIT_OK);
+    ++sampled;
+  }
+  ASSERT_TRUE(sampled >= 4u);
+  // Restoring the exact log restores a valid chain and anchored checkpoint.
+  write_text(dir.log(), original);
+  const NrqAuditVerification restored = verify();
+  ASSERT_EQ(restored.status, NRQ_AUDIT_OK);
+  ASSERT_EQ(restored.records, uint64_t{5});
+  ASSERT_TRUE((restored.flags & NRQ_AUDIT_VERIFY_ANCHORED) != 0);
+  // Truncating mid-record never reports a valid chain.
+  write_text(dir.log(), original.substr(0, original.size() - 7));
+  ASSERT_TRUE(verify().status != NRQ_AUDIT_OK);
+  ASSERT_EQ(nrq_audit_forget_keys(), NRQ_AUDIT_OK);
+}
+
 TEST(AuditRuntimeTest, CompilerEmitOnClosedSinkFailsClosed) {
   AuditDir dir("compiler_closed");
   ASSERT_EQ(configure(dir), NRQ_AUDIT_OK);
