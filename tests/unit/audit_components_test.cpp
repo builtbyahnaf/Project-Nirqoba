@@ -21,6 +21,8 @@
 #include "nirqoba/runtime/isolation.h"
 #include "nirqoba/runtime/nve.h"
 #include "nirqoba/runtime/process.h"
+#include "nirqoba/runtime/resilience.h"
+#include "nirqoba/runtime/scheduler.h"
 
 namespace {
 
@@ -396,4 +398,39 @@ TEST(AuditComponentsTest, NveRejectGuardRecordsEvidenceAndPreservesResult) {
   NrqAuditVerification verification{};
   ASSERT_EQ(nrq_audit_verify(&verification), NRQ_AUDIT_OK);
   ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+}
+
+TEST(AuditComponentsTest, ResilienceTaskLifecycleEmitsNarrowedDeadlineAndCancel) {
+  ComponentAuditSink sink("resilience_task");
+  ASSERT_EQ(sink.configure(), NRQ_AUDIT_OK);
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+  void* task = nrq_task_pending();
+  ASSERT_NE(task, nullptr);
+  ASSERT_EQ(nrq_resilience_task_narrow_deadline_ms(task, 1000), int32_t{1});
+  ASSERT_EQ(nrq_resilience_task_cancel(task, NRQ_CANCEL_REASON_EXPLICIT),
+            int32_t{1});
+
+  const std::string log = sink.read_log();
+  ASSERT_TRUE(log.find("runtime.resilience_deadline_set") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("runtime.resilience_task_cancelled") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"operation\":\"task.deadline\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"reason\":\"deadline_narrowed\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"operation\":\"task.cancel\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("\"reason\":\"explicit\"") != std::string::npos);
+  ASSERT_TRUE(log.find("\"component\":\"runtime\"") !=
+              std::string::npos);
+  ASSERT_TRUE(log.find("task-") == std::string::npos);
+  NrqAuditVerification verification{};
+  ASSERT_EQ(nrq_audit_verify(&verification), NRQ_AUDIT_OK);
+  ASSERT_EQ(verification.status, NRQ_AUDIT_OK);
+
+  nrq_task_resolve_cancelled(task);
+  nrq_task_release(task);
+  nrq_scheduler_shutdown();
 }
