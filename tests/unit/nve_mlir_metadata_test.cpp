@@ -129,3 +129,49 @@ TEST(NveMlirObligations, CollectsAndMatchesPerFunctionAttributes) {
   ASSERT_TRUE(difference.empty());
 }
 
+TEST(NveMlirObligations, RejectsMissingExtraAndChangedFunctions) {
+  mlir::DialectRegistry registry;
+  register_all_dialects(registry);
+  mlir::MLIRContext context(registry);
+  context.loadAllAvailableDialects();
+  DiagnosticEngine diagnostics;
+  std::vector<FunctionVerification> expected;
+  auto module = lower_to_mlir(kOneFunction, context, diagnostics, expected);
+  ASSERT_TRUE(static_cast<bool>(module));
+  ASSERT_EQ(expected.size(), 1u);
+  ASSERT_EQ(expected[0].function_symbol, "main");
+
+  // Missing: the pipeline expects a function the module does not carry.
+  std::vector<FunctionVerification> missing = expected;
+  FunctionVerification ghost;
+  ghost.function_symbol = "ghost";
+  ghost.function_name = "ghost";
+  Obligation obligation;
+  obligation.id = 1;
+  obligation.function_symbol = "ghost";
+  obligation.function_name = "ghost";
+  obligation.source_text = "1 == 1";
+  obligation.contract_id = "contract-ghost";
+  obligation.contract_scope = "function";
+  obligation.state = ProofState::Proven;
+  ghost.obligations.push_back(obligation);
+  missing.push_back(ghost);
+  std::string difference;
+  ASSERT_FALSE(
+      compare_mlir_nve_obligations(*module, missing, difference));
+  ASSERT_TRUE(difference.find("missing from MLIR") != std::string::npos);
+
+  // Extra: the module carries an attribute the pipeline did not expect.
+  ASSERT_FALSE(compare_mlir_nve_obligations(*module, {}, difference));
+  ASSERT_TRUE(difference.find("unexpected per-function NVE obligations") !=
+              std::string::npos);
+
+  // Changed: the function record differs from the engine result.
+  std::vector<FunctionVerification> changed = expected;
+  changed[0].obligations[0].source_text = "y == 6";
+  ASSERT_FALSE(
+      compare_mlir_nve_obligations(*module, changed, difference));
+  ASSERT_TRUE(difference.find("changed during MLIR lowering") !=
+              std::string::npos);
+}
+
