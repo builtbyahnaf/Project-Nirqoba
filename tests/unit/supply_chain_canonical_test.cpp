@@ -163,6 +163,39 @@ TEST(SupplyChainCanonical, WriterEnforcesSameBoundsAsParser) {
   ASSERT_FALSE(filled.ok());
 }
 
+TEST(SupplyChainCanonical, S13DocumentMutationAndPercentDecodeRejection) {
+  CanonicalWriter writer("TEST-FORMAT-V1");
+  ASSERT_TRUE(writer.add("name", "alpha beta"));
+  ASSERT_TRUE(writer.add("count", "42"));
+  ASSERT_TRUE(writer.ok());
+  const std::string text = writer.finish();
+  CanonicalObject object;
+  std::string error;
+  ASSERT_TRUE(object.parse(text, "TEST-FORMAT-V1", {"name", "count"}, error));
+  for (std::size_t pos = 0; pos < text.size(); pos += 2) {
+    std::string mutated = text;
+    mutated[pos] = static_cast<char>(
+        static_cast<unsigned char>(mutated[pos]) ^ 0x01u);
+    CanonicalObject candidate;
+    ASSERT_FALSE(candidate.parse(mutated, "TEST-FORMAT-V1",
+                                 {"name", "count"}, error));
+  }
+  for (std::size_t len = 0; len < text.size(); len += 2) {
+    CanonicalObject candidate;
+    ASSERT_FALSE(candidate.parse(text.substr(0, len), "TEST-FORMAT-V1",
+                                 {"name", "count"}, error));
+  }
+  std::string decoded;
+  ASSERT_FALSE(percent_decode("%", decoded));
+  ASSERT_FALSE(percent_decode("%2", decoded));
+  ASSERT_FALSE(percent_decode("%GG", decoded));
+  ASSERT_FALSE(percent_decode("abc%", decoded));
+  std::vector<std::string> parts;
+  ASSERT_FALSE(split_components("", parts, error));
+  ASSERT_FALSE(split_components("bad%", parts, error));
+  ASSERT_FALSE(split_components("bad%ZZ", parts, error));
+}
+
 TEST(SupplyChainDigest, StreamingSha256MatchesKnownVectorAndOneShot) {
   const std::string vector = "abc";
   ASSERT_EQ(nirq::nve::proof::sha256_hex(vector),
