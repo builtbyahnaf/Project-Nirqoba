@@ -96,8 +96,8 @@ void* make_shell_command(const std::string& script) {
 
 void* make_live_shell_command() {
   // ping keeps the shell alive long enough for live-identity revalidation,
-  // which must not race with immediate child exit.
-  return make_shell_command("ping -n 3 127.0.0.1");
+  // which must not race with immediate child exit even under host load.
+  return make_shell_command("ping -n 10 127.0.0.1");
 }
 
 void set_captured_stdio(void* command) {
