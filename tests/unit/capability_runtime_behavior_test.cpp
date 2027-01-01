@@ -1590,6 +1590,58 @@ TEST(CapabilityRuntimeTest, S13ForgedTokensAndAttenuationOverflowFailClosed) {
   nrq_env_remove(name.c_str());
 }
 
+TEST(CapabilityRuntimeTest, S13CrossOperationHandlesAndWriteIdentityMatrix) {
+  TempDir dir;
+  const std::string target = dir.file(L"s13_write.txt");
+  write_external_file(target, "original-data");
+  const std::string name = unique_suffix("NRQ_CAP_S13_X");
+  nrq_env_set(name.c_str(), "env-value");
+
+  void* env_handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("env.var", name.c_str(), -1, &env_handle), 0);
+  void* out = nullptr;
+  ASSERT_EQ(nrq_cap_fs_read_text(env_handle, target.c_str(), &out),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  ASSERT_TRUE(out == nullptr);
+  ASSERT_EQ(nrq_cap_fs_write_text(env_handle, target.c_str(), "nope"),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  release_if_handle(env_handle);
+
+  void* write_handle = nullptr;
+  ASSERT_EQ(nrq_cap_bind("fs.write_text", target.c_str(), -1, &write_handle),
+            0);
+  void* raw = nullptr;
+  ASSERT_EQ(nrq_cap_env_read(write_handle, name.c_str(), &raw),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  ASSERT_TRUE(raw == nullptr);
+  ASSERT_EQ(nrq_cap_fs_read_text(write_handle, target.c_str(), &out),
+            -NRQ_CAP_ERR_WRONG_OPERATION);
+  ASSERT_TRUE(out == nullptr);
+
+  // Replacing the bound file out-of-band with a new file at the same path
+  // invalidates write authority; the new external content is untouched.
+  remove_external_file(target);
+  write_external_file(target, "replacement-with-new-size");
+  ASSERT_EQ(nrq_cap_fs_write_text(write_handle, target.c_str(), "clobber"),
+            -NRQ_CAP_ERR_RESOURCE_CHANGED);
+  ASSERT_EQ(read_external_file(target),
+            std::string("replacement-with-new-size"));
+  release_if_handle(write_handle);
+
+  // A zero-lease handle is expired on first use and cannot be attenuated.
+  void* expired = nullptr;
+  ASSERT_EQ(nrq_cap_bind("env.var", name.c_str(), 0, &expired), 0);
+  ASSERT_EQ(nrq_cap_env_read(expired, name.c_str(), &raw),
+            -NRQ_CAP_ERR_EXPIRED);
+  ASSERT_TRUE(raw == nullptr);
+  void* child = nullptr;
+  ASSERT_EQ(nrq_cap_attenuate(expired, "env.var", name.c_str(), -1, &child),
+            -NRQ_CAP_ERR_EXPIRED);
+  ASSERT_TRUE(child == nullptr);
+  release_if_handle(expired);
+  nrq_env_remove(name.c_str());
+}
+
 TEST(CapabilityRuntimeTest, RequiredAuditFailureBlocksProtectedOperations) {
   TempDir tmp;
   const std::string log = tmp.file(L"required.log");
