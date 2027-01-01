@@ -31,6 +31,7 @@ add_executable(nirqoba_unit_tests
   unit/nve_constant_time_test.cpp
   unit/nve_ffi_trust_test.cpp
   unit/nve_proof_test.cpp
+  unit/nve_assurance_test.cpp
   unit/nve_tv_test.cpp
   unit/gc_test.cpp
   unit/gc_representation_test.cpp
