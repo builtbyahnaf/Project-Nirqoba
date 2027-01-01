@@ -1046,6 +1046,91 @@ TEST(PlatformSecurityTest, ConcurrentFileOperationsCloseAndFreeStaySerialized) {
 #endif
 }
 
+TEST(PlatformSecurityTest, S13PolicyTokenAndPathInputValidationMatrix) {
+#if defined(_WIN32)
+  ASSERT_EQ(nrq_platform_policy_create(nullptr), -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_policy_validate(nullptr), -NRQ_PLATFORM_ERR_INVALID);
+  void* policy = nullptr;
+  ASSERT_EQ(nrq_platform_policy_create(&policy), int32_t{0});
+  ASSERT_NE(policy, nullptr);
+  ASSERT_EQ(nrq_platform_policy_validate(policy), int32_t{0});
+  ASSERT_EQ(nrq_platform_policy_set_feature(policy, 0, 1),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_policy_set_feature(policy, 3, 1),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_policy_require_feature(policy, 0, 1),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_policy_require_feature(policy, 3, 1),
+            -NRQ_PLATFORM_ERR_INVALID);
+  uint32_t requested = 0, effective = 0, required = 0;
+  ASSERT_EQ(nrq_platform_policy_effective(policy, &requested, &effective,
+                                         &required),
+            int32_t{0});
+  ASSERT_EQ(requested, uint32_t{0});
+  ASSERT_EQ(nrq_platform_policy_effective(nullptr, &requested, &effective,
+                                         &required),
+            -NRQ_PLATFORM_ERR_INVALID);
+  uint32_t unavailable = 0;
+  ASSERT_EQ(nrq_platform_policy_unavailable(policy, nullptr),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_policy_unavailable(policy, &unavailable), int32_t{0});
+  ASSERT_EQ(unavailable, uint32_t{0});
+  ASSERT_EQ(nrq_platform_policy_free(policy), int32_t{0});
+
+  uint32_t flags = 0, integrity = 0, privileges = 0, groups = 0;
+  ASSERT_EQ(nrq_platform_token_query(nullptr, &flags, &integrity, &privileges,
+                                     &groups),
+            -NRQ_PLATFORM_ERR_DENIED);
+  void* restricted = nullptr;
+  ASSERT_EQ(nrq_platform_token_restrict(nullptr,
+                                        NRQ_PLATFORM_FEATURE_RESTRICTED_TOKEN,
+                                        &restricted),
+            -NRQ_PLATFORM_ERR_DENIED);
+  ASSERT_TRUE(restricted == nullptr);
+  ASSERT_EQ(nrq_platform_token_free(nullptr), int32_t{0});
+  void* duplicate = nullptr;
+  ASSERT_EQ(nrq_platform_token_duplicate(nullptr, 0, &duplicate),
+            -NRQ_PLATFORM_ERR_DENIED);
+  ASSERT_TRUE(duplicate == nullptr);
+
+  const auto dir = unique_ps_dir("s13_paths");
+  const std::string valid = (dir / "valid.txt").string();
+  ASSERT_EQ(nrq_platform_path_validate(valid.c_str(), 0), int32_t{0});
+  const std::string traversal = dir.string() + "\\..\\s13-escape.txt";
+  ASSERT_EQ(nrq_platform_path_validate(traversal.c_str(), 0),
+            -NRQ_PLATFORM_ERR_INVALID);
+  const std::string device = "\\\\.\\PhysicalDrive0";
+  ASSERT_EQ(nrq_platform_path_validate(device.c_str(), 0),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_path_validate(valid.c_str(), 0xffffffffu),
+            -NRQ_PLATFORM_ERR_INVALID);
+  void* file = nullptr;
+  ASSERT_EQ(nrq_platform_file_open_secure(
+                device.c_str(), NRQ_PLATFORM_OPEN_REJECT_REPARSE, &file,
+                nullptr),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(file, static_cast<void*>(nullptr));
+  const std::string missing_parent =
+      (dir / "missing_dir" / "file.txt").string();
+  ASSERT_EQ(nrq_platform_file_open_secure(
+                missing_parent.c_str(),
+                NRQ_PLATFORM_OPEN_REJECT_REPARSE |
+                    NRQ_PLATFORM_OPEN_CREATE_NEW | NRQ_PLATFORM_OPEN_WRITE,
+                &file, nullptr),
+            -NRQ_PLATFORM_ERR_DENIED);
+  ASSERT_EQ(file, static_cast<void*>(nullptr));
+  void* temp_file = nullptr;
+  ASSERT_EQ(nrq_platform_temp_file_create(
+                dir.string().c_str(), NRQ_PLATFORM_OPEN_TEMP, &temp_file,
+                nullptr, 0),
+            int32_t{0});
+  ASSERT_NE(temp_file, nullptr);
+  ASSERT_EQ(nrq_platform_file_free(temp_file), int32_t{0});
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+#endif
+}
+
 TEST(PlatformSecurityTest, RequiredAuditFailureBlocksTokenAndSpawn) {
 #if defined(_WIN32)
   PlatformAuditSink sink("required");
