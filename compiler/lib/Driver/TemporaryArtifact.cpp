@@ -153,8 +153,13 @@ TemporaryArtifact& TemporaryArtifact::operator=(
 }
 
 fs::path TemporaryArtifact::make_staged_path(const fs::path& final_path) {
-  fs::path directory = final_path.parent_path();
-  string filename = final_path.filename().string();
+  // A trailing separator leaves `filename()` empty while `parent_path()` names
+  // the target itself, which would put the staging file "inside" the artifact
+  // path. Normalize away the separator first, matching TemporaryDirectory.
+  fs::path cleaned = final_path.lexically_normal();
+  if (cleaned.filename().empty()) cleaned = cleaned.parent_path();
+  fs::path directory = cleaned.parent_path();
+  string filename = cleaned.filename().string();
   if (filename.empty()) filename = "artifact";
 
   const unsigned long long counter = ++g_staged_counter;
@@ -239,8 +244,10 @@ bool ArtifactTransaction::prepare_backup(Entry& entry) {
   if (error) return false;
 
   const fs::path& final_path = entry.artifact.final_path();
-  fs::path directory = final_path.parent_path();
-  string filename = final_path.filename().string();
+  fs::path cleaned = final_path.lexically_normal();
+  if (cleaned.filename().empty()) cleaned = cleaned.parent_path();
+  fs::path directory = cleaned.parent_path();
+  string filename = cleaned.filename().string();
   if (filename.empty()) filename = "artifact";
   const string tag = ".nrq-backup-" + to_string(process_id()) + "-" +
                      to_string(++g_staged_counter);

@@ -223,6 +223,26 @@ TEST(TemporaryDirectoryTest, MoveTransfersDirectoryCleanup) {
   ASSERT_FALSE(fs::exists(staged));
 }
 
+TEST(TemporaryArtifactTest, TrailingSeparatorStagesBesideNormalizedTarget) {
+  TestDirectory directory;
+  const fs::path final_path = directory.path() / "program.exe";
+  fs::path with_separator = final_path;
+  with_separator += fs::path::preferred_separator;
+  const fs::path staged = TemporaryArtifact::make_staged_path(with_separator);
+  ASSERT_EQ(staged.parent_path(), directory.path());
+  ASSERT_TRUE(staged.filename().string().find("program.exe") !=
+              std::string::npos);
+
+  fs::path dir_path = directory.path() / "project";
+  fs::path dir_with_separator = dir_path;
+  dir_with_separator += fs::path::preferred_separator;
+  const fs::path dir_staged =
+      TemporaryArtifact::make_staged_path(dir_with_separator);
+  ASSERT_EQ(dir_staged.parent_path(), directory.path());
+  ASSERT_TRUE(dir_staged.filename().string().find("project") !=
+              std::string::npos);
+}
+
 TEST(TemporaryArtifactTest, StagedNamesAreUniqueSiblings) {
   TestDirectory directory;
   const fs::path final_path = directory.path() / "program.exe";
