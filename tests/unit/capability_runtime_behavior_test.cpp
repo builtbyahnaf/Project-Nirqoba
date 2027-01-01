@@ -26,6 +26,7 @@
 #include "nirqoba/runtime/isolation.h"
 #include "nirqoba/runtime/net.h"
 #include "nirqoba/runtime/process.h"
+#include "nirqoba/runtime/platform_security.h"
 
 using namespace std;
 
