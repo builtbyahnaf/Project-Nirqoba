@@ -1857,6 +1857,69 @@ int32_t nrq_platform_process_spawn_isolated(void* command,
         out_process);
 }
 
+int32_t nrq_platform_identity_from_process(
+    void* process, NrqPlatformIdentity* out_identity) {
+    if (out_identity == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
+    std::memset(out_identity, 0, sizeof(*out_identity));
+    auto owner = lookup_process(process);
+    if (!owner) {
+        (void)nirq::platform_security::emit_event(
+            "runtime.platform_handle_denied", "denied", "unknown_process",
+            "platform.identity", "process-handle", "platform",
+            -NRQ_PLATFORM_ERR_DENIED);
+        return -NRQ_PLATFORM_ERR_DENIED;
+    }
+    if (WaitForSingleObject(owner->process_handle, 0) == WAIT_OBJECT_0) {
+        (void)nirq::platform_security::emit_event(
+            "runtime.platform_identity_rejected", "denied", "exited",
+            "platform.identity", "process-identity", "platform",
+            -NRQ_PLATFORM_ERR_STALE);
+        return -NRQ_PLATFORM_ERR_STALE;
+    }
+    NrqPlatformIdentity identity{};
+    if (!nirq::platform_security::identity_from_native_handle(
+            owner->process_handle, owner->root_process_id, &identity)) {
+        (void)nirq::platform_security::emit_event(
+            "runtime.platform_identity_rejected", "denied", "query_failed",
+            "platform.identity", "process-identity", "platform",
+            -NRQ_PLATFORM_ERR_STATE);
+        return -NRQ_PLATFORM_ERR_STATE;
+    }
+    *out_identity = identity;
+    (void)nirq::platform_security::emit_event(
+        "runtime.platform_identity_verified", "success", "captured",
+        "platform.identity", "process-identity", "platform", 0);
+    return 0;
+}
+
+int32_t nrq_platform_process_applied_features(void* process,
+                                              uint32_t* out_features) {
+    if (out_features == nullptr) return -NRQ_PLATFORM_ERR_INVALID;
+    *out_features = 0;
+    auto owner = lookup_process(process);
+    if (!owner) {
+        (void)nirq::platform_security::emit_event(
+            "runtime.platform_handle_denied", "denied", "unknown_process",
+            "platform.features", "process-handle", "platform",
+            -NRQ_PLATFORM_ERR_DENIED);
+        return -NRQ_PLATFORM_ERR_DENIED;
+    }
+    *out_features = owner->platform_features;
+    return 0;
+}
+
+int32_t nrq_platform_process_is_restricted(void* process) {
+    auto owner = lookup_process(process);
+    if (!owner) {
+        (void)nirq::platform_security::emit_event(
+            "runtime.platform_handle_denied", "denied", "unknown_process",
+            "platform.restricted", "process-handle", "platform",
+            -NRQ_PLATFORM_ERR_DENIED);
+        return -NRQ_PLATFORM_ERR_DENIED;
+    }
+    return owner->platform_restricted ? 1 : 0;
+}
+
 int32_t nrq_process_wait_timeout(void* handle, int64_t timeout_ms,
                                  int32_t* out_timed_out) {
     if (out_timed_out != nullptr) *out_timed_out = 0;
