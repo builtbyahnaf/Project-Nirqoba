@@ -109,6 +109,52 @@ TEST(SupplyChainLockfile, RejectsReparsePointSourceDirectory) {
   std::filesystem::remove_all(dir, ec);
 }
 
+TEST(SupplyChainLockfile, S13LockfileMutationAndStructureFuzz) {
+  Lockfile lock;
+  lock.root_name = "app";
+  lock.root_version = "0.1.0";
+  lock.root_tree_sha256 = std::string(64, 'a');
+  lock.dependencies.push_back({"utils", "0.2.0", std::string(64, 'b')});
+  lock.dependencies.push_back({"codec", "1.0.0", std::string(64, 'c')});
+  std::string text;
+  std::string error;
+  ASSERT_TRUE(lock.to_text(text, error));
+  Lockfile parsed;
+  ASSERT_TRUE(Lockfile::parse(text, parsed, error));
+
+  for (std::size_t len = 0; len < text.size(); ++len) {
+    Lockfile out;
+    std::string e;
+    EXPECT_FALSE(Lockfile::parse(text.substr(0, len), out, e));
+  }
+  for (std::size_t pos = 0; pos < text.size(); pos += 7) {
+    Lockfile out;
+    std::string e;
+    std::string with_cr = text;
+    with_cr.insert(pos, 1, '\r');
+    EXPECT_FALSE(Lockfile::parse(with_cr, out, e));
+    std::string with_nul = text;
+    with_nul.insert(pos, 1, '\0');
+    EXPECT_FALSE(Lockfile::parse(with_nul, out, e));
+    std::string mutated = text;
+    mutated[pos] = mutated[pos] == 'X' ? 'Y' : 'X';
+    if (Lockfile::parse(mutated, out, e)) {
+      std::string reserialized;
+      std::string re;
+      ASSERT_TRUE(out.to_text(reserialized, re));
+      EXPECT_EQ(reserialized, mutated);
+    }
+  }
+
+  // Duplicate dependency names and malformed digests fail closed.
+  Lockfile duplicate = lock;
+  duplicate.dependencies.push_back({"utils", "9.9.9", std::string(64, 'd')});
+  EXPECT_FALSE(duplicate.to_text(text, error));
+  Lockfile short_digest = lock;
+  short_digest.root_tree_sha256 = std::string(63, 'a');
+  EXPECT_FALSE(short_digest.to_text(text, error));
+}
+
 TEST(SupplyChainLockfile, CanonicalRoundTripAndMismatchDetection) {
   Lockfile lock;
   lock.root_name = "app";
