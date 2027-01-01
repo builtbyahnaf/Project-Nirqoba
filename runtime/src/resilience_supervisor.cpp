@@ -69,6 +69,7 @@ struct Child {
   uint32_t restarts = 0;
   bool terminal_recorded = false;
   bool awaiting_restart = false;
+  bool restart_in_progress = false;
   bool suppress_restart = false;
   int64_t next_restart_ms = 0;
   int32_t last_state = NRQ_RESILIENCE_TASK_ACTIVE;
@@ -271,7 +272,11 @@ SpawnRequest poll_locked(Supervisor* sup, bool allow_audit_events) {
             child.next_restart_ms = target;
             if (delay == 0 && !any_restart_due) {
               // No backoff is due immediately; schedule it in this poll so a
-              // single non-blocking poll makes observable progress.
+              // single non-blocking poll makes observable progress. Mark the
+              // restart in progress before releasing the lock so another
+              // concurrent poll cannot start a second factory for this child.
+              child.awaiting_restart = false;
+              child.restart_in_progress = true;
               spawn.requested = true;
               spawn.child_id = child.child_id;
               any_restart_due = true;
@@ -293,6 +298,12 @@ SpawnRequest poll_locked(Supervisor* sup, bool allow_audit_events) {
       continue;
     }
 
+    if (child.restart_in_progress) {
+      // Another caller is running the factory. It will publish the fresh
+      // handle or clear this flag on every exit path.
+      ++waiting_restarts;
+      continue;
+    }
     if (child.awaiting_restart) {
       if (sup->cancel_requested || sup->shutdown) {
         child.awaiting_restart = false;
@@ -300,9 +311,13 @@ SpawnRequest poll_locked(Supervisor* sup, bool allow_audit_events) {
       }
       if (now >= child.next_restart_ms) {
         if (!any_restart_due) {
+          child.awaiting_restart = false;
+          child.restart_in_progress = true;
           spawn.requested = true;
           spawn.child_id = child.child_id;
           any_restart_due = true;
+        } else {
+          ++waiting_restarts;
         }
       } else {
         ++waiting_restarts;
@@ -343,6 +358,7 @@ int32_t perform_restart(Supervisor* sup, uint64_t child_id) {
     if (child == nullptr) return -NRQ_RESILIENCE_ERR_INVALID;
     if (sup->cancel_requested || sup->shutdown) {
       child->awaiting_restart = false;
+      child->restart_in_progress = false;
       return 0;
     }
     label = nirq::resilience::supervisor_label(sup->id);
@@ -355,7 +371,10 @@ int32_t perform_restart(Supervisor* sup, uint64_t child_id) {
   if (nirq::resilience::audit_blocks(emit_status)) {
     std::lock_guard<std::mutex> lock(sup->mutex);
     Child* child = find_child_locked(sup, child_id);
-    if (child != nullptr) child->awaiting_restart = false;
+    if (child != nullptr) {
+      child->awaiting_restart = false;
+      child->restart_in_progress = false;
+    }
     ++sup->restarts_refused;
     sup->audit_blocked = true;
     sup->outcome = NRQ_RESILIENCE_SUPERVISOR_OUTCOME_GAVE_UP;
@@ -372,7 +391,10 @@ int32_t perform_restart(Supervisor* sup, uint64_t child_id) {
   if (new_handle == nullptr) {
     std::lock_guard<std::mutex> lock(sup->mutex);
     Child* child = find_child_locked(sup, child_id);
-    if (child != nullptr) child->awaiting_restart = false;
+    if (child != nullptr) {
+      child->awaiting_restart = false;
+      child->restart_in_progress = false;
+    }
     ++sup->restarts_refused;
     sup->outcome = NRQ_RESILIENCE_SUPERVISOR_OUTCOME_GAVE_UP;
     sup->last_error = -NRQ_RESILIENCE_ERR_UNAVAILABLE;
@@ -392,12 +414,16 @@ int32_t perform_restart(Supervisor* sup, uint64_t child_id) {
     std::lock_guard<std::mutex> lock(sup->mutex);
     Child* child = find_child_locked(sup, child_id);
     if (child == nullptr || sup->cancel_requested || sup->shutdown) {
-      if (child != nullptr) child->awaiting_restart = false;
+      if (child != nullptr) {
+        child->awaiting_restart = false;
+        child->restart_in_progress = false;
+      }
       abandoned = true;
     } else {
       child->handle = new_handle;
       child->task_id = nrq_task_internal_id(new_handle);
       child->awaiting_restart = false;
+      child->restart_in_progress = false;
       child->terminal_recorded = false;
       child->suppress_restart = false;
       ++child->restarts;
@@ -452,7 +478,7 @@ int32_t supervise_until(Supervisor* sup, int64_t timeout_ms,
           uint32_t waiting = 0;
           for (Child& child : sup->children) {
             if (child.handle != nullptr) ++active;
-            if (child.awaiting_restart) ++waiting;
+            if (child.awaiting_restart || child.restart_in_progress) ++waiting;
           }
           if (out_active != nullptr) *out_active = active;
           if (active == 0 && waiting == 0) {
@@ -477,7 +503,7 @@ int32_t supervise_until(Supervisor* sup, int64_t timeout_ms,
       // All-terminal can still occur exactly at the deadline; report success.
       bool waiting = false;
       for (Child& child : sup->children) {
-        if (child.awaiting_restart) {
+        if (child.awaiting_restart || child.restart_in_progress) {
           waiting = true;
           break;
         }
@@ -717,7 +743,8 @@ int32_t nrq_supervisor_destroy(void* raw_supervisor) {
     if (sup->closing) return 0;
     if (!sup->shutdown) return -NRQ_RESILIENCE_ERR_STATE;
     for (Child& child : sup->children) {
-      if (child.handle != nullptr || child.awaiting_restart) {
+      if (child.handle != nullptr || child.awaiting_restart ||
+          child.restart_in_progress) {
         return -NRQ_RESILIENCE_ERR_STATE;
       }
     }

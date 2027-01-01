@@ -160,6 +160,23 @@ void cleanup_supervisor(void* supervisor, int64_t timeout_ms = 2000) {
   (void)nrq_supervisor_destroy(supervisor);
 }
 
+struct BlockingRestartContext {
+  std::atomic<int> calls{0};
+  std::atomic<bool> entered{false};
+  std::atomic<bool> release{false};
+  AddFrame add{3, 4};
+};
+
+void* blocking_restart_factory(void* raw) {
+  auto* context = static_cast<BlockingRestartContext*>(raw);
+  context->calls.fetch_add(1, std::memory_order_acq_rel);
+  context->entered.store(true, std::memory_order_release);
+  while (!context->release.load(std::memory_order_acquire)) {
+    std::this_thread::yield();
+  }
+  return spawn_add(&context->add);
+}
+
 }  // namespace
 
 TEST(ResilienceSupervisorTest, PolicyValidationRejectsInvalidAndNonIdempotent) {
@@ -640,5 +657,45 @@ TEST(ResilienceSupervisorTest, ExpiredBackoffEventuallyRestartsAndCompletes) {
   ASSERT_EQ(status.restarts_refused, uint32_t{0});
   nrq_task_release(child);
   cleanup_supervisor(sup);
+  nrq_scheduler_shutdown();
+}
+
+TEST(ResilienceSupervisorTest, ConcurrentPollDoesNotStartDuplicateRestart) {
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+  NrqSupervisionPolicy policy = base_policy();
+  policy.flags = NRQ_RESILIENCE_SUPERVISE_RESTART_ON_FAILURE |
+                 NRQ_RESILIENCE_SUPERVISE_RESTART_IDEMPOTENT;
+  policy.max_restarts_per_child = 2;
+  policy.max_total_restarts = 2;
+  BlockingRestartContext context;
+  void* sup = nullptr;
+  ASSERT_EQ(nrq_supervisor_create(&policy, &blocking_restart_factory,
+                                  &context, &sup),
+            int32_t{0});
+  FailFrame initial{9};
+  void* child = spawn_fail(&initial);
+  ASSERT_NE(child, nullptr);
+  ASSERT_EQ(nrq_supervisor_add_task(sup, child), int32_t{0});
+  int32_t wait_rc = 0;
+  std::thread waiter([&] { wait_rc = nrq_supervisor_wait(sup, 3000); });
+  ASSERT_TRUE(wait_flag(context.entered));
+  // While the factory is blocked, another poll must report no active child
+  // and must not invoke the factory a second time for the same child.
+  ASSERT_EQ(nrq_supervisor_poll(sup), int32_t{0});
+  ASSERT_EQ(context.calls.load(std::memory_order_acquire), 1);
+  // Shutdown cannot finish while the factory still holds the restart.
+  ASSERT_EQ(nrq_supervisor_shutdown(sup, 20),
+            -NRQ_RESILIENCE_ERR_DEADLINE);
+  ASSERT_EQ(nrq_supervisor_destroy(sup), -NRQ_RESILIENCE_ERR_STATE);
+  context.release.store(true, std::memory_order_release);
+  waiter.join();
+  ASSERT_TRUE(wait_rc == -NRQ_RESILIENCE_ERR_CANCELLED || wait_rc == 0);
+  ASSERT_EQ(context.calls.load(std::memory_order_acquire), 1);
+  NrqSupervisorStatus status = supervisor_status(sup);
+  ASSERT_EQ(status.total_restarts, uint32_t{0});
+  ASSERT_EQ(nrq_supervisor_shutdown(sup, 2000), int32_t{0});
+  ASSERT_EQ(nrq_supervisor_destroy(sup), int32_t{0});
+  nrq_task_release(child);
   nrq_scheduler_shutdown();
 }
