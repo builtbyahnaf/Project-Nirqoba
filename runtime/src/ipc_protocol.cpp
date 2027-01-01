@@ -261,6 +261,7 @@ int32_t raw_session_frame_mac(const uint8_t session_key[32],
 int32_t encode_hello_payload(const HandshakeData& hs,
                              std::vector<uint8_t>& out) {
   if (validate_identity(hs.client) != 0) return -NRQ_IPC_ERR_INVALID;
+  if (zero_session_id(hs.client_nonce)) return -NRQ_IPC_ERR_INVALID;
   if (hs.endpoint.empty() ||
       hs.endpoint.size() > NRQ_IPC_MAX_ENDPOINT_NAME_BYTES)
     return -NRQ_IPC_ERR_INVALID;
@@ -282,6 +283,7 @@ int32_t decode_hello_payload(const uint8_t* data, size_t len,
   if (!r.u16(version) || version != kProtocolVersion)
     return -NRQ_IPC_ERR_PROTOCOL;
   if (!r.bytes(nonce, NRQ_IPC_NONCE_BYTES)) return -NRQ_IPC_ERR_PROTOCOL;
+  if (zero_session_id(nonce)) return -NRQ_IPC_ERR_PROTOCOL;
   if (!read_identity(r, identity)) return -NRQ_IPC_ERR_PROTOCOL;
   if (!r.string16(endpoint, NRQ_IPC_MAX_ENDPOINT_NAME_BYTES) ||
       endpoint.empty() || !r.remaining())
@@ -293,6 +295,7 @@ int32_t decode_hello_payload(const uint8_t* data, size_t len,
 int32_t encode_challenge_payload(const HandshakeData& hs,
                                  std::vector<uint8_t>& out) {
   if (validate_identity(hs.server) != 0) return -NRQ_IPC_ERR_INVALID;
+  if (zero_session_id(hs.server_nonce)) return -NRQ_IPC_ERR_INVALID;
   if (hs.timeout_ms == 0 || hs.timeout_ms > NRQ_IPC_MAX_SESSION_TIMEOUT_MS)
     return -NRQ_IPC_ERR_INVALID;
   if (hs.max_payload == 0 || hs.max_payload > NRQ_IPC_MAX_PAYLOAD_BYTES)
@@ -319,6 +322,7 @@ int32_t decode_challenge_payload(const uint8_t* data, size_t len,
   if (!r.u16(version) || version != kProtocolVersion)
     return -NRQ_IPC_ERR_PROTOCOL;
   if (!r.bytes(nonce, NRQ_IPC_NONCE_BYTES)) return -NRQ_IPC_ERR_PROTOCOL;
+  if (zero_session_id(nonce)) return -NRQ_IPC_ERR_PROTOCOL;
   if (!read_identity(r, identity)) return -NRQ_IPC_ERR_PROTOCOL;
   if (!r.u64(timeout_ms) || !r.u32(max_payload) ||
       !r.bytes(proof, kMacBytes) || !r.remaining())
@@ -355,7 +359,8 @@ int32_t decode_client_auth_payload(const uint8_t* data, size_t len,
 
 int32_t encode_ready_payload(const uint8_t session_id[16], uint64_t timeout_ms,
                              uint32_t max_payload, std::vector<uint8_t>& out) {
-  if (session_id == nullptr) return -NRQ_IPC_ERR_INVALID;
+  if (session_id == nullptr || zero_session_id(session_id))
+    return -NRQ_IPC_ERR_INVALID;
   if (timeout_ms == 0 || timeout_ms > NRQ_IPC_MAX_SESSION_TIMEOUT_MS)
     return -NRQ_IPC_ERR_INVALID;
   if (max_payload == 0 || max_payload > NRQ_IPC_MAX_PAYLOAD_BYTES)
@@ -380,6 +385,7 @@ int32_t decode_ready_payload(const uint8_t* data, size_t len,
   if (!r.bytes(session_id, NRQ_IPC_SESSION_ID_BYTES) ||
       !r.u64(timeout_ms) || !r.u32(max_payload) || !r.remaining())
     return -NRQ_IPC_ERR_PROTOCOL;
+  if (zero_session_id(session_id)) return -NRQ_IPC_ERR_PROTOCOL;
   if (timeout_ms == 0 || timeout_ms > NRQ_IPC_MAX_SESSION_TIMEOUT_MS)
     return -NRQ_IPC_ERR_PROTOCOL;
   if (max_payload == 0 || max_payload > NRQ_IPC_MAX_PAYLOAD_BYTES)

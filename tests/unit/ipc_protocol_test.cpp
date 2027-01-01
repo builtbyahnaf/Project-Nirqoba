@@ -228,6 +228,54 @@ TEST(ipc_protocol, handshake_payload_codecs_roundtrip_and_bounds) {
                                    decoded_sid, timeout, max_payload) != 0);
 }
 
+TEST(ipc_protocol, zero_nonces_and_session_ids_are_rejected) {
+  // All-zero nonces and session IDs are never valid handshake material.
+  HandshakeData zero_client = sample_handshake();
+  std::memset(zero_client.client_nonce, 0, sizeof(zero_client.client_nonce));
+  std::vector<uint8_t> payload;
+  ASSERT_EQ(encode_hello_payload(zero_client, payload), -NRQ_IPC_ERR_INVALID);
+
+  HandshakeData zero_server = sample_handshake();
+  std::memset(zero_server.server_nonce, 0, sizeof(zero_server.server_nonce));
+  ASSERT_EQ(encode_challenge_payload(zero_server, payload),
+            -NRQ_IPC_ERR_INVALID);
+
+  uint8_t zero_sid[16] = {};
+  ASSERT_EQ(encode_ready_payload(zero_sid, 1000, 4096, payload),
+            -NRQ_IPC_ERR_INVALID);
+
+  // Structurally valid wire payloads carrying zero values also fail decode.
+  HandshakeData hs = sample_handshake();
+  std::string endpoint;
+  uint8_t nonce[16];
+  transport::PeerIdentity id;
+  ASSERT_EQ(encode_hello_payload(hs, payload), 0);
+  std::memset(payload.data() + 2, 0, 16);
+  ASSERT_EQ(decode_hello_payload(payload.data(), payload.size(), endpoint,
+                                 nonce, id),
+            -NRQ_IPC_ERR_PROTOCOL);
+
+  ASSERT_EQ(encode_challenge_payload(hs, payload), 0);
+  std::memset(payload.data() + 2, 0, 16);
+  uint8_t server_nonce[16];
+  uint64_t timeout = 0;
+  uint32_t max_payload = 0;
+  uint8_t proof[32];
+  ASSERT_EQ(decode_challenge_payload(payload.data(), payload.size(),
+                                     server_nonce, id, timeout, max_payload,
+                                     proof),
+            -NRQ_IPC_ERR_PROTOCOL);
+
+  uint8_t sid[16];
+  for (int i = 0; i < 16; ++i) sid[i] = static_cast<uint8_t>(0x30 + i);
+  ASSERT_EQ(encode_ready_payload(sid, 1000, 4096, payload), 0);
+  std::memset(payload.data() + 2, 0, 16);
+  uint8_t decoded_sid[16];
+  ASSERT_EQ(decode_ready_payload(payload.data(), payload.size(), decoded_sid,
+                                 timeout, max_payload),
+            -NRQ_IPC_ERR_PROTOCOL);
+}
+
 TEST(ipc_protocol, proofs_and_session_material_are_bound_and_deterministic) {
   uint8_t key[32];
   for (int i = 0; i < 32; ++i) key[i] = static_cast<uint8_t>(0x20 + i);
