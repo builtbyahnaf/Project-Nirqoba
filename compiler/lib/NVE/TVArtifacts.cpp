@@ -1139,7 +1139,8 @@ void parse_coff(std::string_view bytes, ParsedArtifact& out,
     return;
   }
   const std::size_t sections_offset = 20u + opt_size;
-  if (sections_offset + static_cast<std::size_t>(section_count) * 40u > bytes.size()) {
+  if (sections_offset > bytes.size() ||
+      section_count > (bytes.size() - sections_offset) / 40u) {
     out.well_formed = false;
     out.error = "COFF section table out of bounds";
     return;
@@ -1148,7 +1149,9 @@ void parse_coff(std::string_view bytes, ParsedArtifact& out,
     const std::size_t off = sections_offset + static_cast<std::size_t>(i) * 40u;
     const std::uint32_t raw_size = read_u32(bytes, off + 16);
     const std::uint32_t raw_ptr = read_u32(bytes, off + 20);
-    if (raw_size != 0 && static_cast<std::size_t>(raw_ptr) + raw_size > bytes.size()) {
+    if (raw_size != 0 &&
+        (raw_ptr > bytes.size() ||
+         static_cast<std::size_t>(raw_size) > bytes.size() - raw_ptr)) {
       out.well_formed = false;
       out.error = "COFF section raw data out of bounds";
       return;
@@ -1162,21 +1165,22 @@ void parse_coff(std::string_view bytes, ParsedArtifact& out,
       out.error = "COFF symbol count exceeds limit";
       return;
     }
-    const std::size_t sym_end = static_cast<std::size_t>(sym_ptr) +
-                                static_cast<std::size_t>(sym_count) * 18u;
-    if (sym_ptr == 0 || sym_end > bytes.size()) {
+    if (sym_ptr == 0 || sym_ptr > bytes.size() ||
+        sym_count > (bytes.size() - sym_ptr) / 18u) {
       out.well_formed = false;
       out.error = "COFF symbol table out of bounds";
       return;
     }
+    const std::size_t sym_end = static_cast<std::size_t>(sym_ptr) +
+                                static_cast<std::size_t>(sym_count) * 18u;
     const std::size_t str_start = sym_end;
-    if (str_start + 4 > bytes.size()) {
+    if (bytes.size() - str_start < 4) {
       out.well_formed = false;
       out.error = "COFF string table header out of bounds";
       return;
     }
     const std::uint32_t str_size = read_u32(bytes, str_start);
-    if (str_size < 4 || str_start + str_size > bytes.size()) {
+    if (str_size < 4 || static_cast<std::size_t>(str_size) > bytes.size() - str_start) {
       out.well_formed = false;
       out.error = "COFF string table out of bounds";
       return;
@@ -1184,7 +1188,7 @@ void parse_coff(std::string_view bytes, ParsedArtifact& out,
     for (std::uint32_t i = 0; i < sym_count;) {
       const std::size_t off = static_cast<std::size_t>(sym_ptr) +
                               static_cast<std::size_t>(i) * 18u;
-      if (off + 18 > bytes.size()) {
+      if (off > bytes.size() || bytes.size() - off < 18) {
         out.well_formed = false;
         out.error = "COFF symbol entry out of bounds";
         return;
@@ -1195,7 +1199,7 @@ void parse_coff(std::string_view bytes, ParsedArtifact& out,
           raw_name[2] == 0 && raw_name[3] == 0) {
         const std::uint32_t name_off = read_u32(bytes, off + 4);
         if (name_off < 4 || name_off >= str_size ||
-            str_start + name_off >= bytes.size()) {
+            name_off >= bytes.size() - str_start) {
           out.well_formed = false;
           out.error = "COFF long symbol name out of bounds";
           return;
@@ -1272,7 +1276,8 @@ void parse_pe(std::string_view bytes, ParsedArtifact& out) {
     return;
   }
   const std::size_t sections_off = opt_off + opt_size;
-  if (sections_off + static_cast<std::size_t>(section_count) * 40u > bytes.size()) {
+  if (sections_off > bytes.size() ||
+      section_count > (bytes.size() - sections_off) / 40u) {
     out.well_formed = false;
     out.error = "PE section table out of bounds";
     return;
@@ -1285,14 +1290,19 @@ void parse_pe(std::string_view bytes, ParsedArtifact& out) {
     const std::uint32_t raw_size = read_u32(bytes, off + 16);
     const std::uint32_t raw_ptr = read_u32(bytes, off + 20);
     const std::uint32_t characteristics = read_u32(bytes, off + 36);
-    if (raw_size != 0 && static_cast<std::size_t>(raw_ptr) + raw_size > bytes.size()) {
+    if (raw_size != 0 &&
+        (raw_ptr > bytes.size() ||
+         static_cast<std::size_t>(raw_size) > bytes.size() - raw_ptr)) {
       out.well_formed = false;
       out.error = "PE section raw data out of bounds";
       return;
     }
     const std::uint32_t span = std::max(virtual_size, raw_size);
-    if ((characteristics & 0x20000000u) != 0 && entry_rva >= virtual_addr &&
-        entry_rva < virtual_addr + span)
+    // Widen before adding so a section ending past 4 GiB cannot wrap.
+    const std::uint64_t section_start = virtual_addr;
+    const std::uint64_t section_end = section_start + span;
+    if ((characteristics & 0x20000000u) != 0 &&
+        entry_rva >= section_start && entry_rva < section_end)
       entry_in_exec = true;
   }
   s.pe_entry_in_executable = entry_in_exec;

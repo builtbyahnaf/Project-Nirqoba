@@ -1595,6 +1595,17 @@ TEST(NveTVArtifacts, ParsesMinimalPeHeadersEntryAndRejectsCorruption) {
   ASSERT_TRUE(parsed.well_formed);
   ASSERT_FALSE(parsed.summary.pe_entry_in_executable);
 
+  // A section ending above 4 GiB must not wrap its virtual range; the entry
+  // point near the top of the 32-bit RVA space remains covered.
+  std::string wide_vm = pe;
+  put32le(wide_vm, 88 + 112 + 8, 0x2000);       // virtual size
+  put32le(wide_vm, 88 + 112 + 12, 0xFFFFF000);  // virtual address
+  put32le(wide_vm, 64 + 24 + 16, 0xFFFFFF00);   // entry RVA
+  ASSERT_TRUE(parse_artifact(ArtifactKind::Executable, wide_vm, limits,
+                             parsed));
+  ASSERT_TRUE(parsed.well_formed);
+  ASSERT_TRUE(parsed.summary.pe_entry_in_executable);
+
   // Missing MZ/PE signature, non-PE32+ magic, zero sections, bad optional
   // header size, and out-of-bounds raw section data all fail closed.
   std::string no_mz = pe;
