@@ -698,3 +698,146 @@ TEST(PlatformSecurityTest, SecureFileIdentityReadWriteAndVerifiedOpen) {
 #endif
 }
 
+TEST(PlatformSecurityTest, SecureFileCreateNewWriteAndTraversalRejection) {
+#if defined(_WIN32)
+  const auto dir = unique_ps_dir("create");
+  const auto path = dir / "new.txt";
+  void* file = nullptr;
+  NrqPlatformFileIdentity identity{};
+  ASSERT_EQ(nrq_platform_file_open_secure(
+                path.string().c_str(),
+                NRQ_PLATFORM_OPEN_REJECT_REPARSE |
+                    NRQ_PLATFORM_OPEN_CREATE_NEW | NRQ_PLATFORM_OPEN_WRITE,
+                &file, &identity),
+            int32_t{0});
+  ASSERT_NE(file, nullptr);
+  const char* payload = "written-data";
+  ASSERT_EQ(nrq_platform_file_write(file, payload, 12), int32_t{0});
+  ASSERT_EQ(nrq_platform_file_write(file, nullptr, 0), int32_t{0});
+  ASSERT_EQ(nrq_platform_file_write(file, nullptr, 1),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_file_free(file), int32_t{0});
+  ASSERT_TRUE(read_text(path) == "written-data");
+
+  // Path validation rejects traversal and device syntax.
+  const std::string traversal = dir.string() + "\\..\\escape.txt";
+  ASSERT_EQ(nrq_platform_path_validate(traversal.c_str(), 0),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_path_validate("\\\\.\\pipe\\nope", 0),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_path_validate("\\\\?\\GLOBALROOT\\Device\\nope", 0),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_path_validate("", 0), -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_path_validate(path.string().c_str(), 0), int32_t{0});
+  ASSERT_EQ(nrq_platform_path_validate(path.string().c_str(), 1u << 20),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(nrq_platform_file_open_secure(
+                traversal.c_str(), NRQ_PLATFORM_OPEN_REJECT_REPARSE, &file,
+                nullptr),
+            -NRQ_PLATFORM_ERR_INVALID);
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+#endif
+}
+
+TEST(PlatformSecurityTest, ReparsePointRejectedForPathsAndOpen) {
+#if defined(_WIN32)
+  const auto target = unique_ps_dir("reparse_target");
+  const auto base = unique_ps_dir("reparse_base");
+  const auto target_file = target / "inside.txt";
+  {
+    std::ofstream out(target_file, std::ios::binary);
+    out << "target-data";
+  }
+  const auto link = base / "linkdir";
+  const std::string command = "cmd /d /s /c \"mklink /J \"" + link.string() +
+                              "\" \"" + target.string() + "\" >nul 2>&1\"";
+  const int rc = std::system(command.c_str());
+  if (rc == 0) {
+    const std::string linked_file = (link / "inside.txt").string();
+    ASSERT_EQ(nrq_platform_path_validate(
+                  linked_file.c_str(), NRQ_PLATFORM_OPEN_REJECT_REPARSE),
+              -NRQ_PLATFORM_ERR_REPARSE);
+    void* file = nullptr;
+    ASSERT_EQ(nrq_platform_file_open_secure(
+                  linked_file.c_str(), NRQ_PLATFORM_OPEN_REJECT_REPARSE,
+                  &file, nullptr),
+              -NRQ_PLATFORM_ERR_REPARSE);
+    ASSERT_EQ(file, static_cast<void*>(nullptr));
+    NrqPlatformFileIdentity identity{};
+    ASSERT_EQ(nrq_platform_file_identity_path(linked_file.c_str(), &identity),
+              -NRQ_PLATFORM_ERR_REPARSE);
+    std::error_code ec;
+    std::filesystem::remove(link, ec);
+  }
+  std::error_code ec;
+  std::filesystem::remove_all(base, ec);
+  std::filesystem::remove_all(target, ec);
+#endif
+}
+
+TEST(PlatformSecurityTest, SecureTempFileDeletesOnLastHandleClose) {
+#if defined(_WIN32)
+  const auto dir = unique_ps_dir("temp");
+  void* file = nullptr;
+  char path[1024] = {};
+  ASSERT_EQ(nrq_platform_temp_file_create(
+                dir.string().c_str(),
+                NRQ_PLATFORM_OPEN_REJECT_REPARSE |
+                    NRQ_PLATFORM_OPEN_REQUIRE_REGULAR,
+                &file, path, sizeof(path)),
+            int32_t{0});
+  ASSERT_NE(file, nullptr);
+  const std::filesystem::path temp_path(path);
+  ASSERT_TRUE(temp_path.parent_path() == dir);
+  ASSERT_TRUE(temp_path.filename().string().rfind("nrq-", 0) == 0u);
+
+  const char* data = "temporary-payload";
+  ASSERT_EQ(nrq_platform_file_write(file, data, 17), int32_t{0});
+  NrqPlatformFileIdentity identity{};
+  ASSERT_EQ(nrq_platform_file_identity(file, &identity), int32_t{0});
+  ASSERT_EQ(identity.size, uint64_t{17});
+
+  void* duplicate = nullptr;
+  ASSERT_EQ(nrq_platform_file_duplicate(file, 0, &duplicate), int32_t{0});
+  ASSERT_NE(duplicate, nullptr);
+  ASSERT_EQ(nrq_platform_file_free(file), int32_t{0});
+  // The duplicate still owns the temporary file; the pending delete prevents
+  // reopening the path by name while a handle remains open.
+  const std::wstring temp_wide = temp_path.wstring();
+  HANDLE reopened = CreateFileW(temp_wide.c_str(), GENERIC_READ,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE |
+                                    FILE_SHARE_DELETE,
+                                nullptr, OPEN_EXISTING, 0, nullptr);
+  ASSERT_TRUE(reopened == INVALID_HANDLE_VALUE);
+  if (reopened != INVALID_HANDLE_VALUE) CloseHandle(reopened);
+  ASSERT_EQ(nrq_platform_file_free(duplicate), int32_t{0});
+  std::error_code exists_ec;
+  ASSERT_TRUE(!std::filesystem::exists(temp_path, exists_ec));
+
+  // Caller must provide room for the returned path.
+  void* small_file = nullptr;
+  char tiny[4] = {};
+  ASSERT_EQ(nrq_platform_temp_file_create(
+                dir.string().c_str(), NRQ_PLATFORM_OPEN_TEMP, &small_file,
+                tiny, sizeof(tiny)),
+            -NRQ_PLATFORM_ERR_INVALID);
+  ASSERT_EQ(small_file, static_cast<void*>(nullptr));
+  ASSERT_EQ(nrq_platform_temp_file_create(
+                dir.string().c_str(), NRQ_PLATFORM_OPEN_WRITE, &small_file,
+                tiny, sizeof(tiny)),
+            -NRQ_PLATFORM_ERR_INVALID);
+  // Missing directory fails closed.
+  const auto missing = dir / "missing-dir";
+  char out_path[1024] = {};
+  ASSERT_EQ(nrq_platform_temp_file_create(
+                missing.string().c_str(), NRQ_PLATFORM_OPEN_TEMP, &small_file,
+                out_path, sizeof(out_path)),
+            -NRQ_PLATFORM_ERR_DENIED);
+
+  std::error_code ec;
+  std::filesystem::remove_all(dir, ec);
+#endif
+}
+
