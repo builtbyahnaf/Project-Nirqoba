@@ -27,6 +27,7 @@
 #include "nirqoba/runtime/crypto.h"
 #include "nirqoba/runtime/ipc.h"
 #include "nirqoba/runtime/resilience.h"
+#include "nirqoba/runtime/scheduler.h"
 
 namespace {
 
@@ -225,6 +226,23 @@ void close_pair(IpcPair& pair) {
     nrq_ipc_server_free(pair.server);
     pair.server = nullptr;
   }
+}
+
+struct SupervisorAuditFrame {
+  int64_t error_code;
+};
+
+int64_t supervisor_audit_fail_step(void* raw) {
+  auto* frame = static_cast<SupervisorAuditFrame*>(raw);
+  nrq_task_fail_current(frame->error_code);
+  return nrq_task_poll_step_status();
+}
+
+std::atomic<int> g_supervisor_factory_calls{0};
+
+void* supervisor_audit_factory(void*) {
+  g_supervisor_factory_calls.fetch_add(1, std::memory_order_relaxed);
+  return nullptr;
 }
 
 }  // namespace
@@ -611,4 +629,57 @@ TEST(ResilienceAuthorityTest, RequiredAuditFailureBlocksAllDenials) {
   reset_audit(scratch);
   ASSERT_EQ(nrq_cap_release(expired_cap), 0);
   ASSERT_EQ(nrq_crypto_key_destroy(revoked_key), NRQ_CRYPTO_OK);
+}
+
+TEST(ResilienceAuthorityTest, SupervisorRequiredAuditFailureBlocksRestart) {
+  AuditScratch scratch;
+  reset_audit(scratch);
+  g_supervisor_factory_calls.store(0);
+  nrq_scheduler_shutdown();
+  nrq_scheduler_configure(1, 0);
+
+  NrqSupervisionPolicy policy{};
+  policy.struct_size = sizeof(policy);
+  policy.flags = NRQ_RESILIENCE_SUPERVISE_RESTART_ON_FAILURE |
+                 NRQ_RESILIENCE_SUPERVISE_RESTART_IDEMPOTENT;
+  policy.max_children = 2;
+  policy.max_restarts_per_child = 2;
+  policy.max_total_restarts = 2;
+  void* supervisor = nullptr;
+  ASSERT_EQ(nrq_supervisor_create(&policy, supervisor_audit_factory, nullptr,
+                                  &supervisor),
+            0);
+  ASSERT_NE(supervisor, nullptr);
+
+  SupervisorAuditFrame frame{7};
+  void* task = nrq_task_spawn(&frame, sizeof(frame),
+                              supervisor_audit_fail_step,
+                              NRQ_TASK_POOL_CPU);
+  ASSERT_NE(task, nullptr);
+  ASSERT_EQ(nrq_supervisor_add_task(supervisor, task), 0);
+
+  // Break required audit delivery before the failing child is observed. The
+  // restart event cannot be audited, so the factory must not be called.
+  ASSERT_EQ(configure_audit(scratch, 1), int32_t{0});
+  ASSERT_EQ(nrq_audit_shutdown(), NRQ_AUDIT_OK);
+
+  ASSERT_EQ(nrq_supervisor_wait(supervisor, 2000),
+            -NRQ_RESILIENCE_ERR_AUDIT);
+  ASSERT_EQ(g_supervisor_factory_calls.load(std::memory_order_relaxed), 0);
+  NrqSupervisorStatus status{};
+  status.struct_size = sizeof(status);
+  ASSERT_EQ(nrq_supervisor_status(supervisor, &status), 0);
+  ASSERT_EQ(status.outcome,
+            uint32_t{NRQ_RESILIENCE_SUPERVISOR_OUTCOME_GAVE_UP});
+  ASSERT_EQ(status.total_restarts, uint32_t{0});
+  ASSERT_EQ(status.restarts_refused, uint32_t{1});
+  ASSERT_EQ(status.active_children, uint32_t{0});
+  ASSERT_EQ(status.last_error, -NRQ_RESILIENCE_ERR_AUDIT);
+
+  // Shutdown cleanup is still allowed while required audit is broken.
+  ASSERT_EQ(nrq_supervisor_shutdown(supervisor, 200), 0);
+  reset_audit(scratch);
+  ASSERT_EQ(nrq_supervisor_destroy(supervisor), 0);
+  nrq_task_release(task);
+  nrq_scheduler_shutdown();
 }
