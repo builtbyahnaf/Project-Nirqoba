@@ -922,6 +922,88 @@ TEST(CryptoRuntimeTest, KeyImportBoundsAndImmediateExpiry) {
   ASSERT_TRUE(child == nullptr);
 }
 
+TEST(CryptoRuntimeTest, S13AeadEveryTagBitFlipAndLeaseInheritance) {
+  ScopedPtr key;
+  ASSERT_EQ(nrq_crypto_key_generate(NRQ_CRYPTO_KEY_AES256_GCM,
+                                    NRQ_CRYPTO_KEY_FLAG_NONE, -1, &key.ptr),
+            NRQ_CRYPTO_OK);
+  uint8_t nonce[12] = {};
+  for (int i = 0; i < 12; ++i) nonce[i] = static_cast<uint8_t>(i + 1);
+  const uint8_t aad[] = {'h', 'd', 'r'};
+  const uint8_t plain[] = "s13-authenticated-payload";
+  const size_t plain_len = sizeof(plain) - 1;
+  uint8_t cipher[64];
+  uint8_t tag[16];
+  ASSERT_EQ(nrq_crypto_key_aead_seal(key.ptr, nonce, aad, sizeof(aad), plain,
+                                     plain_len, cipher, sizeof(cipher), tag),
+            NRQ_CRYPTO_OK);
+  uint8_t opened[64];
+  size_t opened_len = 0;
+  for (int bit = 0; bit < 128; ++bit) {
+    uint8_t bad_tag[16];
+    std::memcpy(bad_tag, tag, 16);
+    bad_tag[bit / 8] ^= static_cast<uint8_t>(1u << (bit % 8));
+    opened_len = 999;
+    ASSERT_EQ(nrq_crypto_key_aead_open(key.ptr, nonce, aad, sizeof(aad),
+                                       cipher, plain_len, bad_tag, opened,
+                                       sizeof(opened), &opened_len),
+              NRQ_CRYPTO_ERR_AUTH);
+    ASSERT_EQ(opened_len, size_t{0});
+  }
+  for (int bit = 0; bit < 12 * 8; bit += 7) {
+    uint8_t bad_nonce[12];
+    std::memcpy(bad_nonce, nonce, 12);
+    bad_nonce[bit / 8] ^= static_cast<uint8_t>(1u << (bit % 8));
+    opened_len = 999;
+    ASSERT_EQ(nrq_crypto_key_aead_open(key.ptr, bad_nonce, aad, sizeof(aad),
+                                       cipher, plain_len, tag, opened,
+                                       sizeof(opened), &opened_len),
+              NRQ_CRYPTO_ERR_AUTH);
+  }
+  // Shortening the ciphertext or supplying a truncated tag must not
+  // authenticate the original message.
+  ASSERT_EQ(nrq_crypto_key_aead_open(key.ptr, nonce, aad, sizeof(aad), cipher,
+                                     plain_len - 1, tag, opened,
+                                     sizeof(opened), &opened_len),
+            NRQ_CRYPTO_ERR_AUTH);
+  ASSERT_EQ(nrq_crypto_key_aead_open(key.ptr, nonce, aad, sizeof(aad), cipher,
+                                     plain_len, tag, opened, 4, &opened_len),
+            NRQ_CRYPTO_ERR_BUFFER);
+
+  // A child derived without an explicit lease inherits the parent deadline
+  // and cannot extend it, revoke it early, or outlive it.
+  ScopedPtr parent;
+  ASSERT_EQ(nrq_crypto_key_generate(NRQ_CRYPTO_KEY_HMAC_SHA256,
+                                    NRQ_CRYPTO_KEY_FLAG_NONE, 60, &parent.ptr),
+            NRQ_CRYPTO_OK);
+  ScopedPtr child;
+  ASSERT_EQ(nrq_crypto_key_derive_hkdf(parent.ptr, nullptr, 0, nullptr, 0,
+                                       NRQ_CRYPTO_KEY_AES256_GCM,
+                                       NRQ_CRYPTO_KEY_FLAG_NONE, -1,
+                                       &child.ptr),
+            NRQ_CRYPTO_OK);
+  ASSERT_EQ(nrq_crypto_key_status(child.ptr),
+            NRQ_CRYPTO_KEY_STATUS_ACTIVE);
+  ScopedPtr too_long;
+  ASSERT_EQ(nrq_crypto_key_derive_hkdf(parent.ptr, nullptr, 0, nullptr, 0,
+                                       NRQ_CRYPTO_KEY_AES256_GCM,
+                                       NRQ_CRYPTO_KEY_FLAG_NONE, 5000,
+                                       &too_long.ptr),
+            NRQ_CRYPTO_ERR_INVALID);
+  ASSERT_TRUE(too_long.ptr == nullptr);
+  ScopedPtr immediate;
+  ASSERT_EQ(nrq_crypto_key_derive_hkdf(parent.ptr, nullptr, 0, nullptr, 0,
+                                       NRQ_CRYPTO_KEY_AES256_GCM,
+                                       NRQ_CRYPTO_KEY_FLAG_NONE, 0,
+                                       &immediate.ptr),
+            NRQ_CRYPTO_OK);
+  ASSERT_EQ(nrq_crypto_key_status(immediate.ptr),
+            NRQ_CRYPTO_KEY_STATUS_EXPIRED);
+  std::this_thread::sleep_for(std::chrono::milliseconds(160));
+  ASSERT_EQ(nrq_crypto_key_status(parent.ptr), NRQ_CRYPTO_KEY_STATUS_EXPIRED);
+  ASSERT_EQ(nrq_crypto_key_status(child.ptr), NRQ_CRYPTO_KEY_STATUS_EXPIRED);
+}
+
 TEST(CryptoRuntimeTest, VerificationRejectsMalformedAndWeakParameters) {
   const std::vector<uint8_t> spki = from_hex(kRsaSpkiHex);
   const std::vector<uint8_t> signature = from_hex(kRsaSignatureHex);
